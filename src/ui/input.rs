@@ -34,11 +34,10 @@ pub fn input_task(running: std::sync::Arc<std::sync::atomic::AtomicBool>, msg_tx
                                 }
                             }
                         },
-                        Event::Resize(w, h) => {
-                            if msg_tx.send(Msg::Resize(w, h)).is_err() {
+                        Event::Resize(w, h)
+                            if msg_tx.send(Msg::Resize(w, h)).is_err() => {
                                 break;
                             }
-                        }
                         _ => {}
                     }
                 }

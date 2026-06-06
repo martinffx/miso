@@ -281,17 +281,17 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     if !state.composer.buffer.is_empty() {
                         state.composer.buffer.clear();
                         state.last_interrupt = None;
-                        return vec![];
+                        vec![]
                     } else {
                         let now = Instant::now();
                         let should_quit = state.last_interrupt
                             .map(|t| now.duration_since(t) < Duration::from_millis(500))
                             .unwrap_or(false);
                         if should_quit {
-                            return vec![Cmd::Quit];
+                            vec![Cmd::Quit]
                         } else {
                             state.last_interrupt = Some(now);
-                            return vec![];
+                            vec![]
                         }
                     }
                 }
