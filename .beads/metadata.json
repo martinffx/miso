@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "miso",
+  "project_id": "c89b312a-de5f-405c-b730-9b970b4147ba"
+}
