@@ -4,7 +4,7 @@ use ratatui::crossterm::event::KeyEvent;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
     // Input
-    Submit(String),
+    Submit,
     ComposerKey(KeyEvent),
     Paste(String),
     Interrupt,

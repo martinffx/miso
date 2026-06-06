@@ -30,9 +30,24 @@ pub enum StatusMode {
 pub enum Turn {
     #[default]
     Idle,
-    Streaming,
-    AwaitingApproval { call: ToolCall, id: CallId },
-    RunningTool { call: ToolCall, id: CallId },
+    Streaming {
+        source: TurnSource,
+    },
+    AwaitingApproval {
+        call: ToolCall,
+        id: CallId,
+    },
+    RunningTool {
+        call: ToolCall,
+        id: CallId,
+    },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum TurnSource {
+    #[default]
+    User,
+    Tool,
 }
 
 #[derive(Debug, Default)]

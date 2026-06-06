@@ -1,7 +1,7 @@
 use crate::ui::state::{State, StatusMode};
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use ratatui::Frame;
 
 pub fn view(state: &State, frame: &mut Frame) {
     let area = frame.area();
@@ -10,9 +10,9 @@ pub fn view(state: &State, frame: &mut Frame) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(1),      // stream content
-            Constraint::Length(1),   // status line
-            Constraint::Length(3),   // composer
+            Constraint::Min(1),    // stream content
+            Constraint::Length(1), // status line
+            Constraint::Length(3), // composer
         ])
         .split(area);
 
@@ -22,8 +22,7 @@ pub fn view(state: &State, frame: &mut Frame) {
     } else {
         ""
     };
-    let stream_widget = Paragraph::new(stream_text)
-        .block(Block::default().borders(Borders::NONE));
+    let stream_widget = Paragraph::new(stream_text).block(Block::default().borders(Borders::NONE));
     frame.render_widget(stream_widget, chunks[0]);
 
     // Status line

@@ -1,7 +1,10 @@
 use crate::cmd::Cmd;
 use crate::msg::Msg;
-use crate::ui::state::{CallId, Decision, Composer, StatusLine, StatusMode, StreamBuf, ToolCall, ToolOutput, Turn, State};
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::ui::state::{
+    Composer, Decision, State, StatusLine, StatusMode, StreamBuf, ToolCall, ToolOutput, Turn,
+    TurnSource,
+};
+use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::text::Line;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -24,11 +27,7 @@ fn commit_stream_to_history(stream: &mut StreamBuf) -> Option<Vec<Line<'static>>
         .map(|line| Line::from(line.to_string()))
         .collect();
     stream.committed_len += pos + 1;
-    if lines.is_empty() {
-        None
-    } else {
-        Some(lines)
-    }
+    if lines.is_empty() { None } else { Some(lines) }
 }
 
 /// Drain any remaining uncommitted text from the stream as a final history entry.
@@ -48,50 +47,66 @@ fn drain_stream_to_history(stream: &mut StreamBuf) -> Option<Vec<Line<'static>>>
 /// Update cursor position to end of buffer, using grapheme-aware counting.
 fn sync_cursor_to_end(composer: &mut Composer) {
     let line = composer.buffer.chars().filter(|&c| c == '\n').count();
-    let column = composer.buffer
+    let column = composer
+        .buffer
         .rfind('\n')
         .map(|i| composer.buffer[i + 1..].graphemes(true).count())
         .unwrap_or(composer.buffer.graphemes(true).count());
     composer.cursor = (line, column);
 }
 
-/// Handle composer key events, including text editing shortcuts.
-fn composer_update(composer: &mut Composer, key: KeyEvent) -> Vec<Cmd> {
-    match key.code {
-        // Control shortcuts must be checked before the generic Char(c) arm.
-        KeyCode::Char('a') | KeyCode::Char('A') if key.modifiers == KeyModifiers::CONTROL => {
-            // Ctrl+A: select all (placeholder — selection not yet implemented)
-        }
-        KeyCode::Char('k') | KeyCode::Char('K') if key.modifiers == KeyModifiers::CONTROL => {
-            // Ctrl+K: kill line (clear from cursor to end — for now, clear entire buffer)
-            composer.buffer.clear();
-        }
-        KeyCode::Char('e') | KeyCode::Char('E') if key.modifiers == KeyModifiers::CONTROL => {
-            // Ctrl+E: move cursor to end of line
+/// Handle composer key events and paste, including text editing shortcuts.
+fn composer_update(composer: &mut Composer, msg: &Msg) -> Vec<Cmd> {
+    match msg {
+        Msg::ComposerKey(key) => {
+            match key.code {
+                // Control shortcuts must be checked before the generic Char(c) arm.
+                KeyCode::Char('a') | KeyCode::Char('A')
+                    if key.modifiers == KeyModifiers::CONTROL =>
+                {
+                    // Ctrl+A: select all (placeholder — selection not yet implemented)
+                }
+                KeyCode::Char('k') | KeyCode::Char('K')
+                    if key.modifiers == KeyModifiers::CONTROL =>
+                {
+                    // Ctrl+K: kill line (clear from cursor to end — for now, clear entire buffer)
+                    composer.buffer.clear();
+                }
+                KeyCode::Char('e') | KeyCode::Char('E')
+                    if key.modifiers == KeyModifiers::CONTROL =>
+                {
+                    // Ctrl+E: move cursor to end of line
+                    sync_cursor_to_end(composer);
+                }
+                KeyCode::Char('u') | KeyCode::Char('U')
+                    if key.modifiers == KeyModifiers::CONTROL =>
+                {
+                    // Ctrl+U: clear entire buffer
+                    composer.buffer.clear();
+                }
+                KeyCode::Char(c)
+                    // Only insert characters when no modifiers (or only Shift) are held.
+                    // Ctrl/Alt combinations are handled as shortcuts above.
+                    if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+                {
+                    composer.buffer.push(c);
+                }
+                KeyCode::Backspace => {
+                    composer.buffer.pop();
+                }
+                KeyCode::Enter => {
+                    composer.buffer.push('\n');
+                }
+                _ => {}
+            }
             sync_cursor_to_end(composer);
         }
-        KeyCode::Char('u') | KeyCode::Char('U') if key.modifiers == KeyModifiers::CONTROL => {
-            // Ctrl+U: clear entire buffer
-            composer.buffer.clear();
-        }
-        KeyCode::Char(c) => {
-            // Only insert characters when no modifiers (or only Shift) are held.
-            // Ctrl/Alt combinations are handled as shortcuts above.
-            if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT {
-                composer.buffer.push(c);
-            }
-        }
-        KeyCode::Backspace => {
-            if !composer.buffer.is_empty() {
-                composer.buffer.pop();
-            }
-        }
-        KeyCode::Enter => {
-            composer.buffer.push('\n');
+        Msg::Paste(text) => {
+            composer.buffer.push_str(text);
+            sync_cursor_to_end(composer);
         }
         _ => {}
     }
-    sync_cursor_to_end(composer);
     vec![]
 }
 
@@ -110,39 +125,19 @@ fn stream_update(state: &mut State, msg: &Msg) -> Vec<Cmd> {
             vec![]
         }
         Msg::Tick => {
-            if let Some(ref mut stream) = state.stream {
-                if let Some(lines) = commit_stream_to_history(stream) {
-                    return vec![Cmd::InsertHistory(lines)];
-                }
+            if let Some(ref mut stream) = state.stream
+                && let Some(lines) = commit_stream_to_history(stream)
+            {
+                return vec![Cmd::InsertHistory(lines)];
             }
             vec![]
         }
-        Msg::TurnComplete => {
+        Msg::TurnComplete | Msg::LlmError(_) | Msg::Interrupt => {
             let mut cmds = Vec::new();
-            if let Some(ref mut stream) = state.stream {
-                if let Some(lines) = drain_stream_to_history(stream) {
-                    cmds.push(Cmd::InsertHistory(lines));
-                }
-            }
-            state.stream = None;
-            cmds
-        }
-        Msg::LlmError(_) => {
-            let mut cmds = Vec::new();
-            if let Some(ref mut stream) = state.stream {
-                if let Some(lines) = drain_stream_to_history(stream) {
-                    cmds.push(Cmd::InsertHistory(lines));
-                }
-            }
-            state.stream = None;
-            cmds
-        }
-        Msg::Interrupt => {
-            let mut cmds = Vec::new();
-            if let Some(ref mut stream) = state.stream {
-                if let Some(lines) = drain_stream_to_history(stream) {
-                    cmds.push(Cmd::InsertHistory(lines));
-                }
+            if let Some(ref mut stream) = state.stream
+                && let Some(lines) = drain_stream_to_history(stream)
+            {
+                cmds.push(Cmd::InsertHistory(lines));
             }
             state.stream = None;
             cmds
@@ -156,10 +151,16 @@ fn turn_update(state: &mut State, msg: &Msg) -> Vec<Cmd> {
     match msg {
         Msg::ToolCallProposed(call, id) => {
             if should_auto_approve(call) {
-                state.turn = Turn::RunningTool { call: call.clone(), id: *id };
+                state.turn = Turn::RunningTool {
+                    call: call.clone(),
+                    id: *id,
+                };
                 vec![Cmd::RunTool(call.clone(), *id)]
             } else {
-                state.turn = Turn::AwaitingApproval { call: call.clone(), id: *id };
+                state.turn = Turn::AwaitingApproval {
+                    call: call.clone(),
+                    id: *id,
+                };
                 vec![]
             }
         }
@@ -173,7 +174,10 @@ fn turn_update(state: &mut State, msg: &Msg) -> Vec<Cmd> {
             let call = call.clone();
             match decision {
                 Decision::Allow => {
-                    state.turn = Turn::RunningTool { call: call.clone(), id: *id };
+                    state.turn = Turn::RunningTool {
+                        call: call.clone(),
+                        id: *id,
+                    };
                     vec![Cmd::RunTool(call, *id)]
                 }
                 Decision::Deny => {
@@ -189,9 +193,13 @@ fn turn_update(state: &mut State, msg: &Msg) -> Vec<Cmd> {
             if *turn_id != *id {
                 return vec![];
             }
-            state.turn = Turn::Streaming;
+            state.turn = Turn::Streaming {
+                source: TurnSource::Tool,
+            };
             // Insert the tool output into scrollback so the user can see it
-            let mut cmds = vec![Cmd::CallLlm { user_text: String::new() }];
+            let mut cmds = vec![Cmd::CallLlm {
+                user_text: String::new(),
+            }];
             let output_lines = format_tool_output(output);
             if !output_lines.is_empty() {
                 cmds.push(Cmd::InsertHistory(output_lines));
@@ -221,14 +229,14 @@ fn format_tool_output(output: &ToolOutput) -> Vec<Line<'static>> {
     lines
 }
 
-fn set_idle_status(state: &mut State) {
+fn set_interrupted_status(state: &mut State) {
     state.status = StatusLine {
         mode: StatusMode::Idle,
         message: Some("interrupted".to_string()),
     };
 }
 
-fn set_idle_status_no_message(state: &mut State) {
+fn set_idle_status(state: &mut State) {
     state.status = StatusLine {
         mode: StatusMode::Idle,
         message: None,
@@ -242,29 +250,34 @@ fn set_error_status(state: &mut State, err: String) {
     };
 }
 
+fn set_inflight_status(state: &mut State) {
+    state.status = StatusLine {
+        mode: StatusMode::InFlight,
+        message: Some("streaming...".to_string()),
+    };
+}
+
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     match msg {
-        Msg::Submit(text) => {
+        Msg::Submit => {
+            let user_text = state.composer.buffer.clone();
             state.composer.buffer.clear();
-            state.status = StatusLine {
-                mode: StatusMode::InFlight,
-                message: Some("streaming...".to_string()),
+            set_inflight_status(state);
+            state.turn = Turn::Streaming {
+                source: TurnSource::User,
             };
-            state.turn = Turn::Streaming;
-            vec![Cmd::CallLlm { user_text: text }]
+            vec![Cmd::CallLlm { user_text }]
         }
-        Msg::ComposerKey(key) => composer_update(&mut state.composer, key),
-        Msg::Paste(text) => {
-            state.composer.buffer.push_str(&text);
-            sync_cursor_to_end(&mut state.composer);
+        Msg::ComposerKey(_) | Msg::Paste(_) => {
+            composer_update(&mut state.composer, &msg);
             vec![]
         }
         Msg::Interrupt => {
             let mut cmds = Vec::new();
             match &state.turn {
                 Turn::Idle => {}
-                Turn::Streaming => {
-                    cmds.push(Cmd::KillTool(CallId(0)));
+                Turn::Streaming { .. } => {
+                    cmds.push(Cmd::KillLlm);
                 }
                 Turn::AwaitingApproval { .. } => {}
                 Turn::RunningTool { call: _, id } => {
@@ -272,7 +285,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 }
             }
             cmds.extend(stream_update(state, &Msg::Interrupt));
-            set_idle_status(state);
+            set_interrupted_status(state);
             state.turn = Turn::Idle;
             cmds
         }
@@ -281,19 +294,14 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             vec![]
         }
         Msg::TokenDelta(_) => stream_update(state, &msg),
-        Msg::ToolCallProposed(_, _) => {
-            let mut cmds = turn_update(state, &msg);
-            cmds.extend(stream_update(state, &msg));
-            cmds
-        }
-        Msg::ToolResult(_, _) => {
+        Msg::ToolCallProposed(_, _) | Msg::ToolResult(_, _) | Msg::ApprovalAnswered(_, _) => {
             let mut cmds = turn_update(state, &msg);
             cmds.extend(stream_update(state, &msg));
             cmds
         }
         Msg::TurnComplete => {
             let cmds = stream_update(state, &msg);
-            set_idle_status_no_message(state);
+            set_idle_status(state);
             state.turn = Turn::Idle;
             cmds
         }
@@ -301,11 +309,6 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             let cmds = stream_update(state, &msg);
             set_error_status(state, err.clone());
             state.turn = Turn::Idle;
-            cmds
-        }
-        Msg::ApprovalAnswered(_, _) => {
-            let mut cmds = turn_update(state, &msg);
-            cmds.extend(stream_update(state, &msg));
             cmds
         }
         Msg::Tick => stream_update(state, &msg),
@@ -318,14 +321,21 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::state::{ToolCall, ToolOutput};
+    use crate::ui::state::CallId;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
     fn submit_idle_returns_call_llm() {
         let mut state = State::default();
-        let cmds = update(&mut state, Msg::Submit("hello".to_string()));
-        assert_eq!(state.turn, Turn::Streaming);
+        state.composer.buffer = "hello".to_string();
+        let cmds = update(&mut state, Msg::Submit);
+        assert_eq!(
+            state.turn,
+            Turn::Streaming {
+                source: TurnSource::User
+            }
+        );
+        assert_eq!(state.composer.buffer, "");
         assert_eq!(cmds.len(), 1);
         assert!(matches!(&cmds[0], Cmd::CallLlm { user_text } if user_text == "hello"));
     }
@@ -340,12 +350,31 @@ mod tests {
 
     #[test]
     fn interrupt_streaming_sets_idle() {
-        let mut state = State::default();
-        state.turn = Turn::Streaming;
+        let mut state = State {
+            turn: Turn::Streaming {
+                source: TurnSource::User,
+            },
+            ..Default::default()
+        };
         let cmds = update(&mut state, Msg::Interrupt);
         assert_eq!(state.turn, Turn::Idle);
         assert_eq!(cmds.len(), 1);
-        assert!(matches!(&cmds[0], Cmd::KillTool(_)));
+        assert!(matches!(&cmds[0], Cmd::KillLlm));
+    }
+
+    #[test]
+    fn interrupt_running_tool_sends_kill_tool() {
+        let mut state = State::default();
+        let call = ToolCall {
+            name: "test".to_string(),
+            arguments: "{}".to_string(),
+        };
+        let id = CallId(1);
+        state.turn = Turn::RunningTool { call, id };
+        let cmds = update(&mut state, Msg::Interrupt);
+        assert_eq!(state.turn, Turn::Idle);
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(&cmds[0], Cmd::KillTool(i) if *i == id));
     }
 
     #[test]
@@ -361,11 +390,13 @@ mod tests {
 
     #[test]
     fn turn_complete_drains_remaining() {
-        let mut state = State::default();
-        state.stream = Some(StreamBuf {
-            raw: "hello\nworld".to_string(),
-            committed_len: 0,
-        });
+        let mut state = State {
+            stream: Some(StreamBuf {
+                raw: "hello\nworld".to_string(),
+                committed_len: 0,
+            }),
+            ..Default::default()
+        };
         let cmds = update(&mut state, Msg::TurnComplete);
         assert!(state.stream.is_none());
         assert_eq!(state.turn, Turn::Idle);
@@ -382,11 +413,13 @@ mod tests {
 
     #[test]
     fn tick_without_newline_returns_empty() {
-        let mut state = State::default();
-        state.stream = Some(StreamBuf {
-            raw: "hello world".to_string(),
-            committed_len: 0,
-        });
+        let mut state = State {
+            stream: Some(StreamBuf {
+                raw: "hello world".to_string(),
+                committed_len: 0,
+            }),
+            ..Default::default()
+        };
         let cmds = update(&mut state, Msg::Tick);
         assert!(cmds.is_empty());
         assert_eq!(state.stream.as_ref().unwrap().committed_len, 0);
@@ -394,11 +427,13 @@ mod tests {
 
     #[test]
     fn tick_with_newline_returns_insert_history() {
-        let mut state = State::default();
-        state.stream = Some(StreamBuf {
-            raw: "hello\nworld".to_string(),
-            committed_len: 0,
-        });
+        let mut state = State {
+            stream: Some(StreamBuf {
+                raw: "hello\nworld".to_string(),
+                committed_len: 0,
+            }),
+            ..Default::default()
+        };
         let cmds = update(&mut state, Msg::Tick);
         assert_eq!(cmds.len(), 1);
         assert!(matches!(&cmds[0], Cmd::InsertHistory(lines) if lines.len() == 1));
@@ -409,11 +444,13 @@ mod tests {
 
     #[test]
     fn tick_with_multiple_newlines_commits_all_lines() {
-        let mut state = State::default();
-        state.stream = Some(StreamBuf {
-            raw: "hello\nworld\nfoo".to_string(),
-            committed_len: 0,
-        });
+        let mut state = State {
+            stream: Some(StreamBuf {
+                raw: "hello\nworld\nfoo".to_string(),
+                committed_len: 0,
+            }),
+            ..Default::default()
+        };
         let cmds = update(&mut state, Msg::Tick);
         assert_eq!(cmds.len(), 1);
         assert!(matches!(&cmds[0], Cmd::InsertHistory(lines) if lines.len() == 2));
@@ -424,11 +461,13 @@ mod tests {
 
     #[test]
     fn tick_with_partial_commit_continues_from_committed_len() {
-        let mut state = State::default();
-        state.stream = Some(StreamBuf {
-            raw: "hello\nworld\nfoo".to_string(),
-            committed_len: 6,
-        });
+        let mut state = State {
+            stream: Some(StreamBuf {
+                raw: "hello\nworld\nfoo".to_string(),
+                committed_len: 6,
+            }),
+            ..Default::default()
+        };
         let cmds = update(&mut state, Msg::Tick);
         assert_eq!(cmds.len(), 1);
         assert!(matches!(&cmds[0], Cmd::InsertHistory(lines) if lines.len() == 1));
@@ -439,11 +478,13 @@ mod tests {
 
     #[test]
     fn tick_preserves_empty_lines() {
-        let mut state = State::default();
-        state.stream = Some(StreamBuf {
-            raw: "hello\n\nworld".to_string(),
-            committed_len: 0,
-        });
+        let mut state = State {
+            stream: Some(StreamBuf {
+                raw: "hello\n\nworld".to_string(),
+                committed_len: 0,
+            }),
+            ..Default::default()
+        };
         let cmds = update(&mut state, Msg::Tick);
         assert_eq!(cmds.len(), 1);
         // "hello\n" splits into ["hello", ""] — 2 lines (empty line preserved)
@@ -456,7 +497,10 @@ mod tests {
     #[test]
     fn tool_call_proposed_goes_to_awaiting_approval() {
         let mut state = State::default();
-        let call = ToolCall { name: "test".to_string(), arguments: "{}".to_string() };
+        let call = ToolCall {
+            name: "test".to_string(),
+            arguments: "{}".to_string(),
+        };
         let id = CallId(1);
         let cmds = update(&mut state, Msg::ToolCallProposed(call.clone(), id));
         assert!(cmds.is_empty());
@@ -466,9 +510,15 @@ mod tests {
     #[test]
     fn approval_answered_allow_with_matching_id() {
         let mut state = State::default();
-        let call = ToolCall { name: "test".to_string(), arguments: "{}".to_string() };
+        let call = ToolCall {
+            name: "test".to_string(),
+            arguments: "{}".to_string(),
+        };
         let id = CallId(1);
-        state.turn = Turn::AwaitingApproval { call: call.clone(), id };
+        state.turn = Turn::AwaitingApproval {
+            call: call.clone(),
+            id,
+        };
         let cmds = update(&mut state, Msg::ApprovalAnswered(id, Decision::Allow));
         assert_eq!(cmds.len(), 1);
         assert!(matches!(&cmds[0], Cmd::RunTool(c, i) if c == &call && *i == id));
@@ -478,9 +528,15 @@ mod tests {
     #[test]
     fn approval_answered_deny_with_matching_id() {
         let mut state = State::default();
-        let call = ToolCall { name: "test".to_string(), arguments: "{}".to_string() };
+        let call = ToolCall {
+            name: "test".to_string(),
+            arguments: "{}".to_string(),
+        };
         let id = CallId(1);
-        state.turn = Turn::AwaitingApproval { call: call.clone(), id };
+        state.turn = Turn::AwaitingApproval {
+            call: call.clone(),
+            id,
+        };
         let cmds = update(&mut state, Msg::ApprovalAnswered(id, Decision::Deny));
         assert!(cmds.is_empty());
         assert_eq!(state.turn, Turn::Idle);
@@ -489,10 +545,19 @@ mod tests {
     #[test]
     fn approval_answered_mismatched_id_is_ignored() {
         let mut state = State::default();
-        let call = ToolCall { name: "test".to_string(), arguments: "{}".to_string() };
+        let call = ToolCall {
+            name: "test".to_string(),
+            arguments: "{}".to_string(),
+        };
         let id = CallId(1);
-        state.turn = Turn::AwaitingApproval { call: call.clone(), id };
-        let cmds = update(&mut state, Msg::ApprovalAnswered(CallId(999), Decision::Allow));
+        state.turn = Turn::AwaitingApproval {
+            call: call.clone(),
+            id,
+        };
+        let cmds = update(
+            &mut state,
+            Msg::ApprovalAnswered(CallId(999), Decision::Allow),
+        );
         assert!(cmds.is_empty());
         assert_eq!(state.turn, Turn::AwaitingApproval { call, id });
     }
@@ -500,13 +565,28 @@ mod tests {
     #[test]
     fn tool_result_matching_id_transitions_to_streaming() {
         let mut state = State::default();
-        let call = ToolCall { name: "test".to_string(), arguments: "{}".to_string() };
+        let call = ToolCall {
+            name: "test".to_string(),
+            arguments: "{}".to_string(),
+        };
         let id = CallId(1);
-        state.turn = Turn::RunningTool { call: call.clone(), id };
-        let output = ToolOutput { stdout: "ok".to_string(), stderr: String::new(), exit_code: 0 };
+        state.turn = Turn::RunningTool {
+            call: call.clone(),
+            id,
+        };
+        let output = ToolOutput {
+            stdout: "ok".to_string(),
+            stderr: String::new(),
+            exit_code: 0,
+        };
         let cmds = update(&mut state, Msg::ToolResult(id, output));
-        // Should have CallLlm + InsertHistory for tool output
-        assert_eq!(state.turn, Turn::Streaming);
+        assert_eq!(
+            state.turn,
+            Turn::Streaming {
+                source: TurnSource::Tool
+            }
+        );
+        assert_eq!(cmds.len(), 2);
         assert!(cmds.iter().any(|c| matches!(c, Cmd::CallLlm { .. })));
         assert!(cmds.iter().any(|c| matches!(c, Cmd::InsertHistory(..))));
     }
@@ -514,10 +594,20 @@ mod tests {
     #[test]
     fn tool_result_mismatched_id_is_dropped() {
         let mut state = State::default();
-        let call = ToolCall { name: "test".to_string(), arguments: "{}".to_string() };
+        let call = ToolCall {
+            name: "test".to_string(),
+            arguments: "{}".to_string(),
+        };
         let id = CallId(1);
-        state.turn = Turn::RunningTool { call: call.clone(), id };
-        let output = ToolOutput { stdout: "ok".to_string(), stderr: String::new(), exit_code: 0 };
+        state.turn = Turn::RunningTool {
+            call: call.clone(),
+            id,
+        };
+        let output = ToolOutput {
+            stdout: "ok".to_string(),
+            stderr: String::new(),
+            exit_code: 0,
+        };
         let cmds = update(&mut state, Msg::ToolResult(CallId(999), output));
         assert!(cmds.is_empty());
         assert_eq!(state.turn, Turn::RunningTool { call, id });
@@ -527,8 +617,7 @@ mod tests {
     fn composer_key_appends_char() {
         let mut state = State::default();
         let key = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::empty());
-        let cmds = update(&mut state, Msg::ComposerKey(key));
-        assert!(cmds.is_empty());
+        update(&mut state, Msg::ComposerKey(key));
         assert_eq!(state.composer.buffer, "a");
         assert_eq!(state.composer.cursor, (0, 1));
     }
@@ -538,8 +627,7 @@ mod tests {
         let mut state = State::default();
         state.composer.buffer = "ab".to_string();
         let key = KeyEvent::new(KeyCode::Backspace, KeyModifiers::empty());
-        let cmds = update(&mut state, Msg::ComposerKey(key));
-        assert!(cmds.is_empty());
+        update(&mut state, Msg::ComposerKey(key));
         assert_eq!(state.composer.buffer, "a");
         assert_eq!(state.composer.cursor, (0, 1));
     }
@@ -548,8 +636,7 @@ mod tests {
     fn composer_key_backspace_on_empty_is_noop() {
         let mut state = State::default();
         let key = KeyEvent::new(KeyCode::Backspace, KeyModifiers::empty());
-        let cmds = update(&mut state, Msg::ComposerKey(key));
-        assert!(cmds.is_empty());
+        update(&mut state, Msg::ComposerKey(key));
         assert_eq!(state.composer.buffer, "");
         assert_eq!(state.composer.cursor, (0, 0));
     }
@@ -559,8 +646,7 @@ mod tests {
         let mut state = State::default();
         state.composer.buffer = "hello".to_string();
         let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
-        let cmds = update(&mut state, Msg::ComposerKey(key));
-        assert!(cmds.is_empty());
+        update(&mut state, Msg::ComposerKey(key));
         assert_eq!(state.composer.buffer, "hello\n");
         assert_eq!(state.composer.cursor, (1, 0));
     }
@@ -569,8 +655,7 @@ mod tests {
     fn composer_key_ignores_control_modified_chars() {
         let mut state = State::default();
         let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        let cmds = update(&mut state, Msg::ComposerKey(key));
-        assert!(cmds.is_empty());
+        update(&mut state, Msg::ComposerKey(key));
         assert_eq!(state.composer.buffer, "");
         assert_eq!(state.composer.cursor, (0, 0));
     }
@@ -578,8 +663,7 @@ mod tests {
     #[test]
     fn paste_updates_cursor() {
         let mut state = State::default();
-        let cmds = update(&mut state, Msg::Paste("hello\nworld".to_string()));
-        assert!(cmds.is_empty());
+        update(&mut state, Msg::Paste("hello\nworld".to_string()));
         assert_eq!(state.composer.buffer, "hello\nworld");
         assert_eq!(state.composer.cursor, (1, 5));
     }
@@ -597,9 +681,75 @@ mod tests {
         let mut state = State::default();
         state.composer.buffer = "hello world".to_string();
         let key = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
-        let cmds = update(&mut state, Msg::ComposerKey(key));
-        assert!(cmds.is_empty());
+        update(&mut state, Msg::ComposerKey(key));
         assert_eq!(state.composer.buffer, "");
         assert_eq!(state.composer.cursor, (0, 0));
+    }
+
+    #[test]
+    fn composer_control_u_clears_buffer() {
+        let mut state = State::default();
+        state.composer.buffer = "hello world".to_string();
+        let key = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.buffer, "");
+        assert_eq!(state.composer.cursor, (0, 0));
+    }
+
+    #[test]
+    fn llm_error_drains_stream_and_sets_status() {
+        let mut state = State {
+            stream: Some(StreamBuf {
+                raw: "hello\nworld".to_string(),
+                committed_len: 0,
+            }),
+            ..Default::default()
+        };
+        let cmds = update(&mut state, Msg::LlmError("model error".to_string()));
+        assert!(state.stream.is_none());
+        assert_eq!(state.turn, Turn::Idle);
+        assert_eq!(state.status.mode, StatusMode::Error);
+        assert_eq!(state.status.message, Some("model error".to_string()));
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(&cmds[0], Cmd::InsertHistory(lines) if lines.len() == 2));
+    }
+
+    #[test]
+    fn interrupt_drains_stream_and_sets_status() {
+        let mut state = State {
+            stream: Some(StreamBuf {
+                raw: "hello\nworld".to_string(),
+                committed_len: 0,
+            }),
+            turn: Turn::Streaming {
+                source: TurnSource::User,
+            },
+            ..Default::default()
+        };
+        let cmds = update(&mut state, Msg::Interrupt);
+        assert!(state.stream.is_none());
+        assert_eq!(state.turn, Turn::Idle);
+        assert_eq!(state.status.mode, StatusMode::Idle);
+        assert_eq!(state.status.message, Some("interrupted".to_string()));
+        assert_eq!(cmds.len(), 2); // KillLlm + InsertHistory
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::KillLlm)));
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::InsertHistory(..))));
+    }
+
+    #[test]
+    fn quit_returns_quit_cmd() {
+        let mut state = State::default();
+        let cmds = update(&mut state, Msg::Quit);
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(&cmds[0], Cmd::Quit));
+    }
+
+    #[test]
+    fn llm_error_without_stream_returns_empty() {
+        let mut state = State::default();
+        let cmds = update(&mut state, Msg::LlmError("error".to_string()));
+        assert!(state.stream.is_none());
+        assert!(cmds.is_empty());
+        assert_eq!(state.status.mode, StatusMode::Error);
     }
 }

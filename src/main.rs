@@ -6,7 +6,8 @@ async fn main() -> std::io::Result<()> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
     let input_handle = tokio::spawn(miso::ui::input::input_task(msg_tx.clone()));
-    let executor_handle = tokio::spawn(miso::agent::executor::executor_task(cmd_rx, msg_tx.clone()));
+    let executor_handle =
+        tokio::spawn(miso::agent::executor::executor_task(cmd_rx, msg_tx.clone()));
 
     let mut app = miso::ui::app::App::new(msg_rx, cmd_tx)?;
     app.run().await?;

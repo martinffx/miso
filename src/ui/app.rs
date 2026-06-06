@@ -17,7 +17,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(msg_rx: mpsc::UnboundedReceiver<Msg>, cmd_tx: mpsc::UnboundedSender<Cmd>) -> io::Result<Self> {
+    pub fn new(
+        msg_rx: mpsc::UnboundedReceiver<Msg>,
+        cmd_tx: mpsc::UnboundedSender<Cmd>,
+    ) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         let mut stdout = io::stdout();
         ratatui::crossterm::execute!(stdout, EnableMouseCapture)?;
@@ -68,10 +71,7 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         let _ = terminal::disable_raw_mode();
-        let _ = ratatui::crossterm::execute!(
-            self.terminal.backend_mut(),
-            DisableMouseCapture
-        );
+        let _ = ratatui::crossterm::execute!(self.terminal.backend_mut(), DisableMouseCapture);
         let _ = self.terminal.show_cursor();
     }
 }

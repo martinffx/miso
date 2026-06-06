@@ -1,0 +1,6 @@
+[tasks]
+fmt = "cargo fmt"
+format = "cargo fmt --check"
+lint = "cargo clippy --all-targets --all-features -- -D clippy::all"
+test = "cargo test"
+ci = { depends = ["format", "lint", "test"] }
