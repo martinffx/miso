@@ -1,0 +1,352 @@
+{
+  "feature": "terminal-coding-agent-ui",
+  "spec": "docs/specs/2026-06-06-terminal-coding-agent-ui/design.md",
+  "goal": "Build the TUI event loop and state architecture for a terminal coding agent using Elm architecture with ratatui",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Domain Model (Types)",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Set up project dependencies",
+          "depends_on": [],
+          "inputs": ["design.md constraints (ratatui, tokio, crossterm)"],
+          "description": "Update Cargo.toml with ratatui (with scrolling-regions feature), tokio (full), crossterm, and optionally tui-textarea. Create the module structure (lib.rs, state.rs, msg.rs, cmd.rs).",
+          "files": {
+            "create": ["src/lib.rs", "src/state.rs", "src/msg.rs", "src/cmd.rs"],
+            "modify": ["Cargo.toml"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["`cargo check` passes with no errors"]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Define domain types",
+          "depends_on": ["T1"],
+          "inputs": ["Data Model section", "Turn enum", "StreamBuf struct"],
+          "description": "Define CallId, Decision, ToolCall, ToolOutput as opaque newtypes or minimal structs. Define Turn, StreamBuf, Composer, StatusLine, StatusMode. Keep them simple — no logic yet, just data shapes. StreamBuf has raw and committed_len only — the tail is derived in view.",
+          "files": {
+            "create": [],
+            "modify": ["src/state.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["All types compile", "Turn is an enum with all four variants", "StreamBuf has raw and committed_len fields"]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Define Msg and Cmd enums",
+          "depends_on": ["T1"],
+          "inputs": ["API Design section"],
+          "description": "Define Msg with all variants from the catalog. Define Cmd with all variants. These are pure data — no behavior. Cmd::CallLlm carries user_text: String.",
+          "files": {
+            "create": [],
+            "modify": ["src/msg.rs", "src/cmd.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["All Msg and Cmd variants exist and compile", "Msg::ApprovalAnswered carries CallId and Decision", "Cmd::CallLlm carries user_text"]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Define State and its constructor",
+          "depends_on": ["T2", "T3"],
+          "inputs": ["State struct from Data Model"],
+          "description": "Assemble the State struct with all fields. Implement Default or a new() constructor. turn starts Idle, stream starts None.",
+          "files": {
+            "create": [],
+            "modify": ["src/state.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["State::default() compiles and creates a sensible initial state"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Functional Core (update)",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Implement update for input messages",
+          "depends_on": ["T4"],
+          "inputs": ["Key routing rules", "State shape"],
+          "description": "Implement update(&mut State, Msg) -> Vec<Cmd> for Submit, ComposerKey, Paste, Interrupt, Resize. For Submit, transition turn to Streaming and return Cmd::CallLlm { user_text }. For Interrupt, match on turn state — Streaming or AwaitingApproval → set turn = Idle (and KillTool if RunningTool); Idle → no-op. Composer editing is deferred to T10.",
+          "files": {
+            "create": ["src/update.rs"],
+            "modify": []
+          },
+          "validation": {
+            "tests": ["Submit while Idle returns CallLlm and sets turn = Streaming", "Interrupt while Streaming returns KillTool and sets turn = Idle", "Interrupt while Idle returns empty vec and keeps turn = Idle"],
+            "acceptance": []
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Implement update for TokenDelta accumulation",
+          "depends_on": ["T5"],
+          "inputs": ["StreamBuf rules"],
+          "description": "On TokenDelta, append to stream.raw. committed_len does not change — TokenDelta only accumulates. If stream is None, create it first.",
+          "files": {
+            "create": [],
+            "modify": ["src/update.rs"]
+          },
+          "validation": {
+            "tests": ["token without newline leaves committed_len = 0 and appends to raw"],
+            "acceptance": []
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Implement update for TurnComplete and stream finalization",
+          "depends_on": ["T6"],
+          "inputs": ["StreamBuf drain logic"],
+          "description": "On TurnComplete, drain remaining raw[committed_len..] as Cmd::InsertHistory, clear stream, set turn = Idle. Same for LlmError but also set status to error mode.",
+          "files": {
+            "create": [],
+            "modify": ["src/update.rs"]
+          },
+          "validation": {
+            "tests": ["TurnComplete with pending raw returns InsertHistory with the remaining text and clears stream", "LlmError sets status.mode = Error"],
+            "acceptance": []
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Implement update for tool lifecycle",
+          "depends_on": ["T5"],
+          "inputs": ["Turn state machine", "correlation ids"],
+          "description": "On ToolCallProposed, check approval policy — if auto-approved, transition to RunningTool and return Cmd::RunTool; otherwise set turn = AwaitingApproval { call, id }. On ApprovalAnswered, if id matches, transition to RunningTool and return Cmd::RunTool. On ToolResult, if id matches current turn, transition back to Streaming and return Cmd::CallLlm { user_text: \"\" }. If id doesn't match, drop the result.",
+          "files": {
+            "create": [],
+            "modify": ["src/update.rs"]
+          },
+          "validation": {
+            "tests": ["mismatched ToolResult is dropped", "mismatched ApprovalAnswered is ignored", "correct ApprovalAnswered(Allow) transitions to RunningTool and emits RunTool"],
+            "acceptance": []
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Implement update for Tick (paced commit)",
+          "depends_on": ["T6"],
+          "inputs": ["Paced commit rule"],
+          "description": "On Msg::Tick, find last newline in raw[committed_len..]. Everything before that newline → Cmd::InsertHistory(lines) and updates committed_len. Everything after stays live. If no newline found, return empty vec. This creates the 60Hz paced commit animation.",
+          "files": {
+            "create": [],
+            "modify": ["src/update.rs"]
+          },
+          "validation": {
+            "tests": ["Tick with a newline in raw returns InsertHistory and updates committed_len", "Tick without newline returns empty vec"],
+            "acceptance": []
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Implement composer key handling",
+          "depends_on": ["T5"],
+          "inputs": ["Composer field", "key routing"],
+          "description": "Evaluate tui-textarea. If using it, wrap its state in Composer and translate ComposerKey events to its API. If custom, implement basic text editing: insert chars, backspace, delete, arrows, newlines. For v1, keep it simple — single-line or basic multi-line.",
+          "files": {
+            "create": ["src/composer.rs"],
+            "modify": ["src/state.rs"]
+          },
+          "validation": {
+            "tests": ["typing appends to buffer", "backspace removes last char", "Enter adds newline (if multi-line)"],
+            "acceptance": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "View (Rendering)",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Implement basic view layout",
+          "depends_on": ["T4"],
+          "inputs": ["Viewport structure", "ratatui widgets"],
+          "description": "view(&State, Frame) divides the viewport into regions: status line at bottom, composer above it, remaining area for in-flight content. Use ratatui::layout::Layout with Direction::Vertical. Render composer as a Paragraph or tui-textarea::TextArea. Render status line as a Paragraph with style based on StatusMode.",
+          "files": {
+            "create": ["src/view.rs"],
+            "modify": []
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Manual test: running the app shows composer at bottom and status line above it"]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Implement stream rendering",
+          "depends_on": ["T11", "T6"],
+          "inputs": ["StreamBuf tail", "viewport layout"],
+          "description": "Derive the tail from stream.raw[stream.committed_len..] and render it in the main content area. For v1, plain text is fine. Position it above the status line. On resize, reflow from raw[committed_len..] at the new width.",
+          "files": {
+            "create": [],
+            "modify": ["src/view.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Manual test: feeding TokenDelta messages shows text appearing in the viewport"]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Implement inline approval prompt",
+          "depends_on": ["T11", "T8"],
+          "inputs": ["Turn::AwaitingApproval", "view layout"],
+          "description": "When turn is AwaitingApproval, render a prompt in the content area showing the tool call and y/n question. Use standard ratatui widgets (Paragraph, Block). The prompt replaces the stream area while approval is pending.",
+          "files": {
+            "create": [],
+            "modify": ["src/view.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Manual test: ToolCallProposed message causes the prompt to render"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Effectful Edge (Async Shell)",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "Set up terminal with ratatui inline viewport",
+          "depends_on": ["T1"],
+          "inputs": ["Constraints (no alternate screen)", "ratatui Viewport::Inline"],
+          "description": "Initialize terminal with Viewport::Inline (with appropriate height). Enable scrolling-regions feature. Enter raw mode. Set up panic hook to restore terminal. The terminal should draw at the bottom of the screen, leaving scrollback above untouched.",
+          "files": {
+            "create": ["src/app.rs"],
+            "modify": []
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Manual test: running cargo run shows the viewport at the bottom", "Exiting restores the terminal", "Scrollback above is intact"]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Implement input reading task",
+          "depends_on": ["T14"],
+          "inputs": ["crossterm event reading", "Msg catalog"],
+          "description": "Spawn a tokio task that reads crossterm::event::read() and translates key events to Msg::ComposerKey, Msg::Submit, Msg::Interrupt, etc. Sends them to the main loop via tokio::mpsc::unbounded_channel. Handle Ctrl-C as Msg::Interrupt, Enter as Msg::Submit when composer is focused.",
+          "files": {
+            "create": ["src/input.rs"],
+            "modify": []
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Manual test: typing sends characters to composer", "Enter submits", "Ctrl-C interrupts"]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Implement command executor stub",
+          "depends_on": ["T3"],
+          "inputs": ["Cmd catalog", "opaque agent dispatch"],
+          "description": "Create an async task that receives Cmd from a channel and produces Msg. For v1, it's a stub: CallLlm returns a few TokenDelta messages followed by TurnComplete. RunTool returns ToolResult after a delay. InsertHistory calls terminal.insert_before(lines). KillTool is a no-op. Quit signals loop exit.",
+          "files": {
+            "create": ["src/executor.rs"],
+            "modify": []
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Manual test: submitting a message triggers streaming tokens", "The tokens appear in the viewport"]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Implement the main event loop",
+          "depends_on": ["T5", "T14", "T15", "T16"],
+          "inputs": ["Event loop pseudocode from design.md"],
+          "description": "tokio::select! between msg_rx.recv() and tick.tick(). On message: call update(&mut state, msg), dispatch returned Cmds to cmd_tx. On tick: send Msg::Tick to the same handler — update drains one stable line (if any) and returns Cmd::InsertHistory(lines), then the loop dispatches and draws. Handle Cmd::Quit by breaking the loop. The tick does not mutate State outside update.",
+          "files": {
+            "create": [],
+            "modify": ["src/app.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Manual test: the app runs continuously, renders at ~60Hz, responds to input, and exits cleanly on Quit"]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Implement scrollback insertion with ratatui",
+          "depends_on": ["T17"],
+          "inputs": ["Cmd::InsertHistory", "Viewport::Inline", "ratatui insert_before"],
+          "description": "In the executor or a dedicated routine, handle Cmd::InsertHistory by calling terminal.insert_before(lines, |buf| { /* render lines into buffer */ }). Update State tracking if needed. Ensure this doesn't fight with the next draw().",
+          "files": {
+            "create": [],
+            "modify": ["src/executor.rs", "src/app.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Manual test: after tokens commit to scrollback, scrolling up in the terminal shows the committed lines", "The viewport stays at the bottom"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Integration & Testing",
+      "tasks": [
+        {
+          "id": "T19",
+          "name": "Wire main entry point",
+          "depends_on": ["T17", "T18"],
+          "inputs": ["All previous tasks"],
+          "description": "main.rs initializes the tokio runtime, sets up channels, creates initial State, spawns input and executor tasks, and runs the main loop. Clean shutdown on exit.",
+          "files": {
+            "create": [],
+            "modify": ["src/main.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["cargo run starts the app", "Typing works", "Submitting works", "Streaming shows tokens", "Ctrl-C interrupts", "Exit restores terminal"]
+          }
+        },
+        {
+          "id": "T20",
+          "name": "Add unit tests for update",
+          "depends_on": ["T5", "T6", "T7", "T8", "T9", "T10"],
+          "inputs": ["update.rs", "testable with no runtime"],
+          "description": "Write tests covering: Submit transitions, Interrupt in each state, TokenDelta accumulation, Tick commit logic, TurnComplete drain, ToolCallProposed/ApprovalAnswered/ToolResult flow, composer edits. These tests require no tokio runtime, no mocks, no async.",
+          "files": {
+            "create": [],
+            "modify": ["src/update.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["cargo test passes all update tests"]
+          }
+        },
+        {
+          "id": "T21",
+          "name": "Manual integration test",
+          "depends_on": ["T19", "T20"],
+          "inputs": ["Full app"],
+          "description": "Run the app. Verify: viewport at bottom, scrollback above intact, composer editable, Enter submits, tokens stream, lines commit to scrollback after newlines, Ctrl-C interrupts, approval prompt renders inline, exit clean.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["All user stories US-1 through US-5 are satisfied at a basic level"]
+          }
+        }
+      ]
+    }
+  ]
+}
