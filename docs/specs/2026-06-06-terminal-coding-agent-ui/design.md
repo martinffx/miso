@@ -313,7 +313,19 @@ pub struct StreamBuf {
 
 **Why it works:** Tokio's unbounded channel sender (`UnboundedSender::send`) is synchronous and non-blocking — it returns `Result` immediately with no `.await`. This is precisely why all-Tokio works for our architecture: the sync `update` returns `Vec<Cmd>` and the main loop dispatches them synchronously. The bounded sender would require `.await` and is the wrong choice for cross-boundary dispatch from sync code.
 
-## Open Questions (deferred, not structural)
+## Implementation Notes
+
+### Ctrl+C Behavior (Double-Press in Idle)
+
+Implemented time-based double-press Ctrl+C in Idle state:
+- **Idle + text** → Ctrl+C clears the composer (no-op command)
+- **Idle + empty** → First Ctrl+C sets `last_interrupt` timestamp; second Ctrl+C within 500ms → `Cmd::Quit`
+- **Any active turn** → Ctrl+C interrupts the turn (unchanged behavior)
+- **Reset on any keypress** → `ComposerKey`, `Paste`, or `Submit` resets `last_interrupt` to prevent accidental quit after typing
+
+The 500ms window is a standard REPL pattern (IPython, Node.js). `last_interrupt` is an `Option<Instant>` on `State`, making it inspectable and testable.
+
+### Open Questions (deferred, not structural)
 
 These don't change the architecture; resolve them during build.
 

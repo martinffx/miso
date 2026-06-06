@@ -6,6 +6,7 @@ use crate::ui::state::{
 };
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::text::Line;
+use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 fn should_auto_approve(_call: &ToolCall) -> bool {
@@ -260,6 +261,7 @@ fn set_inflight_status(state: &mut State) {
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     match msg {
         Msg::Submit => {
+            state.last_interrupt = None;
             let user_text = state.composer.buffer.clone();
             state.composer.buffer.clear();
             set_inflight_status(state);
@@ -269,25 +271,51 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             vec![Cmd::CallLlm { user_text }]
         }
         Msg::ComposerKey(_) | Msg::Paste(_) => {
+            state.last_interrupt = None;
             composer_update(&mut state.composer, &msg);
             vec![]
         }
         Msg::Interrupt => {
-            let mut cmds = Vec::new();
             match &state.turn {
-                Turn::Idle => {}
-                Turn::Streaming { .. } => {
-                    cmds.push(Cmd::KillLlm);
+                Turn::Idle => {
+                    if !state.composer.buffer.is_empty() {
+                        state.composer.buffer.clear();
+                        state.last_interrupt = None;
+                        return vec![];
+                    } else {
+                        let now = Instant::now();
+                        let should_quit = state.last_interrupt
+                            .map(|t| now.duration_since(t) < Duration::from_millis(500))
+                            .unwrap_or(false);
+                        if should_quit {
+                            return vec![Cmd::Quit];
+                        } else {
+                            state.last_interrupt = Some(now);
+                            return vec![];
+                        }
+                    }
                 }
-                Turn::AwaitingApproval { .. } => {}
+                Turn::Streaming { .. } => {
+                    let mut cmds = vec![Cmd::KillLlm];
+                    cmds.extend(stream_update(state, &Msg::Interrupt));
+                    set_interrupted_status(state);
+                    state.turn = Turn::Idle;
+                    cmds
+                }
+                Turn::AwaitingApproval { .. } => {
+                    let cmds = stream_update(state, &Msg::Interrupt);
+                    set_interrupted_status(state);
+                    state.turn = Turn::Idle;
+                    cmds
+                }
                 Turn::RunningTool { call: _, id } => {
-                    cmds.push(Cmd::KillTool(*id));
+                    let mut cmds = vec![Cmd::KillTool(*id)];
+                    cmds.extend(stream_update(state, &Msg::Interrupt));
+                    set_interrupted_status(state);
+                    state.turn = Turn::Idle;
+                    cmds
                 }
             }
-            cmds.extend(stream_update(state, &Msg::Interrupt));
-            set_interrupted_status(state);
-            state.turn = Turn::Idle;
-            cmds
         }
         Msg::Resize(_w, _h) => {
             // TODO: handle resize
@@ -341,11 +369,44 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_idle_is_noop() {
+    fn interrupt_idle_clears_composer() {
+        let mut state = State::default();
+        state.composer.buffer = "hello".to_string();
+        let cmds = update(&mut state, Msg::Interrupt);
+        assert_eq!(state.turn, Turn::Idle);
+        assert_eq!(state.composer.buffer, "");
+        assert!(cmds.is_empty());
+        assert!(state.last_interrupt.is_none());
+    }
+
+    #[test]
+    fn interrupt_idle_empty_sets_timestamp() {
         let mut state = State::default();
         let cmds = update(&mut state, Msg::Interrupt);
         assert_eq!(state.turn, Turn::Idle);
         assert!(cmds.is_empty());
+        assert!(state.last_interrupt.is_some());
+    }
+
+    #[test]
+    fn interrupt_idle_double_press_returns_quit() {
+        let mut state = State::default();
+        let cmds = update(&mut state, Msg::Interrupt);
+        assert!(cmds.is_empty());
+        let cmds = update(&mut state, Msg::Interrupt);
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(&cmds[0], Cmd::Quit));
+    }
+
+    #[test]
+    fn interrupt_idle_reset_after_keypress() {
+        let mut state = State::default();
+        let cmds = update(&mut state, Msg::Interrupt);
+        assert!(cmds.is_empty());
+        assert!(state.last_interrupt.is_some());
+        let key = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::empty());
+        update(&mut state, Msg::ComposerKey(key));
+        assert!(state.last_interrupt.is_none());
     }
 
     #[test]

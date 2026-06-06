@@ -44,12 +44,8 @@ pub async fn executor_task(
             Cmd::KillLlm => {
                 // no-op in stub
             }
-            Cmd::InsertHistory(lines) => {
-                // TODO: insert into scrollback (T18)
-                let _ = msg_tx.send(Msg::TokenDelta(format!(
-                    "[inserted {} lines]\n",
-                    lines.len()
-                )));
+            Cmd::InsertHistory(_) => {
+                // Handled by the App (UI layer) via terminal.insert_before()
             }
             Cmd::Quit => break,
         }

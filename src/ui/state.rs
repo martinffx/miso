@@ -1,9 +1,12 @@
+use std::time::Instant;
+
 #[derive(Debug, Default)]
 pub struct State {
     pub composer: Composer,
     pub status: StatusLine,
     pub turn: Turn,
     pub stream: Option<StreamBuf>,
+    pub last_interrupt: Option<Instant>,
 }
 
 #[derive(Debug, Default)]

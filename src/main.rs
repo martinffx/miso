@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 #[tokio::main]
@@ -5,7 +7,12 @@ async fn main() -> std::io::Result<()> {
     let (msg_tx, msg_rx) = mpsc::unbounded_channel();
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
-    let input_handle = tokio::spawn(miso::ui::input::input_task(msg_tx.clone()));
+    let running = Arc::new(AtomicBool::new(true));
+    let running_input = running.clone();
+    let msg_tx_input = msg_tx.clone();
+    let input_handle = tokio::task::spawn_blocking(move || {
+        miso::ui::input::input_task(running_input, msg_tx_input);
+    });
     let executor_handle =
         tokio::spawn(miso::agent::executor::executor_task(cmd_rx, msg_tx.clone()));
 
@@ -14,6 +21,7 @@ async fn main() -> std::io::Result<()> {
 
     // Clean shutdown
     drop(app);
+    running.store(false, Ordering::Relaxed);
     let _ = msg_tx.send(miso::msg::Msg::Quit);
     let _ = tokio::join!(input_handle, executor_handle);
 
