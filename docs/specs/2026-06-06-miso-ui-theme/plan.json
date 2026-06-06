@@ -1,0 +1,340 @@
+{
+  "feature": "ui-theme",
+  "spec": "docs/specs/2026-06-06-miso-ui-theme/design.md",
+  "goal": "Add user-configurable color theme system and reusable UI components to miso TUI",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Setup",
+      "tasks": [
+        {
+          "id": "T1",
+          "bead_id": "miso-ni0.1",
+          "name": "Add Cargo dependencies",
+          "depends_on": [],
+          "inputs": [
+            "Current Cargo.toml with ratatui, tokio, unicode-segmentation"
+          ],
+          "description": "Add toml and serde to Cargo.toml for config parsing. No lazy_static needed - use std::sync::OnceLock.",
+          "files": {
+            "create": [],
+            "modify": ["Cargo.toml"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "cargo check passes",
+              "toml and serde compile cleanly"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Config & Theme",
+      "tasks": [
+        {
+          "id": "T2",
+          "bead_id": "miso-ni0.2",
+          "name": "Create src/config.rs with global Config struct",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Config must be global (src/config.rs), not UI-specific",
+            "Config is read eagerly at startup, read-only after"
+          ],
+          "description": "Create Config struct with theme: String. Implement load_config() that reads ~/.config/miso/config.toml, parses with toml::from_str, returns Config. Graceful fallback if file missing or malformed.",
+          "files": {
+            "create": ["src/config.rs"],
+            "modify": ["src/main.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Missing config file returns default theme",
+              "Valid config file returns specified theme",
+              "Malformed TOML returns default (no panic)"
+            ],
+            "acceptance": [
+              "load_config() compiles and handles all edge cases"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "bead_id": "miso-ni0.3",
+          "name": "Create src/ui/theme.rs with UiTheme and presets",
+          "depends_on": ["T2"],
+          "inputs": [
+            "UiTheme struct with 14 color roles",
+            "default_theme() - prettier than current hardcoded colors",
+            "catppuccin_theme() - Mocha palette",
+            "use_theme() is the public API"
+          ],
+          "description": "Create theme module with UiTheme struct, two preset constructors, resolve() function using simple match (no HashMap), global OnceLock, init_theme() and use_theme() public API.",
+          "files": {
+            "create": ["src/ui/theme.rs"],
+            "modify": ["src/ui/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "resolve(\"default\") returns valid theme",
+              "resolve(\"catppuccin\") has expected Mocha RGB values",
+              "resolve(\"unknown\") falls back to default",
+              "use_theme() after init_theme() returns the theme"
+            ],
+            "acceptance": [
+              "All theme tests pass",
+              "use_theme() is the only public accessor"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "bead_id": "miso-ni0.4",
+          "name": "Wire config into theme init in main.rs",
+          "depends_on": ["T3"],
+          "inputs": [
+            "Config loaded from T2",
+            "Theme system from T3"
+          ],
+          "description": "In main.rs, call config::load_config() before creating App. Resolve theme name via theme::resolve(). Call theme::init_theme() with resolved theme. Pass config to App::new() if needed.",
+          "files": {
+            "create": [],
+            "modify": ["src/main.rs", "src/ui/app.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "App compiles and runs",
+              "Theme initialized before any rendering"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Components",
+      "tasks": [
+        {
+          "id": "T5",
+          "bead_id": "miso-ni0.5",
+          "name": "Panel component",
+          "depends_on": ["T4"],
+          "inputs": [
+            "UiTheme with panel_border, panel_bg, primary_bold"
+          ],
+          "description": "Create Panel component in src/ui/components/panel.rs. Implements ratatui::widgets::Widget. Draws Block with themed border, optional background, and title. Create components/mod.rs to export.",
+          "files": {
+            "create": ["src/ui/components/panel.rs", "src/ui/components/mod.rs"],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "Panel implements Widget",
+              "Renders without panic in test Buffer"
+            ],
+            "acceptance": [
+              "Border color comes from current theme",
+              "Title renders with primary_bold style"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "bead_id": "miso-ni0.6",
+          "name": "Badge component",
+          "depends_on": ["T4"],
+          "inputs": [
+            "UiTheme with badge_idle, badge_streaming, badge_error"
+          ],
+          "description": "Create Badge component in src/ui/components/badge.rs. Implements Widget. Static constructors: idle(), streaming(), error(). Renders single-line label with appropriate style.",
+          "files": {
+            "create": ["src/ui/components/badge.rs"],
+            "modify": ["src/ui/components/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Badge implements Widget",
+              "Each variant uses correct theme style"
+            ],
+            "acceptance": [
+              "All three variants render correctly"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "bead_id": "miso-ni0.7",
+          "name": "Button component",
+          "depends_on": ["T4"],
+          "inputs": [
+            "UiTheme with button_selected, button_unselected"
+          ],
+          "description": "Create Button component in src/ui/components/button.rs. Implements Widget. Renders [ Label (shortcut) ] format. Selected uses inverted colors, unselected uses normal.",
+          "files": {
+            "create": ["src/ui/components/button.rs"],
+            "modify": ["src/ui/components/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Button implements Widget",
+              "Selected and unselected styles differ"
+            ],
+            "acceptance": [
+              "Shortcut text appears when provided",
+              "Button looks pressable in both states"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "bead_id": "miso-ni0.8",
+          "name": "Spinner component",
+          "depends_on": ["T4"],
+          "inputs": [
+            "UiTheme with spinner style",
+            "4-frame animation cycle"
+          ],
+          "description": "Create Spinner component in src/ui/components/spinner.rs. Implements Widget. Renders one of 4 braille chars (⠋⠙⠹⠸) based on frame % 4. Color from theme.spinner.",
+          "files": {
+            "create": ["src/ui/components/spinner.rs"],
+            "modify": ["src/ui/components/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Spinner implements Widget",
+              "Frame 0 renders ⠋, frame 1 renders ⠙, etc."
+            ],
+            "acceptance": [
+              "Uses theme spinner color",
+              "Label appears after spinner character"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Integration",
+      "tasks": [
+        {
+          "id": "T9",
+          "bead_id": "miso-ni0.9",
+          "name": "Add tick_count to State",
+          "depends_on": [],
+          "inputs": [
+            "State struct in src/ui/state.rs",
+            "update.rs handles Msg::Tick"
+          ],
+          "description": "Add tick_count: usize to State. Initialize to 0 in Default. Increment on Msg::Tick in update.rs. Used by Spinner for animation frame.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/state.rs", "src/ui/update.rs"]
+          },
+          "validation": {
+            "tests": [
+              "State::default() has tick_count = 0",
+              "After Msg::Tick, tick_count increments"
+            ],
+            "acceptance": [
+              "Existing tests still pass",
+              "No regressions in update logic"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "bead_id": "miso-ni0.10",
+          "name": "Rewrite view.rs with themed components",
+          "depends_on": ["T5", "T6", "T7", "T8", "T9"],
+          "inputs": [
+            "All 4 components ready",
+            "tick_count in State",
+            "Current view.rs rendering logic"
+          ],
+          "description": "Replace view.rs rendering: Approval dialog uses Panel + Button, Status line uses Badge, Composer uses Panel, Streaming shows Spinner. Remove hardcoded Color::Yellow.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/view.rs", "src/ui/components/mod.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "cargo check passes",
+              "App compiles and runs",
+              "No hardcoded colors remain in view.rs"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "bead_id": "miso-ni0.11",
+          "name": "cargo test verification",
+          "depends_on": ["T10"],
+          "inputs": [
+            "All code changes integrated"
+          ],
+          "description": "Run cargo test. Fix any regressions from State changes (tick_count) or component additions.",
+          "files": {
+            "create": [],
+            "modify": ["Any test files needing fixes"]
+          },
+          "validation": {
+            "tests": [
+              "All existing tests pass",
+              "New theme tests pass",
+              "cargo test exits 0"
+            ],
+            "acceptance": [
+              "Zero test failures",
+              "No compiler warnings"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "bead_id": "miso-ni0.12",
+          "name": "Manual visual verification",
+          "depends_on": ["T11"],
+          "inputs": [
+            "Running miso TUI"
+          ],
+          "description": "Run cargo run. Verify: default theme looks polished, catppuccin theme shows lavender accents, Spinner animates during streaming, Approval dialog shows Yes/No buttons, no glitches.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "Both themes render correctly",
+              "All 4 components visible and styled",
+              "No crashes or rendering artifacts"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "bead_id": "miso-ni0.13",
+          "name": "Update docs",
+          "depends_on": ["T12"],
+          "inputs": [
+            "AGENTS.md and CLAUDE.md"
+          ],
+          "description": "Update documentation to mention config path (~/.config/miso/config.toml) and theme option if needed.",
+          "files": {
+            "create": [],
+            "modify": ["AGENTS.md", "CLAUDE.md"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "Docs reflect new config location"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
