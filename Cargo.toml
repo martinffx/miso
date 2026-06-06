@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 ratatui = { version = "0.29", features = ["scrolling-regions"] }
 tokio = { version = "1.44", features = ["full"] }
+unicode-segmentation = "1.12"
