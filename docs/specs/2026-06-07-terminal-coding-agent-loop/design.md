@@ -172,7 +172,7 @@ Cancel aborts the in-flight model call and triggers submission of the queue. The
 
 We keep it, marked interrupted. The reason is a hard constraint from the UI spec: those streamed tokens were already committed to the terminal's scrollback, and *scrollback can't be retracted*. Drop the partial from the log and the log permanently disagrees with what's on the user's screen. So the partial stays — and it's better context anyway: the model seeing "I was partway through X when the user cut in with Y" beats pretending X never happened.
 
-"Marked interrupted" matters because a bare truncated assistant message can be malformed in ways the API rejects. So cancel doesn't just drop the task. It closes the in-flight entry cleanly: keep the text that streamed, tag the entry interrupted, emit `EntryInterrupted` so the UI can show the cut. The truncation path is small but easy to get subtly wrong, and it's the part of this spec most likely to produce a 400 from the provider. It deserves its own tests early.
+"Marked interrupted" matters because a bare truncated assistant message can be malformed in ways the API rejects. So cancel doesn't just drop the task. It closes the in-flight entry cleanly: keep the text that streamed, set `status = EntryStatus::Interrupted`, emit `AgentEvent::SessionSnapshot` so the UI can show the cut. The truncation path is small but easy to get subtly wrong, and it's the part of this spec most likely to produce a 400 from the provider. It deserves its own tests early.
 
 ### Entry is our own type, converted at the call site
 
@@ -226,10 +226,8 @@ One technical note for the build: `impl Stream` in trait return position needs R
    |                                  |   session.log.push(entry)          |
    |                                  |   send snapshot                    |
     |                                  | on ProviderEvent::Done:            |
-    |                                  |   finalise entry, send snapshot    |
+    |                                  |   set status=Finalized, send snap  |
     |                                  |   drain queue or idle              |
-   |                                  | cycle ends; send snapshot          |
-   |                                  | drain queue or idle                |
 ```
 
 One cycle, end to end:
@@ -274,12 +272,18 @@ struct Entry {
     id: EntryId,
     role: Role,                // User | Assistant | Tool
     content: EntryContent,     // text (tool calls stubbed for v2)
-    interrupted: bool,         // set by cancel on a truncated assistant entry
+    status: EntryStatus,       // Streaming | Finalized | Interrupted
 }
 
 enum EntryContent {
     Text(String),
     // ToolCall and ToolResult are stubbed for v2
+}
+
+enum EntryStatus {
+    Streaming,    // entry is being built, text is growing
+    Finalized,    // complete, ready for scrollback
+    Interrupted,  // partial, kept but marked as cut
 }
 
 struct CallSettings {
