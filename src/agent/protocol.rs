@@ -1,0 +1,79 @@
+use crate::agent::types::{Session, UserMessage};
+use crate::provider::types::ProviderError;
+
+/// Commands sent from the UI to the agent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// Append a user message to the session queue and wake the loop.
+    Enqueue(UserMessage),
+    /// Abort the in-flight model call.
+    Cancel,
+    // Approve(ApprovalId, Decision) is stubbed for v2
+}
+
+/// Events sent from the agent to the UI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentEvent {
+    /// The full session state, sent on every change.
+    SessionSnapshot(Session),
+    // ApprovalRequest is stubbed for v2
+    /// Something went wrong.
+    Error(AgentError),
+}
+
+/// Errors that can occur in the agent loop.
+#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+pub enum AgentError {
+    /// An error originating from the provider layer.
+    #[error("Provider error: {0}")]
+    Provider(#[from] ProviderError),
+    /// An error related to configuration.
+    #[error("Config error: {0}")]
+    Config(String),
+    /// A catch-all for unexpected errors.
+    #[error("{0}")]
+    Other(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::types::ProviderError;
+
+    #[test]
+    fn command_variants_exist() {
+        let _ = Command::Enqueue(UserMessage::new("hello"));
+        let _ = Command::Cancel;
+    }
+
+    #[test]
+    fn agent_event_variants_exist() {
+        let _ = AgentEvent::SessionSnapshot(Session::default());
+        let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
+    }
+
+    #[test]
+    fn agent_error_display() {
+        let err = AgentError::Provider(ProviderError::Api {
+            message: "api down".to_string(),
+            status_code: Some(503),
+            error_code: None,
+        });
+        assert_eq!(err.to_string(), "Provider error: API error: api down");
+    }
+
+    #[test]
+    fn agent_error_from_provider() {
+        let provider_err = ProviderError::Api {
+            message: "bad request".to_string(),
+            status_code: Some(400),
+            error_code: None,
+        };
+        let agent_err: AgentError = provider_err.into();
+        assert!(matches!(agent_err, AgentError::Provider(_)));
+        assert_eq!(
+            agent_err.to_string(),
+            "Provider error: API error: bad request"
+        );
+    }
+}

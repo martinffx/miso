@@ -1,5 +1,6 @@
-use crate::ui::components::{Badge, Button, Panel, Spinner};
-use crate::ui::state::{State, StatusMode, Turn};
+use crate::agent::types::{EntryContent, EntryStatus, Role};
+use crate::ui::components::{Badge, Panel, Spinner};
+use crate::ui::state::{State, StatusMode};
 use crate::ui::theme::use_theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout};
@@ -28,46 +29,18 @@ pub fn view(state: &State, frame: &mut Frame) {
         ])
         .split(area);
 
-    // Stream / approval area
-    match &state.turn {
-        Turn::AwaitingApproval { call, .. } => {
-            let approval_area = chunks[0];
-            let text = format!(
-                "Tool call proposed: {}\nArguments: {}",
-                call.name, call.arguments
-            );
-            let content = Paragraph::new(text);
-            let panel = Panel {
-                title: Some("Approval Required"),
-                content,
-            };
-            frame.render_widget(panel, approval_area);
-
-            // Render Yes/No buttons at the bottom of the approval area
-            let approval_chunks = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Min(1), Constraint::Length(1)])
-                .split(approval_area);
-            let button_chunks = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Length(10), Constraint::Length(10)])
-                .split(approval_chunks[1]);
-
-            let yes_button = Button::new("Yes").selected(true).shortcut("y");
-            let no_button = Button::new("No").shortcut("n");
-            frame.render_widget(yes_button, button_chunks[0]);
-            frame.render_widget(no_button, button_chunks[1]);
-        }
-        _ => {
-            let stream_text = if let Some(ref stream) = state.stream {
-                &stream.raw[stream.committed_len..]
-            } else {
-                ""
-            };
-            let stream_widget = Paragraph::new(stream_text);
-            frame.render_widget(stream_widget, chunks[0]);
-        }
-    }
+    // Stream area: render the currently streaming assistant entry from the session snapshot.
+    let stream_text = state
+        .session
+        .as_ref()
+        .and_then(|session| session.log.last())
+        .filter(|entry| entry.role == Role::Assistant && entry.status == EntryStatus::Streaming)
+        .map(|entry| match &entry.content {
+            EntryContent::Text(text) => text.as_str(),
+        })
+        .unwrap_or("");
+    let stream_widget = Paragraph::new(stream_text);
+    frame.render_widget(stream_widget, chunks[0]);
 
     // Status line
     let hint = if state.kbd_enhanced {
@@ -102,7 +75,7 @@ pub fn view(state: &State, frame: &mut Frame) {
     // Composer — render flashing block cursor using styled spans (no text shifting)
     let cursor_line = state.composer.cursor.0;
     let cursor_col = state.composer.cursor.1;
-    let show_cursor = (state.tick_count / 30) % 2 == 0;
+    let show_cursor = (state.tick_count / 30).is_multiple_of(2);
     let theme = use_theme();
 
     let lines: Vec<&str> = state.composer.buffer.split('\n').collect();
@@ -159,7 +132,11 @@ pub fn view(state: &State, frame: &mut Frame) {
         } else if cursor_col > line_len {
             // Cursor past end of line — render trailing block cursor or plain space
             let mut spans = vec![Span::from(line_text.to_string())];
-            spans.push(cursor_span(" ", show_cursor, Style::default().bg(theme.accent)));
+            spans.push(cursor_span(
+                " ",
+                show_cursor,
+                Style::default().bg(theme.accent),
+            ));
             composer_lines.push(Line::from(spans));
         } else if line_len == 0 {
             // Empty line with cursor at start — render block cursor or plain space
@@ -181,10 +158,18 @@ pub fn view(state: &State, frame: &mut Frame) {
             // Character at cursor — render with block style or plain
             if cursor_col < line_len {
                 let cursor_char = graphemes[cursor_col];
-                spans.push(cursor_span(cursor_char, show_cursor, Style::default().reversed()));
+                spans.push(cursor_span(
+                    cursor_char,
+                    show_cursor,
+                    Style::default().reversed(),
+                ));
             } else {
                 // Past end of line — render block cursor or plain space
-                spans.push(cursor_span(" ", show_cursor, Style::default().bg(theme.accent)));
+                spans.push(cursor_span(
+                    " ",
+                    show_cursor,
+                    Style::default().bg(theme.accent),
+                ));
             }
 
             // Text after cursor

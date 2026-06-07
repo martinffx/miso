@@ -11,5 +11,5 @@ pub use spinner::Spinner;
 #[cfg(test)]
 pub fn init_test_theme() {
     use crate::ui::theme::{default_theme, init_theme};
-    let _ = init_theme(default_theme());
+    init_theme(default_theme());
 }

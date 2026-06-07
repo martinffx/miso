@@ -1,0 +1,374 @@
+use futures::StreamExt;
+use futures::stream;
+use miso::agent::loop_task::agent_task;
+use miso::agent::protocol::{AgentEvent, Command};
+use miso::agent::types::{CallSettings, Entry, EntryContent, EntryStatus, Session, UserMessage};
+use miso::provider::trait_def::Provider;
+use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+/// Fake provider that emits scripted events.
+struct FakeProvider {
+    events: Vec<ProviderEvent>,
+}
+
+impl Provider for FakeProvider {
+    #[allow(clippy::manual_async_fn)]
+    fn stream(
+        &self,
+        _log: &[Entry],
+        _settings: &CallSettings,
+    ) -> impl std::future::Future<
+        Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+    > + Send {
+        let events = self.events.clone();
+        async move {
+            Box::pin(stream::iter(events))
+                as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+        }
+    }
+}
+
+async fn wait_for_snapshot(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+    timeout_ms: u64,
+    predicate: impl Fn(&Session) -> bool,
+) -> Session {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            panic!("Timed out waiting for in-flight session");
+        }
+        match tokio::time::timeout(remaining, event_rx.recv()).await {
+            Ok(Some(AgentEvent::SessionSnapshot(session))) => {
+                if predicate(&session) {
+                    return session;
+                }
+            }
+            Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(None) => panic!("Event channel closed before expected snapshot"),
+            Err(_) => panic!("Timed out waiting for expected snapshot"),
+        }
+    }
+}
+
+async fn wait_for_error_and_snapshot(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+    timeout_ms: u64,
+    predicate: impl Fn(&Session) -> bool,
+) -> Session {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms);
+    let mut saw_error = false;
+    let mut matching_session = None;
+    loop {
+        if saw_error && let Some(session) = matching_session.take() {
+            return session;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            panic!("Timed out waiting for error and snapshot");
+        }
+        match tokio::time::timeout(remaining, event_rx.recv()).await {
+            Ok(Some(AgentEvent::SessionSnapshot(session))) => {
+                if predicate(&session) {
+                    matching_session = Some(session);
+                }
+            }
+            Ok(Some(AgentEvent::Error(_))) => saw_error = true,
+            Ok(None) => panic!("Event channel closed before expected error and snapshot"),
+            Err(_) => panic!("Timed out waiting for error and snapshot"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn plain_text_turn_completes() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    let provider = FakeProvider {
+        events: vec![
+            ProviderEvent::TextDelta("hello".to_string()),
+            ProviderEvent::TextDelta(" world".to_string()),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ],
+    };
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("test")))
+        .unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session
+            .log
+            .get(1)
+            .is_some_and(|entry| entry.status == EntryStatus::Finalized)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(session.log.len(), 2);
+    assert_eq!(
+        session.log[1].content,
+        EntryContent::Text("hello world".to_string())
+    );
+    assert_eq!(session.log[1].status, EntryStatus::Finalized);
+}
+
+#[tokio::test]
+async fn cancel_mid_stream_keeps_partial() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    // Provider that yields one event then hangs forever
+    struct HangingProvider {
+        events: Vec<ProviderEvent>,
+    }
+
+    impl Provider for HangingProvider {
+        #[allow(clippy::manual_async_fn)]
+        fn stream(
+            &self,
+            _log: &[Entry],
+            _settings: &CallSettings,
+        ) -> impl std::future::Future<
+            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        > + Send {
+            let events = self.events.clone();
+            async move {
+                Box::pin(stream::iter(events).chain(futures::stream::pending()))
+                    as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            }
+        }
+    }
+
+    let provider = HangingProvider {
+        events: vec![ProviderEvent::TextDelta("partial".to_string())],
+    };
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+    ));
+
+    // Start a cycle
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("test")))
+        .unwrap();
+
+    wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.log.get(1).is_some_and(|entry| {
+            entry.status == EntryStatus::Streaming
+                && entry.content == EntryContent::Text("partial".to_string())
+        })
+    })
+    .await;
+
+    // Cancel mid-stream
+    cmd_tx.send(Command::Cancel).unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session
+            .log
+            .get(1)
+            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(session.log.len(), 2);
+    assert_eq!(session.log[1].status, EntryStatus::Interrupted);
+    assert_eq!(
+        session.log[1].content,
+        EntryContent::Text("partial".to_string())
+    );
+}
+
+#[tokio::test]
+async fn enqueued_messages_folded_at_boundary() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    let provider = FakeProvider {
+        events: vec![
+            ProviderEvent::TextDelta("response".to_string()),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ],
+    };
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+    ));
+
+    // Start first cycle
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+
+    wait_for_snapshot(&mut event_rx, 500, Session::is_in_flight).await;
+
+    // Queue second message while cycle is in flight
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("second")))
+        .unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    // user("first"), assistant("response"), user("second"), assistant("response")
+    assert_eq!(session.log.len(), 4);
+}
+
+#[tokio::test]
+async fn error_mid_stream_sets_interrupted() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    let provider = FakeProvider {
+        events: vec![
+            ProviderEvent::TextDelta("partial".to_string()),
+            ProviderEvent::Error(ProviderError::Api {
+                message: "model error".to_string(),
+                status_code: Some(500),
+                error_code: None,
+            }),
+        ],
+    };
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("test")))
+        .unwrap();
+
+    let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
+        session
+            .log
+            .get(1)
+            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(session.log.len(), 2);
+    assert_eq!(session.log[1].status, EntryStatus::Interrupted);
+    assert_eq!(
+        session.log[1].content,
+        EntryContent::Text("partial".to_string())
+    );
+}
+
+#[tokio::test]
+async fn cancel_when_idle_is_no_op() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    let provider = FakeProvider { events: vec![] };
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+    ));
+
+    // Send Cancel when nothing is in flight
+    cmd_tx.send(Command::Cancel).unwrap();
+
+    // Then enqueue a real message
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| !session.log.is_empty()).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert!(!session.log.is_empty());
+}
+
+#[tokio::test]
+async fn initial_settings_are_passed_to_provider() {
+    struct RecordingProvider {
+        seen_settings: Arc<Mutex<Option<CallSettings>>>,
+    }
+
+    impl Provider for RecordingProvider {
+        #[allow(clippy::manual_async_fn)]
+        fn stream(
+            &self,
+            _log: &[Entry],
+            settings: &CallSettings,
+        ) -> impl std::future::Future<
+            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        > + Send {
+            *self.seen_settings.lock().unwrap() = Some(settings.clone());
+            async move {
+                Box::pin(stream::iter(vec![ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            }
+        }
+    }
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let seen_settings = Arc::new(Mutex::new(None));
+
+    let provider = RecordingProvider {
+        seen_settings: seen_settings.clone(),
+    };
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::with_model("gpt-test-model"),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let settings = seen_settings
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("provider should receive call settings");
+    assert_eq!(settings.model, "gpt-test-model");
+}
