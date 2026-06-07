@@ -6,3 +6,4 @@
 .beads-credential-key
 
 .worktrees/
+*.log

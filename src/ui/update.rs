@@ -7,6 +7,7 @@ use crate::ui::state::{
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::text::Line;
 use std::time::{Duration, Instant};
+use tracing::trace;
 use unicode_segmentation::UnicodeSegmentation;
 
 fn should_auto_approve(_call: &ToolCall) -> bool {
@@ -46,6 +47,7 @@ fn drain_stream_to_history(stream: &mut StreamBuf) -> Option<Vec<Line<'static>>>
 }
 
 /// Update cursor position to end of buffer, using grapheme-aware counting.
+#[allow(dead_code)]
 fn sync_cursor_to_end(composer: &mut Composer) {
     let line = composer.buffer.chars().filter(|&c| c == '\n').count();
     let column = composer
@@ -56,58 +58,487 @@ fn sync_cursor_to_end(composer: &mut Composer) {
     composer.cursor = (line, column);
 }
 
+/// Convert cursor (line, column) to byte offset in buffer.
+fn cursor_to_byte_offset(buffer: &str, cursor: (usize, usize)) -> usize {
+    let mut line = 0;
+    let mut col = 0;
+    let mut offset = 0;
+    for grapheme in buffer.graphemes(true) {
+        if line == cursor.0 && col == cursor.1 {
+            return offset;
+        }
+        if grapheme == "\n" {
+            if line == cursor.0 {
+                return offset;
+            }
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+        offset += grapheme.len();
+    }
+    offset
+}
+
+/// Convert byte offset to cursor (line, column).
+fn byte_offset_to_cursor(buffer: &str, byte_offset: usize) -> (usize, usize) {
+    let mut line = 0;
+    let mut col = 0;
+    let mut offset = 0;
+    for grapheme in buffer.graphemes(true) {
+        if offset >= byte_offset {
+            break;
+        }
+        if grapheme == "\n" {
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+        offset += grapheme.len();
+    }
+    (line, col)
+}
+
+/// Get the text of a specific line (without the trailing newline).
+fn get_line_text(buffer: &str, line_idx: usize) -> &str {
+    let lines: Vec<&str> = buffer.split('\n').collect();
+    lines.get(line_idx).copied().unwrap_or("")
+}
+
+/// Get the byte offset of the start of a specific line.
+fn get_line_byte_offset(buffer: &str, line_idx: usize) -> usize {
+    let mut line = 0;
+    let mut offset = 0;
+    for grapheme in buffer.graphemes(true) {
+        if line == line_idx {
+            return offset;
+        }
+        if grapheme == "\n" {
+            line += 1;
+        }
+        offset += grapheme.len();
+    }
+    offset
+}
+
+/// Insert text at the current cursor position.
+fn insert_at_cursor(composer: &mut Composer, text: &str) {
+    let offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    composer.buffer.insert_str(offset, text);
+    let lines_inserted = text.chars().filter(|&c| c == '\n').count();
+    if lines_inserted == 0 {
+        composer.cursor.1 += text.graphemes(true).count();
+    } else {
+        let last_line = text.split('\n').last().unwrap_or("");
+        composer.cursor.0 += lines_inserted;
+        composer.cursor.1 = last_line.graphemes(true).count();
+    }
+}
+
+/// Delete the grapheme at the current cursor position.
+fn delete_char_at_cursor(composer: &mut Composer) {
+    let offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    if offset >= composer.buffer.len() {
+        return;
+    }
+    let mut end_offset = offset;
+    for grapheme in composer.buffer[offset..].graphemes(true) {
+        end_offset += grapheme.len();
+        break;
+    }
+    composer.buffer.replace_range(offset..end_offset, "");
+}
+
+/// Delete the grapheme before the current cursor position.
+fn backspace_at_cursor(composer: &mut Composer) {
+    let offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    if offset == 0 {
+        return;
+    }
+    let mut prev_offset = 0;
+    let mut current_offset = 0;
+    for grapheme in composer.buffer.graphemes(true) {
+        current_offset += grapheme.len();
+        if current_offset == offset {
+            composer.buffer.replace_range(prev_offset..offset, "");
+            composer.cursor = byte_offset_to_cursor(&composer.buffer, prev_offset);
+            return;
+        }
+        prev_offset = current_offset;
+    }
+}
+
+/// Move cursor forward one grapheme.
+fn move_cursor_char_forward(composer: &mut Composer) {
+    let offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    let mut current_offset = 0;
+    for grapheme in composer.buffer.graphemes(true) {
+        current_offset += grapheme.len();
+        if current_offset > offset {
+            composer.cursor = byte_offset_to_cursor(&composer.buffer, current_offset);
+            return;
+        }
+    }
+}
+
+/// Move cursor backward one grapheme.
+fn move_cursor_char_backward(composer: &mut Composer) {
+    if composer.cursor == (0, 0) {
+        return;
+    }
+    let offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    let mut prev_offset = 0;
+    let mut current_offset = 0;
+    for grapheme in composer.buffer.graphemes(true) {
+        current_offset += grapheme.len();
+        if current_offset == offset {
+            composer.cursor = byte_offset_to_cursor(&composer.buffer, prev_offset);
+            return;
+        }
+        prev_offset = current_offset;
+    }
+}
+
+/// Move cursor to the start of the current line.
+fn move_cursor_line_start(composer: &mut Composer) {
+    composer.cursor.1 = 0;
+}
+
+/// Move cursor to the end of the current line.
+fn move_cursor_line_end(composer: &mut Composer) {
+    let line_text = get_line_text(&composer.buffer, composer.cursor.0);
+    composer.cursor.1 = line_text.graphemes(true).count();
+}
+
+/// Move cursor up one line, preserving column (clamped to line length).
+fn move_cursor_line_up(composer: &mut Composer) {
+    if composer.cursor.0 == 0 {
+        return;
+    }
+    let new_line = composer.cursor.0 - 1;
+    let line_text = get_line_text(&composer.buffer, new_line);
+    let line_len = line_text.graphemes(true).count();
+    composer.cursor = (new_line, composer.cursor.1.min(line_len));
+}
+
+/// Move cursor down one line, preserving column (clamped to line length).
+fn move_cursor_line_down(composer: &mut Composer) {
+    let total_lines = composer.buffer.chars().filter(|&c| c == '\n').count();
+    if composer.cursor.0 >= total_lines {
+        return;
+    }
+    let new_line = composer.cursor.0 + 1;
+    let line_text = get_line_text(&composer.buffer, new_line);
+    let line_len = line_text.graphemes(true).count();
+    composer.cursor = (new_line, composer.cursor.1.min(line_len));
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric()
+}
+
+/// Move cursor forward to the start of the next word.
+fn move_cursor_word_forward(composer: &mut Composer) {
+    let offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    let remaining = &composer.buffer[offset..];
+    let mut byte_idx = offset;
+
+    // Skip non-word chars
+    let mut found_word = false;
+    for grapheme in remaining.graphemes(true) {
+        if grapheme.chars().any(is_word_char) {
+            found_word = true;
+            break;
+        }
+        byte_idx += grapheme.len();
+    }
+
+    // Skip word chars
+    if found_word {
+        for grapheme in composer.buffer[byte_idx..].graphemes(true) {
+            if !grapheme.chars().any(is_word_char) {
+                break;
+            }
+            byte_idx += grapheme.len();
+        }
+    }
+
+    composer.cursor = byte_offset_to_cursor(&composer.buffer, byte_idx);
+}
+
+/// Move cursor backward to the start of the previous word.
+fn move_cursor_word_backward(composer: &mut Composer) {
+    let offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    if offset == 0 {
+        return;
+    }
+
+    let prefix = &composer.buffer[..offset];
+    let graphemes: Vec<&str> = prefix.graphemes(true).collect();
+    let mut byte_idx = offset;
+    let mut idx = graphemes.len();
+
+    // Skip non-word chars backward, then the first word char we hit
+    while idx > 0 {
+        idx -= 1;
+        byte_idx -= graphemes[idx].len();
+        if graphemes[idx].chars().any(is_word_char) {
+            break;
+        }
+    }
+
+    // Skip word chars backward
+    while idx > 0 {
+        idx -= 1;
+        if !graphemes[idx].chars().any(is_word_char) {
+            break;
+        }
+        byte_idx -= graphemes[idx].len();
+    }
+
+    composer.cursor = byte_offset_to_cursor(&composer.buffer, byte_idx);
+}
+
+/// Kill from cursor to end of line.
+fn kill_line(composer: &mut Composer) {
+    let offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    let line_text = get_line_text(&composer.buffer, composer.cursor.0);
+    let line_offset = get_line_byte_offset(&composer.buffer, composer.cursor.0);
+    let line_end_offset = line_offset + line_text.len();
+
+    if offset < line_end_offset {
+        let killed = composer.buffer[offset..line_end_offset].to_string();
+        composer.kill_ring.push(killed);
+        composer.buffer.replace_range(offset..line_end_offset, "");
+    } else if offset < composer.buffer.len() {
+        // At end of line: kill the newline
+        let mut end_offset = offset;
+        for grapheme in composer.buffer[offset..].graphemes(true) {
+            end_offset += grapheme.len();
+            break;
+        }
+        let killed = composer.buffer[offset..end_offset].to_string();
+        composer.kill_ring.push(killed);
+        composer.buffer.replace_range(offset..end_offset, "");
+    }
+}
+
+/// Kill from start of line to cursor.
+fn kill_line_backward(composer: &mut Composer) {
+    let offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    let line_offset = get_line_byte_offset(&composer.buffer, composer.cursor.0);
+
+    if offset > line_offset {
+        let killed = composer.buffer[line_offset..offset].to_string();
+        composer.kill_ring.push(killed);
+        composer.buffer.replace_range(line_offset..offset, "");
+        composer.cursor = byte_offset_to_cursor(&composer.buffer, line_offset);
+    }
+}
+
+/// Kill from cursor to end of word.
+fn kill_word_forward(composer: &mut Composer) {
+    let start_offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    let remaining = &composer.buffer[start_offset..];
+    let mut byte_idx = start_offset;
+
+    // Skip non-word chars
+    let mut found_word = false;
+    for grapheme in remaining.graphemes(true) {
+        if grapheme.chars().any(is_word_char) {
+            found_word = true;
+            break;
+        }
+        byte_idx += grapheme.len();
+    }
+
+    // Skip word chars
+    if found_word {
+        for grapheme in composer.buffer[byte_idx..].graphemes(true) {
+            if !grapheme.chars().any(is_word_char) {
+                break;
+            }
+            byte_idx += grapheme.len();
+        }
+    }
+
+    if byte_idx > start_offset {
+        let killed = composer.buffer[start_offset..byte_idx].to_string();
+        composer.kill_ring.push(killed);
+        composer.buffer.replace_range(start_offset..byte_idx, "");
+    }
+}
+
+/// Kill from start of word to cursor.
+fn kill_word_backward(composer: &mut Composer) {
+    let end_offset = cursor_to_byte_offset(&composer.buffer, composer.cursor);
+    if end_offset == 0 {
+        return;
+    }
+
+    let prefix = &composer.buffer[..end_offset];
+    let graphemes: Vec<&str> = prefix.graphemes(true).collect();
+    let mut byte_idx = end_offset;
+    let mut idx = graphemes.len();
+
+    // Skip non-word chars backward, then the first word char we hit
+    while idx > 0 {
+        idx -= 1;
+        byte_idx -= graphemes[idx].len();
+        if graphemes[idx].chars().any(is_word_char) {
+            break;
+        }
+    }
+
+    // Skip word chars backward
+    while idx > 0 {
+        idx -= 1;
+        if !graphemes[idx].chars().any(is_word_char) {
+            break;
+        }
+        byte_idx -= graphemes[idx].len();
+    }
+
+    if byte_idx < end_offset {
+        let killed = composer.buffer[byte_idx..end_offset].to_string();
+        composer.kill_ring.push(killed);
+        composer.buffer.replace_range(byte_idx..end_offset, "");
+        composer.cursor = byte_offset_to_cursor(&composer.buffer, byte_idx);
+    }
+}
+
+/// Yank (paste) the last killed text at cursor.
+fn yank(composer: &mut Composer) {
+    if let Some(text) = composer.kill_ring.last().cloned() {
+        insert_at_cursor(composer, &text);
+    }
+}
+
 /// Handle composer key events and paste, including text editing shortcuts.
 fn composer_update(composer: &mut Composer, msg: &Msg) -> Vec<Cmd> {
+    trace!(
+        buffer_len = composer.buffer.len(),
+        cursor = ?composer.cursor,
+        lines = composer.buffer.chars().filter(|&c| c == '\n').count() + 1,
+        "composer_update before"
+    );
     match msg {
         Msg::ComposerKey(key) => {
+            trace!(
+                key_code = ?key.code,
+                modifiers = ?key.modifiers,
+                "composer key"
+            );
+            let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            let is_alt = key.modifiers.contains(KeyModifiers::ALT);
+
             match key.code {
-                // Control shortcuts must be checked before the generic Char(c) arm.
-                KeyCode::Char('a') | KeyCode::Char('A')
-                    if key.modifiers == KeyModifiers::CONTROL =>
-                {
-                    // Ctrl+A: select all (placeholder — selection not yet implemented)
+                // Navigation: character (arrows always, ctrl+b/f)
+                KeyCode::Left => {
+                    move_cursor_char_backward(composer);
                 }
-                KeyCode::Char('k') | KeyCode::Char('K')
-                    if key.modifiers == KeyModifiers::CONTROL =>
-                {
-                    // Ctrl+K: kill line (clear from cursor to end — for now, clear entire buffer)
-                    composer.buffer.clear();
+                KeyCode::Right => {
+                    move_cursor_char_forward(composer);
                 }
-                KeyCode::Char('e') | KeyCode::Char('E')
-                    if key.modifiers == KeyModifiers::CONTROL =>
-                {
-                    // Ctrl+E: move cursor to end of line
-                    sync_cursor_to_end(composer);
+                KeyCode::Char('b') | KeyCode::Char('B') if is_ctrl => {
+                    move_cursor_char_backward(composer);
                 }
-                KeyCode::Char('u') | KeyCode::Char('U')
-                    if key.modifiers == KeyModifiers::CONTROL =>
-                {
-                    // Ctrl+U: clear entire buffer
-                    composer.buffer.clear();
+                KeyCode::Char('f') | KeyCode::Char('F') if is_ctrl => {
+                    move_cursor_char_forward(composer);
                 }
-                KeyCode::Char(c)
-                    // Only insert characters when no modifiers (or only Shift) are held.
-                    // Ctrl/Alt combinations are handled as shortcuts above.
-                    if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
-                {
-                    composer.buffer.push(c);
+
+                // Navigation: line (arrows always, ctrl+p/n/a/e)
+                KeyCode::Up => {
+                    move_cursor_line_up(composer);
+                }
+                KeyCode::Down => {
+                    move_cursor_line_down(composer);
+                }
+                KeyCode::Home => {
+                    move_cursor_line_start(composer);
+                }
+                KeyCode::End => {
+                    move_cursor_line_end(composer);
+                }
+                KeyCode::Char('p') | KeyCode::Char('P') if is_ctrl => {
+                    move_cursor_line_up(composer);
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') if is_ctrl => {
+                    move_cursor_line_down(composer);
+                }
+                KeyCode::Char('a') | KeyCode::Char('A') if is_ctrl => {
+                    move_cursor_line_start(composer);
+                }
+                KeyCode::Char('e') | KeyCode::Char('E') if is_ctrl => {
+                    move_cursor_line_end(composer);
+                }
+
+                // Navigation: word
+                KeyCode::Char('b') | KeyCode::Char('B') if is_alt => {
+                    move_cursor_word_backward(composer);
+                }
+                KeyCode::Char('f') | KeyCode::Char('F') if is_alt => {
+                    move_cursor_word_forward(composer);
+                }
+
+                // Deletion
+                KeyCode::Backspace if is_alt => {
+                    kill_word_backward(composer);
                 }
                 KeyCode::Backspace => {
-                    composer.buffer.pop();
+                    backspace_at_cursor(composer);
                 }
-                KeyCode::Enter => {
-                    composer.buffer.push('\n');
+                KeyCode::Delete => {
+                    delete_char_at_cursor(composer);
                 }
+                KeyCode::Char('d') | KeyCode::Char('D') if is_ctrl => {
+                    delete_char_at_cursor(composer);
+                }
+                KeyCode::Char('k') | KeyCode::Char('K') if is_ctrl => {
+                    kill_line(composer);
+                }
+                KeyCode::Char('u') | KeyCode::Char('U') if is_ctrl => {
+                    kill_line_backward(composer);
+                }
+                KeyCode::Char('w') | KeyCode::Char('W') if is_ctrl => {
+                    kill_word_backward(composer);
+                }
+                KeyCode::Char('d') | KeyCode::Char('D') if is_alt => {
+                    kill_word_forward(composer);
+                }
+
+                // Yank
+                KeyCode::Char('y') | KeyCode::Char('Y') if is_ctrl => {
+                    yank(composer);
+                }
+
+                // Select all (placeholder)
+                KeyCode::Char('a') | KeyCode::Char('A') if is_ctrl => {}
+
+                // Regular character insertion
+                KeyCode::Char(c)
+                    if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+                {
+                    insert_at_cursor(composer, &c.to_string());
+                }
+
                 _ => {}
             }
-            sync_cursor_to_end(composer);
         }
         Msg::Paste(text) => {
-            composer.buffer.push_str(text);
-            sync_cursor_to_end(composer);
+            trace!(text_len = text.len(), "composer paste");
+            insert_at_cursor(composer, text);
         }
         _ => {}
     }
+    trace!(
+        buffer_len = composer.buffer.len(),
+        cursor = ?composer.cursor,
+        lines = composer.buffer.chars().filter(|&c| c == '\n').count() + 1,
+        "composer_update after"
+    );
     vec![]
 }
 
@@ -260,6 +691,7 @@ fn set_inflight_status(state: &mut State) {
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    trace!(msg = ?msg, "update");
     match msg {
         Msg::Submit => {
             state.last_interrupt = None;
@@ -274,6 +706,11 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::ComposerKey(_) | Msg::Paste(_) => {
             state.last_interrupt = None;
             composer_update(&mut state.composer, &msg);
+            vec![]
+        }
+        Msg::ComposerNewline => {
+            state.last_interrupt = None;
+            insert_at_cursor(&mut state.composer, "\n");
             vec![]
         }
         Msg::Interrupt => {
@@ -712,6 +1149,7 @@ mod tests {
     fn composer_key_backspace_removes_last_char() {
         let mut state = State::default();
         state.composer.buffer = "ab".to_string();
+        sync_cursor_to_end(&mut state.composer);
         let key = KeyEvent::new(KeyCode::Backspace, KeyModifiers::empty());
         update(&mut state, Msg::ComposerKey(key));
         assert_eq!(state.composer.buffer, "a");
@@ -728,11 +1166,11 @@ mod tests {
     }
 
     #[test]
-    fn composer_key_enter_adds_newline() {
+    fn composer_enter_adds_newline() {
         let mut state = State::default();
         state.composer.buffer = "hello".to_string();
-        let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
-        update(&mut state, Msg::ComposerKey(key));
+        sync_cursor_to_end(&mut state.composer);
+        update(&mut state, Msg::ComposerNewline);
         assert_eq!(state.composer.buffer, "hello\n");
         assert_eq!(state.composer.cursor, (1, 0));
     }
@@ -766,20 +1204,175 @@ mod tests {
     fn composer_control_k_clears_buffer() {
         let mut state = State::default();
         state.composer.buffer = "hello world".to_string();
+        state.composer.cursor = (0, 6); // cursor at start of "world"
         let key = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
         update(&mut state, Msg::ComposerKey(key));
-        assert_eq!(state.composer.buffer, "");
-        assert_eq!(state.composer.cursor, (0, 0));
+        assert_eq!(state.composer.buffer, "hello ");
+        assert_eq!(state.composer.cursor, (0, 6));
+        assert_eq!(state.composer.kill_ring.last().unwrap(), "world");
     }
 
     #[test]
-    fn composer_control_u_clears_buffer() {
+    fn composer_control_u_kills_to_start() {
         let mut state = State::default();
         state.composer.buffer = "hello world".to_string();
+        sync_cursor_to_end(&mut state.composer);
         let key = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
         update(&mut state, Msg::ComposerKey(key));
         assert_eq!(state.composer.buffer, "");
         assert_eq!(state.composer.cursor, (0, 0));
+        assert_eq!(state.composer.kill_ring.last().unwrap(), "hello world");
+    }
+
+    #[test]
+    fn composer_cursor_left_moves_backward() {
+        let mut state = State::default();
+        state.composer.buffer = "ab".to_string();
+        sync_cursor_to_end(&mut state.composer);
+        let key = KeyEvent::new(KeyCode::Left, KeyModifiers::empty());
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.cursor, (0, 1));
+    }
+
+    #[test]
+    fn composer_cursor_right_moves_forward() {
+        let mut state = State::default();
+        state.composer.buffer = "ab".to_string();
+        state.composer.cursor = (0, 0);
+        let key = KeyEvent::new(KeyCode::Right, KeyModifiers::empty());
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.cursor, (0, 1));
+    }
+
+    #[test]
+    fn composer_ctrl_a_moves_to_line_start() {
+        let mut state = State::default();
+        state.composer.buffer = "hello".to_string();
+        sync_cursor_to_end(&mut state.composer);
+        let key = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.cursor, (0, 0));
+    }
+
+    #[test]
+    fn composer_ctrl_e_moves_to_line_end() {
+        let mut state = State::default();
+        state.composer.buffer = "hello".to_string();
+        state.composer.cursor = (0, 0);
+        let key = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.cursor, (0, 5));
+    }
+
+    #[test]
+    fn composer_insert_at_cursor_not_end() {
+        let mut state = State::default();
+        state.composer.buffer = "hello".to_string();
+        state.composer.cursor = (0, 2); // cursor at "he|llo"
+        let key = KeyEvent::new(KeyCode::Char('X'), KeyModifiers::empty());
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.buffer, "heXllo");
+        assert_eq!(state.composer.cursor, (0, 3));
+    }
+
+    #[test]
+    fn composer_delete_at_cursor() {
+        let mut state = State::default();
+        state.composer.buffer = "hello".to_string();
+        state.composer.cursor = (0, 2); // cursor at "he|llo"
+        let key = KeyEvent::new(KeyCode::Delete, KeyModifiers::empty());
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.buffer, "helo");
+        assert_eq!(state.composer.cursor, (0, 2));
+    }
+
+    #[test]
+    fn composer_multiline_navigation() {
+        let mut state = State::default();
+        state.composer.buffer = "hello\nworld".to_string();
+        state.composer.cursor = (0, 5); // end of "hello"
+        let key = KeyEvent::new(KeyCode::Down, KeyModifiers::empty());
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.cursor, (1, 5)); // column preserved, clamped to "world" len
+    }
+
+    #[test]
+    fn composer_word_forward() {
+        let mut state = State::default();
+        state.composer.buffer = "hello world".to_string();
+        state.composer.cursor = (0, 0);
+        let key = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT);
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.cursor, (0, 5)); // end of "hello"
+    }
+
+    #[test]
+    fn composer_word_backward() {
+        let mut state = State::default();
+        state.composer.buffer = "hello world".to_string();
+        sync_cursor_to_end(&mut state.composer);
+        let key = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT);
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.cursor, (0, 6)); // start of "world"
+    }
+
+    #[test]
+    fn composer_kill_word_forward() {
+        let mut state = State::default();
+        state.composer.buffer = "hello world".to_string();
+        state.composer.cursor = (0, 0);
+        let key = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT);
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.buffer, " world");
+        assert_eq!(state.composer.cursor, (0, 0));
+        assert_eq!(state.composer.kill_ring.last().unwrap(), "hello");
+    }
+
+    #[test]
+    fn composer_kill_word_backward() {
+        let mut state = State::default();
+        state.composer.buffer = "hello world".to_string();
+        sync_cursor_to_end(&mut state.composer);
+        let key = KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT);
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.buffer, "hello ");
+        assert_eq!(state.composer.cursor, (0, 6));
+        assert_eq!(state.composer.kill_ring.last().unwrap(), "world");
+    }
+
+    #[test]
+    fn composer_yank() {
+        let mut state = State::default();
+        state.composer.buffer = "hello world".to_string();
+        sync_cursor_to_end(&mut state.composer);
+        let key = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        update(&mut state, Msg::ComposerKey(key)); // kill the line
+        assert_eq!(state.composer.buffer, "");
+
+        let key = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
+        update(&mut state, Msg::ComposerKey(key)); // yank it back
+        assert_eq!(state.composer.buffer, "hello world");
+    }
+
+    #[test]
+    fn composer_backspace_across_newline() {
+        let mut state = State::default();
+        state.composer.buffer = "hello\nworld".to_string();
+        state.composer.cursor = (1, 0); // start of "world"
+        let key = KeyEvent::new(KeyCode::Backspace, KeyModifiers::empty());
+        update(&mut state, Msg::ComposerKey(key));
+        assert_eq!(state.composer.buffer, "helloworld");
+        assert_eq!(state.composer.cursor, (0, 5));
+    }
+
+    #[test]
+    fn composer_multiline_enter() {
+        let mut state = State::default();
+        state.composer.buffer = "hello".to_string();
+        sync_cursor_to_end(&mut state.composer);
+        update(&mut state, Msg::ComposerNewline);
+        assert_eq!(state.composer.buffer, "hello\n");
+        assert_eq!(state.composer.cursor, (1, 0));
     }
 
     #[test]

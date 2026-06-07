@@ -5,6 +5,7 @@ use ratatui::crossterm::event::KeyEvent;
 pub enum Msg {
     // Input
     Submit,
+    ComposerNewline,
     ComposerKey(KeyEvent),
     Paste(String),
     Interrupt,

@@ -5,6 +5,12 @@ use std::path::PathBuf;
 pub struct Config {
     #[serde(default)]
     pub theme: String,
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
+}
+
+fn default_log_level() -> String {
+    "info".to_string()
 }
 
 impl Config {
@@ -40,6 +46,8 @@ mod tests {
         // Since config_path() uses dirs::config_dir(), we test the default struct instead
         let config = Config::default();
         assert_eq!(config.theme, "");
+        // log_level defaults to empty string via Default, but "info" via serde default
+        assert_eq!(config.log_level, "");
     }
 
     #[test]

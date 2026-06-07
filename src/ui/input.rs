@@ -1,7 +1,8 @@
 use crate::msg::Msg;
-use ratatui::crossterm::event::{poll, read, Event, KeyCode};
+use ratatui::crossterm::event::{poll, read, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tracing::trace;
 
 pub fn input_task(running: std::sync::Arc<std::sync::atomic::AtomicBool>, msg_tx: mpsc::UnboundedSender<Msg>) {
     loop {
@@ -13,31 +14,50 @@ pub fn input_task(running: std::sync::Arc<std::sync::atomic::AtomicBool>, msg_tx
             Ok(true) => {
                 if let Ok(event) = read() {
                     match event {
-                        Event::Key(key) => match key.code {
-                            KeyCode::Char('c')
-                                if key
-                                    .modifiers
-                                    .contains(ratatui::crossterm::event::KeyModifiers::CONTROL) =>
-                            {
-                                if msg_tx.send(Msg::Interrupt).is_err() {
-                                    break;
-                                }
+                        Event::Key(key) => {
+                            // Filter for Press events only to avoid double-firing
+                            if key.kind != KeyEventKind::Press {
+                                continue;
                             }
-                            KeyCode::Enter => {
-                                if msg_tx.send(Msg::Submit).is_err() {
-                                    break;
+                            
+                            let msg = match key.code {
+                                KeyCode::Char('c')
+                                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                {
+                                    Msg::Interrupt
                                 }
-                            }
-                            _ => {
-                                if msg_tx.send(Msg::ComposerKey(key)).is_err() {
-                                    break;
+                                KeyCode::Enter => {
+                                    // Enhanced mode: Shift+Enter or Ctrl+Enter = newline
+                                    // Fallback: Alt+Enter = newline
+                                    // Plain Enter = submit
+                                    if key.modifiers.contains(KeyModifiers::SHIFT) {
+                                        Msg::ComposerNewline
+                                    } else if key.modifiers.contains(KeyModifiers::CONTROL) {
+                                        Msg::ComposerNewline
+                                    } else if key.modifiers.contains(KeyModifiers::ALT) {
+                                        Msg::ComposerNewline
+                                    } else {
+                                        Msg::Submit
+                                    }
                                 }
-                            }
-                        },
-                        Event::Resize(w, h)
-                            if msg_tx.send(Msg::Resize(w, h)).is_err() => {
+                                _ => Msg::ComposerKey(key),
+                            };
+                            trace!(
+                                key_code = ?key.code,
+                                modifiers = ?key.modifiers,
+                                msg = ?msg,
+                                "input event"
+                            );
+                            if msg_tx.send(msg).is_err() {
                                 break;
                             }
+                        }
+                        Event::Resize(w, h) => {
+                            trace!(width = w, height = h, "resize event");
+                            if msg_tx.send(Msg::Resize(w, h)).is_err() {
+                                break;
+                            }
+                        }
                         _ => {}
                     }
                 }
