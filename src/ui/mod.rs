@@ -1,5 +1,6 @@
 pub mod app;
 pub mod components;
+pub mod composer;
 pub mod input;
 pub mod state;
 pub mod theme;

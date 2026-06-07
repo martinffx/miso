@@ -20,7 +20,9 @@ fn init_tracing(config: &miso::config::Config) {
         .expect("Failed to open miso.log");
     let (non_blocking, guard) = tracing_appender::non_blocking(file);
 
-    TRACING_GUARD.set(guard).expect("Failed to set tracing guard");
+    TRACING_GUARD
+        .set(guard)
+        .expect("Failed to set tracing guard");
 
     tracing_subscriber::registry()
         .with(env_filter)
@@ -31,14 +33,20 @@ fn init_tracing(config: &miso::config::Config) {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let config = miso::config::Config::load();
+    let config = miso::config::Config::load()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     init_tracing(&config);
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
     miso::ui::theme::init_theme(theme);
 
+    // Channel topology:
+    // input task -> msg_tx -> App (input messages)
+    // App -> agent_cmd_tx -> agent task (commands)
+    // agent task -> agent_event_tx -> App (events)
     let (msg_tx, msg_rx) = mpsc::unbounded_channel();
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (agent_cmd_tx, agent_cmd_rx) = mpsc::unbounded_channel();
+    let (agent_event_tx, agent_event_rx) = mpsc::channel(64);
 
     let running = Arc::new(AtomicBool::new(true));
     let running_input = running.clone();
@@ -46,11 +54,23 @@ async fn main() -> std::io::Result<()> {
     let input_handle = tokio::task::spawn_blocking(move || {
         miso::ui::input::input_task(running_input, msg_tx_input);
     });
-    let executor_handle =
-        tokio::spawn(miso::agent::executor::executor_task(cmd_rx, msg_tx.clone()));
+
+    // Spawn the agent loop task
+    let provider = miso::provider::openai::OpenAiProvider::new(&config)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let initial_settings = miso::agent::types::CallSettings {
+        model: config.model.clone(),
+        reasoning_effort: config.reasoning_effort,
+    };
+    let agent_handle = tokio::spawn(miso::agent::loop_task::agent_task(
+        agent_cmd_rx,
+        agent_event_tx,
+        provider,
+        initial_settings,
+    ));
 
     tracing::info!("creating app");
-    let mut app = miso::ui::app::App::new(msg_rx, cmd_tx)?;
+    let mut app = miso::ui::app::App::new(msg_rx, agent_event_rx, agent_cmd_tx)?;
     tracing::info!("app created, running");
     app.run().await?;
     tracing::info!("app finished");
@@ -59,7 +79,13 @@ async fn main() -> std::io::Result<()> {
     drop(app);
     running.store(false, Ordering::Relaxed);
     let _ = msg_tx.send(miso::msg::Msg::Quit);
-    let _ = tokio::join!(input_handle, executor_handle);
+    let (input_result, agent_result) = tokio::join!(input_handle, agent_handle);
+    if let Err(err) = input_result {
+        tracing::error!(error = %err, "input task failed");
+    }
+    if let Err(err) = agent_result {
+        tracing::error!(error = %err, "agent task failed");
+    }
 
     Ok(())
 }

@@ -1,6 +1,7 @@
-use crate::ui::state::{CallId, Decision, ToolCall, ToolOutput};
+use crate::agent::protocol::AgentEvent;
 use ratatui::crossterm::event::KeyEvent;
 
+/// Messages received by the UI's update function.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
     // Input
@@ -11,15 +12,8 @@ pub enum Msg {
     Interrupt,
     Resize(u16, u16),
 
-    // Agent
-    TokenDelta(String),
-    ToolCallProposed(ToolCall, CallId),
-    ToolResult(CallId, ToolOutput),
-    TurnComplete,
-    LlmError(String),
-
-    // Approval
-    ApprovalAnswered(CallId, Decision),
+    // Agent events
+    AgentEvent(AgentEvent),
 
     // Lifecycle
     Tick,

@@ -56,11 +56,10 @@ fn key_to_msg(key: ratatui::crossterm::event::KeyEvent) -> Option<Msg> {
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Msg::Interrupt),
         KeyCode::Enter => {
-            if key.modifiers.contains(KeyModifiers::SHIFT) {
-                Some(Msg::ComposerNewline)
-            } else if key.modifiers.contains(KeyModifiers::CONTROL) {
-                Some(Msg::ComposerNewline)
-            } else if key.modifiers.contains(KeyModifiers::ALT) {
+            if key
+                .modifiers
+                .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
                 Some(Msg::ComposerNewline)
             } else {
                 Some(Msg::Submit)

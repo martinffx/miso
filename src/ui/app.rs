@@ -1,3 +1,4 @@
+use crate::agent::protocol::{AgentEvent, Command};
 use crate::cmd::Cmd;
 use crate::msg::Msg;
 use crate::ui::state::State;
@@ -21,7 +22,8 @@ pub struct App {
     terminal: Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
     state: State,
     msg_rx: mpsc::UnboundedReceiver<Msg>,
-    cmd_tx: mpsc::UnboundedSender<Cmd>,
+    agent_event_rx: mpsc::Receiver<AgentEvent>,
+    agent_cmd_tx: mpsc::UnboundedSender<Command>,
 }
 
 impl App {
@@ -35,8 +37,11 @@ impl App {
                     paragraph.render(buffer.area, buffer);
                 })?;
             }
+            Cmd::SendAgentCommand(command) => {
+                let _ = self.agent_cmd_tx.send(command);
+            }
             _ => {
-                let _ = self.cmd_tx.send(cmd);
+                // Legacy commands (CallLlm, KillLlm, etc.) — no-op in new architecture
             }
         }
         Ok(())
@@ -44,7 +49,8 @@ impl App {
 
     pub fn new(
         msg_rx: mpsc::UnboundedReceiver<Msg>,
-        cmd_tx: mpsc::UnboundedSender<Cmd>,
+        agent_event_rx: mpsc::Receiver<AgentEvent>,
+        agent_cmd_tx: mpsc::UnboundedSender<Command>,
     ) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         let mut stdout = io::stdout();
@@ -63,14 +69,17 @@ impl App {
         };
         let terminal = Terminal::with_options(backend, options)?;
 
-        let mut state = State::default();
-        state.kbd_enhanced = kbd_enhanced;
+        let state = State {
+            kbd_enhanced,
+            ..Default::default()
+        };
 
         Ok(App {
             terminal,
             state,
             msg_rx,
-            cmd_tx,
+            agent_event_rx,
+            agent_cmd_tx,
         })
     }
 
@@ -94,6 +103,29 @@ impl App {
                     trace!(msg = ?msg, "event_loop msg_rx");
                     let cmds = update(&mut self.state, msg);
                     trace!(cmd_count = cmds.len(), "msg processed");
+                    for cmd in cmds {
+                        if self.handle_cmd(cmd)? {
+                            return Ok(());
+                        }
+                    }
+                }
+                Some(agent_event) = self.agent_event_rx.recv() => {
+                    match &agent_event {
+                        AgentEvent::SessionSnapshot(session) => {
+                            trace!(
+                                event = "session_snapshot",
+                                log_len = session.log.len(),
+                                queue_len = session.queue.len(),
+                                in_flight = session.is_in_flight(),
+                                "event_loop agent_event_rx"
+                            );
+                        }
+                        AgentEvent::Error(err) => {
+                            trace!(event = "error", error = %err, "event_loop agent_event_rx");
+                        }
+                    }
+                    let cmds = update(&mut self.state, Msg::AgentEvent(agent_event));
+                    trace!(cmd_count = cmds.len(), "agent event processed");
                     for cmd in cmds {
                         if self.handle_cmd(cmd)? {
                             return Ok(());
