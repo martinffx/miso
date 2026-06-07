@@ -1,0 +1,343 @@
+{
+  "feature": "agent-loop",
+  "spec": "docs/specs/2026-06-07-terminal-coding-agent-loop/design.md",
+  "goal": "Replace the stub executor with a real agent loop that owns the session, calls the LLM provider, and streams responses back to the UI",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Domain Model",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Add dependencies",
+          "depends_on": [],
+          "inputs": ["Cargo.toml", "design.md dependencies section"],
+          "description": "Update Cargo.toml with async-openai, futures, serde, serde_json, toml, tokio-util. Run cargo check to verify.",
+          "files": {
+            "create": [],
+            "modify": ["Cargo.toml"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["cargo check passes with no errors"]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Create entry types",
+          "depends_on": ["T1"],
+          "inputs": ["design.md Session and Type Shape section"],
+          "description": "Create Entry, EntryId, EntryContent, EntryStatus, Role, UserMessage types. EntryStatus is Streaming | Finalized | Interrupted. EntryContent is Text(String) for v1.",
+          "files": {
+            "create": ["src/agent/types.rs"],
+            "modify": ["src/agent/mod.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Types compile. Entry has id, role, content, status fields. EntryStatus has all three variants."]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Create session types",
+          "depends_on": ["T2"],
+          "inputs": ["design.md Session and Type Shape section"],
+          "description": "Create Session, CallSettings, Effort types. Session has log, queue, settings. CallSettings has model and effort.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/types.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Session compiles. Session::default() creates sensible initial state."]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Create protocol types",
+          "depends_on": ["T3"],
+          "inputs": ["design.md seam section"],
+          "description": "Create Command enum (Enqueue, Cancel), AgentEvent enum (SessionSnapshot, Error), ProviderEvent enum (TextDelta, Done, Error). Create StopReason and ProviderError types.",
+          "files": {
+            "create": ["src/agent/protocol.rs"],
+            "modify": ["src/agent/mod.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["All protocol types compile. Command and AgentEvent variants are correct."]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Create config types",
+          "depends_on": ["T1"],
+          "inputs": ["design.md Config section"],
+          "description": "Create Config struct with provider name, API key, endpoint, default model. Add serde::Deserialize derives.",
+          "files": {
+            "create": ["src/config.rs"],
+            "modify": ["src/lib.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Config compiles with serde derives. Config::default() has sensible defaults."]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Provider Interface",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Define Provider trait",
+          "depends_on": ["T4"],
+          "inputs": ["design.md Provider trait section"],
+          "description": "Define Provider trait with stream method using RPITIT. Returns impl Stream<Item = ProviderEvent> + Send. Create provider module structure.",
+          "files": {
+            "create": ["src/provider/mod.rs", "src/provider/trait.rs"],
+            "modify": ["src/lib.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Trait compiles with RPITIT. ProviderEvent variants are correct."]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Implement OpenAI provider",
+          "depends_on": ["T6"],
+          "inputs": ["design.md Provider trait section", "async-openai documentation"],
+          "description": "Implement Provider for OpenAiProvider. Convert Entry to ChatCompletionRequestMessage. Convert async-openai stream chunks to ProviderEvent. Use futures::stream::once + flatten for the stream bridge.",
+          "files": {
+            "create": ["src/provider/openai.rs"],
+            "modify": ["src/provider/mod.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["OpenAiProvider compiles and satisfies Provider trait. Stream mapping is correct."]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Agent Loop",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Implement request assembly",
+          "depends_on": ["T7"],
+          "inputs": ["design.md Entry type", "design.md Session model"],
+          "description": "Pure function build_request(log, settings) that converts Entry list to async-openai request. Handles EntryStatus::Interrupted (skip or convert). Appends queue items. No async, no IO.",
+          "files": {
+            "create": ["src/agent/request.rs"],
+            "modify": []
+          },
+          "validation": {
+            "tests": ["empty log", "log with entries", "interrupted entry skipped", "queue appended"],
+            "acceptance": ["All unit tests pass. No runtime or mocks needed."]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Implement agent loop task",
+          "depends_on": ["T8"],
+          "inputs": ["design.md Architecture section", "design.md Data Flow section"],
+          "description": "Create agent_task async function. Owns Session as local. Receives Command from mpsc. Sends AgentEvent via mpsc. On Enqueue: push to queue, start cycle. On Cancel: abort in-flight stream. The cycle: drain queue, build request, call provider.stream(), process ProviderEvents, append to log, send snapshots.",
+          "files": {
+            "create": ["src/agent/loop.rs"],
+            "modify": ["src/agent/mod.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["agent_task compiles with Provider trait. Uses CancellationToken for cancel."]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Implement cancellation logic",
+          "depends_on": ["T9"],
+          "inputs": ["design.md Cancellation section"],
+          "description": "Use tokio::select! with biased and CancellationToken. On Cancel mid-stream: abort stream, mark entry as EntryStatus::Interrupted, send snapshot. After Interrupted, loop naturally continues to drain queue.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["Integration test: cancel mid-stream, assert partial is kept and marked Interrupted."]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "UI Integration",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Update UI State for session snapshots",
+          "depends_on": ["T3"],
+          "inputs": ["design.md UI turn state section", "subagent analysis"],
+          "description": "Update State struct to hold latest_session: Option<Session> and scrollback: ScrollbackCursor. Remove turn, stream, status fields (or replace with render projections). Keep composer and last_interrupt.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/state.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["State::default() compiles. ScrollbackCursor has committed_entries and committed_len."]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Update UI update for AgentEvent",
+          "depends_on": ["T11", "T4"],
+          "inputs": ["design.md AgentEvent enum", "current update.rs"],
+          "description": "Update update function to handle AgentEvent::SessionSnapshot (update latest_session) and AgentEvent::Error (set error state). Remove TokenDelta, TurnComplete, LlmError handling. Submit sends Command::Enqueue. Interrupt sends Command::Cancel.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/update.rs"]
+          },
+          "validation": {
+            "tests": ["Submit sends Command::Enqueue", "Interrupt sends Command::Cancel", "AgentEvent updates session"],
+            "acceptance": ["Unit tests pass. update handles all new Msg variants."]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Update App for 3-channel select",
+          "depends_on": ["T12"],
+          "inputs": ["subagent channel analysis", "current app.rs"],
+          "description": "Update App to hold input_rx, agent_event_rx, command_tx. Implement tokio::select! with three arms: input messages, agent events, tick. App sends Command to agent on Submit and Interrupt.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/app.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["App compiles with new channels. run() uses tokio::select! correctly."]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Wire channels in main.rs",
+          "depends_on": ["T13", "T10"],
+          "inputs": ["current main.rs", "channel topology"],
+          "description": "Create three mpsc channels: input_tx/rx, command_tx/rx, agent_event_tx/rx. Spawn input task, spawn agent task, create App with all channels. Implement clean shutdown.",
+          "files": {
+            "create": [],
+            "modify": ["src/main.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["cargo run compiles and starts. App receives agent events."]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Testing",
+      "tasks": [
+        {
+          "id": "T15",
+          "name": "Unit tests for request assembly",
+          "depends_on": ["T8"],
+          "inputs": ["request.rs"],
+          "description": "Test build_request with: empty log, log with entries, interrupted entry handling, queue appended. These are pure function tests.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/request.rs"]
+          },
+          "validation": {
+            "tests": ["empty log produces valid request", "entries in order", "interrupted entry skipped", "queue appended to end"],
+            "acceptance": ["cargo test passes all request assembly tests"]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Unit tests for interruption",
+          "depends_on": ["T10"],
+          "inputs": ["loop.rs"],
+          "description": "Test interruption logic: cancel sets EntryStatus::Interrupted, partial text is kept, queue is preserved. Test on pure functions.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop.rs"]
+          },
+          "validation": {
+            "tests": ["cancel sets Interrupted", "partial text kept", "queue preserved"],
+            "acceptance": ["cargo test passes all interruption tests"]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Integration tests for agent loop",
+          "depends_on": ["T10"],
+          "inputs": ["Agent loop", "Provider trait"],
+          "description": "Create fake Provider that emits scripted ProviderEvents. Test: plain text turn (tokens -> Done), cancelled mid-stream (partial kept), enqueued messages (folded at boundary).",
+          "files": {
+            "create": ["tests/agent_loop.rs"],
+            "modify": []
+          },
+          "validation": {
+            "tests": ["plain text turn", "cancel mid-stream", "enqueued messages"],
+            "acceptance": ["cargo test passes all integration tests"]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Config parsing tests",
+          "depends_on": ["T5"],
+          "inputs": ["config.rs"],
+          "description": "Test config parsing: valid TOML, missing file (defaults), invalid TOML (error).",
+          "files": {
+            "create": [],
+            "modify": ["src/config.rs"]
+          },
+          "validation": {
+            "tests": ["valid TOML parsed", "missing file uses defaults", "invalid TOML errors"],
+            "acceptance": ["cargo test passes all config tests"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Cleanup",
+      "tasks": [
+        {
+          "id": "T19",
+          "name": "Remove old protocol variants",
+          "depends_on": ["T14", "T17"],
+          "inputs": ["msg.rs", "cmd.rs"],
+          "description": "Remove old Msg variants (TokenDelta, ToolCallProposed, ToolResult, TurnComplete, LlmError, ApprovalAnswered). Remove old Cmd variants (CallLlm, RunTool, KillTool, KillLlm).",
+          "files": {
+            "create": [],
+            "modify": ["src/msg.rs", "src/cmd.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["cargo check passes. No old variants remain."]
+          }
+        },
+        {
+          "id": "T20",
+          "name": "Final integration",
+          "depends_on": ["T19"],
+          "inputs": ["All previous tasks"],
+          "description": "Run cargo check, cargo test, cargo run. Verify app starts and receives agent events.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["cargo check passes", "cargo test passes", "cargo run starts"]
+          }
+        }
+      ]
+    }
+  ]
+}
