@@ -4,13 +4,18 @@ use crate::ui::state::State;
 use crate::ui::update::update;
 use crate::ui::view::view;
 use ratatui::crossterm::cursor::MoveTo;
+use ratatui::crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use ratatui::crossterm::style::Print;
+use ratatui::crossterm::terminal::supports_keyboard_enhancement;
 use ratatui::crossterm::terminal::{self};
-use ratatui::{Terminal, TerminalOptions, Viewport};
 use ratatui::text::Text;
 use ratatui::widgets::{Paragraph, Widget};
+use ratatui::{Terminal, TerminalOptions, Viewport};
 use std::io;
 use tokio::sync::mpsc;
+use tracing::trace;
 
 pub struct App {
     terminal: Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
@@ -42,7 +47,15 @@ impl App {
         cmd_tx: mpsc::UnboundedSender<Cmd>,
     ) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        let stdout = io::stdout();
+        let mut stdout = io::stdout();
+
+        let kbd_enhanced = supports_keyboard_enhancement().unwrap_or(false);
+        if kbd_enhanced {
+            let _ = ratatui::crossterm::execute!(
+                stdout,
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            );
+        }
 
         let backend = ratatui::backend::CrosstermBackend::new(stdout);
         let options = TerminalOptions {
@@ -50,12 +63,23 @@ impl App {
         };
         let terminal = Terminal::with_options(backend, options)?;
 
+        let mut state = State::default();
+        state.kbd_enhanced = kbd_enhanced;
+
         Ok(App {
             terminal,
-            state: State::default(),
+            state,
             msg_rx,
             cmd_tx,
         })
+    }
+
+    fn handle_cmd(&mut self, cmd: Cmd) -> io::Result<bool> {
+        if let Cmd::Quit = cmd {
+            return Ok(true);
+        }
+        self.dispatch_cmd(cmd)?;
+        Ok(false)
     }
 
     pub async fn run(&mut self) -> io::Result<()> {
@@ -67,21 +91,22 @@ impl App {
         loop {
             tokio::select! {
                 Some(msg) = self.msg_rx.recv() => {
+                    trace!(msg = ?msg, "event_loop msg_rx");
                     let cmds = update(&mut self.state, msg);
+                    trace!(cmd_count = cmds.len(), "msg processed");
                     for cmd in cmds {
-                        if let Cmd::Quit = cmd {
+                        if self.handle_cmd(cmd)? {
                             return Ok(());
                         }
-                        self.dispatch_cmd(cmd)?;
                     }
                 }
                 _ = tick.tick() => {
+                    trace!(tick_count = self.state.tick_count, "event_loop tick");
                     let cmds = update(&mut self.state, Msg::Tick);
                     for cmd in cmds {
-                        if let Cmd::Quit = cmd {
+                        if self.handle_cmd(cmd)? {
                             return Ok(());
                         }
-                        self.dispatch_cmd(cmd)?;
                     }
                     self.terminal.draw(|f| view(&self.state, f))?;
                 }
@@ -92,6 +117,14 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // Pop keyboard enhancement flags if they were pushed
+        if self.state.kbd_enhanced {
+            let _ = ratatui::crossterm::execute!(
+                self.terminal.backend_mut(),
+                PopKeyboardEnhancementFlags
+            );
+        }
+
         // Move cursor below viewport and push viewport into scrollback
         let frame = self.terminal.get_frame();
         let viewport_area = frame.area();
@@ -100,7 +133,7 @@ impl Drop for App {
             MoveTo(0, viewport_area.bottom()),
             Print("\n"),
         );
-        
+
         // Restore terminal state
         let _ = terminal::disable_raw_mode();
         let _ = self.terminal.show_cursor();

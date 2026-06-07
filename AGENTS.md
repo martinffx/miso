@@ -82,3 +82,25 @@ bd close <id>         # Complete work
 - NEVER say "ready to push when you are" - YOU must push
 - If push fails, resolve and retry until it succeeds
 <!-- END BEADS INTEGRATION -->
+
+## Theme Configuration
+
+Miso supports user-configurable color themes via a TOML config file.
+
+### Config File Location
+
+`~/.config/miso/config.toml` (Linux/macOS)
+
+### Available Themes
+
+- `default` — Cyan accent, clean borders (used when no config exists)
+- `catppuccin` — Catppuccin Mocha palette with lavender accents
+
+### Example Config
+
+```toml
+# ~/.config/miso/config.toml
+theme = "catppuccin"
+```
+
+If the config file is missing or the theme is unrecognized, the `default` theme is used.

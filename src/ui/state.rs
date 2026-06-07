@@ -7,12 +7,15 @@ pub struct State {
     pub turn: Turn,
     pub stream: Option<StreamBuf>,
     pub last_interrupt: Option<Instant>,
+    pub tick_count: usize,
+    pub kbd_enhanced: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Composer {
     pub buffer: String,
     pub cursor: (usize, usize),
+    pub kill_ring: Vec<String>,
 }
 
 #[derive(Debug, Default)]
