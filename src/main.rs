@@ -4,6 +4,10 @@ use tokio::sync::mpsc;
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    let config = miso::config::Config::load();
+    let theme = miso::ui::theme::resolve(&config.theme);
+    miso::ui::theme::init_theme(theme);
+
     let (msg_tx, msg_rx) = mpsc::unbounded_channel();
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 

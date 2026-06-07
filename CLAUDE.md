@@ -52,12 +52,23 @@ bd close <id>         # Complete work
 
 ## Build & Test
 
-_Add your build and test commands here_
-
 ```bash
-# Example:
-# npm install
-# npm test
+cargo build
+cargo test
+```
+
+## Theme Configuration
+
+Miso supports user-configurable color themes.
+
+- Config file: `~/.config/miso/config.toml`
+- Available themes: `default`, `catppuccin`
+- Theme system: `src/ui/theme.rs` with global `OnceLock<UiTheme>`
+- Components: `Panel`, `Badge`, `Button`, `Spinner` in `src/ui/components/`
+
+Example config:
+```toml
+theme = "catppuccin"
 ```
 
 ## Architecture Overview

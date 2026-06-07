@@ -126,6 +126,7 @@ fn stream_update(state: &mut State, msg: &Msg) -> Vec<Cmd> {
             vec![]
         }
         Msg::Tick => {
+            state.tick_count = state.tick_count.wrapping_add(1);
             if let Some(ref mut stream) = state.stream
                 && let Some(lines) = commit_stream_to_history(stream)
             {
@@ -470,6 +471,30 @@ mod tests {
         let mut state = State::default();
         let cmds = update(&mut state, Msg::Tick);
         assert!(cmds.is_empty());
+    }
+
+    #[test]
+    fn tick_increments_tick_count() {
+        let mut state = State::default();
+        assert_eq!(state.tick_count, 0);
+        update(&mut state, Msg::Tick);
+        assert_eq!(state.tick_count, 1);
+        update(&mut state, Msg::Tick);
+        assert_eq!(state.tick_count, 2);
+    }
+
+    #[test]
+    fn tick_increments_even_with_stream() {
+        let mut state = State {
+            stream: Some(StreamBuf {
+                raw: "hello\nworld".to_string(),
+                committed_len: 0,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(state.tick_count, 0);
+        update(&mut state, Msg::Tick);
+        assert_eq!(state.tick_count, 1);
     }
 
     #[test]

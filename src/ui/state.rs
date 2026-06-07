@@ -7,6 +7,7 @@ pub struct State {
     pub turn: Turn,
     pub stream: Option<StreamBuf>,
     pub last_interrupt: Option<Instant>,
+    pub tick_count: usize,
 }
 
 #[derive(Debug, Default)]
