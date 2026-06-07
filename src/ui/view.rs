@@ -61,8 +61,10 @@ pub fn view(state: &State, frame: &mut Frame) {
     // Status line
     match state.status.mode {
         StatusMode::Idle => {
-            let badge = Badge::idle(state.status.message.as_deref().unwrap_or("idle"));
-            frame.render_widget(badge, chunks[1]);
+            if let Some(message) = state.status.message.as_deref() {
+                let badge = Badge::idle(message);
+                frame.render_widget(badge, chunks[1]);
+            }
         }
         StatusMode::InFlight => {
             let spinner = Spinner::new(
@@ -78,9 +80,16 @@ pub fn view(state: &State, frame: &mut Frame) {
     }
 
     // Composer
+    // Blink the fake cursor every ~500ms (tick_count at ~60Hz)
+    let show_cursor = (state.tick_count / 30) % 2 == 0;
+    let composer_text = if show_cursor {
+        format!("{}|", state.composer.buffer)
+    } else {
+        format!("{} ", state.composer.buffer)
+    };
     let composer_panel = Panel {
-        title: Some("Composer"),
-        content: Paragraph::new(state.composer.buffer.as_str()),
+        title: None,
+        content: Paragraph::new(composer_text),
     };
     frame.render_widget(composer_panel, chunks[2]);
 }
