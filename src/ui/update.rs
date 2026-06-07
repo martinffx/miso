@@ -713,48 +713,47 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             insert_at_cursor(&mut state.composer, "\n");
             vec![]
         }
-        Msg::Interrupt => {
-            match &state.turn {
-                Turn::Idle => {
-                    if !state.composer.buffer.is_empty() {
-                        state.composer.buffer.clear();
-                        state.last_interrupt = None;
-                        vec![]
+        Msg::Interrupt => match &state.turn {
+            Turn::Idle => {
+                if !state.composer.buffer.is_empty() {
+                    state.composer.buffer.clear();
+                    state.last_interrupt = None;
+                    vec![]
+                } else {
+                    let now = Instant::now();
+                    let should_quit = state
+                        .last_interrupt
+                        .map(|t| now.duration_since(t) < Duration::from_millis(500))
+                        .unwrap_or(false);
+                    if should_quit {
+                        vec![Cmd::Quit]
                     } else {
-                        let now = Instant::now();
-                        let should_quit = state.last_interrupt
-                            .map(|t| now.duration_since(t) < Duration::from_millis(500))
-                            .unwrap_or(false);
-                        if should_quit {
-                            vec![Cmd::Quit]
-                        } else {
-                            state.last_interrupt = Some(now);
-                            vec![]
-                        }
+                        state.last_interrupt = Some(now);
+                        vec![]
                     }
                 }
-                Turn::Streaming { .. } => {
-                    let mut cmds = vec![Cmd::KillLlm];
-                    cmds.extend(stream_update(state, &Msg::Interrupt));
-                    set_interrupted_status(state);
-                    state.turn = Turn::Idle;
-                    cmds
-                }
-                Turn::AwaitingApproval { .. } => {
-                    let cmds = stream_update(state, &Msg::Interrupt);
-                    set_interrupted_status(state);
-                    state.turn = Turn::Idle;
-                    cmds
-                }
-                Turn::RunningTool { call: _, id } => {
-                    let mut cmds = vec![Cmd::KillTool(*id)];
-                    cmds.extend(stream_update(state, &Msg::Interrupt));
-                    set_interrupted_status(state);
-                    state.turn = Turn::Idle;
-                    cmds
-                }
             }
-        }
+            Turn::Streaming { .. } => {
+                let mut cmds = vec![Cmd::KillLlm];
+                cmds.extend(stream_update(state, &Msg::Interrupt));
+                set_interrupted_status(state);
+                state.turn = Turn::Idle;
+                cmds
+            }
+            Turn::AwaitingApproval { .. } => {
+                let cmds = stream_update(state, &Msg::Interrupt);
+                set_interrupted_status(state);
+                state.turn = Turn::Idle;
+                cmds
+            }
+            Turn::RunningTool { call: _, id } => {
+                let mut cmds = vec![Cmd::KillTool(*id)];
+                cmds.extend(stream_update(state, &Msg::Interrupt));
+                set_interrupted_status(state);
+                state.turn = Turn::Idle;
+                cmds
+            }
+        },
         Msg::Resize(_w, _h) => {
             // TODO: handle resize
             vec![]

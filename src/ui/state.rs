@@ -16,7 +16,6 @@ pub struct Composer {
     pub buffer: String,
     pub cursor: (usize, usize),
     pub kill_ring: Vec<String>,
-    pub scroll_offset: usize,
 }
 
 #[derive(Debug, Default)]

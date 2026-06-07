@@ -1,12 +1,21 @@
 use serde::Deserialize;
 use std::path::PathBuf;
 
-#[derive(Debug, Deserialize, Default, PartialEq)]
+#[derive(Debug, Deserialize, PartialEq)]
 pub struct Config {
     #[serde(default)]
     pub theme: String,
     #[serde(default = "default_log_level")]
     pub log_level: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            theme: String::new(),
+            log_level: default_log_level(),
+        }
+    }
 }
 
 fn default_log_level() -> String {
@@ -41,13 +50,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_config_file_returns_default() {
-        // Use a non-existent path by temporarily overriding the config dir
-        // Since config_path() uses dirs::config_dir(), we test the default struct instead
+    fn default_config_returns_info_log_level() {
         let config = Config::default();
         assert_eq!(config.theme, "");
-        // log_level defaults to empty string via Default, but "info" via serde default
-        assert_eq!(config.log_level, "");
+        assert_eq!(config.log_level, "info");
     }
 
     #[test]
@@ -55,6 +61,23 @@ mod tests {
         let toml_str = r#"theme = "catppuccin""#;
         let config: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(config.theme, "catppuccin");
+        assert_eq!(config.log_level, "info"); // default when not specified
+    }
+
+    #[test]
+    fn valid_config_string_parses_log_level() {
+        let toml_str = r#"log_level = "debug""#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.log_level, "debug");
+        assert_eq!(config.theme, ""); // default when not specified
+    }
+
+    #[test]
+    fn valid_config_string_parses_both_fields() {
+        let toml_str = "theme = \"catppuccin\"\nlog_level = \"trace\"";
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.theme, "catppuccin");
+        assert_eq!(config.log_level, "trace");
     }
 
     #[test]
@@ -62,12 +85,14 @@ mod tests {
         let malformed = "theme = not_a_valid_value";
         let config: Config = toml::from_str(malformed).unwrap_or_default();
         assert_eq!(config.theme, "");
+        assert_eq!(config.log_level, "info");
     }
 
     #[test]
-    fn empty_theme_defaults_to_empty_string() {
+    fn empty_config_returns_defaults() {
         let empty = "";
         let config: Config = toml::from_str(empty).unwrap_or_default();
         assert_eq!(config.theme, "");
+        assert_eq!(config.log_level, "info");
     }
 }

@@ -22,9 +22,9 @@ pub fn view(state: &State, frame: &mut Frame) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(1),                     // stream / approval content
-            Constraint::Length(1),                  // status line
-            Constraint::Length(composer_height),    // composer (dynamic)
+            Constraint::Min(1),                  // stream / approval content
+            Constraint::Length(1),               // status line
+            Constraint::Length(composer_height), // composer (dynamic)
         ])
         .split(area);
 
@@ -75,7 +75,7 @@ pub fn view(state: &State, frame: &mut Frame) {
     } else {
         "Alt+Enter newline"
     };
-    
+
     match state.status.mode {
         StatusMode::Idle => {
             if let Some(message) = state.status.message.as_deref() {
@@ -108,8 +108,10 @@ pub fn view(state: &State, frame: &mut Frame) {
     let lines: Vec<&str> = state.composer.buffer.split('\n').collect();
     let visible_lines = (chunks[2].height as usize).saturating_sub(2); // subtract 2 for borders
     let total_lines = lines.len().max(cursor_line + 1);
-    
-    // Calculate scroll offset to keep cursor visible
+
+    // Calculate scroll offset to keep cursor visible within the composer viewport.
+    // Strategy: when content fits, show from top. When cursor is in the middle region, center it.
+    // When cursor is near the bottom, scroll to show the end.
     let scroll_offset = if total_lines <= visible_lines {
         0
     } else if cursor_line >= total_lines.saturating_sub(visible_lines / 2) {
@@ -122,7 +124,7 @@ pub fn view(state: &State, frame: &mut Frame) {
         // Cursor near top: show from beginning
         0
     };
-    
+
     trace!(
         line_count = lines.len(),
         cursor_line = cursor_line,
@@ -138,6 +140,14 @@ pub fn view(state: &State, frame: &mut Frame) {
     let start_line = scroll_offset;
     let end_line = (scroll_offset + visible_lines).min(total_lines);
 
+    fn cursor_span(text: &str, show_cursor: bool, style: Style) -> Span<'_> {
+        if show_cursor {
+            Span::styled(text, style)
+        } else {
+            Span::from(text)
+        }
+    }
+
     for line_idx in start_line..end_line {
         let line_text = lines.get(line_idx).unwrap_or(&"");
         let graphemes: Vec<&str> = line_text.graphemes(true).collect();
@@ -149,21 +159,15 @@ pub fn view(state: &State, frame: &mut Frame) {
         } else if cursor_col > line_len {
             // Cursor past end of line — render trailing block cursor or plain space
             let mut spans = vec![Span::from(line_text.to_string())];
-            if show_cursor {
-            spans.push(Span::styled(" ", Style::default().bg(theme.accent)));
-            } else {
-            spans.push(Span::from(" "));
-            }
+            spans.push(cursor_span(" ", show_cursor, Style::default().bg(theme.accent)));
             composer_lines.push(Line::from(spans));
         } else if line_len == 0 {
             // Empty line with cursor at start — render block cursor or plain space
-            if show_cursor {
-                composer_lines.push(Line::from(vec![
-                    Span::styled(" ", Style::default().bg(theme.accent)),
-                ]));
-            } else {
-                composer_lines.push(Line::from(" "));
-            }
+            composer_lines.push(Line::from(vec![cursor_span(
+                " ",
+                show_cursor,
+                Style::default().bg(theme.accent),
+            )]));
         } else {
             // Cursor on a character — style that character
             let mut spans = Vec::new();
@@ -177,18 +181,10 @@ pub fn view(state: &State, frame: &mut Frame) {
             // Character at cursor — render with block style or plain
             if cursor_col < line_len {
                 let cursor_char = graphemes[cursor_col];
-                if show_cursor {
-                    spans.push(Span::styled(cursor_char, Style::default().reversed()));
-                } else {
-                    spans.push(Span::from(cursor_char));
-                }
+                spans.push(cursor_span(cursor_char, show_cursor, Style::default().reversed()));
             } else {
                 // Past end of line — render block cursor or plain space
-                if show_cursor {
-                    spans.push(Span::styled(" ", Style::default().bg(theme.accent)));
-                } else {
-                    spans.push(Span::from(" "));
-                }
+                spans.push(cursor_span(" ", show_cursor, Style::default().bg(theme.accent)));
             }
 
             // Text after cursor

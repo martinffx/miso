@@ -10,9 +10,9 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::style::Print;
 use ratatui::crossterm::terminal::supports_keyboard_enhancement;
 use ratatui::crossterm::terminal::{self};
-use ratatui::{Terminal, TerminalOptions, Viewport};
 use ratatui::text::Text;
 use ratatui::widgets::{Paragraph, Widget};
+use ratatui::{Terminal, TerminalOptions, Viewport};
 use std::io;
 use tokio::sync::mpsc;
 use tracing::trace;
@@ -74,6 +74,14 @@ impl App {
         })
     }
 
+    fn handle_cmd(&mut self, cmd: Cmd) -> io::Result<bool> {
+        if let Cmd::Quit = cmd {
+            return Ok(true);
+        }
+        self.dispatch_cmd(cmd)?;
+        Ok(false)
+    }
+
     pub async fn run(&mut self) -> io::Result<()> {
         let mut tick = tokio::time::interval(tokio::time::Duration::from_millis(16));
 
@@ -87,20 +95,18 @@ impl App {
                     let cmds = update(&mut self.state, msg);
                     trace!(cmd_count = cmds.len(), "msg processed");
                     for cmd in cmds {
-                        if let Cmd::Quit = cmd {
+                        if self.handle_cmd(cmd)? {
                             return Ok(());
                         }
-                        self.dispatch_cmd(cmd)?;
                     }
                 }
                 _ = tick.tick() => {
                     trace!(tick_count = self.state.tick_count, "event_loop tick");
                     let cmds = update(&mut self.state, Msg::Tick);
                     for cmd in cmds {
-                        if let Cmd::Quit = cmd {
+                        if self.handle_cmd(cmd)? {
                             return Ok(());
                         }
-                        self.dispatch_cmd(cmd)?;
                     }
                     self.terminal.draw(|f| view(&self.state, f))?;
                 }
@@ -127,7 +133,7 @@ impl Drop for App {
             MoveTo(0, viewport_area.bottom()),
             Print("\n"),
         );
-        
+
         // Restore terminal state
         let _ = terminal::disable_raw_mode();
         let _ = self.terminal.show_cursor();
