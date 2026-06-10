@@ -1,9 +1,9 @@
 use std::io;
 
-use crate::agent::protocol::AgentEvent;
+use crate::agent::protocol::{AgentEvent, Command};
 use crate::ui::realm::components::{StatusPlaceholder, StreamPlaceholder};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
-use crate::ui::realm::types::{Id, RealmApp, RenderProjection, TurnSummary, UiMsg};
+use crate::ui::realm::types::{AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg};
 use ratatui::layout::{Constraint, Direction, Layout};
 use tuirealm::application::{Application, ApplicationResult};
 use tuirealm::listener::EventListenerCfg;
@@ -11,6 +11,7 @@ use tuirealm::listener::EventListenerCfg;
 pub struct Model {
     pub app: RealmApp,
     pub terminal: Option<RealmTerminal>,
+    pub command_sink: Option<AgentCommandSink>,
     pub projection: RenderProjection,
     pub turn: TurnSummary,
     pub quit: bool,
@@ -22,6 +23,7 @@ impl Model {
         Ok(Self {
             app: Self::validation_app().map_err(|err| io::Error::other(err.to_string()))?,
             terminal: Some(RealmTerminal::new()?),
+            command_sink: None,
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
             quit: false,
@@ -33,6 +35,21 @@ impl Model {
         Ok(Self {
             app: Self::validation_app()?,
             terminal: None,
+            command_sink: None,
+            projection: RenderProjection::default(),
+            turn: TurnSummary::Idle,
+            quit: false,
+            redraw: true,
+        })
+    }
+
+    pub fn new_for_validation_with_command_sink(
+        command_sink: AgentCommandSink,
+    ) -> ApplicationResult<Self> {
+        Ok(Self {
+            app: Self::validation_app()?,
+            terminal: None,
+            command_sink: Some(command_sink),
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
             quit: false,
@@ -55,6 +72,12 @@ impl Model {
         )?;
         app.active(&Id::Composer)?;
         Ok(app)
+    }
+
+    pub fn send_agent_command(&self, command: Command) {
+        if let Some(command_sink) = &self.command_sink {
+            let _ = command_sink.send(command);
+        }
     }
 
     pub fn update(&mut self, msg: UiMsg) {
@@ -117,6 +140,8 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::protocol::Command;
+    use crate::agent::types::UserMessage;
     use crate::ui::realm::types::Id;
 
     #[test]
@@ -143,5 +168,20 @@ mod tests {
 
         model.update(crate::ui::realm::types::UiMsg::Quit);
         assert!(model.quit);
+    }
+
+    #[test]
+    fn model_dispatches_existing_agent_command_protocol() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let model = Model::new_for_validation_with_command_sink(tx).unwrap();
+
+        model.send_agent_command(Command::Enqueue(UserMessage::new("hello")));
+        model.send_agent_command(Command::Cancel);
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::Enqueue(UserMessage::new("hello"))
+        );
+        assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     }
 }
