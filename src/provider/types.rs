@@ -1,5 +1,5 @@
 /// Events emitted by a provider's stream.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderEvent {
     /// A chunk of text from the model.
     TextDelta(String),
@@ -22,7 +22,7 @@ pub enum StopReason {
 }
 
 /// Errors that can occur in the provider layer.
-#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum ProviderError {
     /// An error returned by the provider's API.
     #[error("API error: {message}")]

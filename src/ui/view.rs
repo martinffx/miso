@@ -4,7 +4,7 @@ use crate::ui::state::{State, StatusMode};
 use crate::ui::theme::use_theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout};
-use ratatui::style::{Style, Stylize};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use tracing::trace;

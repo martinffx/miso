@@ -1,0 +1,75 @@
+use crate::agent::protocol::{AgentEvent, Command};
+use crate::agent::types::{EntryStatus, Session};
+use tokio::sync::mpsc;
+use tuirealm::application::Application;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Id {
+    Composer,
+    Stream,
+    Approval,
+    Status,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiMsg {
+    SubmitComposer(String),
+    ComposerChanged,
+    Interrupt,
+    Agent(AgentEvent),
+    Tick,
+    Redraw,
+    Quit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TurnSummary {
+    #[default]
+    Idle,
+    Streaming,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RenderProjection {
+    pub latest_session: Option<Session>,
+    pub committed_count: usize,
+    pub live_status: Option<EntryStatus>,
+}
+
+pub type AgentCommandSink = mpsc::UnboundedSender<Command>;
+pub type AgentCommandReceiver = mpsc::UnboundedReceiver<Command>;
+pub type RealmApp = Application<Id, UiMsg, AgentEvent>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::protocol::{AgentEvent, Command};
+    use crate::agent::types::{Session, UserMessage};
+
+    #[test]
+    fn component_ids_cover_initial_realm_components() {
+        let ids = [Id::Composer, Id::Stream, Id::Approval, Id::Status];
+        assert_eq!(ids.len(), 4);
+    }
+
+    #[test]
+    fn ui_messages_reuse_existing_agent_event_protocol() {
+        let event = AgentEvent::SessionSnapshot(Session::default());
+        let msg = UiMsg::Agent(event.clone());
+        assert_eq!(msg, UiMsg::Agent(event));
+    }
+
+    #[test]
+    fn command_sink_alias_targets_existing_agent_command_protocol() {
+        let (tx, mut rx): (AgentCommandSink, AgentCommandReceiver) =
+            tokio::sync::mpsc::unbounded_channel();
+        tx.send(Command::Enqueue(UserMessage::new("hello")))
+            .unwrap();
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::Enqueue(UserMessage::new("hello"))
+        );
+    }
+}

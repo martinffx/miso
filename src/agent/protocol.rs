@@ -2,7 +2,7 @@ use crate::agent::types::{Session, UserMessage};
 use crate::provider::types::ProviderError;
 
 /// Commands sent from the UI to the agent.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Append a user message to the session queue and wake the loop.
     Enqueue(UserMessage),
@@ -12,7 +12,7 @@ pub enum Command {
 }
 
 /// Events sent from the agent to the UI.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
     /// The full session state, sent on every change.
     SessionSnapshot(Session),
@@ -22,7 +22,7 @@ pub enum AgentEvent {
 }
 
 /// Errors that can occur in the agent loop.
-#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum AgentError {
     /// An error originating from the provider layer.
     #[error("Provider error: {0}")]
