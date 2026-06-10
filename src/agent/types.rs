@@ -5,7 +5,7 @@ use uuid::Uuid;
 pub type EntryId = Uuid;
 
 /// A single entry in the conversation log.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub id: EntryId,
     pub role: Role,
@@ -47,7 +47,7 @@ pub enum Role {
 }
 
 /// The content of an entry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryContent {
     Text(String),
     // ToolCall and ToolResult are stubbed for v2
@@ -66,7 +66,7 @@ pub enum EntryStatus {
 }
 
 /// A user message waiting to be submitted.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserMessage {
     pub content: String,
 }
@@ -80,7 +80,7 @@ impl UserMessage {
 }
 
 /// Per-call settings that can change mid-session.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallSettings {
     pub model: String,
     pub reasoning_effort: Option<Effort>,
@@ -119,7 +119,7 @@ pub enum Effort {
 /// The log is the conversation that happened. The queue is what the user
 /// has said while the agent was busy — already said, already part of the
 /// conversation, not a draft.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     pub id: Uuid,
     pub log: Vec<Entry>,

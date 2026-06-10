@@ -1,4 +1,3 @@
-use ratatui::prelude::Stylize;
 use ratatui::style::{Color, ParseColorError, Style};
 use std::sync::OnceLock;
 
