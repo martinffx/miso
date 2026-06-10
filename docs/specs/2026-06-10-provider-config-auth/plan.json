@@ -1,0 +1,409 @@
+{
+  "feature": "provider-config-auth",
+  "spec": "docs/specs/2026-06-10-provider-config-auth/design.md",
+  "goal": "Add file-backed provider configuration, separate auth storage, fail-fast startup validation, and minimal clap auth commands for openai and openrouter without building model selection UI.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Config Schema And Startup Resolution",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Reshape config into file-backed runtime settings",
+          "depends_on": [],
+          "inputs": [
+            "Approved design at docs/specs/2026-06-10-provider-config-auth/design.md",
+            "Current src/config.rs",
+            "Existing startup flow in src/main.rs"
+          ],
+          "description": "Replace the current flat config shape with a file-backed runtime config that can represent the active provider, active model, and per-provider non-secret auth preference. Keep UI settings in the same file. The loader should ensure the config file exists by creating it with default contents when missing, then read and parse it. Remove any silent runtime fallback that bypasses the file.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/config.rs",
+              "src/main.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "missing config file causes default config contents to be written and loaded",
+              "parsed config includes top-level provider, model, theme, and log_level",
+              "parsed config includes provider sections for openai and openrouter"
+            ],
+            "acceptance": [
+              "No in-memory-only default path remains for normal startup",
+              "Config file is created before runtime config is consumed"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Add env-over-file config overlay and startup validation",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "T1 config shape",
+            "Design sections Constraints, Config Resolution, and Error Handling"
+          ],
+          "description": "Implement runtime env overlay for scalar active settings only: MISO_PROVIDER, MISO_MODEL, MISO_THEME, MISO_LOG_LEVEL, and MISO_REASONING_EFFORT. Add validation for unsupported provider values and empty model values before provider construction. Ensure errors are fail-fast and actionable.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/config.rs",
+              "src/main.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "env values override file values for supported scalar settings",
+              "unsupported provider values return startup errors that name supported providers",
+              "empty model values return startup errors before any provider call"
+            ],
+            "acceptance": [
+              "Tests cover env precedence and validation failures",
+              "Fail-fast validation runs before provider construction"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Auth Store And Credential Resolution",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Create auth store module and record types",
+          "depends_on": [],
+          "inputs": [
+            "Approved auth store path and JSON shape from design",
+            "Existing config and startup code"
+          ],
+          "description": "Create a dedicated auth module for reading and writing ~/.local/share/miso/auth.json. Define typed auth records for OpenAI OAuth and OpenRouter API key storage. Keep this module focused on storage, decoding, permissions, and provider-keyed lookup.",
+          "files": {
+            "create": [
+              "src/auth.rs"
+            ],
+            "modify": [
+              "src/lib.rs",
+              "Cargo.toml"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "auth store decodes valid OAuth and API-key records",
+              "missing auth store reads as empty state",
+              "invalid auth store JSON returns a parse error",
+              "write path uses 0600 permissions"
+            ],
+            "acceptance": [
+              "Auth store path and record shapes match the approved design"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Resolve credentials with env-over-auth-store precedence",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "T3 auth module",
+            "Design section Auth Resolution",
+            "Provider env names OPENAI_API_KEY and OPENROUTER_API_KEY"
+          ],
+          "description": "Implement credential resolution helpers for the active provider. OPENAI_API_KEY and OPENROUTER_API_KEY must override stored auth records. For v1, OpenAI API key is env-only, OpenAI OAuth comes from auth store, and OpenRouter API key may come from env or auth store. Missing usable credentials must fail fast with provider-specific instructions.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/auth.rs",
+              "src/main.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "OPENAI_API_KEY wins over stored OpenAI OAuth preference",
+              "OPENROUTER_API_KEY wins over stored OpenRouter API key",
+              "missing OpenAI credentials produce provider-specific setup instructions",
+              "missing OpenRouter credentials produce provider-specific setup instructions"
+            ],
+            "acceptance": [
+              "Credential precedence matches env over auth store",
+              "Missing credentials fail before provider requests start"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Provider Factory And Provider-Specific Behavior",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Introduce provider factory for active provider construction",
+          "depends_on": [
+            "T2",
+            "T4"
+          ],
+          "inputs": [
+            "Existing src/provider/openai.rs implementation",
+            "Existing provider trait and provider event types",
+            "T1 and T4 runtime config and credential resolution"
+          ],
+          "description": "Create a provider construction seam that selects the active provider from config rather than hard-coding OpenAI in main.rs. Keep the external Provider trait shape intact so the agent loop does not need to change. The factory should take resolved runtime config plus resolved credentials and return the chosen provider implementation or a startup error.",
+          "files": {
+            "create": [
+              "src/provider/factory.rs"
+            ],
+            "modify": [
+              "src/provider/mod.rs",
+              "src/main.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "startup constructs OpenAI when provider is openai",
+              "startup constructs OpenRouter when provider is openrouter",
+              "factory errors are surfaced before the TUI starts"
+            ],
+            "acceptance": [
+              "Existing agent loop integration still compiles against the same Provider trait"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Update OpenAI provider for model normalization and explicit credential validation",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "Existing src/provider/openai.rs",
+            "Design section Provider Behavior",
+            "T5 provider factory inputs"
+          ],
+          "description": "Refactor the OpenAI provider constructor so it no longer relies on the old flat config. Add explicit credential validation during construction and normalize only the openai/ prefix for OpenAI model IDs before requests are built. Keep endpoint validation strict and fail on invalid HTTPS configuration.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/openai.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "empty OpenAI credentials fail during provider construction",
+              "openai/gpt-5.5 becomes gpt-5.5 only for the OpenAI provider",
+              "non-prefixed OpenAI model IDs pass through unchanged",
+              "invalid endpoint and non-HTTPS endpoint tests still pass"
+            ],
+            "acceptance": [
+              "OpenAI provider no longer depends on the old flat config fields"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Add OpenRouter provider using the OpenAI-compatible transport",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "Existing OpenAI-compatible request building logic",
+            "Design section Provider Behavior",
+            "T5 provider factory seam"
+          ],
+          "description": "Add an OpenRouter provider implementation that reuses the OpenAI-compatible transport shape but uses the OpenRouter base URL and leaves model IDs unchanged. Include any non-secret request headers chosen by the design. Keep this implementation independent from OpenAI-specific model normalization.",
+          "files": {
+            "create": [
+              "src/provider/openrouter.rs"
+            ],
+            "modify": [
+              "src/provider/mod.rs",
+              "src/provider/factory.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "OpenRouter provider targets https://openrouter.ai/api/v1",
+              "model IDs like moonshotai/kimi-k2.6 and openai/gpt-5.5 pass through unchanged",
+              "OpenRouter provider fails on missing credentials before the first request"
+            ],
+            "acceptance": [
+              "Tests verify OpenRouter-specific request construction behavior"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Auth Commands And CLI Entry Point",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Add clap CLI parsing for run and auth commands",
+          "depends_on": [],
+          "inputs": [
+            "Approved CLI shape from design",
+            "Current src/main.rs",
+            "Existing dependencies in Cargo.toml"
+          ],
+          "description": "Introduce a small CLI surface with miso, miso auth openai, and miso auth openrouter. Keep parsing and command dispatch separate from startup config logic so normal app startup remains simple. No model-selection or config-management commands are needed in this phase.",
+          "files": {
+            "create": [
+              "src/cli.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "src/main.rs",
+              "src/lib.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "miso still runs normal startup",
+              "miso auth openai dispatches to auth flow instead of TUI startup",
+              "miso auth openrouter dispatches to API-key storage flow instead of TUI startup"
+            ],
+            "acceptance": [
+              "CLI argument parsing tests cover supported subcommands"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Implement miso auth openrouter storage flow",
+          "depends_on": [
+            "T3",
+            "T8"
+          ],
+          "inputs": [
+            "T3 auth store module",
+            "T8 CLI dispatch",
+            "Design section API Design"
+          ],
+          "description": "Implement the OpenRouter auth command. Support both interactive prompt mode and --api-key flag mode. The command should store the API key in the auth store without logging secrets and exit cleanly without starting the TUI.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/cli.rs",
+              "src/auth.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "miso auth openrouter --api-key writes the expected auth record",
+              "interactive path stores the same record shape",
+              "auth store file is created with 0600"
+            ],
+            "acceptance": [
+              "No secret values appear in logs or error messages"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Implement miso auth openai browser OAuth flow",
+          "depends_on": [
+            "T3",
+            "T8"
+          ],
+          "inputs": [
+            "OpenCode reference flow for browser OAuth",
+            "T3 auth store module",
+            "T8 CLI dispatch",
+            "Design section Provider Behavior"
+          ],
+          "description": "Implement browser-based OpenAI OAuth as an explicit auth command that stores an OAuth auth record. Match the approved v1 scope: browser flow only, no headless or device flow. Keep the OAuth implementation behind a narrow module boundary so startup only consumes stored credentials.",
+          "files": {
+            "create": [
+              "src/auth/openai_oauth.rs"
+            ],
+            "modify": [
+              "src/cli.rs",
+              "src/auth.rs",
+              "src/lib.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "OAuth command starts the browser flow and stores a successful auth record",
+              "stored auth record includes access token, refresh token, expiry, and account ID when available",
+              "failed callback or malformed token exchange surfaces a clear auth error"
+            ],
+            "acceptance": [
+              "Normal startup never launches the OAuth flow automatically"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Startup Integration And Quality Gates",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Wire startup end-to-end and preserve session settings behavior",
+          "depends_on": [
+            "T5",
+            "T6",
+            "T7",
+            "T9",
+            "T10"
+          ],
+          "inputs": [
+            "T1 through T10",
+            "Existing CallSettings and agent startup in src/main.rs"
+          ],
+          "description": "Connect resolved config and provider selection into the existing startup path. Ensure the initial CallSettings still receive the active model and reasoning effort after env overlay. Confirm that TUI startup only happens after config, credential resolution, and provider construction succeed.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/main.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "successful startup passes the resolved active model into CallSettings",
+              "fail-fast config and auth errors stop before TUI initialization"
+            ],
+            "acceptance": [
+              "Existing startup behavior for theme and tracing still works"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Run full verification and close gaps",
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "All previous tasks",
+            "Existing test suite"
+          ],
+          "description": "Run the relevant quality gates, fix any regressions, and ensure new tests cover the config, auth, provider, and CLI seams. This task is for stabilization only, not new feature scope.",
+          "files": {
+            "create": [],
+            "modify": [
+              "implementation and test files only as needed to fix discovered regressions"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo test passes",
+              "cargo check passes"
+            ],
+            "acceptance": [
+              "New tests cover startup config creation, env precedence, auth storage, provider selection, and CLI auth commands",
+              "No unrelated behavior regresses in the agent loop or TUI startup"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

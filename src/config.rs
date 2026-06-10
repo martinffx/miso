@@ -1,5 +1,6 @@
 use crate::agent::types::Effort;
 use serde::Deserialize;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Static configuration read once at startup.
@@ -15,6 +16,8 @@ pub struct Config {
     #[serde(default = "default_provider")]
     pub provider: String,
     #[serde(default)]
+    pub providers: ProvidersConfig,
+    #[serde(default)]
     pub api_key: String,
     #[serde(default)]
     pub endpoint: Option<String>,
@@ -24,12 +27,34 @@ pub struct Config {
     pub reasoning_effort: Option<Effort>,
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+pub struct ProvidersConfig {
+    #[serde(default)]
+    pub openai: ProviderConfig,
+    #[serde(default)]
+    pub openrouter: ProviderConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+pub struct ProviderConfig {
+    #[serde(default)]
+    pub auth: String,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             theme: String::new(),
             log_level: default_log_level(),
             provider: default_provider(),
+            providers: ProvidersConfig {
+                openai: ProviderConfig {
+                    auth: "oauth".to_string(),
+                },
+                openrouter: ProviderConfig {
+                    auth: "api_key".to_string(),
+                },
+            },
             api_key: String::new(),
             endpoint: None,
             model: default_model(),
@@ -46,27 +71,23 @@ fn default_provider() -> String {
     "openai".to_string()
 }
 
-fn default_model() -> String {
-    "gpt-4o-mini".to_string()
+    fn default_model() -> String {
+    "openai/gpt-5.5".to_string()
 }
 
 impl Config {
     /// Load config from the platform-specific config directory.
-    /// Falls back to default config if the file is missing.
+    /// Creates the default config file if missing, then loads it.
     pub fn load() -> Result<Self, ConfigError> {
-        let config_path = config_path();
-        if !config_path.exists() {
-            return Ok(Config::default());
-        }
-        Self::load_from(config_path)
+        Self::load_from(config_path())
     }
 
     /// Load config from an explicit TOML file path.
-    /// If the file doesn't exist, returns default config.
+    /// If the file doesn't exist, creates it with default contents first.
     pub fn load_from<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError> {
         let path = path.as_ref();
         if !path.exists() {
-            return Ok(Self::default());
+            write_default_config(path)?;
         }
         let contents = std::fs::read_to_string(path)
             .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))?;
@@ -74,6 +95,26 @@ impl Config {
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
         Ok(config)
     }
+}
+
+fn write_default_config(path: &Path) -> Result<(), ConfigError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| ConfigError::ReadError(parent.to_path_buf(), e))?;
+    }
+    fs::write(path, default_config_toml()).map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))
+}
+
+fn default_config_toml() -> &'static str {
+    concat!(
+        "provider = \"openai\"\n",
+        "model = \"openai/gpt-5.5\"\n",
+        "theme = \"\"\n",
+        "log_level = \"info\"\n\n",
+        "[providers.openai]\n",
+        "auth = \"oauth\"\n\n",
+        "[providers.openrouter]\n",
+        "auth = \"api_key\"\n"
+    )
 }
 
 fn config_path() -> PathBuf {
@@ -115,17 +156,24 @@ mod tests {
         assert_eq!(config.theme, "");
         assert_eq!(config.log_level, "info");
         assert_eq!(config.provider, "openai");
+        assert_eq!(config.providers.openai.auth, "oauth");
+        assert_eq!(config.providers.openrouter.auth, "api_key");
         assert_eq!(config.api_key, "");
         assert_eq!(config.endpoint, None);
-        assert_eq!(config.model, "gpt-4o-mini");
+        assert_eq!(config.model, "openai/gpt-5.5");
         assert_eq!(config.reasoning_effort, None);
     }
 
     #[test]
     fn load_from_missing_file_returns_defaults() {
-        let config = Config::load_from("/nonexistent/path/config.toml").unwrap();
+        let tempdir = tempfile::tempdir().unwrap();
+        let path = tempdir.path().join("config.toml");
+
+        let config = Config::load_from(&path).unwrap();
+
         assert_eq!(config.provider, "openai");
-        assert_eq!(config.model, "gpt-4o-mini");
+        assert_eq!(config.model, "openai/gpt-5.5");
+        assert!(path.exists());
     }
 
     #[test]
@@ -204,5 +252,51 @@ reasoning_effort = "high"
         let config: Config = toml::from_str(empty).unwrap_or_default();
         assert_eq!(config.theme, "");
         assert_eq!(config.log_level, "info");
+    }
+
+    #[test]
+    fn load_from_missing_file_creates_default_config() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let path = tempdir.path().join("config.toml");
+
+        let config = Config::load_from(&path).unwrap();
+
+        assert!(path.exists());
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("provider = \"openai\""));
+        assert!(contents.contains("model = \"openai/gpt-5.5\""));
+        assert!(contents.contains("[providers.openai]"));
+        assert!(contents.contains("auth = \"oauth\""));
+        assert!(contents.contains("[providers.openrouter]"));
+        assert_eq!(config.provider, "openai");
+        assert_eq!(config.model, "openai/gpt-5.5");
+    }
+
+    #[test]
+    fn load_from_valid_toml_parses_provider_sections() {
+        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+        write!(
+            tmpfile,
+            r#"
+provider = "openrouter"
+model = "moonshotai/kimi-k2.6"
+theme = "catppuccin"
+log_level = "debug"
+
+[providers.openai]
+auth = "oauth"
+
+[providers.openrouter]
+auth = "api_key"
+"#
+        )
+        .unwrap();
+
+        let config = Config::load_from(tmpfile.path()).unwrap();
+
+        assert_eq!(config.provider, "openrouter");
+        assert_eq!(config.model, "moonshotai/kimi-k2.6");
+        assert_eq!(config.providers.openai.auth, "oauth");
+        assert_eq!(config.providers.openrouter.auth, "api_key");
     }
 }
