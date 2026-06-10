@@ -1,0 +1,512 @@
+{
+  "feature": "tui-realm-migration",
+  "spec": "docs/specs/2026-06-10-tui-realm-migration/design.md",
+  "goal": "Replace Miso's custom TEA-style UI architecture with tui-realm while preserving native scrollback, no alternate screen, the existing provider-backed agent loop, composer input, snapshot streaming, and interrupt behavior.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Blocker Validation Foundation",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Add tui-realm dependencies and resolve ratatui upgrade fallout",
+          "depends_on": [],
+          "inputs": [
+            "design.md dependency findings: tui-realm 4.x uses ratatui 0.30 and crossterm 0.29",
+            "Current Cargo.toml uses ratatui 0.29 with scrolling-regions",
+            "Current code imports ratatui types across src/ui/*, src/msg.rs, and src/cmd.rs"
+          ],
+          "description": "Add tuirealm, tui-realm-stdlib, and tui-realm-textarea dependencies. Upgrade ratatui/crossterm-compatible usage as needed so the current codebase still compiles before the migration cutover. Keep the old UI shell intact in this task; this task only establishes dependency compatibility.",
+          "files": {
+            "create": [],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "existing Rust files only where required by ratatui/crossterm API changes"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "cargo check passes",
+              "No old UI files are deleted in this task",
+              "ratatui resolves to the version required by tui-realm"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Define migrated UI model boundary types",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md sections: UI Messages, User Events, Agent Boundary, Data Model",
+            "Existing protocol types in src/agent/protocol.rs and src/agent/types.rs"
+          ],
+          "description": "Create the type surface for the tui-realm app: component IDs, UI messages, turn summary, and render projection state. Reuse crate::agent::protocol::{AgentEvent, Command} and crate::agent::types::{Session, UserMessage, EntryStatus} instead of defining duplicate agent protocol types. Keep these types independent from the old Msg/Cmd reducer architecture so future tasks can migrate toward them cleanly.",
+          "files": {
+            "create": [
+              "src/ui/realm/mod.rs",
+              "src/ui/realm/types.rs"
+            ],
+            "modify": [
+              "src/ui/mod.rs",
+              "src/lib.rs if shared exports are needed"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "New types do not depend on src/msg.rs, src/cmd.rs, or src/ui/update.rs",
+              "New UI model types reuse the existing AgentEvent::SessionSnapshot and AgentEvent::Error protocol",
+              "New UI model command dispatch can target existing Command::Enqueue(UserMessage) and Command::Cancel",
+              "No duplicate AgentCommand, token-delta event, or tool-approval protocol is introduced"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Build a tui-realm terminal bridge for inline scrollback",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "design.md Scrollback Boundary and Terminal Bridge sections",
+            "Current scrollback implementation in src/ui/app.rs using TerminalOptions { viewport: Viewport::Inline(8) } and terminal.insert_before(...) ",
+            "tui-realm CrosstermTerminalAdapter::new_with_options and TerminalAdapter::raw_mut()"
+          ],
+          "description": "Create a project-local terminal bridge around tui-realm's crossterm terminal adapter. It must initialize an inline viewport without entering alternate screen, draw tui-realm frames, insert finalized history before the viewport, and restore raw mode/terminal state. This bridge is the only acceptable project-local adapter because native scrollback is a hard product constraint.",
+          "files": {
+            "create": [
+              "src/ui/realm/terminal.rs"
+            ],
+            "modify": [
+              "src/ui/realm/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "Terminal bridge construction uses Viewport::Inline",
+              "There is no alternate-screen entry in the bridge",
+              "insert_history uses the raw ratatui terminal path or equivalent and is callable independently of old App"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Create a minimal tui-realm validation model",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "design.md Chosen Approach and Target Component Structure",
+            "New boundary types from T2",
+            "Terminal bridge from T3"
+          ],
+          "description": "Create a minimal tui-realm model that mounts enough components to validate the framework shell: a composer placeholder, a stream/status placeholder, and event handling for tick/redraw/quit. This model is a validation target, not the final UI. Keep old runtime wiring intact until the model proves compile-time viability.",
+          "files": {
+            "create": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/mod.rs",
+              "src/ui/realm/components/status.rs",
+              "src/ui/realm/components/stream.rs"
+            ],
+            "modify": [
+              "src/ui/realm/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "The model owns Application<Id, UiMsg, AgentEvent>",
+              "The model can mount and render at least one tui-realm component",
+              "The old custom App still exists and has not been deleted"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Agent Event and Command Integration",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Preserve the existing agent task boundary",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "design.md Agent Boundary section",
+            "Existing src/agent/protocol.rs, src/agent/loop_task.rs, and src/agent/types.rs",
+            "New tui-realm model boundary types from T2"
+          ],
+          "description": "Keep the provider-backed agent_task and current protocol as the migration boundary. Add any small UI-side adapter/type plumbing needed for the tui-realm model to hold an UnboundedSender<Command> and receive AgentEvent values, but do not modify the agent loop into a stub executor and do not add parallel command/event enums.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/main.rs channel type usage when the new shell is wired in a later task"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "Existing agent task signatures remain centered on mpsc::UnboundedReceiver<Command> and mpsc::Sender<AgentEvent>",
+              "The UI model imports and uses crate::agent::protocol::Command rather than a new AgentCommand type",
+              "Tool approval remains explicitly future/protocol-v2 work"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Add an agent event source for tui-realm user events",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "tui-realm event source/port capabilities from the design research",
+            "Agent event channel emitted by the existing agent_task",
+            "design.md User Events section"
+          ],
+          "description": "Bridge agent events into the tui-realm model as AgentEvent user events or the approved app-shell bridge equivalent. Prefer tui-realm async ports if they fit the channel shape. If async ports are too awkward, keep the bridge inside the tui-realm model loop while preserving tui-realm as the UI owner.",
+          "files": {
+            "create": [
+              "src/ui/realm/agent_events.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "An AgentEvent::SessionSnapshot(Session) can reach model handling without using old Msg",
+              "No component owns the agent task or performs LLM/tool IO directly",
+              "The chosen event-source strategy is documented in comments or the spec Implementation Notes if it differs from async ports"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Dispatch user-triggered work through the agent command sink",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "Existing Command type from src/agent/protocol.rs",
+            "Existing agent task boundary from T5",
+            "Model from T4"
+          ],
+          "description": "Wire the tui-realm model so app-level messages can send agent commands through a command sink. This covers submitted composer text and interrupt using the existing protocol. Tool approval/denial is intentionally not implemented until the agent protocol grows approval support.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "Submitting text sends Command::Enqueue(UserMessage::new(text))",
+              "Interrupt sends Command::Cancel when work is active",
+              "No approval/run-tool command is invented by the UI migration"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "tui-realm Components",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Implement composer with tui-realm-textarea",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "design.md Composer section",
+            "tui-realm-textarea component API",
+            "Existing theme roles in src/ui/theme.rs"
+          ],
+          "description": "Create the composer as a tui-realm app component backed by tui-realm-textarea. It must support multi-line text entry, submit current contents, clear after submission, and basic editing. Exact current Emacs-style keybindings, kill ring behavior, and custom cursor rendering are not required.",
+          "files": {
+            "create": [
+              "src/ui/realm/components/composer.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/mod.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "Composer mounts as Id::Composer and is active by default",
+              "Typing changes composer state",
+              "Submit emits UiMsg::SubmitComposer or equivalent with current text",
+              "Submit clears composer contents"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Implement live stream view and scrollback commit path",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "design.md Stream View and Scrollback Boundary sections",
+            "Terminal bridge from T3",
+            "Agent event source from T6"
+          ],
+          "description": "Implement live stream rendering for uncommitted agent output and commit finalized lines to native scrollback. The UI should retain only the live tail after commit and should not store a full transcript. The commit rule can start with newline-based stable lines, matching the existing behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/stream.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/terminal.rs if commit formatting needs bridge support"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "AgentEvent::SessionSnapshot updates the live stream projection from the in-flight assistant entry",
+              "Finalized assistant entries are inserted through terminal bridge history insertion",
+              "After commit, the live stream projection excludes committed finalized entries",
+              "UI state does not accumulate full transcript history"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Reserve future tool approval seam",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "design.md Approval Prompt and Component IDs sections",
+            "Current protocol-v2 stubs in src/agent/protocol.rs, src/agent/types.rs, and src/provider/types.rs",
+            "Model/component boundaries from T2-T7"
+          ],
+          "description": "Reserve the model/component seam for future tool approval without adding fake protocol support. If an Id::Approval placeholder is useful, keep it inert and documented. Do not create ToolCallProposed, run-tool, or deny-tool UI protocol in this migration.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/mod.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "No production path references nonexistent AgentEvent::ToolCallProposed or run-tool/deny-tool commands",
+              "Future approval seam is documented in code comments or spec Implementation Notes if any placeholder remains",
+              "Current composer/stream/status focus behavior is unaffected"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Implement status line and spinner behavior",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "design.md Status Line section",
+            "Existing theme roles in src/ui/theme.rs",
+            "tui-realm tick event behavior"
+          ],
+          "description": "Implement a status component that renders idle, streaming, interrupted, and error states from the current session/protocol. Spinner animation should be driven by tui-realm ticks instead of the old Tokio tick interval. Awaiting-approval and running-tool statuses are future protocol-v2 states only.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/status.rs",
+              "src/ui/realm/model.rs",
+              "existing theme/component internals only if needed for reuse"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "Status changes on submit, session snapshot streaming/finalization, interrupt, and error",
+              "Spinner advances on tui-realm tick events",
+              "Status component does not depend on old State or StatusLine types"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Cutover and Removal",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Wire main.rs to the tui-realm model",
+          "depends_on": [
+            "T8",
+            "T9",
+            "T10",
+            "T11"
+          ],
+          "inputs": [
+            "Terminal bridge from T3",
+            "Model from T4",
+            "Agent command/event bridge from T5-T7",
+            "Components from T8-T11"
+          ],
+          "description": "Replace startup wiring so main.rs launches the tui-realm model with the existing provider-backed agent task instead of the old ui::app::App, custom input task, and old UI message/command channels. Preserve config loading, tracing initialization, theme initialization, provider creation, and agent task spawning.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "src/ui/mod.rs",
+              "src/lib.rs if exports change"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check",
+              "cargo run manual smoke test"
+            ],
+            "acceptance": [
+              "Running the binary starts the tui-realm UI shell",
+              "No custom input task is spawned",
+              "Config, tracing, theme initialization, provider creation, and agent_task spawning still happen before or alongside UI rendering as appropriate"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Remove old custom UI architecture",
+          "depends_on": [
+            "T12"
+          ],
+          "inputs": [
+            "Successful tui-realm shell cutover from T12",
+            "design.md No long-term dual path constraint"
+          ],
+          "description": "Delete or retire old UI-framework files and old UI message/command primitives that are no longer part of the architecture. Keep only reusable theme/presentational code that is still used by tui-realm components.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/mod.rs",
+              "src/lib.rs"
+            ],
+            "delete": [
+              "src/ui/app.rs",
+              "src/ui/input.rs",
+              "src/ui/update.rs",
+              "src/ui/state.rs if all shared types moved",
+              "src/msg.rs",
+              "src/cmd.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check"
+            ],
+            "acceptance": [
+              "No production module imports old Msg, old Cmd, old State, or old update",
+              "No long-term parallel UI shell remains",
+              "Reusable theme/components remain only if referenced by new tui-realm components"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Replace tests with behavior-focused tui-realm/model tests",
+          "depends_on": [
+            "T13"
+          ],
+          "inputs": [
+            "New model/component seams from T4-T11",
+            "Existing old reducer tests as behavior references only",
+            "design.md acceptance criteria"
+          ],
+          "description": "Remove tests that assert old internal reducer architecture and add behavior-focused tests around the new seams. Test the model and components through tui-realm-compatible interfaces where possible: submit flow, session snapshot handling, interrupt behavior, scrollback commit bookkeeping, and status changes.",
+          "files": {
+            "create": [
+              "src/ui/realm/tests.rs or colocated component/model test modules"
+            ],
+            "modify": [
+              "test modules in migrated files",
+              "old tests inside removed modules"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo test"
+            ],
+            "acceptance": [
+              "Tests cover composer submit, session snapshot stream projection, scrollback commit bookkeeping, interrupt, and status transitions",
+              "Tests do not require the old reducer architecture"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Manual terminal validation and spec sync",
+          "depends_on": [
+            "T14"
+          ],
+          "inputs": [
+            "Completed cutover and tests from T12-T14",
+            "design.md acceptance criteria"
+          ],
+          "description": "Run the migrated app manually to validate terminal behavior that is hard to prove in unit tests. Update the design spec's Implementation Notes with any final decisions from implementation, especially terminal bridge strategy and agent event-source strategy.",
+          "files": {
+            "create": [],
+            "modify": [
+              "docs/specs/2026-06-10-tui-realm-migration/design.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo run manual smoke test",
+              "cargo check",
+              "cargo test"
+            ],
+            "acceptance": [
+              "cargo run starts without entering alternate screen",
+              "Submitted text reaches the existing agent loop and renders provider-backed session snapshots when provider configuration is available",
+              "Finalized output remains in native terminal scrollback after exit",
+              "Future approval seam remains documented without fake runtime protocol",
+              "design.md Implementation Notes reflect final terminal bridge and agent event-source decisions"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
