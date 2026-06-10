@@ -33,6 +33,22 @@ fn init_tracing(config: &miso::config::Config) {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    let command = miso::cli::parse_from(std::env::args_os())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    match command {
+        miso::cli::Command::Run => {}
+        miso::cli::Command::AuthOpenAi => {
+            return Err(std::io::Error::other(
+                "miso auth openai is not implemented yet",
+            ));
+        }
+        miso::cli::Command::AuthOpenRouter { .. } => {
+            return Err(std::io::Error::other(
+                "miso auth openrouter is not implemented yet",
+            ));
+        }
+    }
+
     let config = miso::config::Config::load()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     init_tracing(&config);
