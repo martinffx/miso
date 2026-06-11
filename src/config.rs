@@ -3,46 +3,30 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_PROVIDERS: &[&str] = &["openai", "openrouter"];
+pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
+pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
+pub const OPENROUTER_PROVIDER: &str = "openrouter";
+const LEGACY_OPENAI_PROVIDER: &str = "openai";
+
+const SUPPORTED_PROVIDERS: &[&str] = &[
+    OPENAI_OAUTH_PROVIDER,
+    OPENAI_API_KEY_PROVIDER,
+    OPENROUTER_PROVIDER,
+];
 
 /// Static configuration read once at startup.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Config {
-    // UI fields
     #[serde(default)]
     pub theme: String,
     #[serde(default = "default_log_level")]
     pub log_level: String,
-
-    // Agent loop fields
     #[serde(default = "default_provider")]
     pub provider: String,
-    #[serde(default)]
-    pub providers: ProvidersConfig,
-    // Legacy fields still exist until provider construction moves fully
-    // onto provider-specific runtime credentials.
-    #[serde(default)]
-    pub api_key: String,
-    #[serde(default)]
-    pub endpoint: Option<String>,
     #[serde(default = "default_model")]
     pub model: String,
     #[serde(default)]
     pub reasoning_effort: Option<Effort>,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
-pub struct ProvidersConfig {
-    #[serde(default)]
-    pub openai: ProviderConfig,
-    #[serde(default)]
-    pub openrouter: ProviderConfig,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
-pub struct ProviderConfig {
-    #[serde(default)]
-    pub auth: String,
 }
 
 impl Default for Config {
@@ -51,16 +35,6 @@ impl Default for Config {
             theme: String::new(),
             log_level: default_log_level(),
             provider: default_provider(),
-            providers: ProvidersConfig {
-                openai: ProviderConfig {
-                    auth: "oauth".to_string(),
-                },
-                openrouter: ProviderConfig {
-                    auth: "api_key".to_string(),
-                },
-            },
-            api_key: String::new(),
-            endpoint: None,
             model: default_model(),
             reasoning_effort: None,
         }
@@ -72,7 +46,7 @@ fn default_log_level() -> String {
 }
 
 fn default_provider() -> String {
-    "openai".to_string()
+    OPENAI_OAUTH_PROVIDER.to_string()
 }
 
 fn default_model() -> String {
@@ -80,14 +54,10 @@ fn default_model() -> String {
 }
 
 impl Config {
-    /// Load config from the platform-specific config directory.
-    /// Creates the default config file if missing, then loads it.
     pub fn load() -> Result<Self, ConfigError> {
         Self::load_from(config_path())
     }
 
-    /// Load config from an explicit TOML file path.
-    /// If the file doesn't exist, creates it with default contents first.
     pub fn load_from<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError> {
         let path = path.as_ref();
         if !path.exists() {
@@ -125,6 +95,19 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
+        if self.provider.trim().is_empty() {
+            return Err(ConfigError::Validation(
+                "provider must not be empty".to_string(),
+            ));
+        }
+
+        if self.provider == LEGACY_OPENAI_PROVIDER {
+            return Err(ConfigError::Validation(
+                "unsupported provider 'openai'; use 'openai_oauth', 'openai_api_key', or 'openrouter'"
+                    .to_string(),
+            ));
+        }
+
         if !SUPPORTED_PROVIDERS.contains(&self.provider.as_str()) {
             return Err(ConfigError::Validation(format!(
                 "unsupported provider '{}'; supported providers: {}",
@@ -134,7 +117,9 @@ impl Config {
         }
 
         if self.model.trim().is_empty() {
-            return Err(ConfigError::Validation("model must not be empty".to_string()));
+            return Err(ConfigError::Validation(
+                "model must not be empty".to_string(),
+            ));
         }
 
         Ok(())
@@ -157,19 +142,16 @@ fn write_default_config(path: &Path) -> Result<(), ConfigError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| ConfigError::ReadError(parent.to_path_buf(), e))?;
     }
-    fs::write(path, default_config_toml()).map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))
+    fs::write(path, default_config_toml())
+        .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))
 }
 
 fn default_config_toml() -> &'static str {
     concat!(
-        "provider = \"openai\"\n",
+        "provider = \"openai_oauth\"\n",
         "model = \"openai/gpt-5.5\"\n",
         "theme = \"\"\n",
-        "log_level = \"info\"\n\n",
-        "[providers.openai]\n",
-        "auth = \"oauth\"\n\n",
-        "[providers.openrouter]\n",
-        "auth = \"api_key\"\n"
+        "log_level = \"info\"\n"
     )
 }
 
@@ -213,11 +195,7 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.theme, "");
         assert_eq!(config.log_level, "info");
-        assert_eq!(config.provider, "openai");
-        assert_eq!(config.providers.openai.auth, "oauth");
-        assert_eq!(config.providers.openrouter.auth, "api_key");
-        assert_eq!(config.api_key, "");
-        assert_eq!(config.endpoint, None);
+        assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
         assert_eq!(config.model, "openai/gpt-5.5");
         assert_eq!(config.reasoning_effort, None);
     }
@@ -229,7 +207,7 @@ mod tests {
 
         let config = Config::load_from(&path).unwrap();
 
-        assert_eq!(config.provider, "openai");
+        assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
         assert_eq!(config.model, "openai/gpt-5.5");
         assert!(path.exists());
     }
@@ -240,10 +218,8 @@ mod tests {
         write!(
             tmpfile,
             r#"
-provider = "openai"
-api_key = "test-key-123"
-endpoint = "https://custom.example.com/v1"
-model = "claude-sonnet-4"
+provider = "openrouter"
+model = "moonshotai/kimi-k2.6"
 theme = "catppuccin"
 log_level = "debug"
 reasoning_effort = "high"
@@ -252,13 +228,8 @@ reasoning_effort = "high"
         .unwrap();
 
         let config = Config::load_from(tmpfile.path()).unwrap();
-        assert_eq!(config.provider, "openai");
-        assert_eq!(config.api_key, "test-key-123");
-        assert_eq!(
-            config.endpoint,
-            Some("https://custom.example.com/v1".to_string())
-        );
-        assert_eq!(config.model, "claude-sonnet-4");
+        assert_eq!(config.provider, OPENROUTER_PROVIDER);
+        assert_eq!(config.model, "moonshotai/kimi-k2.6");
         assert_eq!(config.theme, "catppuccin");
         assert_eq!(config.log_level, "debug");
         assert_eq!(config.reasoning_effort, Some(Effort::High));
@@ -279,7 +250,7 @@ reasoning_effort = "high"
         let toml_str = r#"theme = "catppuccin""#;
         let config: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(config.theme, "catppuccin");
-        assert_eq!(config.log_level, "info"); // default when not specified
+        assert_eq!(config.log_level, "info");
     }
 
     #[test]
@@ -287,7 +258,7 @@ reasoning_effort = "high"
         let toml_str = r#"log_level = "debug""#;
         let config: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(config.log_level, "debug");
-        assert_eq!(config.theme, ""); // default when not specified
+        assert_eq!(config.theme, "");
     }
 
     #[test]
@@ -310,6 +281,7 @@ reasoning_effort = "high"
         let config: Config = toml::from_str(empty).unwrap_or_default();
         assert_eq!(config.theme, "");
         assert_eq!(config.log_level, "info");
+        assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
     }
 
     #[test]
@@ -321,57 +293,26 @@ reasoning_effort = "high"
 
         assert!(path.exists());
         let contents = std::fs::read_to_string(&path).unwrap();
-        assert!(contents.contains("provider = \"openai\""));
+        assert!(contents.contains("provider = \"openai_oauth\""));
         assert!(contents.contains("model = \"openai/gpt-5.5\""));
-        assert!(contents.contains("[providers.openai]"));
-        assert!(contents.contains("auth = \"oauth\""));
-        assert!(contents.contains("[providers.openrouter]"));
-        assert_eq!(config.provider, "openai");
+        assert!(!contents.contains("[providers."));
+        assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
         assert_eq!(config.model, "openai/gpt-5.5");
-    }
-
-    #[test]
-    fn load_from_valid_toml_parses_provider_sections() {
-        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
-        write!(
-            tmpfile,
-            r#"
-provider = "openrouter"
-model = "moonshotai/kimi-k2.6"
-theme = "catppuccin"
-log_level = "debug"
-
-[providers.openai]
-auth = "oauth"
-
-[providers.openrouter]
-auth = "api_key"
-"#
-        )
-        .unwrap();
-
-        let config = Config::load_from(tmpfile.path()).unwrap();
-
-        assert_eq!(config.provider, "openrouter");
-        assert_eq!(config.model, "moonshotai/kimi-k2.6");
-        assert_eq!(config.providers.openai.auth, "oauth");
-        assert_eq!(config.providers.openrouter.auth, "api_key");
     }
 
     #[test]
     fn env_values_override_file_values_for_supported_scalar_settings() {
         let mut config = Config {
-            provider: "openai".to_string(),
+            provider: OPENAI_OAUTH_PROVIDER.to_string(),
             model: "openai/gpt-5.5".to_string(),
             theme: "default".to_string(),
             log_level: "info".to_string(),
             reasoning_effort: Some(Effort::Low),
-            ..Config::default()
         };
 
         config
             .apply_env_overrides_from(|key| match key {
-                "MISO_PROVIDER" => Some("openrouter".to_string()),
+                "MISO_PROVIDER" => Some(OPENROUTER_PROVIDER.to_string()),
                 "MISO_MODEL" => Some("moonshotai/kimi-k2.6".to_string()),
                 "MISO_THEME" => Some("catppuccin".to_string()),
                 "MISO_LOG_LEVEL" => Some("debug".to_string()),
@@ -380,7 +321,7 @@ auth = "api_key"
             })
             .unwrap();
 
-        assert_eq!(config.provider, "openrouter");
+        assert_eq!(config.provider, OPENROUTER_PROVIDER);
         assert_eq!(config.model, "moonshotai/kimi-k2.6");
         assert_eq!(config.theme, "catppuccin");
         assert_eq!(config.log_level, "debug");
@@ -398,7 +339,22 @@ auth = "api_key"
 
         assert_eq!(
             err.to_string(),
-            "unsupported provider 'anthropic'; supported providers: openai, openrouter"
+            "unsupported provider 'anthropic'; supported providers: openai_oauth, openai_api_key, openrouter"
+        );
+    }
+
+    #[test]
+    fn legacy_openai_provider_returns_migration_guidance() {
+        let config = Config {
+            provider: LEGACY_OPENAI_PROVIDER.to_string(),
+            ..Config::default()
+        };
+
+        let err = config.validate().unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "unsupported provider 'openai'; use 'openai_oauth', 'openai_api_key', or 'openrouter'"
         );
     }
 

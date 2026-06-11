@@ -7,19 +7,55 @@ use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberI
 
 static TRACING_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
 
+fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::io::Error {
+    std::io::Error::new(kind, err.to_string())
+}
+
 fn resolve_startup_state(
     config: &miso::config::Config,
+    auth_path: &std::path::Path,
     auth_store: &miso::auth::AuthStore,
 ) -> std::io::Result<(
     miso::provider::factory::ActiveProvider,
     miso::agent::types::CallSettings,
 )> {
-    let resolved_auth = miso::auth::resolve_credentials_for_provider(&config.provider, auth_store, |key| {
+    let resolved_auth = miso::auth::resolve_credentials_for_provider(config, auth_store, |key| {
         std::env::var(key).ok()
     })
-    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
+    let resolved_auth = match resolved_auth {
+        miso::auth::ResolvedAuth::OpenAiOAuth {
+            access,
+            refresh,
+            expires,
+            account_id,
+        } => {
+            let refreshed = miso::auth::openai_oauth::refresh_oauth_record_if_needed(
+                auth_path,
+                access,
+                refresh,
+                expires,
+                account_id,
+                || {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .expect("system clock should be after unix epoch")
+                        .as_millis() as u64
+                },
+                miso::auth::openai_oauth::refresh_access_token,
+            )
+            .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
+            miso::auth::ResolvedAuth::OpenAiOAuth {
+                access: refreshed.access,
+                refresh: refreshed.refresh,
+                expires: refreshed.expires,
+                account_id: refreshed.account_id,
+            }
+        }
+        other => other,
+    };
     let provider = miso::provider::factory::build_provider(config, &resolved_auth)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
     let initial_settings = miso::agent::types::CallSettings {
         model: config.model.clone(),
         reasoning_effort: config.reasoning_effort,
@@ -51,36 +87,60 @@ fn init_tracing(config: &miso::config::Config) {
     tracing::info!("tracing initialized");
 }
 
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let command = miso::cli::parse_from(std::env::args_os())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+fn main() -> std::io::Result<()> {
+    let command = match miso::cli::parse_from(std::env::args_os()) {
+        Ok(command) => command,
+        Err(err) => {
+            let kind = err.kind();
+            err.print().map_err(std::io::Error::other)?;
+            if matches!(
+                kind,
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                return Ok(());
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid CLI arguments",
+            ));
+        }
+    };
     match command {
         miso::cli::Command::Run => {}
         miso::cli::Command::AuthOpenAi => {
-            miso::cli::run_openai_auth_command(
-                miso::auth::auth_store_path(),
-                |auth_path| miso::auth::openai_oauth::authorize_and_store(auth_path),
-            )
-            .map_err(std::io::Error::other)?;
+            miso::cli::run_openai_auth_command(miso::auth::auth_store_path(), |auth_path| {
+                miso::auth::openai_oauth::authorize_and_store(auth_path)
+            })
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
             return Ok(());
         }
-        miso::cli::Command::AuthOpenRouter { api_key } => {
+        miso::cli::Command::AuthOpenRouter => {
             miso::cli::run_openrouter_auth_command(
                 miso::auth::auth_store_path(),
-                api_key,
                 miso::cli::prompt_for_openrouter_api_key,
             )
-            .map_err(std::io::Error::other)?;
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
             return Ok(());
         }
     }
 
     let config = miso::config::Config::load()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let auth_store = miso::auth::AuthStore::load_from(miso::auth::auth_store_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let (provider, initial_settings) = resolve_startup_state(&config, &auth_store)?;
+        .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
+    let auth_path = miso::auth::auth_store_path();
+    let auth_store = miso::auth::load_auth_store(&auth_path)
+        .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
+    let (provider, initial_settings) = resolve_startup_state(&config, &auth_path, &auth_store)?;
+
+    let runtime =
+        tokio::runtime::Runtime::new().map_err(|e| startup_error(std::io::ErrorKind::Other, e))?;
+    runtime.block_on(run_app(config, provider, initial_settings))
+}
+
+async fn run_app(
+    config: miso::config::Config,
+    provider: miso::provider::factory::ActiveProvider,
+    initial_settings: miso::agent::types::CallSettings,
+) -> std::io::Result<()> {
     init_tracing(&config);
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
@@ -136,6 +196,7 @@ mod tests {
     use miso::agent::types::Effort;
     use miso::auth::{AuthRecord, AuthStore};
     use miso::config::Config;
+    use std::error::Error;
 
     #[test]
     fn successful_startup_passes_resolved_active_model_into_call_settings() {
@@ -153,7 +214,10 @@ mod tests {
             },
         );
 
-        let (_provider, settings) = resolve_startup_state(&config, &auth_store).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        let (_provider, settings) = resolve_startup_state(&config, &path, &auth_store).unwrap();
 
         assert_eq!(settings.model, "moonshotai/kimi-k2.6");
         assert_eq!(settings.reasoning_effort, Some(Effort::High));
@@ -162,16 +226,20 @@ mod tests {
     #[test]
     fn fail_fast_config_and_auth_errors_stop_before_tui_initialization() {
         let config = Config {
-            provider: "openai".to_string(),
+            provider: miso::config::OPENAI_OAUTH_PROVIDER.to_string(),
             ..Config::default()
         };
 
-        let err = resolve_startup_state(&config, &AuthStore::default()).unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        let err = resolve_startup_state(&config, &path, &AuthStore::default()).unwrap_err();
 
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(
             err.to_string(),
-            "OpenAI credentials not found; run 'miso auth openai' or set 'OPENAI_API_KEY'"
+            "OpenAI OAuth credentials not found; run 'miso auth openai'"
         );
+        assert!(err.source().is_none());
     }
 }

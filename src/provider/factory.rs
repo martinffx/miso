@@ -18,16 +18,22 @@ pub fn build_provider(
     auth: &ResolvedAuth,
 ) -> Result<ActiveProvider, ProviderError> {
     match (config.provider.as_str(), auth) {
-        ("openai", ResolvedAuth::OpenAiApiKey { key }) => Ok(ActiveProvider::OpenAi(
-            OpenAiProvider::new(key.clone(), config.endpoint.as_deref())?,
-        )),
-        ("openai", ResolvedAuth::OpenAiOAuth { .. }) => Err(ProviderError::Other(
-            "OpenAI OAuth provider is not implemented yet".to_string(),
-        )),
-        ("openrouter", ResolvedAuth::OpenRouterApiKey { key }) => Ok(
+        (crate::config::OPENAI_API_KEY_PROVIDER, ResolvedAuth::OpenAiApiKey { key }) => Ok(
+            ActiveProvider::OpenAi(OpenAiProvider::for_api_key(key.clone())?),
+        ),
+        (
+            crate::config::OPENAI_OAUTH_PROVIDER,
+            ResolvedAuth::OpenAiOAuth {
+                access, account_id, ..
+            },
+        ) => Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
+            access.clone(),
+            account_id.clone(),
+        )?)),
+        (crate::config::OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
             ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),
         ),
-        ("openrouter", _) => Err(ProviderError::Other(
+        (crate::config::OPENROUTER_PROVIDER, _) => Err(ProviderError::Other(
             "OpenRouter credentials must be an API key".to_string(),
         )),
         (provider, _) => Err(ProviderError::Other(format!(
@@ -57,8 +63,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startup_constructs_openai_when_provider_is_openai() {
-        let config = Config::default();
+    fn startup_constructs_openai_when_provider_is_openai_api_key() {
+        let config = Config {
+            provider: crate::config::OPENAI_API_KEY_PROVIDER.to_string(),
+            ..Config::default()
+        };
         let auth = ResolvedAuth::OpenAiApiKey {
             key: "sk-openai".to_string(),
         };
@@ -71,7 +80,7 @@ mod tests {
     #[test]
     fn startup_constructs_openrouter_when_provider_is_openrouter() {
         let config = Config {
-            provider: "openrouter".to_string(),
+            provider: crate::config::OPENROUTER_PROVIDER.to_string(),
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenRouterApiKey {
@@ -85,7 +94,10 @@ mod tests {
 
     #[test]
     fn factory_errors_are_surfaced_before_tui_starts() {
-        let config = Config::default();
+        let config = Config {
+            provider: crate::config::OPENAI_API_KEY_PROVIDER.to_string(),
+            ..Config::default()
+        };
         let auth = ResolvedAuth::OpenAiApiKey { key: String::new() };
 
         let err = build_provider(&config, &auth).unwrap_err();
