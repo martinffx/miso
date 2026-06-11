@@ -5,8 +5,9 @@ use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::UserMessage;
 use crate::agent::types::{EntryContent, EntryStatus, Role, Session};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
-use crate::ui::realm::components::{Composer, StatusLine, StreamView};
+use crate::ui::realm::components::{COMPOSER_CMD_CLEAR, Composer, StatusLine, StreamView};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
+use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{
     AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg,
 };
@@ -16,6 +17,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
+use tuirealm::command::Cmd;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute};
 
@@ -41,10 +43,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
 }
 
 impl Model<RealmTerminal> {
-    pub fn new() -> io::Result<Self> {
-        Self::new_with_io_and_terminal(None, None, Some(RealmTerminal::new()?))
-    }
-
     pub fn new_with_io(
         command_sink: AgentCommandSink,
         agent_events: AgentEventReceiver,
@@ -206,25 +204,14 @@ impl<T: MisoTerminal> Model<T> {
         self.app
             .state(&Id::Composer)
             .ok()
-            .and_then(|state| match state {
-                tuirealm::state::State::Vec(lines) => Some(
-                    lines
-                        .into_iter()
-                        .map(|line| line.unwrap_string())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ),
-                _ => None,
-            })
+            .and_then(Composer::text_from_state)
             .unwrap_or_default()
     }
 
     fn clear_composer(&mut self) {
-        let _ = self.app.remount(
-            Id::Composer,
-            Box::new(Composer::with_theme(self.theme.clone())),
-            Vec::new(),
-        );
+        if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
+            let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_CLEAR));
+        }
         let _ = self.app.active(&Id::Composer);
         self.refresh_cursor_style();
     }
@@ -281,7 +268,7 @@ impl<T: MisoTerminal> Model<T> {
             if entry.status == EntryStatus::Streaming {
                 if entry.role == Role::Assistant {
                     let EntryContent::Text(text) = &entry.content;
-                    self.projection.live_text = text.clone();
+                    self.projection.live_text = sanitize_terminal_text(text);
                     self.projection.live_status = Some(entry.status);
                 }
                 break;
@@ -289,6 +276,7 @@ impl<T: MisoTerminal> Model<T> {
 
             if entry.role == Role::Assistant {
                 let EntryContent::Text(text) = &entry.content;
+                let text = sanitize_terminal_text(text);
                 if !text.is_empty() {
                     for line in text.split('\n') {
                         let line = line.to_string();
@@ -305,7 +293,10 @@ impl<T: MisoTerminal> Model<T> {
         if !history.is_empty()
             && let Some(terminal) = self.terminal.as_mut()
         {
-            history_inserted = terminal.insert_history(history.clone()).is_ok();
+            if let Err(err) = terminal.insert_history(history.clone()) {
+                tracing::warn!(error = %err, "failed to insert finalized output into terminal history");
+                history_inserted = false;
+            }
         }
 
         if history_inserted {
@@ -478,10 +469,7 @@ impl<T: MisoTerminal> Model<T> {
         self.app
             .state(&Id::Composer)
             .ok()
-            .and_then(|state| match state {
-                tuirealm::state::State::Vec(lines) => Some(lines.len()),
-                _ => None,
-            })
+            .and_then(Composer::line_count_from_state)
             .unwrap_or(1)
     }
 
@@ -696,6 +684,20 @@ mod tests {
             model.app.state(&Id::Stream).unwrap().unwrap_single(),
             tuirealm::state::StateValue::String("partial".to_string())
         );
+    }
+
+    #[test]
+    fn streaming_snapshot_sanitizes_live_projection() {
+        let mut session = Session::default();
+        session.log.push(assistant_entry(
+            "safe\u{1b}[31munsafe",
+            EntryStatus::Streaming,
+        ));
+        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+
+        model.apply_session_snapshot(session);
+
+        assert_eq!(model.projection.live_text, "safeunsafe");
     }
 
     #[test]

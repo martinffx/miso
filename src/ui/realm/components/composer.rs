@@ -1,4 +1,5 @@
 use crate::agent::protocol::AgentEvent;
+use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::theme::{UiTheme, default_theme};
 use tui_realm_textarea::{
@@ -18,6 +19,8 @@ pub struct Composer {
     component: TextArea<'static>,
     theme: UiTheme,
 }
+
+pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 
 impl Default for Composer {
     fn default() -> Self {
@@ -47,24 +50,44 @@ impl Composer {
             .tab_length(4)
     }
 
-    fn state_to_text(state: State) -> String {
-        state
-            .unwrap_vec()
-            .into_iter()
-            .map(StateValue::unwrap_string)
-            .collect::<Vec<_>>()
-            .join("\n")
+    pub fn text_from_state(state: State) -> Option<String> {
+        let State::Vec(lines) = state else {
+            return None;
+        };
+
+        Some(
+            lines
+                .into_iter()
+                .map(|line| match line {
+                    StateValue::String(line) => line,
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
+    pub fn line_count_from_state(state: State) -> Option<usize> {
+        let State::Vec(lines) = state else {
+            return None;
+        };
+
+        Some(lines.len())
+    }
+
+    pub fn clear(&mut self) {
+        self.component = Self::textarea(self.theme.clone());
     }
 
     fn submit(&mut self) -> Option<UiMsg> {
         let text = match self.perform(Cmd::Submit) {
-            CmdResult::Submit(state) => Self::state_to_text(state),
+            CmdResult::Submit(state) => Self::text_from_state(state).unwrap_or_default(),
             _ => return None,
         };
         if text.trim().is_empty() {
             return None;
         }
-        self.component = Self::textarea(self.theme.clone());
+        self.clear();
         Some(UiMsg::SubmitComposer(text))
     }
 
@@ -94,6 +117,11 @@ impl Component for Composer {
     }
 
     fn perform(&mut self, cmd: Cmd) -> CmdResult {
+        if cmd == Cmd::Custom(COMPOSER_CMD_CLEAR) {
+            self.clear();
+            return CmdResult::Changed(self.state());
+        }
+
         self.component.perform(cmd)
     }
 }
@@ -111,7 +139,8 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         }
 
         if let Event::Paste(text) = ev {
-            self.component.paste(text);
+            let sanitized = sanitize_terminal_text(text);
+            self.component.paste(&sanitized);
             return Some(UiMsg::ComposerChanged);
         }
 
@@ -444,5 +473,17 @@ mod tests {
             Some(UiMsg::ComposerChanged)
         );
         assert_eq!(composer_text(&composer), "hello X");
+    }
+
+    #[test]
+    fn paste_strips_terminal_control_sequences() {
+        let mut composer = Composer::new();
+
+        assert_eq!(
+            composer.on(&Event::Paste("hi\u{1b}[31m!".to_string())),
+            Some(UiMsg::ComposerChanged)
+        );
+
+        assert_eq!(composer_text(&composer), "hi!");
     }
 }

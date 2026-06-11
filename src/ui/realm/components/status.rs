@@ -1,4 +1,5 @@
 use crate::agent::protocol::AgentEvent;
+use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
@@ -21,7 +22,7 @@ impl StatusLine {
 
 impl Component for StatusLine {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        frame.render_widget(Paragraph::new(self.text.clone()), area);
+        frame.render_widget(Paragraph::new(self.text.as_str()), area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -30,7 +31,7 @@ impl Component for StatusLine {
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
         if let (Attribute::Content, AttrValue::String(text)) = (attr, value) {
-            self.text = text;
+            self.text = sanitize_terminal_text(&text);
         }
     }
 
