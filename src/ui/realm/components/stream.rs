@@ -1,5 +1,4 @@
 use crate::agent::protocol::AgentEvent;
-use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
@@ -32,7 +31,7 @@ impl Component for StreamView {
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
         if let (Attribute::Content, AttrValue::String(text)) = (attr, value) {
-            self.text = sanitize_terminal_text(&text);
+            self.text = text;
         }
     }
 
@@ -69,7 +68,7 @@ mod tests {
     }
 
     #[test]
-    fn stream_view_sanitizes_content_attribute() {
+    fn stream_view_trusts_content_attribute() {
         let mut stream = StreamView::new();
 
         stream.attr(
@@ -79,7 +78,7 @@ mod tests {
 
         assert_eq!(
             stream.state().unwrap_single(),
-            StateValue::String("safe".to_string())
+            StateValue::String("safe\u{1b}]52;c;AAAA\u{7}".to_string())
         );
     }
 }

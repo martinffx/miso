@@ -208,7 +208,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                 code: Key::Char('d' | 'D'),
                 ..
             } if is_alt => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_NEXT_WORD)),
-            KeyEvent { code: Key::Esc, .. } => return Some(UiMsg::Quit),
+            KeyEvent { code: Key::Esc, .. } => return Some(UiMsg::Interrupt),
             KeyEvent {
                 code: Key::Backspace,
                 ..
@@ -347,10 +347,10 @@ mod tests {
     }
 
     #[test]
-    fn composer_handles_local_quit_shortcut() {
+    fn escape_uses_interrupt_semantics() {
         let mut composer = Composer::new();
 
-        assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::Quit));
+        assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::Interrupt));
     }
 
     #[test]
@@ -434,6 +434,18 @@ mod tests {
             composer.on(&ctrl_key(Key::Char('k'))),
             Some(UiMsg::ComposerChanged)
         );
+        assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn control_y_yank_is_intentionally_not_supported() {
+        let mut composer = Composer::new();
+        for ch in "hello".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        composer.on(&ctrl_key(Key::Char('u')));
+
+        assert_eq!(composer.on(&ctrl_key(Key::Char('y'))), None);
         assert!(composer_text(&composer).is_empty());
     }
 

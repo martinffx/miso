@@ -5,6 +5,12 @@ const MAX_AGENT_EVENTS_PER_DRAIN: usize = 64;
 
 pub type AgentEventReceiver = mpsc::Receiver<AgentEvent>;
 
+#[derive(Debug, Default)]
+pub struct AgentEventDrain {
+    pub events: Vec<AgentEvent>,
+    pub disconnected: bool,
+}
+
 pub struct AgentEventSource {
     receiver: AgentEventReceiver,
 }
@@ -14,9 +20,10 @@ impl AgentEventSource {
         Self { receiver }
     }
 
-    pub fn drain_ready(&mut self) -> Vec<AgentEvent> {
+    pub fn drain_ready(&mut self) -> AgentEventDrain {
         let mut events = Vec::new();
         let mut latest_snapshot = None;
+        let mut disconnected = false;
 
         for _ in 0..MAX_AGENT_EVENTS_PER_DRAIN {
             match self.receiver.try_recv() {
@@ -29,7 +36,11 @@ impl AgentEventSource {
                     }
                     events.push(event);
                 }
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
             }
         }
 
@@ -37,7 +48,10 @@ impl AgentEventSource {
             events.push(AgentEvent::SessionSnapshot(session));
         }
 
-        events
+        AgentEventDrain {
+            events,
+            disconnected,
+        }
     }
 }
 
@@ -56,11 +70,12 @@ mod tests {
             .unwrap();
         let mut source = AgentEventSource::new(rx);
 
-        let events = source.drain_ready();
+        let drain = source.drain_ready();
 
-        assert_eq!(events.len(), 2);
-        assert!(matches!(events[0], AgentEvent::SessionSnapshot(_)));
-        assert!(matches!(events[1], AgentEvent::Error(_)));
+        assert_eq!(drain.events.len(), 2);
+        assert!(!drain.disconnected);
+        assert!(matches!(drain.events[0], AgentEvent::SessionSnapshot(_)));
+        assert!(matches!(drain.events[1], AgentEvent::Error(_)));
     }
 
     #[test]
@@ -78,12 +93,24 @@ mod tests {
         tx.try_send(AgentEvent::SessionSnapshot(second)).unwrap();
         let mut source = AgentEventSource::new(rx);
 
-        let events = source.drain_ready();
+        let drain = source.drain_ready();
 
-        assert_eq!(events.len(), 1);
-        let AgentEvent::SessionSnapshot(session) = &events[0] else {
+        assert_eq!(drain.events.len(), 1);
+        let AgentEvent::SessionSnapshot(session) = &drain.events[0] else {
             panic!("expected latest session snapshot");
         };
         assert_eq!(session.queue[0].content, "second");
+    }
+
+    #[test]
+    fn reports_disconnected_agent_event_channel() {
+        let (_tx, rx) = mpsc::channel(4);
+        drop(_tx);
+        let mut source = AgentEventSource::new(rx);
+
+        let drain = source.drain_ready();
+
+        assert!(drain.events.is_empty());
+        assert!(drain.disconnected);
     }
 }

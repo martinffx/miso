@@ -1,5 +1,4 @@
 use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::EntryStatus;
 use tokio::sync::mpsc;
 use tuirealm::application::Application;
 
@@ -35,11 +34,9 @@ pub enum TurnSummary {
 pub struct RenderProjection {
     pub live_text: String,
     pub committed_count: usize,
-    pub live_status: Option<EntryStatus>,
 }
 
 pub type AgentCommandSink = mpsc::UnboundedSender<Command>;
-pub type AgentCommandReceiver = mpsc::UnboundedReceiver<Command>;
 pub type RealmApp = Application<Id, UiMsg, AgentEvent>;
 
 #[cfg(test)]
@@ -63,7 +60,7 @@ mod tests {
 
     #[test]
     fn command_sink_alias_targets_existing_agent_command_protocol() {
-        let (tx, mut rx): (AgentCommandSink, AgentCommandReceiver) =
+        let (tx, mut rx): (AgentCommandSink, mpsc::UnboundedReceiver<Command>) =
             tokio::sync::mpsc::unbounded_channel();
         tx.send(Command::Enqueue(UserMessage::new("hello")))
             .unwrap();
