@@ -1,6 +1,7 @@
 use std::io;
 
 use crate::agent::protocol::{AgentEvent, Command};
+use crate::agent::types::UserMessage;
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{StatusPlaceholder, StreamPlaceholder};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
@@ -119,7 +120,8 @@ impl Model {
 
     pub fn update(&mut self, msg: UiMsg) {
         match msg {
-            UiMsg::SubmitComposer(_) => {
+            UiMsg::SubmitComposer(text) => {
+                self.send_agent_command(Command::Enqueue(UserMessage::new(text)));
                 self.turn = TurnSummary::Streaming;
                 self.redraw = true;
             }
@@ -127,6 +129,9 @@ impl Model {
                 self.redraw = true;
             }
             UiMsg::Interrupt => {
+                if matches!(self.turn, TurnSummary::Streaming) {
+                    self.send_agent_command(Command::Cancel);
+                }
                 self.turn = TurnSummary::Idle;
                 self.redraw = true;
             }
@@ -179,7 +184,7 @@ mod tests {
     use super::*;
     use crate::agent::protocol::Command;
     use crate::agent::types::{Entry, Session, UserMessage};
-    use crate::ui::realm::types::Id;
+    use crate::ui::realm::types::{Id, UiMsg};
 
     #[test]
     fn validation_app_mounts_initial_components() {
@@ -237,6 +242,46 @@ mod tests {
         assert_eq!(drained, 1);
         assert_eq!(model.projection.latest_session, Some(session));
         assert_eq!(model.turn, TurnSummary::Streaming);
+        assert!(model.redraw);
+    }
+
+    #[test]
+    fn submit_composer_sends_enqueue_command() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::new_for_validation_with_command_sink(tx).unwrap();
+
+        model.update(UiMsg::SubmitComposer("hello".to_string()));
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::Enqueue(UserMessage::new("hello"))
+        );
+        assert_eq!(model.turn, TurnSummary::Streaming);
+        assert!(model.redraw);
+    }
+
+    #[test]
+    fn interrupt_sends_cancel_when_work_is_active() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::new_for_validation_with_command_sink(tx).unwrap();
+        model.turn = TurnSummary::Streaming;
+
+        model.update(UiMsg::Interrupt);
+
+        assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+        assert_eq!(model.turn, TurnSummary::Idle);
+        assert!(model.redraw);
+    }
+
+    #[test]
+    fn interrupt_does_not_send_cancel_when_idle() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::new_for_validation_with_command_sink(tx).unwrap();
+
+        model.update(UiMsg::Interrupt);
+
+        assert!(rx.try_recv().is_err());
+        assert_eq!(model.turn, TurnSummary::Idle);
         assert!(model.redraw);
     }
 }
