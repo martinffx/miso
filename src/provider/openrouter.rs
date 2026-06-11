@@ -24,7 +24,7 @@ pub struct OpenRouterProvider {
 impl OpenRouterProvider {
     pub fn new(api_key: String) -> Result<Self, ProviderError> {
         if api_key.trim().is_empty() {
-            return Err(ProviderError::Other(
+            return Err(ProviderError::Credential(
                 "OpenRouter credentials must not be empty".to_string(),
             ));
         }

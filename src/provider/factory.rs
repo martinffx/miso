@@ -33,10 +33,10 @@ pub fn build_provider(
         (crate::config::OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
             ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),
         ),
-        (crate::config::OPENROUTER_PROVIDER, _) => Err(ProviderError::Other(
+        (crate::config::OPENROUTER_PROVIDER, _) => Err(ProviderError::Configuration(
             "OpenRouter credentials must be an API key".to_string(),
         )),
-        (provider, _) => Err(ProviderError::Other(format!(
+        (provider, _) => Err(ProviderError::Configuration(format!(
             "unsupported provider '{provider}'"
         ))),
     }

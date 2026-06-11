@@ -11,7 +11,7 @@ fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::
     std::io::Error::new(kind, err.to_string())
 }
 
-fn resolve_startup_state(
+async fn resolve_startup_state(
     config: &miso::config::Config,
     auth_path: &std::path::Path,
     auth_store: &miso::auth::AuthStore,
@@ -19,41 +19,9 @@ fn resolve_startup_state(
     miso::provider::factory::ActiveProvider,
     miso::agent::types::CallSettings,
 )> {
-    let resolved_auth = miso::auth::resolve_credentials_for_provider(config, auth_store, |key| {
-        std::env::var(key).ok()
-    })
-    .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
-    let resolved_auth = match resolved_auth {
-        miso::auth::ResolvedAuth::OpenAiOAuth {
-            access,
-            refresh,
-            expires,
-            account_id,
-        } => {
-            let refreshed = miso::auth::openai_oauth::refresh_oauth_record_if_needed(
-                auth_path,
-                access,
-                refresh,
-                expires,
-                account_id,
-                || {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .expect("system clock should be after unix epoch")
-                        .as_millis() as u64
-                },
-                miso::auth::openai_oauth::refresh_access_token,
-            )
-            .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
-            miso::auth::ResolvedAuth::OpenAiOAuth {
-                access: refreshed.access,
-                refresh: refreshed.refresh,
-                expires: refreshed.expires,
-                account_id: refreshed.account_id,
-            }
-        }
-        other => other,
-    };
+    let resolved_auth = miso::auth::resolve_credentials_for_startup(config, auth_store, auth_path)
+        .await
+        .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
     let provider = miso::provider::factory::build_provider(config, &resolved_auth)
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
     let initial_settings = miso::agent::types::CallSettings {
@@ -129,10 +97,11 @@ fn main() -> std::io::Result<()> {
     let auth_path = miso::auth::auth_store_path();
     let auth_store = miso::auth::load_auth_store(&auth_path)
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
-    let (provider, initial_settings) = resolve_startup_state(&config, &auth_path, &auth_store)?;
 
     let runtime =
         tokio::runtime::Runtime::new().map_err(|e| startup_error(std::io::ErrorKind::Other, e))?;
+    let (provider, initial_settings) =
+        runtime.block_on(resolve_startup_state(&config, &auth_path, &auth_store))?;
     runtime.block_on(run_app(config, provider, initial_settings))
 }
 
@@ -198,8 +167,8 @@ mod tests {
     use miso::config::Config;
     use std::error::Error;
 
-    #[test]
-    fn successful_startup_passes_resolved_active_model_into_call_settings() {
+    #[tokio::test]
+    async fn successful_startup_passes_resolved_active_model_into_call_settings() {
         let config = Config {
             provider: "openrouter".to_string(),
             model: "moonshotai/kimi-k2.6".to_string(),
@@ -217,14 +186,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let (_provider, settings) = resolve_startup_state(&config, &path, &auth_store).unwrap();
+        let (_provider, settings) = resolve_startup_state(&config, &path, &auth_store)
+            .await
+            .unwrap();
 
         assert_eq!(settings.model, "moonshotai/kimi-k2.6");
         assert_eq!(settings.reasoning_effort, Some(Effort::High));
     }
 
-    #[test]
-    fn fail_fast_config_and_auth_errors_stop_before_tui_initialization() {
+    #[tokio::test]
+    async fn fail_fast_config_and_auth_errors_stop_before_tui_initialization() {
         let config = Config {
             provider: miso::config::OPENAI_OAUTH_PROVIDER.to_string(),
             ..Config::default()
@@ -233,7 +204,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let err = resolve_startup_state(&config, &path, &AuthStore::default()).unwrap_err();
+        let err = resolve_startup_state(&config, &path, &AuthStore::default())
+            .await
+            .unwrap_err();
 
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(
@@ -241,5 +214,46 @@ mod tests {
             "OpenAI OAuth credentials not found; run 'miso auth openai'"
         );
         assert!(err.source().is_none());
+    }
+
+    #[tokio::test]
+    async fn startup_reports_clock_errors_without_panicking() {
+        let config = Config::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let mut auth_store = AuthStore::default();
+        auth_store.insert(
+            miso::config::OPENAI_OAUTH_PROVIDER,
+            AuthRecord::OAuth {
+                access: "access".to_string(),
+                refresh: "refresh".to_string(),
+                expires: 1_000,
+                account_id: None,
+            },
+        );
+
+        let err = miso::auth::resolve_credentials_for_startup_with(
+            &config,
+            &auth_store,
+            &path,
+            |_| None,
+            || {
+                Err(miso::auth::AuthError::OAuth(
+                    "system clock error".to_string(),
+                ))
+            },
+            |_refresh| async {
+                Ok(miso::auth::openai_oauth::RefreshTokenResponse {
+                    id_token: None,
+                    access_token: "new-access".to_string(),
+                    refresh_token: Some("new-refresh".to_string()),
+                    expires_in: Some(3600),
+                })
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.to_string(), "system clock error");
     }
 }

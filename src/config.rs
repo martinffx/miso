@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
-const LEGACY_OPENAI_PROVIDER: &str = "openai";
+pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
 
 const SUPPORTED_PROVIDERS: &[&str] = &[
     OPENAI_OAUTH_PROVIDER,

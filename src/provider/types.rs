@@ -41,9 +41,15 @@ pub enum ProviderError {
     /// Failed to parse a provider response.
     #[error("Parse error: {0}")]
     Parse(String),
-    /// A catch-all for unexpected provider errors.
+    /// Invalid or missing provider credentials.
     #[error("{0}")]
-    Other(String),
+    Credential(String),
+    /// Invalid provider configuration or unsupported provider selection.
+    #[error("{0}")]
+    Configuration(String),
+    /// Unexpected provider initialization failure.
+    #[error("{0}")]
+    Internal(String),
 }
 
 #[cfg(test)]
@@ -77,5 +83,17 @@ mod tests {
             retryable: true,
         };
         assert_eq!(err.to_string(), "Network error: timeout");
+    }
+
+    #[test]
+    fn provider_error_variants_distinguish_configuration_and_credentials() {
+        assert_eq!(
+            ProviderError::Credential("missing key".to_string()).to_string(),
+            "missing key"
+        );
+        assert_eq!(
+            ProviderError::Configuration("bad provider".to_string()).to_string(),
+            "bad provider"
+        );
     }
 }
