@@ -9,7 +9,6 @@ use http::Extensions;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Request, Response, StatusCode};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware, Middleware, Next};
-use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
 use reqwest_tracing::TracingMiddleware;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -140,7 +139,7 @@ impl OpenAiProvider {
         account_id: Option<String>,
     ) -> Result<Self, ProviderError> {
         if bearer_token.trim().is_empty() {
-            return Err(ProviderError::Other(
+            return Err(ProviderError::Credential(
                 "OpenAI credentials must not be empty".to_string(),
             ));
         }
@@ -160,27 +159,25 @@ fn build_client(
 ) -> Result<ClientWithMiddleware, ProviderError> {
     let mut headers = HeaderMap::new();
     let mut auth = HeaderValue::from_str(&format!("Bearer {bearer_token}"))
-        .map_err(|err| ProviderError::Other(format!("invalid bearer token header: {err}")))?;
+        .map_err(|err| ProviderError::Credential(format!("invalid bearer token header: {err}")))?;
     auth.set_sensitive(true);
     headers.insert(AUTHORIZATION, auth);
 
     if let Some(account_id) = account_id {
         let value = HeaderValue::from_str(account_id).map_err(|err| {
-            ProviderError::Other(format!("invalid ChatGPT account id header: {err}"))
+            ProviderError::Configuration(format!("invalid ChatGPT account id header: {err}"))
         })?;
         headers.insert(HeaderName::from_static("chatgpt-account-id"), value);
     }
 
-    let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
     let http_client = reqwest::Client::builder()
         .default_headers(headers)
         .build()
         .map_err(|err| {
-            ProviderError::Other(format!("failed to build OpenAI HTTP client: {err}"))
+            ProviderError::Internal(format!("failed to build OpenAI HTTP client: {err}"))
         })?;
 
     Ok(ClientBuilder::new(http_client)
-        .with(RetryTransientMiddleware::new_with_policy(retry_policy))
         .with(TracingMiddleware::default())
         .with(DiagnosticsMiddleware)
         .build())
@@ -296,25 +293,51 @@ fn entry_to_message(entry: &Entry) -> Option<ResponsesInputMessage> {
 
 #[derive(Default)]
 struct SseDecoder {
-    buffer: String,
+    buffer: Vec<u8>,
 }
 
 impl SseDecoder {
-    fn push(&mut self, chunk: &str) -> Vec<SseMessage> {
-        self.buffer
-            .push_str(&chunk.replace("\r\n", "\n").replace('\r', ""));
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseMessage>, ProviderError> {
+        self.buffer.extend_from_slice(chunk);
         let mut messages = Vec::new();
 
-        while let Some(idx) = self.buffer.find("\n\n") {
-            let frame = self.buffer[..idx].to_string();
-            self.buffer.drain(..idx + 2);
+        while let Some((idx, delimiter_len)) = find_frame_boundary(&self.buffer) {
+            let frame = self.buffer.drain(..idx).collect::<Vec<u8>>();
+            self.buffer.drain(..delimiter_len);
+            let frame = std::str::from_utf8(&frame).map_err(|err| {
+                ProviderError::Parse(format!("invalid OpenAI Responses SSE frame: {err}"))
+            })?;
             if let Some(message) = parse_sse_message(&frame) {
                 messages.push(message);
             }
         }
 
-        messages
+        Ok(messages)
     }
+
+    fn has_buffered_data(&self) -> bool {
+        !self.buffer.is_empty()
+    }
+}
+
+fn find_frame_boundary(buffer: &[u8]) -> Option<(usize, usize)> {
+    let mut idx = 0;
+    while idx < buffer.len() {
+        match buffer[idx] {
+            b'\n' if buffer.get(idx + 1) == Some(&b'\n') => return Some((idx, 2)),
+            b'\r' if buffer.get(idx + 1) == Some(&b'\r') => return Some((idx, 2)),
+            b'\r'
+                if buffer.get(idx + 1) == Some(&b'\n')
+                    && buffer.get(idx + 2) == Some(&b'\r')
+                    && buffer.get(idx + 3) == Some(&b'\n') =>
+            {
+                return Some((idx, 4));
+            }
+            _ => idx += 1,
+        }
+    }
+
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,6 +482,54 @@ fn request_error(error: reqwest_middleware::Error) -> ProviderError {
     }
 }
 
+fn stream_end_error(decoder: &SseDecoder) -> ProviderError {
+    if decoder.has_buffered_data() {
+        ProviderError::Parse("OpenAI Responses stream ended with incomplete SSE frame".to_string())
+    } else {
+        ProviderError::Network {
+            message: "OpenAI Responses stream ended before terminal event".to_string(),
+            retryable: false,
+        }
+    }
+}
+
+fn process_sse_messages(
+    decoder: &mut SseDecoder,
+    chunk: &[u8],
+) -> Result<Vec<ProviderEvent>, ProviderError> {
+    let mut events = Vec::new();
+    for message in decoder.push(chunk)? {
+        if message.data == "[DONE]" {
+            events.push(ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            });
+            continue;
+        }
+
+        match parse_response_event(&message.data) {
+            Ok(Some(event)) => events.push(event),
+            Ok(None) => {
+                tracing::trace!(
+                    event_type = message.event.as_deref().unwrap_or("message"),
+                    data = %truncate_for_log(&message.data),
+                    "ignoring OpenAI Responses event"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    event_type = message.event.as_deref().unwrap_or("message"),
+                    data = %truncate_for_log(&message.data),
+                    error = %err,
+                    "failed to parse OpenAI Responses event"
+                );
+                return Err(err);
+            }
+        }
+    }
+
+    Ok(events)
+}
+
 impl Provider for OpenAiProvider {
     fn stream(
         &self,
@@ -515,38 +586,19 @@ impl Provider for OpenAiProvider {
                 while let Some(chunk) = bytes_stream.next().await {
                     match chunk {
                         Ok(chunk) => {
-                            let normalized = String::from_utf8_lossy(&chunk).to_string();
-                            for message in decoder.push(&normalized) {
-                                if message.data == "[DONE]" {
-                                    yield ProviderEvent::Done {
-                                        stop_reason: StopReason::EndTurn,
-                                    };
-                                    return;
-                                }
-
-                                match parse_response_event(&message.data) {
-                                    Ok(Some(event @ ProviderEvent::Done { .. })) => {
+                            match process_sse_messages(&mut decoder, &chunk) {
+                                Ok(events) => {
+                                    for event in events {
+                                        if matches!(event, ProviderEvent::Done { .. }) {
+                                            yield event;
+                                            return;
+                                        }
                                         yield event;
-                                        return;
                                     }
-                                    Ok(Some(event)) => yield event,
-                                    Ok(None) => {
-                                        tracing::trace!(
-                                            event_type = message.event.as_deref().unwrap_or("message"),
-                                            data = %truncate_for_log(&message.data),
-                                            "ignoring OpenAI Responses event"
-                                        );
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(
-                                            event_type = message.event.as_deref().unwrap_or("message"),
-                                            data = %truncate_for_log(&message.data),
-                                            error = %err,
-                                            "failed to parse OpenAI Responses event"
-                                        );
-                                        yield ProviderEvent::Error(err);
-                                        return;
-                                    }
+                                }
+                                Err(err) => {
+                                    yield ProviderEvent::Error(err);
+                                    return;
                                 }
                             }
                         }
@@ -559,6 +611,8 @@ impl Provider for OpenAiProvider {
                         }
                     }
                 }
+
+                yield ProviderEvent::Error(stream_end_error(&decoder));
             };
 
             Box::pin(stream) as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>
@@ -570,6 +624,45 @@ impl Provider for OpenAiProvider {
 mod tests {
     use super::*;
     use crate::agent::types::{Entry, EntryContent, EntryStatus, Role};
+    use std::io;
+
+    fn collect_stream_events(chunks: Vec<Result<Vec<u8>, io::Error>>) -> Vec<ProviderEvent> {
+        let mut decoder = SseDecoder::default();
+        let mut events = Vec::new();
+        let mut saw_terminal = false;
+
+        for chunk in chunks {
+            match chunk {
+                Ok(chunk) => match process_sse_messages(&mut decoder, &chunk) {
+                    Ok(decoded) => {
+                        for event in decoded {
+                            if matches!(event, ProviderEvent::Done { .. }) {
+                                saw_terminal = true;
+                            }
+                            events.push(event);
+                        }
+                    }
+                    Err(err) => {
+                        events.push(ProviderEvent::Error(err));
+                        return events;
+                    }
+                },
+                Err(err) => {
+                    events.push(ProviderEvent::Error(ProviderError::Network {
+                        message: err.to_string(),
+                        retryable: false,
+                    }));
+                    return events;
+                }
+            }
+        }
+
+        if !saw_terminal {
+            events.push(ProviderEvent::Error(stream_end_error(&decoder)));
+        }
+
+        events
+    }
 
     #[test]
     fn provider_build_request_converts_entries() {
@@ -685,15 +778,61 @@ mod tests {
         let mut decoder = SseDecoder::default();
         assert!(
             decoder
-                .push("data: {\"type\":\"response.output_text.delta\",")
+                .push(b"data: {\"type\":\"response.output_text.delta\",")
+                .unwrap()
                 .is_empty()
         );
-        let messages = decoder.push("\"delta\":\"hi\"}\n\n");
+        let messages = decoder.push(b"\"delta\":\"hi\"}\n\n").unwrap();
 
         assert_eq!(messages.len(), 1);
         assert_eq!(
             messages[0].data,
             "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}"
+        );
+    }
+
+    #[test]
+    fn sse_decoder_preserves_split_utf8_across_chunks() {
+        let mut decoder = SseDecoder::default();
+        let mut first = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"".to_vec();
+        first.extend_from_slice(&[0xF0, 0x9F]);
+        assert!(decoder.push(&first).unwrap().is_empty());
+
+        let second = vec![0x98, 0x80, b'"', b'}', b'\n', b'\n'];
+        let messages = decoder.push(&second).unwrap();
+
+        assert_eq!(messages.len(), 1);
+        let event = parse_response_event(&messages[0].data).unwrap();
+        assert_eq!(event, Some(ProviderEvent::TextDelta("😀".to_string())));
+    }
+
+    #[test]
+    fn sse_decoder_reports_incomplete_utf8_frame_at_eof() {
+        let mut decoder = SseDecoder::default();
+        let mut bytes = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"".to_vec();
+        bytes.extend_from_slice(&[0xF0, 0x9F]);
+        bytes.extend_from_slice(b"\n\n");
+
+        let err = decoder.push(&bytes).unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
+    fn eof_before_terminal_event_returns_provider_error() {
+        let events = collect_stream_events(vec![Ok(
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n".to_vec(),
+        )]);
+
+        assert_eq!(
+            events,
+            vec![
+                ProviderEvent::TextDelta("hi".to_string()),
+                ProviderEvent::Error(ProviderError::Network {
+                    message: "OpenAI Responses stream ended before terminal event".to_string(),
+                    retryable: false,
+                }),
+            ]
         );
     }
 

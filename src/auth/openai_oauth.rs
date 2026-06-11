@@ -3,6 +3,7 @@ use crate::auth::store_openai_oauth_record;
 use base64::Engine;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::future::Future;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -190,22 +191,21 @@ pub fn authorize_and_store<P: AsRef<Path>>(auth_path: P) -> Result<(), AuthError
     )
 }
 
-pub fn refresh_oauth_record_if_needed<P, F, N>(
+pub async fn refresh_oauth_record_if_needed<P, F, Fut>(
     auth_path: P,
     access: String,
     refresh: String,
     expires: u64,
     account_id: Option<String>,
-    now_ms: N,
+    now_ms: u64,
     refresh_tokens: F,
 ) -> Result<RefreshedOAuthRecord, AuthError>
 where
     P: AsRef<Path>,
-    F: FnOnce(&str) -> Result<RefreshTokenResponse, AuthError>,
-    N: FnOnce() -> u64,
+    F: FnOnce(&str) -> Fut,
+    Fut: Future<Output = Result<RefreshTokenResponse, AuthError>>,
 {
-    let now = now_ms();
-    if !should_refresh(expires, now) {
+    if !should_refresh(expires, now_ms) {
         return Ok(RefreshedOAuthRecord {
             access,
             refresh,
@@ -214,9 +214,9 @@ where
         });
     }
 
-    let tokens = refresh_tokens(&refresh)?;
+    let tokens = refresh_tokens(&refresh).await?;
     let next_refresh = tokens.refresh_token.clone().unwrap_or(refresh);
-    let next_expires = now + tokens.expires_in.unwrap_or(3600) * 1000;
+    let next_expires = now_ms + tokens.expires_in.unwrap_or(3600) * 1000;
     let next_account_id = extract_account_id_from_refresh(&tokens).or(account_id);
     store_openai_oauth_record(
         auth_path,
@@ -234,8 +234,15 @@ where
     })
 }
 
-pub fn refresh_access_token(refresh_token: &str) -> Result<RefreshTokenResponse, AuthError> {
-    let client = reqwest::blocking::Client::builder()
+pub fn current_time_ms() -> Result<u64, AuthError> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .map_err(|err| AuthError::OAuth(format!("system clock error: {err}")))
+}
+
+pub async fn refresh_access_token(refresh_token: &str) -> Result<RefreshTokenResponse, AuthError> {
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(TOKEN_EXCHANGE_TIMEOUT_SECS))
         .build()
         .map_err(|err| AuthError::OAuth(format!("failed to create OpenAI OAuth client: {err}")))?;
@@ -249,6 +256,7 @@ pub fn refresh_access_token(refresh_token: &str) -> Result<RefreshTokenResponse,
         .header("Content-Type", "application/x-www-form-urlencoded")
         .form(&body)
         .send()
+        .await
         .map_err(|err| AuthError::OAuth(format!("OpenAI OAuth token refresh failed: {err}")))?;
 
     if !response.status().is_success() {
@@ -260,6 +268,7 @@ pub fn refresh_access_token(refresh_token: &str) -> Result<RefreshTokenResponse,
 
     response
         .json()
+        .await
         .map_err(|err| AuthError::OAuth(format!("invalid OpenAI OAuth refresh response: {err}")))
 }
 
@@ -686,8 +695,8 @@ mod tests {
         assert!(!page.contains("<script>"));
     }
 
-    #[test]
-    fn refresh_oauth_record_updates_expiring_tokens() {
+    #[tokio::test]
+    async fn refresh_oauth_record_updates_expiring_tokens() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
@@ -697,8 +706,8 @@ mod tests {
             "old-refresh".to_string(),
             1_000,
             Some("acct-1".to_string()),
-            || 1_000,
-            |_refresh| {
+            1_000,
+            |_refresh| async {
                 Ok(RefreshTokenResponse {
                     id_token: Some(test_token(r#"{"chatgpt_account_id":"acct-2"}"#)),
                     access_token: "new-access".to_string(),
@@ -707,6 +716,7 @@ mod tests {
                 })
             },
         )
+        .await
         .unwrap();
 
         assert_eq!(

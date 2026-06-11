@@ -147,6 +147,16 @@ mod tests {
     }
 
     #[test]
+    fn openrouter_auth_command_rejects_blank_api_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        let err = run_openrouter_auth_command(&path, || Ok("   ".to_string())).unwrap_err();
+
+        assert_eq!(err.to_string(), "OpenRouter API key must not be empty");
+    }
+
+    #[test]
     fn openai_auth_command_stores_successful_oauth_record() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
