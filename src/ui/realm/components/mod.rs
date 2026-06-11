@@ -4,4 +4,4 @@ pub mod stream;
 
 pub use composer::Composer;
 pub use status::StatusPlaceholder;
-pub use stream::StreamPlaceholder;
+pub use stream::StreamView;

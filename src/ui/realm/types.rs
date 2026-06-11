@@ -1,5 +1,5 @@
 use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::{EntryStatus, Session};
+use crate::agent::types::EntryStatus;
 use tokio::sync::mpsc;
 use tuirealm::application::Application;
 
@@ -32,7 +32,7 @@ pub enum TurnSummary {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RenderProjection {
-    pub latest_session: Option<Session>,
+    pub live_text: String,
     pub committed_count: usize,
     pub live_status: Option<EntryStatus>,
 }
