@@ -1,0 +1,533 @@
+use crate::auth::AuthError;
+use crate::auth::store_openai_oauth_record;
+use base64::Engine;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+use url::Url;
+
+pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+pub const ISSUER: &str = "https://auth.openai.com";
+pub const DEFAULT_PORT: u16 = 1455;
+pub const FALLBACK_PORT: u16 = 1457;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PkceCodes {
+    pub verifier: String,
+    pub challenge: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TokenResponse {
+    pub id_token: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_in: Option<u64>,
+}
+
+pub fn build_authorize_url(redirect_uri: &str, pkce: &PkceCodes, state: &str) -> String {
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+    params.append_pair("response_type", "code");
+    params.append_pair("client_id", CLIENT_ID);
+    params.append_pair("redirect_uri", redirect_uri);
+    params.append_pair("scope", "openid profile email offline_access");
+    params.append_pair("code_challenge", &pkce.challenge);
+    params.append_pair("code_challenge_method", "S256");
+    params.append_pair("id_token_add_organizations", "true");
+    params.append_pair("codex_cli_simplified_flow", "true");
+    params.append_pair("state", state);
+    params.append_pair("originator", "miso");
+    format!("{ISSUER}/oauth/authorize?{}", params.finish())
+}
+
+pub fn extract_account_id(tokens: &TokenResponse) -> Option<String> {
+    parse_jwt_claims(&tokens.id_token)
+        .and_then(extract_account_id_from_claims)
+        .or_else(|| parse_jwt_claims(&tokens.access_token).and_then(extract_account_id_from_claims))
+}
+
+pub fn parse_callback_url(callback_url: &str, expected_state: &str) -> Result<String, AuthError> {
+    let url = Url::parse(callback_url)
+        .map_err(|err| AuthError::OAuth(format!("invalid OpenAI OAuth callback URL: {err}")))?;
+
+    let state = url
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .map(|(_, value)| value.into_owned())
+        .ok_or_else(|| AuthError::OAuth("missing OAuth state in callback".to_string()))?;
+
+    if state != expected_state {
+        return Err(AuthError::OAuth(
+            "invalid OAuth state in callback".to_string(),
+        ));
+    }
+
+    if let Some(error) = url
+        .query_pairs()
+        .find(|(key, _)| key == "error")
+        .map(|(_, value)| value.into_owned())
+    {
+        let description = url
+            .query_pairs()
+            .find(|(key, _)| key == "error_description")
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or(error);
+        return Err(AuthError::OAuth(format!(
+            "OpenAI OAuth callback failed: {description}"
+        )));
+    }
+
+    url.query_pairs()
+        .find(|(key, _)| key == "code")
+        .map(|(_, value)| value.into_owned())
+        .filter(|code| !code.is_empty())
+        .ok_or_else(|| AuthError::OAuth("missing authorization code in callback".to_string()))
+}
+
+pub fn complete_authorization<P, L, A, E, N>(
+    auth_path: P,
+    launch_browser: L,
+    await_callback: A,
+    exchange_code: E,
+    now_ms: N,
+) -> Result<(), AuthError>
+where
+    P: AsRef<std::path::Path>,
+    L: FnOnce(&str) -> Result<(), AuthError>,
+    A: FnOnce() -> Result<String, AuthError>,
+    E: FnOnce(&str, &str, &PkceCodes) -> Result<TokenResponse, AuthError>,
+    N: FnOnce() -> u64,
+{
+    let pkce = generate_pkce();
+    let state = generate_state();
+    let redirect_uri = format!("http://localhost:{DEFAULT_PORT}/auth/callback");
+    let auth_url = build_authorize_url(&redirect_uri, &pkce, &state);
+
+    launch_browser(&auth_url)?;
+    let callback_url = await_callback()?;
+    let code = parse_callback_url(&callback_url, &state)?;
+    let tokens = exchange_code(&code, &redirect_uri, &pkce)?;
+
+    if parse_jwt_claims(&tokens.id_token).is_none() && parse_jwt_claims(&tokens.access_token).is_none() {
+        return Err(AuthError::OAuth(
+            "invalid OpenAI OAuth token response".to_string(),
+        ));
+    }
+
+    let expires = now_ms() + tokens.expires_in.unwrap_or(3600) * 1000;
+    let account_id = extract_account_id(&tokens);
+    store_openai_oauth_record(auth_path, tokens.access_token, tokens.refresh_token, expires, account_id)
+}
+
+pub fn authorize_and_store<P: AsRef<Path>>(auth_path: P) -> Result<(), AuthError> {
+    let listener = bind_listener()?;
+    let port = listener
+        .local_addr()
+        .map_err(|err| AuthError::OAuth(format!("failed to read OAuth callback port: {err}")))?
+        .port();
+    let redirect_uri = format!("http://localhost:{port}/auth/callback");
+    let pkce = generate_pkce();
+    let state = generate_state();
+    let auth_url = build_authorize_url(&redirect_uri, &pkce, &state);
+
+    open_browser(&auth_url)?;
+    let callback_url = wait_for_callback(listener)?;
+    let code = parse_callback_url(&callback_url, &state)?;
+    let tokens = exchange_code_for_tokens(&code, &redirect_uri, &pkce)?;
+
+    if parse_jwt_claims(&tokens.id_token).is_none() && parse_jwt_claims(&tokens.access_token).is_none() {
+        return Err(AuthError::OAuth(
+            "invalid OpenAI OAuth token response".to_string(),
+        ));
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|err| AuthError::OAuth(format!("system clock error: {err}")))?
+        .as_millis() as u64;
+    let expires = now_ms + tokens.expires_in.unwrap_or(3600) * 1000;
+    let account_id = extract_account_id(&tokens);
+    store_openai_oauth_record(auth_path, tokens.access_token, tokens.refresh_token, expires, account_id)
+}
+
+fn parse_jwt_claims(token: &str) -> Option<serde_json::Value> {
+    let mut parts = token.split('.');
+    let (_header, payload, _sig) = match (parts.next(), parts.next(), parts.next()) {
+        (Some(header), Some(payload), Some(sig)) if !header.is_empty() && !payload.is_empty() && !sig.is_empty() => {
+            (header, payload, sig)
+        }
+        _ => return None,
+    };
+
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
+    serde_json::from_slice(&payload).ok()
+}
+
+fn extract_account_id_from_claims(claims: serde_json::Value) -> Option<String> {
+    claims
+        .get("chatgpt_account_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            claims
+                .get("https://api.openai.com/auth")
+                .and_then(|value| value.get("chatgpt_account_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            claims
+                .get("organizations")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|orgs| orgs.first())
+                .and_then(|org| org.get("id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+}
+
+fn generate_pkce() -> PkceCodes {
+    let verifier = format!(
+        "{}{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let digest = Sha256::digest(verifier.as_bytes());
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
+    PkceCodes {
+        verifier,
+        challenge,
+    }
+}
+
+fn generate_state() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+fn bind_listener() -> Result<TcpListener, AuthError> {
+    TcpListener::bind(("127.0.0.1", DEFAULT_PORT))
+        .or_else(|_| TcpListener::bind(("127.0.0.1", FALLBACK_PORT)))
+        .map_err(|err| AuthError::OAuth(format!("failed to bind local OAuth callback server: {err}")))
+}
+
+fn wait_for_callback(listener: TcpListener) -> Result<String, AuthError> {
+    listener
+        .set_nonblocking(false)
+        .map_err(|err| AuthError::OAuth(format!("failed to configure OAuth callback server: {err}")))?;
+
+    let (mut stream, _) = listener
+        .accept()
+        .map_err(|err| AuthError::OAuth(format!("failed to receive OAuth callback: {err}")))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(300)))
+        .map_err(|err| AuthError::OAuth(format!("failed to set OAuth callback timeout: {err}")))?;
+
+    let mut buffer = [0_u8; 8192];
+    let size = stream
+        .read(&mut buffer)
+        .map_err(|err| AuthError::OAuth(format!("failed to read OAuth callback: {err}")))?;
+    let request = String::from_utf8_lossy(&buffer[..size]);
+    let path = request
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .ok_or_else(|| AuthError::OAuth("invalid OAuth callback request".to_string()))?;
+    let callback_url = format!("http://localhost{path}");
+
+    let body = match parse_callback_url(
+        &callback_url,
+        extract_state_from_callback(&callback_url)
+            .as_deref()
+            .unwrap_or(""),
+    ) {
+        Ok(_) => html_success().to_string(),
+        Err(err) => html_error(&err.to_string()),
+    };
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(response.as_bytes());
+
+    Ok(callback_url)
+}
+
+fn extract_state_from_callback(callback_url: &str) -> Option<String> {
+    Url::parse(callback_url)
+        .ok()?
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .map(|(_, value)| value.into_owned())
+}
+
+fn exchange_code_for_tokens(
+    code: &str,
+    redirect_uri: &str,
+    pkce: &PkceCodes,
+) -> Result<TokenResponse, AuthError> {
+    let client = reqwest::blocking::Client::new();
+    let body = [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", redirect_uri),
+        ("client_id", CLIENT_ID),
+        ("code_verifier", &pkce.verifier),
+    ];
+    let response = client
+        .post(format!("{ISSUER}/oauth/token"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .form(&body)
+        .send()
+        .map_err(|err| AuthError::OAuth(format!("OpenAI OAuth token exchange failed: {err}")))?;
+
+    if !response.status().is_success() {
+        return Err(AuthError::OAuth(format!(
+            "OpenAI OAuth token exchange failed with status {}",
+            response.status()
+        )));
+    }
+
+    response
+        .json()
+        .map_err(|err| AuthError::OAuth(format!("invalid OpenAI OAuth token response: {err}")))
+}
+
+fn open_browser(auth_url: &str) -> Result<(), AuthError> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut cmd = Command::new("open");
+        cmd.arg(auth_url);
+        cmd
+    };
+
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(auth_url);
+        cmd
+    };
+
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", auth_url]);
+        cmd
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let mut command = {
+        return Err(AuthError::OAuth(
+            format!("unsupported platform for browser launch; open this URL manually: {auth_url}"),
+        ));
+    };
+
+    command
+        .status()
+        .map_err(|err| AuthError::OAuth(format!("failed to open browser for OpenAI OAuth: {err}")))
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err(AuthError::OAuth(format!(
+                    "failed to open browser for OpenAI OAuth; open this URL manually: {auth_url}"
+                )))
+            }
+        })
+}
+
+fn html_success() -> &'static str {
+    "<!doctype html><html><body><h1>Authorization Successful</h1><p>You can close this window and return to Miso.</p></body></html>"
+}
+
+fn html_error(error: &str) -> String {
+    format!(
+        "<!doctype html><html><body><h1>Authorization Failed</h1><p>{error}</p></body></html>"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_pkce() -> PkceCodes {
+        PkceCodes {
+            verifier: "verifier-1234567890verifier-1234567890verifier".to_string(),
+            challenge: "challenge-123".to_string(),
+        }
+    }
+
+    fn test_token(payload: &str) -> String {
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(r#"{"alg":"none"}"#);
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload);
+        format!("{header}.{body}.sig")
+    }
+
+    #[test]
+    fn authorize_url_includes_required_oauth_params() {
+        let url = build_authorize_url(
+            "http://localhost:1455/auth/callback",
+            &test_pkce(),
+            "state-123",
+        );
+
+        assert!(url.contains("response_type=code"));
+        assert!(url.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"));
+        assert!(url.contains("code_challenge=challenge-123"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("state=state-123"));
+        assert!(url.contains("offline_access"));
+    }
+
+    #[test]
+    fn callback_parsing_returns_authorization_code() {
+        let code = parse_callback_url(
+            "http://localhost:1455/auth/callback?code=auth-code&state=expected-state",
+            "expected-state",
+        )
+        .unwrap();
+
+        assert_eq!(code, "auth-code");
+    }
+
+    #[test]
+    fn callback_parsing_surfaces_clear_error_for_failed_callback() {
+        let err = parse_callback_url(
+            "http://localhost:1455/auth/callback?error=access_denied&error_description=Nope&state=expected-state",
+            "expected-state",
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("Nope"));
+    }
+
+    #[test]
+    fn extract_account_id_uses_id_token_then_access_token_fallback() {
+        let id_token = test_token(r#"{"chatgpt_account_id":"from-id"}"#);
+        let access_token = test_token(
+            r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"from-access"}}"#,
+        );
+        let tokens = TokenResponse {
+            id_token,
+            access_token,
+            refresh_token: "refresh".to_string(),
+            expires_in: Some(3600),
+        };
+
+        assert_eq!(extract_account_id(&tokens), Some("from-id".to_string()));
+    }
+
+    #[test]
+    fn complete_authorization_stores_successful_oauth_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let id_token = test_token(r#"{"chatgpt_account_id":"acct-123"}"#);
+        let state = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+
+        complete_authorization(
+            &path,
+            {
+                let state = state.clone();
+                move |auth_url| {
+                    let url = Url::parse(auth_url).unwrap();
+                    let value = url
+                        .query_pairs()
+                        .find(|(key, _)| key == "state")
+                        .map(|(_, value)| value.into_owned())
+                        .unwrap();
+                    *state.lock().unwrap() = value;
+                    Ok(())
+                }
+            },
+            {
+                let state = state.clone();
+                move || {
+                    Ok(format!(
+                        "http://localhost:1455/auth/callback?code=auth-code&state={}",
+                        state.lock().unwrap().clone()
+                    ))
+                }
+            },
+            move |code, redirect_uri, _pkce| {
+                assert_eq!(code, "auth-code");
+                assert_eq!(redirect_uri, "http://localhost:1455/auth/callback");
+                Ok(TokenResponse {
+                    id_token: id_token.clone(),
+                    access_token: "access-token".to_string(),
+                    refresh_token: "refresh-token".to_string(),
+                    expires_in: Some(3600),
+                })
+            },
+            || 1_000,
+        )
+        .unwrap();
+
+        let store = crate::auth::AuthStore::load_from(&path).unwrap();
+        assert_eq!(
+            store.get(crate::auth::OPENAI_PROVIDER),
+            Some(&crate::auth::AuthRecord::OAuth {
+                access: "access-token".to_string(),
+                refresh: "refresh-token".to_string(),
+                expires: 3_601_000,
+                account_id: Some("acct-123".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn complete_authorization_surfaces_clear_auth_error_for_malformed_token_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let state = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+
+        let err = complete_authorization(
+            &path,
+            {
+                let state = state.clone();
+                move |auth_url| {
+                    let url = Url::parse(auth_url).unwrap();
+                    let value = url
+                        .query_pairs()
+                        .find(|(key, _)| key == "state")
+                        .map(|(_, value)| value.into_owned())
+                        .unwrap();
+                    *state.lock().unwrap() = value;
+                    Ok(())
+                }
+            },
+            {
+                let state = state.clone();
+                move || {
+                    Ok(format!(
+                        "http://localhost:1455/auth/callback?code=auth-code&state={}",
+                        state.lock().unwrap().clone()
+                    ))
+                }
+            },
+            |_code, _redirect_uri, _pkce| {
+                Ok(TokenResponse {
+                    id_token: "not-a-jwt".to_string(),
+                    access_token: "access-token".to_string(),
+                    refresh_token: "refresh-token".to_string(),
+                    expires_in: Some(3600),
+                })
+            },
+            || 1_000,
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("invalid"));
+    }
+}

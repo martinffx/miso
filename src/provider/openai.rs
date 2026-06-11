@@ -1,7 +1,6 @@
 use crate::agent::types::{
     CallSettings, Effort, Entry, EntryContent, EntryStatus, Role, UserMessage,
 };
-use crate::config::Config;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use async_openai::Client;
@@ -15,38 +14,50 @@ use async_openai::types::{
 use futures::{Stream, StreamExt};
 use std::pin::Pin;
 
-/// Provider implementation for OpenAI-compatible APIs.
+#[derive(Debug)]
 pub struct OpenAiProvider {
     client: Client<OpenAIConfig>,
 }
 
 impl OpenAiProvider {
-    pub fn new(config: &Config) -> Result<Self, ProviderError> {
-        let mut openai_config = OpenAIConfig::new().with_api_key(&config.api_key);
-        if let Some(endpoint) = &config.endpoint {
-            match url::Url::parse(endpoint) {
-                Ok(url) if url.scheme() == "https" => {
-                    openai_config = openai_config.with_api_base(endpoint);
-                }
-                Ok(_) => {
-                    return Err(ProviderError::Other(
-                        "OpenAI endpoint must use HTTPS".to_string(),
-                    ));
-                }
-                Err(e) => {
-                    return Err(ProviderError::Other(format!(
-                        "Invalid OpenAI endpoint: {e}"
-                    )));
-                }
-            }
+    pub fn new(api_key: String, endpoint: Option<&str>) -> Result<Self, ProviderError> {
+        if api_key.trim().is_empty() {
+            return Err(ProviderError::Other(
+                "OpenAI credentials must not be empty".to_string(),
+            ));
         }
-        Ok(Self {
-            client: Client::with_config(openai_config),
-        })
+
+        let api_base = validated_api_base(endpoint)?;
+        let client = Client::with_config(
+            OpenAIConfig::new()
+                .with_api_key(api_key)
+                .with_api_base(&api_base),
+        );
+
+        Ok(Self { client })
     }
 }
 
-/// Build an OpenAI chat completion request from provider-agnostic conversation data.
+fn validated_api_base(endpoint: Option<&str>) -> Result<String, ProviderError> {
+    match endpoint {
+        Some(endpoint) => match url::Url::parse(endpoint) {
+            Ok(url) if url.scheme() == "https" => Ok(endpoint.to_string()),
+            Ok(_) => Err(ProviderError::Other(
+                "OpenAI endpoint must use HTTPS".to_string(),
+            )),
+            Err(e) => Err(ProviderError::Other(format!("Invalid OpenAI endpoint: {e}"))),
+        },
+        None => Ok("https://api.openai.com/v1".to_string()),
+    }
+}
+
+fn normalize_model(model: &str) -> String {
+    model
+        .strip_prefix("openai/")
+        .unwrap_or(model)
+        .to_string()
+}
+
 fn build_request(
     log: &[Entry],
     queue: &[UserMessage],
@@ -64,10 +75,6 @@ fn build_request(
             )),
             (Role::Assistant, EntryContent::Text(text)) => {
                 Some(ChatCompletionRequestMessage::Assistant({
-                    // async-openai deprecated the `content` field on assistant messages
-                    // in favour of a richer type; we keep using it because the replacement
-                    // requires a non-deprecated variant that is not yet available in 0.28.
-                    // Tracked: migrate when async-openai provides a stable alternative.
                     #[allow(deprecated)]
                     ChatCompletionRequestAssistantMessage {
                         content: Some(ChatCompletionRequestAssistantMessageContent::Text(
@@ -102,7 +109,7 @@ fn build_request(
 
     CreateChatCompletionRequest {
         messages,
-        model: settings.model.clone(),
+        model: normalize_model(&settings.model),
         stream: Some(true),
         n: Some(1),
         reasoning_effort,
@@ -111,7 +118,6 @@ fn build_request(
 }
 
 impl Provider for OpenAiProvider {
-    #[allow(clippy::manual_async_fn)]
     fn stream(
         &self,
         log: &[Entry],
@@ -177,8 +183,7 @@ mod tests {
 
     #[test]
     fn provider_build_request_converts_entries() {
-        let config = Config::default();
-        let _provider = OpenAiProvider::new(&config).unwrap();
+        let _provider = OpenAiProvider::new("sk-openai".to_string(), None).unwrap();
         let log = vec![
             Entry::new_user("hello"),
             Entry {
@@ -213,29 +218,58 @@ mod tests {
     }
 
     #[test]
+    fn empty_openai_credentials_fail_during_provider_construction() {
+        let err = OpenAiProvider::new(String::new(), None).unwrap_err();
+
+        assert_eq!(err.to_string(), "OpenAI credentials must not be empty");
+    }
+
+    #[test]
+    fn openai_prefixed_models_are_normalized_only_for_openai() {
+        let request = build_request(
+            &[],
+            &[],
+            &CallSettings {
+                model: "openai/gpt-5.5".to_string(),
+                reasoning_effort: None,
+            },
+        );
+
+        assert_eq!(request.model, "gpt-5.5");
+    }
+
+    #[test]
+    fn non_prefixed_openai_models_pass_through_unchanged() {
+        let request = build_request(
+            &[],
+            &[],
+            &CallSettings {
+                model: "gpt-5.5".to_string(),
+                reasoning_effort: None,
+            },
+        );
+
+        assert_eq!(request.model, "gpt-5.5");
+    }
+
+    #[test]
     fn provider_new_creates_client() {
-        let config = Config::default();
-        let provider = OpenAiProvider::new(&config).unwrap();
+        let provider = OpenAiProvider::new("sk-openai".to_string(), None).unwrap();
         let _ = provider;
+        assert_eq!(validated_api_base(None).unwrap(), "https://api.openai.com/v1");
     }
 
     #[test]
     fn provider_new_rejects_non_https_endpoint() {
-        let config = Config {
-            endpoint: Some("http://example.com/v1".to_string()),
-            ..Default::default()
-        };
-
-        assert!(OpenAiProvider::new(&config).is_err());
+        assert!(OpenAiProvider::new(
+            "sk-openai".to_string(),
+            Some("http://example.com/v1"),
+        )
+        .is_err());
     }
 
     #[test]
     fn provider_new_rejects_invalid_endpoint() {
-        let config = Config {
-            endpoint: Some("not a url".to_string()),
-            ..Default::default()
-        };
-
-        assert!(OpenAiProvider::new(&config).is_err());
+        assert!(OpenAiProvider::new("sk-openai".to_string(), Some("not a url")).is_err());
     }
 }
