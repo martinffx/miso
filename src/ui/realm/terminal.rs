@@ -1,16 +1,20 @@
 use std::io;
 
 use ratatui::crossterm::cursor::MoveTo;
+use ratatui::crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use ratatui::crossterm::style::Print;
+use ratatui::crossterm::terminal::{self, supports_keyboard_enhancement};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Paragraph, Widget};
-use ratatui::{CompletedFrame, Frame, TerminalOptions, Viewport};
+use ratatui::{Frame, TerminalOptions, Viewport};
 use tuirealm::terminal::{CrosstermTerminalAdapter, TerminalAdapter, TerminalError};
 
-const INLINE_VIEWPORT_HEIGHT: u16 = 8;
+const MIN_INLINE_VIEWPORT_HEIGHT: u16 = 8;
 
 pub trait MisoTerminal {
-    fn draw<F>(&mut self, render: F) -> io::Result<CompletedFrame<'_>>
+    fn draw<F>(&mut self, render: F) -> io::Result<()>
     where
         F: FnOnce(&mut Frame<'_>);
 
@@ -22,6 +26,7 @@ pub trait MisoTerminal {
 #[derive(Debug)]
 pub struct RealmTerminal {
     adapter: CrosstermTerminalAdapter,
+    kbd_enhanced: bool,
     restored: bool,
 }
 
@@ -30,16 +35,38 @@ impl RealmTerminal {
         let mut adapter = CrosstermTerminalAdapter::new_with_options(Self::terminal_options())
             .map_err(to_io_error)?;
         adapter.enable_raw_mode().map_err(to_io_error)?;
+        let kbd_enhanced = Self::keyboard_enhancement_supported();
+        if kbd_enhanced {
+            let _ = ratatui::crossterm::execute!(
+                adapter.raw_mut().backend_mut(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            );
+        }
         Ok(Self {
             adapter,
+            kbd_enhanced,
             restored: false,
         })
     }
 
     pub fn terminal_options() -> TerminalOptions {
         TerminalOptions {
-            viewport: Viewport::Inline(INLINE_VIEWPORT_HEIGHT),
+            viewport: Viewport::Inline(Self::inline_viewport_height()),
         }
+    }
+
+    fn inline_viewport_height() -> u16 {
+        terminal::size()
+            .map(|(_, height)| Self::inline_viewport_height_for_terminal(height))
+            .unwrap_or(MIN_INLINE_VIEWPORT_HEIGHT)
+    }
+
+    fn inline_viewport_height_for_terminal(terminal_height: u16) -> u16 {
+        terminal_height.max(MIN_INLINE_VIEWPORT_HEIGHT)
+    }
+
+    fn keyboard_enhancement_supported() -> bool {
+        supports_keyboard_enhancement().unwrap_or(false)
     }
 
     fn finish_inline_viewport(&mut self) -> io::Result<()> {
@@ -53,11 +80,12 @@ impl RealmTerminal {
 }
 
 impl MisoTerminal for RealmTerminal {
-    fn draw<F>(&mut self, render: F) -> io::Result<CompletedFrame<'_>>
+    fn draw<F>(&mut self, render: F) -> io::Result<()>
     where
         F: FnOnce(&mut Frame<'_>),
     {
-        self.adapter.draw(render).map_err(to_io_error)
+        self.adapter.draw(render).map_err(to_io_error)?;
+        Ok(())
     }
 
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
@@ -85,16 +113,35 @@ impl MisoTerminal for RealmTerminal {
         }
 
         let viewport_result = self.finish_inline_viewport();
+        let keyboard_result = self.pop_keyboard_enhancement_flags();
         let cursor_result = self.adapter.raw_mut().show_cursor();
         let restore_result = self.adapter.restore();
         self.restored = true;
-        viewport_result.and(cursor_result).and(restore_result)
+        viewport_result
+            .and(keyboard_result)
+            .and(cursor_result)
+            .and(restore_result)
+    }
+}
+
+impl RealmTerminal {
+    fn pop_keyboard_enhancement_flags(&mut self) -> io::Result<()> {
+        if !self.kbd_enhanced {
+            return Ok(());
+        }
+
+        ratatui::crossterm::execute!(
+            self.adapter.raw_mut().backend_mut(),
+            PopKeyboardEnhancementFlags
+        )
     }
 }
 
 impl Drop for RealmTerminal {
     fn drop(&mut self) {
-        let _ = self.restore();
+        if let Err(err) = self.restore() {
+            tracing::warn!(error = %err, "failed to restore realm terminal during drop");
+        }
     }
 }
 
@@ -108,9 +155,25 @@ mod tests {
 
     #[test]
     fn terminal_options_use_inline_viewport() {
-        assert_eq!(
-            RealmTerminal::terminal_options().viewport,
-            Viewport::Inline(INLINE_VIEWPORT_HEIGHT)
-        );
+        let Viewport::Inline(height) = RealmTerminal::terminal_options().viewport else {
+            panic!("terminal options should use inline viewport");
+        };
+
+        assert!(height >= MIN_INLINE_VIEWPORT_HEIGHT);
+    }
+
+    #[test]
+    fn inline_viewport_uses_terminal_height() {
+        assert_eq!(RealmTerminal::inline_viewport_height_for_terminal(24), 24);
+    }
+
+    #[test]
+    fn inline_viewport_has_minimum_height() {
+        assert_eq!(RealmTerminal::inline_viewport_height_for_terminal(4), 8);
+    }
+
+    #[test]
+    fn keyboard_enhancement_probe_does_not_error() {
+        let _ = RealmTerminal::keyboard_enhancement_supported();
     }
 }

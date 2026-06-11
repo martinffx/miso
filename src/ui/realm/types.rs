@@ -7,7 +7,6 @@ use tuirealm::application::Application;
 pub enum Id {
     Composer,
     Stream,
-    Approval,
     Status,
 }
 
@@ -50,8 +49,8 @@ mod tests {
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
-        let ids = [Id::Composer, Id::Stream, Id::Approval, Id::Status];
-        assert_eq!(ids.len(), 4);
+        let ids = [Id::Composer, Id::Stream, Id::Status];
+        assert_eq!(ids.len(), 3);
     }
 
     #[test]

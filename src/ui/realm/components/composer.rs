@@ -1,11 +1,15 @@
 use crate::agent::protocol::AgentEvent;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::theme::{UiTheme, default_theme};
-use tui_realm_textarea::{TEXTAREA_CMD_NEWLINE, TextArea};
+use tui_realm_textarea::{
+    TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
+    TEXTAREA_CMD_DEL_WORD, TEXTAREA_CMD_MOVE_WORD_BACK, TEXTAREA_CMD_MOVE_WORD_FORWARD,
+    TEXTAREA_CMD_NEWLINE, TextArea,
+};
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
-use tuirealm::props::{AttrValue, Attribute, QueryResult, Title};
+use tuirealm::props::{AttrValue, Attribute, Borders, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::{State, StateValue};
@@ -13,6 +17,12 @@ use tuirealm::state::{State, StateValue};
 pub struct Composer {
     component: TextArea<'static>,
     theme: UiTheme,
+}
+
+impl Default for Composer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Composer {
@@ -29,11 +39,11 @@ impl Composer {
 
     fn textarea(theme: UiTheme) -> TextArea<'static> {
         TextArea::default()
-            .title(Title::from("Composer"))
+            .borders(Borders::default().color(theme.accent))
+            .layout_margin(0)
             .style(theme.primary_bold)
             .cursor_style(theme.accent_bold.reversed())
             .cursor_line_style(theme.secondary)
-            .status_bar("Ln {ROW}, Col {COL}", theme.secondary)
             .tab_length(4)
     }
 
@@ -51,6 +61,9 @@ impl Composer {
             CmdResult::Submit(state) => Self::state_to_text(state),
             _ => return None,
         };
+        if text.trim().is_empty() {
+            return None;
+        }
         self.component = Self::textarea(self.theme.clone());
         Some(UiMsg::SubmitComposer(text))
     }
@@ -103,15 +116,80 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         }
 
         let key = ev.as_keyboard()?;
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let is_alt = key.modifiers.contains(KeyModifiers::ALT);
+        let is_modified_enter = key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+
         let result = match key {
             KeyEvent {
-                code: Key::Enter,
-                modifiers: KeyModifiers::CONTROL,
-            } => return self.submit(),
-            KeyEvent { code: Key::Esc, .. } => return Some(UiMsg::Quit),
+                code: Key::Enter, ..
+            } if is_modified_enter => self.perform(Cmd::Custom(TEXTAREA_CMD_NEWLINE)),
             KeyEvent {
                 code: Key::Enter, ..
-            } => self.perform(Cmd::Custom(TEXTAREA_CMD_NEWLINE)),
+            } => return self.submit(),
+            KeyEvent {
+                code: Key::Char('c' | 'C'),
+                ..
+            } if is_ctrl => return Some(UiMsg::Interrupt),
+            KeyEvent {
+                code: Key::Char('b' | 'B'),
+                ..
+            } if is_ctrl => self.perform(Cmd::Move(Direction::Left)),
+            KeyEvent {
+                code: Key::Char('f' | 'F'),
+                ..
+            } if is_ctrl => self.perform(Cmd::Move(Direction::Right)),
+            KeyEvent {
+                code: Key::Char('p' | 'P'),
+                ..
+            } if is_ctrl => self.perform(Cmd::Move(Direction::Up)),
+            KeyEvent {
+                code: Key::Char('n' | 'N'),
+                ..
+            } if is_ctrl => self.perform(Cmd::Move(Direction::Down)),
+            KeyEvent {
+                code: Key::Char('a' | 'A'),
+                ..
+            } if is_ctrl => self.perform(Cmd::GoTo(Position::Begin)),
+            KeyEvent {
+                code: Key::Char('e' | 'E'),
+                ..
+            } if is_ctrl => self.perform(Cmd::GoTo(Position::End)),
+            KeyEvent {
+                code: Key::Char('d' | 'D'),
+                ..
+            } if is_ctrl => self.perform(Cmd::Cancel),
+            KeyEvent {
+                code: Key::Char('k' | 'K'),
+                ..
+            } if is_ctrl => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_END)),
+            KeyEvent {
+                code: Key::Char('u' | 'U'),
+                ..
+            } if is_ctrl => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_HEAD)),
+            KeyEvent {
+                code: Key::Char('w' | 'W'),
+                ..
+            } if is_ctrl => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_WORD)),
+            KeyEvent {
+                code: Key::Backspace,
+                ..
+            } if is_alt => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_WORD)),
+            KeyEvent {
+                code: Key::Char('b' | 'B'),
+                ..
+            } if is_alt => self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_BACK)),
+            KeyEvent {
+                code: Key::Char('f' | 'F'),
+                ..
+            } if is_alt => self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD)),
+            KeyEvent {
+                code: Key::Char('d' | 'D'),
+                ..
+            } if is_alt => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_NEXT_WORD)),
+            KeyEvent { code: Key::Esc, .. } => return Some(UiMsg::Quit),
             KeyEvent {
                 code: Key::Backspace,
                 ..
@@ -136,8 +214,10 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             KeyEvent { code: Key::Tab, .. } => self.perform(Cmd::Type('\t')),
             KeyEvent {
                 code: Key::Char(ch),
-                modifiers: KeyModifiers::NONE | KeyModifiers::SHIFT,
-            } => self.perform(Cmd::Type(*ch)),
+                ..
+            } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
+                self.perform(Cmd::Type(*ch))
+            }
             _ => return None,
         };
 
@@ -151,6 +231,7 @@ mod tests {
     use crate::agent::protocol::AgentError;
     use tuirealm::component::AppComponent;
     use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+    use tuirealm::props::Attribute;
     use tuirealm::state::StateValue;
 
     fn key(code: Key) -> Event<AgentEvent> {
@@ -165,6 +246,17 @@ mod tests {
             code,
             modifiers: KeyModifiers::CONTROL,
         })
+    }
+
+    fn alt_key(code: Key) -> Event<AgentEvent> {
+        Event::Keyboard(KeyEvent {
+            code,
+            modifiers: KeyModifiers::ALT,
+        })
+    }
+
+    fn key_with_modifiers(code: Key, modifiers: KeyModifiers) -> Event<AgentEvent> {
+        Event::Keyboard(KeyEvent { code, modifiers })
     }
 
     fn composer_lines(composer: &Composer) -> Vec<String> {
@@ -197,11 +289,14 @@ mod tests {
     }
 
     #[test]
-    fn enter_inserts_newline_for_multiline_text() {
+    fn modified_enter_inserts_newline_for_multiline_text() {
         let mut composer = Composer::new();
 
         composer.on(&key(Key::Char('h')));
-        assert_eq!(composer.on(&key(Key::Enter)), Some(UiMsg::ComposerChanged));
+        assert_eq!(
+            composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
+            Some(UiMsg::ComposerChanged)
+        );
         composer.on(&key(Key::Char('i')));
 
         assert_eq!(
@@ -211,17 +306,25 @@ mod tests {
     }
 
     #[test]
-    fn control_enter_submits_and_clears_current_text() {
+    fn plain_enter_submits_and_clears_current_text() {
         let mut composer = Composer::new();
 
         composer.on(&key(Key::Char('h')));
-        composer.on(&key(Key::Enter));
+        composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
         composer.on(&key(Key::Char('i')));
 
         assert_eq!(
-            composer.on(&ctrl_key(Key::Enter)),
+            composer.on(&key(Key::Enter)),
             Some(UiMsg::SubmitComposer("h\ni".to_string()))
         );
+        assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn plain_enter_ignores_empty_text() {
+        let mut composer = Composer::new();
+
+        assert_eq!(composer.on(&key(Key::Enter)), None);
         assert!(composer_text(&composer).is_empty());
     }
 
@@ -236,5 +339,110 @@ mod tests {
             Some(UiMsg::Agent(event))
         );
         assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::Quit));
+    }
+
+    #[test]
+    fn control_c_requests_interrupt() {
+        let mut composer = Composer::new();
+
+        assert_eq!(
+            composer.on(&key_with_modifiers(
+                Key::Char('c'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            )),
+            Some(UiMsg::Interrupt)
+        );
+    }
+
+    #[test]
+    fn textarea_has_no_status_bar() {
+        let composer = Composer::new();
+
+        assert!(
+            composer
+                .query(Attribute::Custom(tui_realm_textarea::TEXTAREA_STATUS_FMT))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn textarea_has_border() {
+        let composer = Composer::new();
+
+        assert!(composer.query(Attribute::Borders).is_some());
+    }
+
+    #[test]
+    fn textarea_has_no_title() {
+        let composer = Composer::new();
+
+        assert!(composer.query(Attribute::Title).is_none());
+    }
+
+    #[test]
+    fn control_a_and_e_move_to_line_boundaries() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('h')));
+        composer.on(&key(Key::Char('i')));
+
+        assert_eq!(
+            composer.on(&ctrl_key(Key::Char('a'))),
+            Some(UiMsg::ComposerChanged)
+        );
+        composer.on(&key(Key::Char('X')));
+        assert_eq!(composer_text(&composer), "Xhi");
+
+        assert_eq!(
+            composer.on(&ctrl_key(Key::Char('e'))),
+            Some(UiMsg::ComposerChanged)
+        );
+        composer.on(&key(Key::Char('!')));
+        assert_eq!(composer_text(&composer), "Xhi!");
+    }
+
+    #[test]
+    fn control_u_and_k_delete_to_line_boundaries() {
+        let mut composer = Composer::new();
+        for ch in "hello world".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+
+        assert_eq!(
+            composer.on(&ctrl_key(Key::Char('u'))),
+            Some(UiMsg::ComposerChanged)
+        );
+        assert!(composer_text(&composer).is_empty());
+
+        for ch in "hello world".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        composer.on(&ctrl_key(Key::Char('a')));
+
+        assert_eq!(
+            composer.on(&ctrl_key(Key::Char('k'))),
+            Some(UiMsg::ComposerChanged)
+        );
+        assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn alt_word_bindings_move_and_delete_words() {
+        let mut composer = Composer::new();
+        for ch in "hello world".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+
+        assert_eq!(
+            composer.on(&alt_key(Key::Char('b'))),
+            Some(UiMsg::ComposerChanged)
+        );
+        composer.on(&key(Key::Char('X')));
+        assert_eq!(composer_text(&composer), "hello Xworld");
+
+        assert_eq!(
+            composer.on(&alt_key(Key::Char('d'))),
+            Some(UiMsg::ComposerChanged)
+        );
+        assert_eq!(composer_text(&composer), "hello X");
     }
 }
