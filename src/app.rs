@@ -36,10 +36,10 @@ impl MisoApp {
         let ui_result = self.ui.run(agent_cmd_tx, agent_event_rx).await;
 
         agent_handle.abort();
-        if let Err(err) = agent_handle.await {
-            if !err.is_cancelled() {
-                tracing::error!(error = %err, "agent task failed");
-            }
+        if let Err(err) = agent_handle.await
+            && !err.is_cancelled()
+        {
+            tracing::error!(error = %err, "agent task failed");
         }
 
         ui_result

@@ -8,6 +8,7 @@ pub enum Id {
     Composer,
     Stream,
     Status,
+    GlobalEvents,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,8 +50,8 @@ mod tests {
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
-        let ids = [Id::Composer, Id::Stream, Id::Status];
-        assert_eq!(ids.len(), 3);
+        let ids = [Id::Composer, Id::Stream, Id::Status, Id::GlobalEvents];
+        assert_eq!(ids.len(), 4);
     }
 
     #[test]

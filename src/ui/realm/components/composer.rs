@@ -128,16 +128,6 @@ impl Component for Composer {
 
 impl AppComponent<UiMsg, AgentEvent> for Composer {
     fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
-        match ev {
-            Event::Tick => return Some(UiMsg::Tick),
-            Event::User(event) => return Some(UiMsg::Agent(event.clone())),
-            _ => {}
-        }
-
-        if let Event::WindowResize(_, _) = ev {
-            return Some(UiMsg::Redraw);
-        }
-
         if let Event::Paste(text) = ev {
             let sanitized = sanitize_terminal_text(text);
             self.component.paste(&sanitized);
@@ -257,7 +247,6 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::protocol::AgentError;
     use tuirealm::component::AppComponent;
     use tuirealm::event::{Key, KeyEvent, KeyModifiers};
     use tuirealm::props::Attribute;
@@ -358,15 +347,9 @@ mod tests {
     }
 
     #[test]
-    fn composer_preserves_app_level_tick_user_and_quit_events() {
+    fn composer_handles_local_quit_shortcut() {
         let mut composer = Composer::new();
-        let event = AgentEvent::Error(AgentError::Other("boom".to_string()));
 
-        assert_eq!(composer.on(&Event::Tick), Some(UiMsg::Tick));
-        assert_eq!(
-            composer.on(&Event::User(event.clone())),
-            Some(UiMsg::Agent(event))
-        );
         assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::Quit));
     }
 

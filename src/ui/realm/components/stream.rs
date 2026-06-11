@@ -4,7 +4,7 @@ use crate::ui::realm::types::UiMsg;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyEvent};
+use tuirealm::event::Event;
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -46,13 +46,8 @@ impl Component for StreamView {
 }
 
 impl AppComponent<UiMsg, AgentEvent> for StreamView {
-    fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
-        match ev {
-            Event::Keyboard(KeyEvent { code: Key::Esc, .. }) => Some(UiMsg::Quit),
-            Event::Tick => Some(UiMsg::Redraw),
-            Event::User(event) => Some(UiMsg::Agent(event.clone())),
-            _ => None,
-        }
+    fn on(&mut self, _ev: &Event<AgentEvent>) -> Option<UiMsg> {
+        None
     }
 }
 
