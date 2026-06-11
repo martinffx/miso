@@ -1,140 +1,149 @@
-# Provider Config And Auth
+# Provider Transport Refactor
 
-Status: draft for review
-Scope: file-backed provider configuration, separate auth storage, fail-fast startup validation, and minimal auth CLI commands for `openai` and `openrouter`
+Status: approved
+Scope: concrete provider IDs, auth-store migration, and a custom OpenAI Responses transport using `reqwest-middleware`
 
 ## Problem
 
-Miso currently has partial config support, but provider selection and credentials are not resolved as a first-class startup step. `main.rs` always constructs `OpenAiProvider`, `Config::load()` silently uses in-memory defaults when the config file is missing, and empty API keys are accepted until the first provider call fails.
+Miso's current provider layer mixes two different concepts:
+- the user-facing provider selection in config
+- the HTTP backend and auth mode needed to talk to that provider
 
-Users need a predictable way to configure one active provider and default model, use env overrides in automation, authenticate explicitly, and fail fast when the selected provider cannot run.
+That ambiguity allowed `openai` plus OAuth credentials to use the public OpenAI Chat Completions API instead of the ChatGPT Codex backend. The result is a broken OpenAI OAuth path with opaque `429 Too Many Requests` failures and poor diagnostics.
+
+The current OpenAI and OpenRouter implementations also depend on `async-openai`, which collapses streaming failures into weak error messages that drop response headers and bodies.
 
 ## Scope
 
 **In scope:**
-- File-backed config at `~/.config/miso/config.toml`
-- Create the default config file when missing, then read it
-- Runtime config precedence: env overrides file
-- Separate auth store at `~/.local/share/miso/auth.json`
-- Credential precedence: provider API-key env var overrides auth store
-- Providers: `openai`, `openrouter`
-- Default active model read from config after env overrides
-- Fail-fast startup validation
-- Minimal `clap` CLI for `miso`, `miso auth openai`, and `miso auth openrouter`
-- Browser OAuth for OpenAI via an explicit auth command
-- OpenRouter API-key auth via an explicit auth command or `OPENROUTER_API_KEY`
-- OpenAI API-key override via `OPENAI_API_KEY`
-- OpenAI model prefix normalization at the provider edge
+- Replace ambiguous provider config with concrete provider IDs
+- Remove provider auth config tables from `config.toml`
+- Remove top-level `api_key` and `endpoint` config fields
+- Default provider becomes `openai_oauth`
+- Keep `miso auth openai` as the user-facing OpenAI OAuth command
+- Store OpenAI OAuth credentials under `openai_oauth` in `auth.json`
+- Migrate legacy auth store key `openai` to `openai_oauth`
+- Implement custom OpenAI Responses streaming with `reqwest-middleware`
+- Support OpenAI API-key Responses backend and OpenAI OAuth Responses backend
+- Add tracing, retry middleware, and sanitized diagnostics for non-2xx failures
+- Keep the external `Provider` trait and agent loop contract unchanged
+- Leave OpenRouter on the current temporary implementation
 
 **Out of scope:**
-- Interactive model picker
-- Model catalog validation
-- OpenRouter live model discovery
-- OpenAI headless or device OAuth
-- Multi-provider simultaneous runtime selection
-- General config layering beyond env and file
-- Storing OpenAI API keys in auth store for v1
-- More providers than `openai` and `openrouter`
+- OpenAI `completions` endpoint wrapper
+- Anthropic `messages` endpoint wrapper
+- Tool calling
+- Prompt-cache metadata
+- Custom endpoint configuration
+- Silent config compatibility for `provider = "openai"`
+- Removing legacy `openai` auth store key after migration in this slice
+- Reworking OpenRouter transport in this slice
 
 ## User Stories
 
-- **US-1:** As a user, I want Miso to create a default config file on first run so I have a concrete file to edit.
-- **US-2:** As a user, I want to configure `provider` and `model` so Miso starts with my preferred LLM service and model.
-- **US-3:** As a user, I want env vars to override config so scripts and temporary sessions do not mutate my config file.
-- **US-4:** As a user, I want secrets stored outside config so credentials are not mixed with preferences.
-- **US-5:** As a ChatGPT subscriber, I want `miso auth openai` to store OAuth credentials so Miso can use my subscription.
-- **US-6:** As an OpenRouter user, I want `miso auth openrouter` to store an API key so I can use OpenRouter models.
-- **US-7:** As a user, I want startup to fail fast with actionable errors when the selected provider cannot run.
+- As a ChatGPT subscriber, I want `provider = "openai_oauth"` to reliably use my stored OAuth credentials and the correct backend.
+- As an API user, I want `provider = "openai_api_key"` to use `OPENAI_API_KEY` with the OpenAI Responses API.
+- As a user, I want startup to fail fast when my config uses obsolete provider IDs.
+- As a developer, I want provider logs to expose enough sanitized diagnostics to distinguish rate limits, entitlement failures, and wrong-backend behavior.
 
 ## Constraints
 
-- Config file path is `~/.config/miso/config.toml`.
-- Auth store path is `~/.local/share/miso/auth.json`.
-- Auth store permissions must be `0600`.
-- Runtime config precedence is `env -> file`.
-- Credentials precedence is `OPENAI_API_KEY` or `OPENROUTER_API_KEY` -> auth store.
-- `model` is a provider-native opaque `ModelId`.
-- `provider = "openrouter"` with `model = "openai/gpt-5.5"` passes `openai/gpt-5.5` through unchanged.
-- `provider = "openai"` with `model = "openai/gpt-5.5"` normalizes to `gpt-5.5` at the OpenAI provider edge.
-- Startup never launches OAuth automatically.
-- CLI parsing uses `clap`.
+- `config.toml` remains file-backed at `~/.config/miso/config.toml`
+- `auth.json` remains file-backed at `~/.local/share/miso/auth.json`
+- Auth store permissions remain `0600`
+- Runtime config precedence remains `env -> file`
+- OpenAI API-key credentials come from `OPENAI_API_KEY`
+- OpenRouter credentials come from `OPENROUTER_API_KEY` or stored OpenRouter key
+- OpenAI OAuth credentials come from stored OAuth record only
+- `provider` now names a concrete runtime profile, not a provider plus auth preference
+- The UI and agent loop continue to consume the same `ProviderEvent` stream
 
 ## Context
 
-Current Miso config lives in `src/config.rs`. It has a flat `Config` with `theme`, `log_level`, `provider`, `api_key`, `endpoint`, `model`, and `reasoning_effort`. Missing files currently return `Config::default()` in memory. TOML parse and read errors already bubble to `main.rs`.
+Current config in `src/config.rs` still uses:
+- `provider = "openai" | "openrouter"`
+- `[providers.openai].auth = "oauth" | "api_key"`
+- top-level `api_key`
+- top-level `endpoint`
 
-`src/main.rs` loads config, initializes tracing and theme, then always constructs `miso::provider::openai::OpenAiProvider::new(&config)`. `config.provider` is not used for provider selection.
+Current auth resolution in `src/auth.rs` chooses auth mode partly from config and partly from env/store content. OAuth records are stored under the key `openai`.
 
-`src/provider/openai.rs` wraps `async_openai::Client<OpenAIConfig>`. It supports a custom `endpoint`, but it does not reject an empty API key. It maps Miso entries into OpenAI chat completion messages and streams provider events back to the agent loop.
+Current OpenAI provider logic in `src/provider/openai.rs` uses `async-openai` Chat Completions for both API-key and OAuth modes. OAuth requests therefore still target `https://api.openai.com/v1/chat/completions`.
 
-`async-openai::config::OpenAIConfig` is a transport config. It owns API base, API key, and static headers for the client crate. It is not the same domain concept as Miso's selected LLM provider.
+Observed logs confirm the broken path:
+- requests go to `api.openai.com`
+- the stream fails with `429 Too Many Requests`
+- response headers and body are not available to Miso's error mapping
 
-OpenCode keeps credentials separate from config. Its auth store is JSON under local data, while config holds provider preferences. Its OpenAI subscription auth is not normal OpenAI API-key auth: it uses OAuth tokens, refresh flow, a dummy API key, custom authorization headers, optional `ChatGPT-Account-Id`, and Codex-specific endpoint behavior.
+OpenAI OAuth in this project is the ChatGPT/Codex-style browser OAuth flow under `auth.openai.com`, not a public OpenAI API-key flow.
 
 ## Architecture
 
-Use the minimal active-provider approach with clear seams but minimal implementation.
+### Provider Profiles
 
-Modules:
-- `config`: file-backed non-secret runtime config and env overlay
-- `auth`: secret auth store, env credential resolution, OAuth and API-key auth records
-- `cli`: `clap` command parsing and command dispatch
-- `provider`: selected provider construction and provider-specific request normalization
-- `provider::openai`: OpenAI API-key and OAuth behavior
-- `provider::openrouter`: OpenRouter behavior using OpenAI-compatible transport
+`provider` in config selects one concrete runtime profile:
+- `openai_oauth`
+- `openai_api_key`
+- `openrouter`
 
-Functional core:
-- Config parsing into typed config
-- Env overlay rules
-- Provider ID validation
-- Model ID validation
-- Auth record decoding and validation
-- Provider-specific model normalization
+Each provider profile determines:
+- auth source
+- backend base URL
+- endpoint family
+- model normalization rules
 
-Effectful edge:
-- Reading and writing the config file
-- Reading and writing the auth store
-- OAuth browser callback server
-- Terminal prompting for OpenRouter API key
-- Constructing HTTP and provider clients
-- Running the TUI
+### Runtime Transport Model
 
-## Domain Model
+Keep the public seam:
 
-Canonical terms:
-- `ProviderId`: user-facing selected provider, currently `openai` or `openrouter`
-- `ModelId`: provider-native opaque model string
-- `ActiveModel`: the selected `ModelId` used for initial session settings
-- `ProviderConfig`: non-secret provider preferences from config
-- `AuthStore`: secret credential storage in local data
-- `AuthRecord`: one stored credential record for one provider
-- `TransportConfig`: async-openai client configuration such as API base and headers
+`Provider trait -> provider implementation -> internal provider client -> HTTP transport`
 
-Default config:
+For this slice:
+- `OpenAiProvider` becomes a custom Responses implementation using `reqwest-middleware`
+- `OpenRouterProvider` stays temporarily on `async-openai`
+
+### Internal Concepts
+
+- `Provider`: user-selected LLM service profile
+- `Endpoint`: API family, currently `responses`, later `completions` and `messages`
+- `Backend`: concrete base URL chosen by provider profile
+- `AuthMode`: credential shape, e.g. `api_key` or `oauth`
+- `ProviderClient`: middleware-backed HTTP client for one provider/backend/endpoint family
+- `ProviderEvent`: normalized Miso stream events
+- `AuthStore`: local persisted credential store
+- `AuthRecord`: one persisted credential record
+
+## Config Design
+
+Minimal default config:
 
 ```toml
-provider = "openai"
+provider = "openai_oauth"
 model = "openai/gpt-5.5"
-theme = "default"
+theme = ""
 log_level = "info"
-
-[providers.openai]
-auth = "oauth"
-
-[providers.openrouter]
-auth = "api_key"
 ```
 
-Auth store:
+Removed from config:
+- provider tables
+- provider auth preference
+- `api_key`
+- `endpoint`
+
+Legacy `provider = "openai"` must fail fast with migration guidance.
+
+## Auth Design
+
+Auth store keys:
 
 ```json
 {
-  "openai": {
+  "openai_oauth": {
     "type": "oauth",
     "access": "...",
     "refresh": "...",
     "expires": 1790000000000,
-    "account_id": "..."
+    "account_id": "acct_123"
   },
   "openrouter": {
     "type": "api_key",
@@ -143,157 +152,129 @@ Auth store:
 }
 ```
 
-## Config Resolution
+Resolution rules:
+- `openai_api_key` -> `OPENAI_API_KEY`
+- `openai_oauth` -> stored `openai_oauth` OAuth record, refreshed before startup when needed
+- `openrouter` -> `OPENROUTER_API_KEY`, then stored `openrouter` key
 
-Startup flow:
-1. Compute the config path.
-2. If missing, create the parent directory and write the default config.
-3. Read the config file.
-4. Parse TOML.
-5. Apply env overrides.
-6. Validate the active provider.
-7. Validate that `model` is non-empty.
-8. Resolve credentials for the active provider.
-9. Construct the selected provider.
-10. Start the TUI.
+Migration rule:
+- if `openai_oauth` is absent and legacy `openai` contains an OAuth record, rewrite the store so `openai_oauth` exists
+- keep the legacy `openai` key in this slice; canonicalize forward without destructive cleanup
 
-Runtime config env vars:
-- `MISO_PROVIDER`
-- `MISO_MODEL`
-- `MISO_THEME`
-- `MISO_LOG_LEVEL`
-- `MISO_REASONING_EFFORT`
+## Backend And Endpoint Design
 
-Credential env vars:
-- `OPENAI_API_KEY`
-- `OPENROUTER_API_KEY`
+### OpenAI Responses
 
-Env overrides are runtime-only and do not write back to config.
+The first slice standardizes OpenAI on the Responses API.
 
-## Auth Resolution
+Concrete backend mapping:
+- `openai_api_key` -> `POST https://api.openai.com/v1/responses`
+- `openai_oauth` -> `POST https://chatgpt.com/backend-api/codex/responses`
 
-OpenAI:
-- If `OPENAI_API_KEY` is set, use API-key transport regardless of config auth preference.
-- Else read `openai` from auth store.
-- If the auth record is OAuth, use OAuth transport.
-- If no usable credential exists, fail fast with instructions to run `miso auth openai` or set `OPENAI_API_KEY`.
+Model behavior:
+- OpenAI strips a leading `openai/` prefix before sending the request
 
-OpenRouter:
-- If `OPENROUTER_API_KEY` is set, use it.
-- Else read `openrouter` API-key record from auth store.
-- If no usable credential exists, fail fast with instructions to run `miso auth openrouter` or set `OPENROUTER_API_KEY`.
+Request shape for this slice:
+- `model`
+- `input`
+- `stream = true`
+- `store = false`
+- `reasoning.effort` only when configured
 
-## Provider Behavior
+No tools, instructions, output schema, or cache metadata in this slice.
 
-OpenAI API-key path:
-- Use `async_openai::config::OpenAIConfig` with the OpenAI API base.
-- Normalize `model` by stripping leading `openai/` only for the OpenAI provider.
-- Send the normalized model to OpenAI.
+### OpenRouter
 
-OpenAI OAuth path:
-- Use the stored OAuth access token.
-- Refresh the token before use when expired.
-- Include `Authorization: Bearer <access>`.
-- Include `ChatGPT-Account-Id` when available.
-- Match OpenCode's browser OAuth flow as the reference implementation.
-- If `async-openai` cannot support required OAuth endpoint and header behavior cleanly, implement a custom OpenAI OAuth transport behind the same Miso `Provider` trait.
+OpenRouter remains on its temporary OpenAI-compatible implementation in this slice. Its transport refactor moves to the later `completions` slice.
 
-OpenRouter path:
-- Use OpenAI-compatible API base `https://openrouter.ai/api/v1`.
-- Use the selected API key.
-- Pass `model` through unchanged.
-- Add OpenRouter headers if adopted from OpenCode: `HTTP-Referer` and `X-Title`.
+## Streaming Design
 
-## API Design
+Implement a tolerant SSE parser for text-only behavior.
 
-CLI uses `clap`.
+Handled events:
+- `response.output_text.delta` -> `ProviderEvent::TextDelta`
+- `response.completed` -> `ProviderEvent::Done { stop_reason: EndTurn }`
+- `response.failed` -> `ProviderEvent::Error`
+- `response.incomplete` -> `ProviderEvent::Error`
+- `[DONE]` terminates the stream if present
 
-Commands:
+Unknown events are ignored with trace logging.
 
-```text
-miso
-miso auth openai
-miso auth openrouter
-miso auth openrouter --api-key <key>
-```
+Malformed SSE or JSON should produce:
+- sanitized log entry with truncated raw event data
+- `ProviderError::Parse(...)`
 
-`miso`:
-- Runs normal startup and the TUI.
+## Middleware Design
 
-`miso auth openai`:
-- Starts browser OAuth.
-- Stores the OAuth auth record under `openai`.
-- Does not start the TUI.
+Use `reqwest-middleware` for the new OpenAI client.
 
-`miso auth openrouter`:
-- Prompts for an API key when `--api-key` is not provided.
-- Stores the API-key auth record under `openrouter`.
-- Does not start the TUI.
+First-slice middleware stack:
+- base `reqwest::Client`
+- `reqwest_tracing::TracingMiddleware`
+- `reqwest_retry::RetryTransientMiddleware` with standard exponential backoff, `max_retries = 3`
+- custom diagnostics middleware for sanitized non-2xx logging
 
-## Data Model
+Retry behavior for this slice:
+- start with standard retry policy
+- no custom retry logic yet
+- provider code must still avoid retrying after the SSE stream has started yielding semantic events
 
-`config.toml` stores:
-- Active provider
-- Default active model
-- UI and log config
-- Provider auth preference
-- Non-secret provider options, if needed later
-
-`auth.json` stores:
-- OpenAI OAuth access token
-- OpenAI OAuth refresh token
-- OpenAI OAuth expiry time
-- OpenAI account ID when available
-- OpenRouter API key
-
-No local model catalog is persisted in v1.
+Tracing fields to add at provider level:
+- `provider`
+- `endpoint`
+- `backend`
+- `auth_mode`
+- `model`
 
 ## Error Handling
 
-Fail-fast errors should name the failing subsystem and fix.
+UI-facing provider errors stay concise.
 
 Examples:
-- Missing config cannot be created: `failed to create config file at ...`
-- Unsupported provider: `unsupported provider 'anthropic'; supported providers: openai, openrouter`
-- Empty model: `model must not be empty`
-- Missing OpenAI auth: `OpenAI credentials not found; run 'miso auth openai' or set 'OPENAI_API_KEY'`
-- Missing OpenRouter auth: `OpenRouter credentials not found; run 'miso auth openrouter' or set 'OPENROUTER_API_KEY'`
-- Invalid auth store JSON: `failed to parse auth store ...`
-- Invalid endpoint: `provider endpoint must be HTTPS`
+- `API error: OpenAI Responses request failed: 429 Too Many Requests`
+- `API error: OpenAI OAuth credentials not found; run 'miso auth openai'`
+
+Logs must include sanitized diagnostics for non-2xx responses:
+- status
+- backend URL
+- safe headers like `retry-after`, `x-ratelimit-*`, `x-request-id`, `cf-ray`
+- truncated response body
+
+Never log:
+- `Authorization`
+- OAuth tokens
+- API keys
+- raw auth store payloads
+
+Config migration errors should be explicit:
+- `unsupported provider 'openai'; use 'openai_oauth', 'openai_api_key', or 'openrouter'`
 
 ## Testing
 
 Unit tests:
-- Missing config writes defaults then reads them
-- Env overrides file values
-- Empty model fails validation
-- Unsupported provider fails validation
+- default config writes `openai_oauth`
+- legacy `provider = "openai"` fails with migration guidance
+- auth store migration from `openai` OAuth record to `openai_oauth`
+- `openai_api_key` resolution requires `OPENAI_API_KEY`
+- `openai_oauth` resolution requires stored OAuth record
 - OpenAI model normalization strips only `openai/`
-- OpenRouter model normalization passes through unchanged
-- Auth store parses OAuth and API-key records
-- Credential env vars override auth store
-- Missing credentials produce provider-specific fail-fast errors
+- Responses request body maps session entries into Responses message items
+- SSE parser maps `response.output_text.delta`, `response.completed`, and terminal errors correctly
 
 Integration-ish tests:
-- `miso auth openrouter --api-key ...` writes `auth.json` with `0600`
-- Provider factory selects the OpenAI API-key path when `OPENAI_API_KEY` is present
-- Provider factory selects the OpenRouter path when `provider = "openrouter"`
+- middleware-backed OpenAI API-key client targets `/v1/responses`
+- middleware-backed OpenAI OAuth client targets `/backend-api/codex/responses`
+- non-2xx responses are surfaced with status and logged safely
+- factory constructs `OpenAiProvider` for both `openai_api_key` and `openai_oauth`
 
-OAuth browser flow should be tested with focused unit tests around token parsing, auth URL construction, and callback handling where feasible. Full browser OAuth remains manual or mocked.
+Full browser OAuth remains covered by focused unit tests and existing manual verification.
 
 ## Trade-offs
 
-Approach A wins because it ships the user-visible need with the least architecture.
-
-Alternative B, a provider registry and model catalog seam, better matches the future picker but adds unused surface now. Clear domain naming keeps that future path open.
-
-Alternative C, a fuller OpenCode-style provider and auth system, is too large for v1. Miso currently needs two providers, one active provider, one configured default model, and explicit auth commands.
-
-Known limitation:
-- Provider model availability is not validated locally.
-- Bad or unavailable models fail on provider request.
-- This is intentional because OpenRouter and OpenAI entitlements are dynamic.
+- Using concrete provider IDs removes ambiguity at the cost of a breaking config change.
+- Keeping OpenRouter on `async-openai` temporarily reduces blast radius but leaves the transport stack mixed for one slice.
+- Starting with standard retry policy favors faster delivery over perfect rate-limit semantics; custom retry behavior can follow once the Responses path is stable.
 
 ## Open Questions
 
-None currently unresolved. The main implementation risk is OpenAI OAuth transport compatibility with `async-openai`.
+None. The first slice boundary and terminology are approved.

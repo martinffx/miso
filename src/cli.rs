@@ -6,7 +6,7 @@ use std::path::Path;
 pub enum Command {
     Run,
     AuthOpenAi,
-    AuthOpenRouter { api_key: Option<String> },
+    AuthOpenRouter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,10 +33,7 @@ enum Commands {
 #[derive(Debug, Subcommand)]
 enum AuthCommands {
     Openai,
-    Openrouter {
-        #[arg(long = "api-key")]
-        api_key: Option<String>,
-    },
+    Openrouter,
 }
 
 pub fn parse_from<I, T>(args: I) -> Result<Command, clap::Error>
@@ -51,31 +48,28 @@ where
             command: AuthCommands::Openai,
         }) => Command::AuthOpenAi,
         Some(Commands::Auth {
-            command: AuthCommands::Openrouter { api_key },
-        }) => {
-            Command::AuthOpenRouter { api_key }
-        }
+            command: AuthCommands::Openrouter,
+        }) => Command::AuthOpenRouter,
     })
 }
 
 pub fn run_openrouter_auth_command<P, F>(
     auth_path: P,
-    api_key: Option<String>,
     prompt_for_api_key: F,
 ) -> Result<CommandAction, crate::auth::AuthError>
 where
     P: AsRef<Path>,
     F: FnOnce() -> Result<String, crate::auth::AuthError>,
 {
-    let key = match api_key {
-        Some(api_key) => api_key,
-        None => prompt_for_api_key()?,
-    };
+    let key = prompt_for_api_key()?;
     crate::auth::store_openrouter_api_key(auth_path, key)?;
     Ok(CommandAction::Exit)
 }
 
-pub fn run_openai_auth_command<P, F>(auth_path: P, authorize: F) -> Result<CommandAction, crate::auth::AuthError>
+pub fn run_openai_auth_command<P, F>(
+    auth_path: P,
+    authorize: F,
+) -> Result<CommandAction, crate::auth::AuthError>
 where
     P: AsRef<Path>,
     F: FnOnce(&Path) -> Result<(), crate::auth::AuthError>,
@@ -85,22 +79,9 @@ where
 }
 
 pub fn prompt_for_openrouter_api_key() -> Result<String, crate::auth::AuthError> {
-    use std::io::{self, Write};
-
-    let mut stdout = io::stdout();
-    stdout
-        .write_all(b"OpenRouter API key: ")
-        .map_err(|err| crate::auth::AuthError::Write("<stdout>".into(), err))?;
-    stdout
-        .flush()
-        .map_err(|err| crate::auth::AuthError::Write("<stdout>".into(), err))?;
-
-    let mut api_key = String::new();
-    io::stdin()
-        .read_line(&mut api_key)
-        .map_err(|err| crate::auth::AuthError::Read("<stdin>".into(), err))?;
-
-    Ok(api_key.trim().to_string())
+    rpassword::prompt_password("OpenRouter API key: ")
+        .map(|api_key| api_key.trim().to_string())
+        .map_err(|err| crate::auth::AuthError::Read("<stdin>".into(), err))
 }
 
 #[cfg(test)]
@@ -122,30 +103,22 @@ mod tests {
     #[test]
     fn openrouter_auth_subcommand_dispatches_to_api_key_flow() {
         let command = parse_from(["miso", "auth", "openrouter"]).unwrap();
-        assert_eq!(command, Command::AuthOpenRouter { api_key: None });
+        assert_eq!(command, Command::AuthOpenRouter);
     }
 
     #[test]
-    fn openrouter_auth_subcommand_parses_optional_api_key_flag() {
-        let command = parse_from(["miso", "auth", "openrouter", "--api-key", "sk-or-123"])
-            .unwrap();
-        assert_eq!(
-            command,
-            Command::AuthOpenRouter {
-                api_key: Some("sk-or-123".to_string()),
-            }
-        );
+    fn openrouter_auth_subcommand_rejects_removed_api_key_flag() {
+        let err = parse_from(["miso", "auth", "openrouter", "--api-key", "sk-or-123"]).unwrap_err();
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
     #[test]
-    fn openrouter_auth_flag_path_writes_expected_auth_record() {
+    fn openrouter_auth_command_prompts_and_writes_expected_auth_record() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let action = run_openrouter_auth_command(&path, Some("sk-or-123".to_string()), || {
-            panic!("prompt should not run when --api-key is provided")
-        })
-        .unwrap();
+        let action = run_openrouter_auth_command(&path, || Ok("sk-or-123".to_string())).unwrap();
 
         let store = crate::auth::AuthStore::load_from(&path).unwrap();
         assert_eq!(action, CommandAction::Exit);
@@ -162,7 +135,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        run_openrouter_auth_command(&path, None, || Ok("sk-or-456".to_string())).unwrap();
+        run_openrouter_auth_command(&path, || Ok("sk-or-456".to_string())).unwrap();
 
         let store = crate::auth::AuthStore::load_from(&path).unwrap();
         assert_eq!(
@@ -192,7 +165,7 @@ mod tests {
         let store = crate::auth::AuthStore::load_from(&path).unwrap();
         assert_eq!(action, CommandAction::Exit);
         assert_eq!(
-            store.get(crate::auth::OPENAI_PROVIDER),
+            store.get(crate::auth::OPENAI_OAUTH_PROVIDER),
             Some(&crate::auth::AuthRecord::OAuth {
                 access: "access-token".to_string(),
                 refresh: "refresh-token".to_string(),
