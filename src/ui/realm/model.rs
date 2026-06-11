@@ -3,9 +3,10 @@ use std::io;
 use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::UserMessage;
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
-use crate::ui::realm::components::{StatusPlaceholder, StreamPlaceholder};
+use crate::ui::realm::components::{Composer, StatusPlaceholder, StreamPlaceholder};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg};
+use crate::ui::theme::use_theme;
 use ratatui::layout::{Constraint, Direction, Layout};
 use tuirealm::application::{Application, ApplicationResult};
 use tuirealm::listener::EventListenerCfg;
@@ -24,7 +25,8 @@ pub struct Model {
 impl Model {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
-            app: Self::validation_app().map_err(|err| io::Error::other(err.to_string()))?,
+            app: Self::app_with_composer(Composer::with_theme(use_theme().clone()))
+                .map_err(|err| io::Error::other(err.to_string()))?,
             terminal: Some(RealmTerminal::new()?),
             command_sink: None,
             agent_events: None,
@@ -79,12 +81,12 @@ impl Model {
     }
 
     pub fn validation_app() -> ApplicationResult<RealmApp> {
+        Self::app_with_composer(Composer::new())
+    }
+
+    fn app_with_composer(composer: Composer) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(EventListenerCfg::default());
-        app.mount(
-            Id::Composer,
-            Box::new(StatusPlaceholder::new("composer")),
-            Vec::new(),
-        )?;
+        app.mount(Id::Composer, Box::new(composer), Vec::new())?;
         app.mount(Id::Stream, Box::new(StreamPlaceholder), Vec::new())?;
         app.mount(
             Id::Status,
