@@ -2,14 +2,19 @@ use std::io;
 
 use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::UserMessage;
+use crate::agent::types::{EntryContent, EntryStatus, Role, Session};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
-use crate::ui::realm::components::{Composer, StatusPlaceholder, StreamPlaceholder};
+use crate::ui::realm::components::{Composer, StatusPlaceholder, StreamView};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
-use crate::ui::realm::types::{AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg};
+use crate::ui::realm::types::{
+    AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg,
+};
 use crate::ui::theme::use_theme;
 use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::text::Line;
 use tuirealm::application::{Application, ApplicationResult};
 use tuirealm::listener::EventListenerCfg;
+use tuirealm::props::{AttrValue, Attribute};
 
 pub struct Model {
     pub app: RealmApp,
@@ -87,7 +92,7 @@ impl Model {
     fn app_with_composer(composer: Composer) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(EventListenerCfg::default());
         app.mount(Id::Composer, Box::new(composer), Vec::new())?;
-        app.mount(Id::Stream, Box::new(StreamPlaceholder), Vec::new())?;
+        app.mount(Id::Stream, Box::new(StreamView::new()), Vec::new())?;
         app.mount(
             Id::Status,
             Box::new(StatusPlaceholder::new("idle")),
@@ -120,6 +125,56 @@ impl Model {
         drained
     }
 
+    pub fn apply_session_snapshot(&mut self, session: Session) -> Vec<Line<'static>> {
+        if self.projection.committed_count > session.log.len() {
+            self.projection.committed_count = 0;
+        }
+
+        let mut history = Vec::new();
+        let mut next_committed_count = self.projection.committed_count;
+        self.projection.live_text.clear();
+        self.projection.live_status = None;
+
+        while let Some(entry) = session.log.get(next_committed_count) {
+            if entry.status == EntryStatus::Streaming {
+                if entry.role == Role::Assistant {
+                    let EntryContent::Text(text) = &entry.content;
+                    self.projection.live_text = text.clone();
+                    self.projection.live_status = Some(entry.status);
+                }
+                break;
+            }
+
+            if entry.role == Role::Assistant {
+                let EntryContent::Text(text) = &entry.content;
+                if !text.is_empty() {
+                    history.extend(text.split('\n').map(|line| Line::from(line.to_string())));
+                }
+            }
+
+            next_committed_count += 1;
+        }
+
+        let mut history_inserted = true;
+        if !history.is_empty() {
+            if let Some(terminal) = self.terminal.as_mut() {
+                history_inserted = terminal.insert_history(history.clone()).is_ok();
+            }
+        }
+
+        if history_inserted {
+            self.projection.committed_count = next_committed_count;
+        }
+
+        let _ = self.app.attr(
+            &Id::Stream,
+            Attribute::Content,
+            AttrValue::String(self.projection.live_text.clone()),
+        );
+
+        history
+    }
+
     pub fn update(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::SubmitComposer(text) => {
@@ -143,7 +198,7 @@ impl Model {
                 } else {
                     TurnSummary::Idle
                 };
-                self.projection.latest_session = Some(session);
+                let _ = self.apply_session_snapshot(session);
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Error(err)) => {
@@ -185,7 +240,7 @@ impl Model {
 mod tests {
     use super::*;
     use crate::agent::protocol::Command;
-    use crate::agent::types::{Entry, Session, UserMessage};
+    use crate::agent::types::{Entry, EntryContent, EntryStatus, Role, UserMessage};
     use crate::ui::realm::types::{Id, UiMsg};
 
     #[test]
@@ -242,9 +297,56 @@ mod tests {
         let drained = model.drain_agent_events();
 
         assert_eq!(drained, 1);
-        assert_eq!(model.projection.latest_session, Some(session));
+        assert_eq!(model.projection.live_text, "");
         assert_eq!(model.turn, TurnSummary::Streaming);
         assert!(model.redraw);
+    }
+
+    fn assistant_entry(text: &str, status: EntryStatus) -> Entry {
+        Entry {
+            id: uuid::Uuid::new_v4(),
+            role: Role::Assistant,
+            content: EntryContent::Text(text.to_string()),
+            status,
+        }
+    }
+
+    #[test]
+    fn streaming_snapshot_updates_live_projection_without_committed_history() {
+        let mut session = Session::default();
+        session.log.push(Entry::new_user("hello"));
+        session
+            .log
+            .push(assistant_entry("partial", EntryStatus::Streaming));
+        let mut model = Model::new_for_validation().unwrap();
+
+        let history = model.apply_session_snapshot(session);
+
+        assert!(history.is_empty());
+        assert_eq!(model.projection.committed_count, 1);
+        assert_eq!(model.projection.live_text, "partial");
+        assert_eq!(model.projection.live_status, Some(EntryStatus::Streaming));
+        assert_eq!(
+            model.app.state(&Id::Stream).unwrap().unwrap_single(),
+            tuirealm::state::StateValue::String("partial".to_string())
+        );
+    }
+
+    #[test]
+    fn finalized_assistant_snapshot_returns_history_and_clears_live_projection() {
+        let mut session = Session::default();
+        session.log.push(Entry::new_user("hello"));
+        session
+            .log
+            .push(assistant_entry("hi\nthere", EntryStatus::Finalized));
+        let mut model = Model::new_for_validation().unwrap();
+
+        let history = model.apply_session_snapshot(session);
+
+        assert_eq!(history.len(), 2);
+        assert_eq!(model.projection.committed_count, 2);
+        assert_eq!(model.projection.live_text, "");
+        assert_eq!(model.projection.live_status, None);
     }
 
     #[test]
