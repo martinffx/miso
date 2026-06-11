@@ -1,4 +1,5 @@
 use crate::agent::protocol::AgentEvent;
+use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
@@ -22,7 +23,7 @@ impl StreamView {
 
 impl Component for StreamView {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        frame.render_widget(Paragraph::new(self.text.clone()), area);
+        frame.render_widget(Paragraph::new(self.text.as_str()), area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -31,7 +32,7 @@ impl Component for StreamView {
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
         if let (Attribute::Content, AttrValue::String(text)) = (attr, value) {
-            self.text = text;
+            self.text = sanitize_terminal_text(&text);
         }
     }
 
@@ -69,6 +70,21 @@ mod tests {
         assert_eq!(
             stream.state().unwrap_single(),
             StateValue::String("partial".to_string())
+        );
+    }
+
+    #[test]
+    fn stream_view_sanitizes_content_attribute() {
+        let mut stream = StreamView::new();
+
+        stream.attr(
+            Attribute::Content,
+            AttrValue::String("safe\u{1b}]52;c;AAAA\u{7}".to_string()),
+        );
+
+        assert_eq!(
+            stream.state().unwrap_single(),
+            StateValue::String("safe".to_string())
         );
     }
 }

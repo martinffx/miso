@@ -1,5 +1,6 @@
 use std::io;
 
+use crate::ui::realm::text::sanitize_terminal_text;
 use ratatui::crossterm::cursor::MoveTo;
 use ratatui::crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -101,6 +102,10 @@ impl MisoTerminal for RealmTerminal {
         })?;
 
         self.adapter.raw_mut().insert_before(height, |buffer| {
+            let lines = lines
+                .into_iter()
+                .map(|line| Line::from(sanitize_terminal_text(&line.to_string())))
+                .collect::<Vec<_>>();
             let text = Text::from(lines);
             let paragraph = Paragraph::new(text);
             paragraph.render(buffer.area, buffer);
