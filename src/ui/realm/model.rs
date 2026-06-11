@@ -93,6 +93,13 @@ impl Model {
         let mut app: RealmApp = Application::init(EventListenerCfg::default());
         app.mount(Id::Composer, Box::new(composer), Vec::new())?;
         app.mount(Id::Stream, Box::new(StreamView::new()), Vec::new())?;
+        // Reserved for future agent protocol-v2 approval requests. This stays
+        // inert until the agent protocol owns approval decision commands.
+        app.mount(
+            Id::Approval,
+            Box::new(StatusPlaceholder::new("approval reserved")),
+            Vec::new(),
+        )?;
         app.mount(
             Id::Status,
             Box::new(StatusPlaceholder::new("idle")),
@@ -249,6 +256,7 @@ mod tests {
 
         assert!(app.mounted(&Id::Composer));
         assert!(app.mounted(&Id::Stream));
+        assert!(app.mounted(&Id::Approval));
         assert!(app.mounted(&Id::Status));
         assert_eq!(app.focus(), Some(&Id::Composer));
     }
