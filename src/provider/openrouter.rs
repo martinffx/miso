@@ -1,6 +1,7 @@
 use crate::agent::types::{
     CallSettings, Effort, Entry, EntryContent, EntryStatus, Role, UserMessage,
 };
+use crate::auth::SecretValue;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use async_openai::Client;
@@ -22,8 +23,8 @@ pub struct OpenRouterProvider {
 }
 
 impl OpenRouterProvider {
-    pub fn new(api_key: String) -> Result<Self, ProviderError> {
-        if api_key.trim().is_empty() {
+    pub fn new(api_key: SecretValue) -> Result<Self, ProviderError> {
+        if api_key.expose_secret().trim().is_empty() {
             return Err(ProviderError::Credential(
                 "OpenRouter credentials must not be empty".to_string(),
             ));
@@ -31,7 +32,7 @@ impl OpenRouterProvider {
 
         let client = Client::with_config(
             OpenAIConfig::new()
-                .with_api_key(api_key)
+                .with_api_key(api_key.expose_secret())
                 .with_api_base(OPENROUTER_API_BASE),
         );
 
@@ -163,7 +164,7 @@ mod tests {
 
     #[test]
     fn openrouter_provider_targets_openrouter_api_base() {
-        let provider = OpenRouterProvider::new("sk-openrouter".to_string()).unwrap();
+        let provider = OpenRouterProvider::new(SecretValue::from("sk-openrouter")).unwrap();
 
         let _ = provider;
         assert_eq!(OPENROUTER_API_BASE, "https://openrouter.ai/api/v1");
@@ -194,7 +195,7 @@ mod tests {
 
     #[test]
     fn openrouter_provider_fails_on_missing_credentials_before_first_request() {
-        let err = OpenRouterProvider::new(String::new()).unwrap_err();
+        let err = OpenRouterProvider::new(SecretValue::from(String::new())).unwrap_err();
 
         assert_eq!(err.to_string(), "OpenRouter credentials must not be empty");
     }

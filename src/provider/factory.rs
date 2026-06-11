@@ -24,11 +24,22 @@ pub fn build_provider(
         (
             crate::config::OPENAI_OAUTH_PROVIDER,
             ResolvedAuth::OpenAiOAuth {
-                access, account_id, ..
+                access,
+                refresh,
+                expires,
+                account_id,
             },
         ) => Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
             access.clone(),
-            account_id.clone(),
+            refresh.clone(),
+            *expires,
+            account_id.clone().ok_or_else(|| {
+                ProviderError::Credential(
+                    "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
+                        .to_string(),
+                )
+            })?,
+            crate::auth::auth_store_path(),
         )?)),
         (crate::config::OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
             ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),
@@ -61,6 +72,7 @@ impl Provider for ActiveProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::SecretValue;
 
     #[test]
     fn startup_constructs_openai_when_provider_is_openai_api_key() {
@@ -69,7 +81,7 @@ mod tests {
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenAiApiKey {
-            key: "sk-openai".to_string(),
+            key: SecretValue::from("sk-openai"),
         };
 
         let provider = build_provider(&config, &auth).unwrap();
@@ -84,7 +96,7 @@ mod tests {
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenRouterApiKey {
-            key: "sk-openrouter".to_string(),
+            key: SecretValue::from("sk-openrouter"),
         };
 
         let provider = build_provider(&config, &auth).unwrap();
@@ -98,10 +110,33 @@ mod tests {
             provider: crate::config::OPENAI_API_KEY_PROVIDER.to_string(),
             ..Config::default()
         };
-        let auth = ResolvedAuth::OpenAiApiKey { key: String::new() };
+        let auth = ResolvedAuth::OpenAiApiKey {
+            key: SecretValue::from(String::new()),
+        };
 
         let err = build_provider(&config, &auth).unwrap_err();
 
         assert_eq!(err.to_string(), "OpenAI credentials must not be empty");
+    }
+
+    #[test]
+    fn oauth_provider_requires_account_id_before_tui_starts() {
+        let config = Config {
+            provider: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+            ..Config::default()
+        };
+        let auth = ResolvedAuth::OpenAiOAuth {
+            access: SecretValue::from("access"),
+            refresh: SecretValue::from("refresh"),
+            expires: 42,
+            account_id: None,
+        };
+
+        let err = build_provider(&config, &auth).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
+        );
     }
 }

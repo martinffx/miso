@@ -87,6 +87,7 @@ pub fn prompt_for_openrouter_api_key() -> Result<String, crate::auth::AuthError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::SecretValue;
 
     #[test]
     fn no_subcommand_runs_normal_startup() {
@@ -125,7 +126,7 @@ mod tests {
         assert_eq!(
             store.get(crate::auth::OPENROUTER_PROVIDER),
             Some(&crate::auth::AuthRecord::ApiKey {
-                key: "sk-or-123".to_string(),
+                key: SecretValue::from("sk-or-123"),
             })
         );
     }
@@ -141,7 +142,7 @@ mod tests {
         assert_eq!(
             store.get(crate::auth::OPENROUTER_PROVIDER),
             Some(&crate::auth::AuthRecord::ApiKey {
-                key: "sk-or-456".to_string(),
+                key: SecretValue::from("sk-or-456"),
             })
         );
     }
@@ -177,8 +178,8 @@ mod tests {
         assert_eq!(
             store.get(crate::auth::OPENAI_OAUTH_PROVIDER),
             Some(&crate::auth::AuthRecord::OAuth {
-                access: "access-token".to_string(),
-                refresh: "refresh-token".to_string(),
+                access: SecretValue::from("access-token"),
+                refresh: SecretValue::from("refresh-token"),
                 expires: 42,
                 account_id: Some("acct-123".to_string()),
             })

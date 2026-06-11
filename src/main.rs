@@ -163,7 +163,7 @@ async fn run_app(
 mod tests {
     use super::*;
     use miso::agent::types::Effort;
-    use miso::auth::{AuthRecord, AuthStore};
+    use miso::auth::{AuthRecord, AuthStore, SecretValue};
     use miso::config::Config;
     use std::error::Error;
 
@@ -179,7 +179,7 @@ mod tests {
         auth_store.insert(
             "openrouter",
             AuthRecord::ApiKey {
-                key: "sk-or-123".to_string(),
+                key: SecretValue::from("sk-or-123"),
             },
         );
 
@@ -225,8 +225,8 @@ mod tests {
         auth_store.insert(
             miso::config::OPENAI_OAUTH_PROVIDER,
             AuthRecord::OAuth {
-                access: "access".to_string(),
-                refresh: "refresh".to_string(),
+                access: SecretValue::from("access"),
+                refresh: SecretValue::from("refresh"),
                 expires: 1_000,
                 account_id: None,
             },
