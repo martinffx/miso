@@ -5,7 +5,9 @@ use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::UserMessage;
 use crate::agent::types::{EntryContent, EntryStatus, Role, Session};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
-use crate::ui::realm::components::{COMPOSER_CMD_CLEAR, Composer, StatusLine, StreamView};
+use crate::ui::realm::components::{
+    COMPOSER_CMD_CLEAR, Composer, GlobalEvents, StatusLine, StreamView,
+};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{
@@ -20,6 +22,7 @@ use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute};
+use tuirealm::subscription::{EventClause, Sub, SubClause};
 
 const MIN_STREAM_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
@@ -150,8 +153,20 @@ impl<T: MisoTerminal> Model<T> {
         app.mount(Id::Composer, Box::new(composer), Vec::new())?;
         app.mount(Id::Stream, Box::new(StreamView::new()), Vec::new())?;
         app.mount(Id::Status, Box::new(StatusLine::new("")), Vec::new())?;
+        app.mount(
+            Id::GlobalEvents,
+            Box::new(GlobalEvents::new()),
+            Self::global_event_subscriptions(),
+        )?;
         app.active(&Id::Composer)?;
         Ok(app)
+    }
+
+    fn global_event_subscriptions() -> Vec<Sub<Id, AgentEvent>> {
+        vec![
+            Sub::new(EventClause::Tick, SubClause::Always),
+            Sub::new(EventClause::WindowResize, SubClause::Always),
+        ]
     }
 
     fn event_listener_config() -> EventListenerCfg<AgentEvent> {
@@ -292,11 +307,10 @@ impl<T: MisoTerminal> Model<T> {
         let mut history_inserted = true;
         if !history.is_empty()
             && let Some(terminal) = self.terminal.as_mut()
+            && let Err(err) = terminal.insert_history(history.clone())
         {
-            if let Err(err) = terminal.insert_history(history.clone()) {
-                tracing::warn!(error = %err, "failed to insert finalized output into terminal history");
-                history_inserted = false;
-            }
+            tracing::warn!(error = %err, "failed to insert finalized output into terminal history");
+            history_inserted = false;
         }
 
         if history_inserted {
@@ -544,6 +558,7 @@ mod tests {
         assert!(app.mounted(&Id::Composer));
         assert!(app.mounted(&Id::Stream));
         assert!(app.mounted(&Id::Status));
+        assert!(app.mounted(&Id::GlobalEvents));
         assert_eq!(app.focus(), Some(&Id::Composer));
     }
 
