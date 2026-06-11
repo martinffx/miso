@@ -7,31 +7,35 @@ use tuirealm::event::{Event, Key, KeyEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
-use tuirealm::state::State;
+use tuirealm::state::{State, StateValue};
 
-pub struct StatusPlaceholder {
-    text: &'static str,
+pub struct StatusLine {
+    text: String,
 }
 
-impl StatusPlaceholder {
-    pub fn new(text: &'static str) -> Self {
-        Self { text }
+impl StatusLine {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into() }
     }
 }
 
-impl Component for StatusPlaceholder {
+impl Component for StatusLine {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        frame.render_widget(Paragraph::new(self.text), area);
+        frame.render_widget(Paragraph::new(self.text.clone()), area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
         None
     }
 
-    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+    fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if let (Attribute::Content, AttrValue::String(text)) = (attr, value) {
+            self.text = text;
+        }
+    }
 
     fn state(&self) -> State {
-        State::None
+        State::Single(StateValue::String(self.text.clone()))
     }
 
     fn perform(&mut self, cmd: Cmd) -> CmdResult {
@@ -39,11 +43,11 @@ impl Component for StatusPlaceholder {
     }
 }
 
-impl AppComponent<UiMsg, AgentEvent> for StatusPlaceholder {
+impl AppComponent<UiMsg, AgentEvent> for StatusLine {
     fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
         match ev {
             Event::Keyboard(KeyEvent { code: Key::Esc, .. }) => Some(UiMsg::Quit),
-            Event::Tick => Some(UiMsg::Redraw),
+            Event::Tick => Some(UiMsg::Tick),
             Event::User(event) => Some(UiMsg::Agent(event.clone())),
             _ => None,
         }
@@ -58,14 +62,29 @@ mod tests {
 
     #[test]
     fn placeholder_maps_tick_to_redraw() {
-        let mut component = StatusPlaceholder::new("composer");
+        let mut component = StatusLine::new("composer");
 
-        assert_eq!(component.on(&Event::Tick), Some(UiMsg::Redraw));
+        assert_eq!(component.on(&Event::Tick), Some(UiMsg::Tick));
+    }
+
+    #[test]
+    fn status_component_updates_text_from_content_attribute() {
+        let mut component = StatusLine::new("idle");
+
+        component.attr(
+            Attribute::Content,
+            AttrValue::String("streaming".to_string()),
+        );
+
+        assert_eq!(
+            component.state().unwrap_single(),
+            tuirealm::state::StateValue::String("streaming".to_string())
+        );
     }
 
     #[test]
     fn placeholder_maps_escape_to_quit() {
-        let mut component = StatusPlaceholder::new("composer");
+        let mut component = StatusLine::new("composer");
 
         assert_eq!(
             component.on(&Event::Keyboard(KeyEvent {
@@ -78,7 +97,7 @@ mod tests {
 
     #[test]
     fn placeholder_maps_user_event_to_agent_message() {
-        let mut component = StatusPlaceholder::new("composer");
+        let mut component = StatusLine::new("composer");
         let event = AgentEvent::Error(AgentError::Other("boom".to_string()));
 
         assert_eq!(
