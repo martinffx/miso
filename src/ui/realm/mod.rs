@@ -1,3 +1,4 @@
+pub mod agent_events;
 pub mod components;
 pub mod model;
 pub mod terminal;
