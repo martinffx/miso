@@ -1,5 +1,4 @@
 use crate::agent::protocol::AgentEvent;
-use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
@@ -31,7 +30,7 @@ impl Component for StatusLine {
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
         if let (Attribute::Content, AttrValue::String(text)) = (attr, value) {
-            self.text = sanitize_terminal_text(&text);
+            self.text = text;
         }
     }
 

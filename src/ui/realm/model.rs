@@ -29,6 +29,13 @@ const STATUS_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
 
+struct SnapshotProjection {
+    history: Vec<Line<'static>>,
+    history_lines: Vec<String>,
+    live_text: String,
+    next_committed_count: usize,
+}
+
 pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
     terminal: Option<T>,
@@ -39,6 +46,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     status_tick: usize,
     cursor_tick: usize,
     cursor_visible: bool,
+    composer_line_count: usize,
     last_interrupt: Option<Instant>,
     theme: UiTheme,
     quit: bool,
@@ -74,6 +82,7 @@ impl Model<RealmTerminal> {
             status_tick: 0,
             cursor_tick: 0,
             cursor_visible: true,
+            composer_line_count: 1,
             last_interrupt: None,
             theme,
             quit: false,
@@ -130,6 +139,7 @@ impl<T: MisoTerminal> Model<T> {
             status_tick: 0,
             cursor_tick: 0,
             cursor_visible: true,
+            composer_line_count: 1,
             last_interrupt: None,
             theme: default_theme(),
             quit: false,
@@ -190,7 +200,7 @@ impl<T: MisoTerminal> Model<T> {
                 format!("{} streaming", SPINNER[self.status_tick % SPINNER.len()])
             }
             TurnSummary::Interrupted => "interrupted".to_string(),
-            TurnSummary::Error(err) => format!("error: {err}"),
+            TurnSummary::Error(err) => format!("error: {}", sanitize_terminal_text(err)),
         }
     }
 
@@ -227,8 +237,18 @@ impl<T: MisoTerminal> Model<T> {
         if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
             let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_CLEAR));
         }
+        self.composer_line_count = 1;
         let _ = self.app.active(&Id::Composer);
         self.refresh_cursor_style();
+    }
+
+    fn refresh_composer_line_count(&mut self) {
+        self.composer_line_count = self
+            .app
+            .state(&Id::Composer)
+            .ok()
+            .and_then(Composer::line_count_from_state)
+            .unwrap_or(1);
     }
 
     fn turn_from_session(session: &Session) -> TurnSummary {
@@ -252,39 +272,43 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub fn drain_agent_events(&mut self) -> usize {
-        let events = self
+        let drain = self
             .agent_events
             .as_mut()
             .map(AgentEventSource::drain_ready)
             .unwrap_or_default();
-        let drained = events.len();
+        let drained = drain.events.len();
 
         // Agent events enter through the model loop bridge for now. tui-realm
         // user events remain the app-facing shape via UiMsg::Agent.
-        for event in events {
+        for event in drain.events {
             self.update(UiMsg::Agent(event));
+        }
+
+        if drain.disconnected {
+            self.quit = true;
         }
 
         drained
     }
 
-    pub fn apply_session_snapshot(&mut self, session: Session) -> Vec<Line<'static>> {
-        if self.projection.committed_count > session.log.len() {
-            self.projection.committed_count = 0;
-        }
+    fn project_session_snapshot(session: &Session, committed_count: usize) -> SnapshotProjection {
+        let committed_count = if committed_count > session.log.len() {
+            0
+        } else {
+            committed_count
+        };
 
         let mut history = Vec::new();
         let mut history_lines = Vec::new();
-        let mut next_committed_count = self.projection.committed_count;
-        self.projection.live_text.clear();
-        self.projection.live_status = None;
+        let mut next_committed_count = committed_count;
+        let mut live_text = String::new();
 
         while let Some(entry) = session.log.get(next_committed_count) {
             if entry.status == EntryStatus::Streaming {
                 if entry.role == Role::Assistant {
                     let EntryContent::Text(text) = &entry.content;
-                    self.projection.live_text = sanitize_terminal_text(text);
-                    self.projection.live_status = Some(entry.status);
+                    live_text = sanitize_terminal_text(text);
                 }
                 break;
             }
@@ -304,24 +328,38 @@ impl<T: MisoTerminal> Model<T> {
             next_committed_count += 1;
         }
 
+        SnapshotProjection {
+            history,
+            history_lines,
+            live_text,
+            next_committed_count,
+        }
+    }
+
+    pub fn apply_session_snapshot(&mut self, session: Session) -> Vec<Line<'static>> {
+        let snapshot = Self::project_session_snapshot(&session, self.projection.committed_count);
+
         let mut history_inserted = true;
-        if !history.is_empty()
+        if !snapshot.history.is_empty()
             && let Some(terminal) = self.terminal.as_mut()
-            && let Err(err) = terminal.insert_history(history.clone())
+            && let Err(err) = terminal.insert_history(snapshot.history.clone())
         {
             tracing::warn!(error = %err, "failed to insert finalized output into terminal history");
             history_inserted = false;
         }
 
         if history_inserted {
-            self.projection.committed_count = next_committed_count;
-        } else if !history_lines.is_empty() {
-            let mut uncommitted_text = history_lines.join("\n");
-            if !self.projection.live_text.is_empty() {
+            self.projection.committed_count = snapshot.next_committed_count;
+            self.projection.live_text = snapshot.live_text;
+        } else if !snapshot.history_lines.is_empty() {
+            let mut uncommitted_text = snapshot.history_lines.join("\n");
+            if !snapshot.live_text.is_empty() {
                 uncommitted_text.push('\n');
-                uncommitted_text.push_str(&self.projection.live_text);
+                uncommitted_text.push_str(&snapshot.live_text);
             }
             self.projection.live_text = uncommitted_text;
+        } else {
+            self.projection.live_text = snapshot.live_text;
         }
 
         let _ = self.app.attr(
@@ -330,7 +368,7 @@ impl<T: MisoTerminal> Model<T> {
             AttrValue::String(self.projection.live_text.clone()),
         );
 
-        history
+        snapshot.history
     }
 
     pub fn update(&mut self, msg: UiMsg) {
@@ -344,6 +382,8 @@ impl<T: MisoTerminal> Model<T> {
                 self.send_agent_command(Command::Enqueue(UserMessage::new(text)));
                 if !self.composer_text().is_empty() {
                     self.clear_composer();
+                } else {
+                    self.composer_line_count = 1;
                 }
                 self.turn = TurnSummary::Streaming;
                 self.refresh_status();
@@ -363,6 +403,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::ComposerChanged => {
                 self.last_interrupt = None;
+                self.refresh_composer_line_count();
                 self.redraw = true;
             }
             UiMsg::Redraw => {
@@ -480,11 +521,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn composer_line_count(&self) -> usize {
-        self.app
-            .state(&Id::Composer)
-            .ok()
-            .and_then(Composer::line_count_from_state)
-            .unwrap_or(1)
+        self.composer_line_count
     }
 
     fn composer_height(line_count: usize, terminal_height: u16) -> u16 {
@@ -671,6 +708,18 @@ mod tests {
         assert!(model.redraw);
     }
 
+    #[test]
+    fn drain_agent_events_quits_when_agent_channel_disconnects() {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        drop(tx);
+        let mut model = Model::<RealmTerminal>::new_for_validation_with_agent_events(rx).unwrap();
+
+        let drained = model.drain_agent_events();
+
+        assert_eq!(drained, 0);
+        assert!(model.quit);
+    }
+
     fn assistant_entry(text: &str, status: EntryStatus) -> Entry {
         Entry {
             id: uuid::Uuid::new_v4(),
@@ -694,7 +743,6 @@ mod tests {
         assert!(history.is_empty());
         assert_eq!(model.projection.committed_count, 1);
         assert_eq!(model.projection.live_text, "partial");
-        assert_eq!(model.projection.live_status, Some(EntryStatus::Streaming));
         assert_eq!(
             model.app.state(&Id::Stream).unwrap().unwrap_single(),
             tuirealm::state::StateValue::String("partial".to_string())
@@ -729,7 +777,6 @@ mod tests {
         assert_eq!(history.len(), 2);
         assert_eq!(model.projection.committed_count, 2);
         assert_eq!(model.projection.live_text, "");
-        assert_eq!(model.projection.live_status, None);
     }
 
     #[test]
@@ -930,19 +977,20 @@ mod tests {
             Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24),
             3
         );
-        let composer = model.app.get_component_mut(&Id::Composer).unwrap();
-        composer.on(&tuirealm::event::Event::Keyboard(
-            tuirealm::event::KeyEvent {
+        let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
                 code: tuirealm::event::Key::Char('a'),
                 modifiers: tuirealm::event::KeyModifiers::NONE,
-            },
-        ));
-        composer.on(&tuirealm::event::Event::Keyboard(
-            tuirealm::event::KeyEvent {
+            }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
+        let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
                 code: tuirealm::event::Key::Enter,
                 modifiers: tuirealm::event::KeyModifiers::SHIFT,
-            },
-        ));
+            }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
 
         assert_eq!(
             Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24),

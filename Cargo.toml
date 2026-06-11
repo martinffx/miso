@@ -8,7 +8,6 @@ clap = { version = "4.5", features = ["derive"] }
 ratatui = { version = "0.30", features = ["scrolling-regions"] }
 tokio = { version = "1.44", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-unicode-segmentation = "1.12"
 
 # Shared
 serde = { version = "1.0", features = ["derive"] }
@@ -40,7 +39,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
 tuirealm = "4"
-tui-realm-stdlib = "4"
 tui-realm-textarea = "4"
 
 [dev-dependencies]
