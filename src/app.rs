@@ -5,11 +5,11 @@ use tokio::task::JoinHandle;
 use crate::agent::loop_task::agent_task;
 use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::CallSettings;
-use crate::config::Config;
 use crate::provider::factory::ActiveProvider;
 use crate::ui::realm::agent_events::AgentEventReceiver;
 use crate::ui::realm::model::Model;
 use crate::ui::realm::types::AgentCommandSink;
+use crate::ui::theme::UiTheme;
 
 pub struct MisoApp {
     ui: MisoUi,
@@ -18,12 +18,12 @@ pub struct MisoApp {
 
 impl MisoApp {
     pub fn new(
-        _config: Config,
+        theme: UiTheme,
         provider: ActiveProvider,
         initial_settings: CallSettings,
     ) -> io::Result<Self> {
         Ok(Self {
-            ui: MisoUi,
+            ui: MisoUi { theme },
             agent: MisoAgent::new(provider, initial_settings),
         })
     }
@@ -40,13 +40,18 @@ impl MisoApp {
             && !err.is_cancelled()
         {
             tracing::error!(error = %err, "agent task failed");
+            if ui_result.is_ok() {
+                return Err(io::Error::other(format!("agent task failed: {err}")));
+            }
         }
 
         ui_result
     }
 }
 
-pub struct MisoUi;
+pub struct MisoUi {
+    theme: UiTheme,
+}
 
 impl MisoUi {
     pub async fn run(
@@ -54,8 +59,9 @@ impl MisoUi {
         command_sink: AgentCommandSink,
         agent_events: AgentEventReceiver,
     ) -> io::Result<()> {
+        let theme = self.theme;
         tokio::task::spawn_blocking(move || {
-            let mut model = Model::new_with_io(command_sink, agent_events)?;
+            let mut model = Model::new_with_io(command_sink, agent_events, theme)?;
             model.run()
         })
         .await

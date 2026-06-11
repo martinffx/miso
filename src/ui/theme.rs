@@ -1,5 +1,4 @@
 use ratatui::style::{Color, ParseColorError, Style};
-use std::sync::OnceLock;
 
 /// A UI theme defining semantic color roles for all TUI surfaces.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,19 +24,6 @@ impl Default for UiTheme {
     fn default() -> Self {
         default_theme()
     }
-}
-
-static CURRENT_THEME: OnceLock<UiTheme> = OnceLock::new();
-
-/// Initialize the global theme. Called once at application startup.
-/// Panics if called more than once.
-pub fn init_theme(theme: UiTheme) {
-    let _ = CURRENT_THEME.set(theme);
-}
-
-/// Get the current theme. Panics if init_theme() has not been called.
-pub fn use_theme() -> &'static UiTheme {
-    CURRENT_THEME.get().expect("theme not initialized")
 }
 
 /// Resolve a theme name to a UiTheme instance.
@@ -133,13 +119,6 @@ mod tests {
         let theme = resolve("unknown");
         assert_eq!(theme.accent, Color::Cyan);
         assert_eq!(theme.panel_bg, None);
-    }
-
-    #[test]
-    fn use_theme_after_init_returns_theme() {
-        init_theme(default_theme());
-        let theme = use_theme();
-        assert_eq!(theme.accent, Color::Cyan);
     }
 
     #[test]

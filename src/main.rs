@@ -195,10 +195,9 @@ async fn run_app(
 ) -> std::io::Result<()> {
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
-    miso::ui::theme::init_theme(theme);
 
     tracing::info!("creating app");
-    let app = miso::app::MisoApp::new(config, provider, initial_settings)?;
+    let app = miso::app::MisoApp::new(theme, provider, initial_settings)?;
     tracing::info!("app created, running");
     app.run().await?;
     tracing::info!("app finished");

@@ -18,6 +18,7 @@ use tuirealm::state::{State, StateValue};
 pub struct Composer {
     component: TextArea<'static>,
     theme: UiTheme,
+    line_count: usize,
 }
 
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
@@ -37,6 +38,7 @@ impl Composer {
         Self {
             component: Self::textarea(theme.clone()),
             theme,
+            line_count: 1,
         }
     }
 
@@ -77,6 +79,11 @@ impl Composer {
 
     pub fn clear(&mut self) {
         self.component = Self::textarea(self.theme.clone());
+        self.line_count = 1;
+    }
+
+    fn line_count(&self) -> usize {
+        self.line_count.max(1)
     }
 
     fn submit(&mut self) -> Option<UiMsg> {
@@ -91,9 +98,13 @@ impl Composer {
         Some(UiMsg::SubmitComposer(text))
     }
 
-    fn changed_msg(result: CmdResult) -> Option<UiMsg> {
+    fn changed_msg(&mut self, result: CmdResult) -> Option<UiMsg> {
         match result {
-            CmdResult::Changed(_) | CmdResult::Visual => Some(UiMsg::ComposerChanged),
+            CmdResult::Changed(state) => {
+                self.line_count = Self::line_count_from_state(state).unwrap_or(self.line_count());
+                Some(UiMsg::ComposerChanged(self.line_count()))
+            }
+            CmdResult::Visual => Some(UiMsg::ComposerChanged(self.line_count())),
             _ => None,
         }
     }
@@ -131,7 +142,9 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         if let Event::Paste(text) = ev {
             let sanitized = sanitize_terminal_text(text);
             self.component.paste(&sanitized);
-            return Some(UiMsg::ComposerChanged);
+            self.line_count =
+                Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
+            return Some(UiMsg::ComposerChanged(self.line_count()));
         }
 
         let key = ev.as_keyboard()?;
@@ -240,7 +253,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             _ => return None,
         };
 
-        Self::changed_msg(result)
+        self.changed_msg(result)
     }
 }
 
@@ -296,11 +309,11 @@ mod tests {
 
         assert_eq!(
             composer.on(&key(Key::Char('h'))),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(1))
         );
         assert_eq!(
             composer.on(&key(Key::Char('i'))),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(1))
         );
 
         assert_eq!(composer_lines(&composer), vec!["hi".to_string()]);
@@ -313,7 +326,7 @@ mod tests {
         composer.on(&key(Key::Char('h')));
         assert_eq!(
             composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(2))
         );
         composer.on(&key(Key::Char('i')));
 
@@ -399,14 +412,14 @@ mod tests {
 
         assert_eq!(
             composer.on(&ctrl_key(Key::Char('a'))),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(1))
         );
         composer.on(&key(Key::Char('X')));
         assert_eq!(composer_text(&composer), "Xhi");
 
         assert_eq!(
             composer.on(&ctrl_key(Key::Char('e'))),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(1))
         );
         composer.on(&key(Key::Char('!')));
         assert_eq!(composer_text(&composer), "Xhi!");
@@ -421,7 +434,7 @@ mod tests {
 
         assert_eq!(
             composer.on(&ctrl_key(Key::Char('u'))),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(1))
         );
         assert!(composer_text(&composer).is_empty());
 
@@ -432,7 +445,7 @@ mod tests {
 
         assert_eq!(
             composer.on(&ctrl_key(Key::Char('k'))),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(1))
         );
         assert!(composer_text(&composer).is_empty());
     }
@@ -458,14 +471,14 @@ mod tests {
 
         assert_eq!(
             composer.on(&alt_key(Key::Char('b'))),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(1))
         );
         composer.on(&key(Key::Char('X')));
         assert_eq!(composer_text(&composer), "hello Xworld");
 
         assert_eq!(
             composer.on(&alt_key(Key::Char('d'))),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(1))
         );
         assert_eq!(composer_text(&composer), "hello X");
     }
@@ -476,7 +489,7 @@ mod tests {
 
         assert_eq!(
             composer.on(&Event::Paste("hi\u{1b}[31m!".to_string())),
-            Some(UiMsg::ComposerChanged)
+            Some(UiMsg::ComposerChanged(1))
         );
 
         assert_eq!(composer_text(&composer), "hi!");

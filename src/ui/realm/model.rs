@@ -2,21 +2,20 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::UserMessage;
-use crate::agent::types::{EntryContent, EntryStatus, Role, Session};
+use crate::agent::types::{EntryStatus, Session, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, Composer, GlobalEvents, StatusLine, StreamView,
 };
+use crate::ui::realm::projection::{project_session_snapshot, uncommitted_history_text};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::{
     AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg,
 };
-use crate::ui::theme::{UiTheme, default_theme, use_theme};
+use crate::ui::theme::UiTheme;
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::Style;
-use ratatui::text::Line;
 use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
@@ -28,13 +27,6 @@ const MIN_STREAM_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
-
-struct SnapshotProjection {
-    history: Vec<Line<'static>>,
-    history_lines: Vec<String>,
-    live_text: String,
-    next_committed_count: usize,
-}
 
 pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
@@ -57,11 +49,13 @@ impl Model<RealmTerminal> {
     pub fn new_with_io(
         command_sink: AgentCommandSink,
         agent_events: AgentEventReceiver,
+        theme: UiTheme,
     ) -> io::Result<Self> {
         Self::new_with_io_and_terminal(
             Some(command_sink),
             Some(AgentEventSource::new(agent_events)),
             Some(RealmTerminal::new()?),
+            theme,
         )
     }
 
@@ -69,8 +63,8 @@ impl Model<RealmTerminal> {
         command_sink: Option<AgentCommandSink>,
         agent_events: Option<AgentEventSource>,
         terminal: Option<RealmTerminal>,
+        theme: UiTheme,
     ) -> io::Result<Self> {
-        let theme = use_theme().clone();
         Ok(Self {
             app: Self::runtime_app_with_composer(Composer::with_theme(theme.clone()))
                 .map_err(|err| io::Error::other(err.to_string()))?,
@@ -92,23 +86,27 @@ impl Model<RealmTerminal> {
 }
 
 impl<T: MisoTerminal> Model<T> {
-    pub fn new_for_validation() -> ApplicationResult<Self> {
+    #[cfg(test)]
+    pub(crate) fn new_for_validation() -> ApplicationResult<Self> {
         Self::new_for_validation_with_parts(None, None, None)
     }
 
-    pub fn new_for_validation_with_command_sink(
+    #[cfg(test)]
+    pub(crate) fn new_for_validation_with_command_sink(
         command_sink: AgentCommandSink,
     ) -> ApplicationResult<Self> {
         Self::new_for_validation_with_parts(Some(command_sink), None, None)
     }
 
-    pub fn new_for_validation_with_agent_events(
+    #[cfg(test)]
+    pub(crate) fn new_for_validation_with_agent_events(
         agent_events: AgentEventReceiver,
     ) -> ApplicationResult<Self> {
         Self::new_for_validation_with_parts(None, Some(AgentEventSource::new(agent_events)), None)
     }
 
-    pub fn new_for_validation_with_io(
+    #[cfg(test)]
+    pub(crate) fn new_for_validation_with_io(
         command_sink: AgentCommandSink,
         agent_events: AgentEventReceiver,
     ) -> ApplicationResult<Self> {
@@ -124,6 +122,7 @@ impl<T: MisoTerminal> Model<T> {
         Self::new_for_validation_with_parts(None, None, Some(terminal))
     }
 
+    #[cfg(test)]
     fn new_for_validation_with_parts(
         command_sink: Option<AgentCommandSink>,
         agent_events: Option<AgentEventSource>,
@@ -141,13 +140,14 @@ impl<T: MisoTerminal> Model<T> {
             cursor_visible: true,
             composer_line_count: 1,
             last_interrupt: None,
-            theme: default_theme(),
+            theme: crate::ui::theme::default_theme(),
             quit: false,
             redraw: true,
         })
     }
 
-    pub fn validation_app() -> ApplicationResult<RealmApp> {
+    #[cfg(test)]
+    pub(crate) fn validation_app() -> ApplicationResult<RealmApp> {
         Self::app_with_composer(Composer::new(), EventListenerCfg::default())
     }
 
@@ -242,15 +242,6 @@ impl<T: MisoTerminal> Model<T> {
         self.refresh_cursor_style();
     }
 
-    fn refresh_composer_line_count(&mut self) {
-        self.composer_line_count = self
-            .app
-            .state(&Id::Composer)
-            .ok()
-            .and_then(Composer::line_count_from_state)
-            .unwrap_or(1);
-    }
-
     fn turn_from_session(session: &Session) -> TurnSummary {
         if session.is_in_flight() {
             TurnSummary::Streaming
@@ -292,83 +283,42 @@ impl<T: MisoTerminal> Model<T> {
         drained
     }
 
-    fn project_session_snapshot(session: &Session, committed_count: usize) -> SnapshotProjection {
-        let committed_count = if committed_count > session.log.len() {
-            0
-        } else {
-            committed_count
-        };
-
-        let mut history = Vec::new();
-        let mut history_lines = Vec::new();
-        let mut next_committed_count = committed_count;
-        let mut live_text = String::new();
-
-        while let Some(entry) = session.log.get(next_committed_count) {
-            if entry.status == EntryStatus::Streaming {
-                if entry.role == Role::Assistant {
-                    let EntryContent::Text(text) = &entry.content;
-                    live_text = sanitize_terminal_text(text);
-                }
-                break;
-            }
-
-            if entry.role == Role::Assistant {
-                let EntryContent::Text(text) = &entry.content;
-                let text = sanitize_terminal_text(text);
-                if !text.is_empty() {
-                    for line in text.split('\n') {
-                        let line = line.to_string();
-                        history_lines.push(line.clone());
-                        history.push(Line::from(line));
-                    }
-                }
-            }
-
-            next_committed_count += 1;
-        }
-
-        SnapshotProjection {
-            history,
-            history_lines,
-            live_text,
-            next_committed_count,
-        }
-    }
-
-    pub fn apply_session_snapshot(&mut self, session: Session) -> Vec<Line<'static>> {
-        let snapshot = Self::project_session_snapshot(&session, self.projection.committed_count);
+    pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
+        let snapshot = project_session_snapshot(&session, self.projection.committed_count);
 
         let mut history_inserted = true;
         if !snapshot.history.is_empty()
             && let Some(terminal) = self.terminal.as_mut()
-            && let Err(err) = terminal.insert_history(snapshot.history.clone())
+            && let Err(err) = terminal.insert_history(snapshot.history)
         {
             tracing::warn!(error = %err, "failed to insert finalized output into terminal history");
             history_inserted = false;
         }
 
+        let next_live_text;
         if history_inserted {
             self.projection.committed_count = snapshot.next_committed_count;
-            self.projection.live_text = snapshot.live_text;
-        } else if !snapshot.history_lines.is_empty() {
-            let mut uncommitted_text = snapshot.history_lines.join("\n");
+            next_live_text = snapshot.live_text;
+        } else {
+            let mut uncommitted_text =
+                uncommitted_history_text(&session, self.projection.committed_count);
             if !snapshot.live_text.is_empty() {
-                uncommitted_text.push('\n');
+                if !uncommitted_text.is_empty() {
+                    uncommitted_text.push('\n');
+                }
                 uncommitted_text.push_str(&snapshot.live_text);
             }
-            self.projection.live_text = uncommitted_text;
-        } else {
-            self.projection.live_text = snapshot.live_text;
+            next_live_text = uncommitted_text;
         }
 
-        let _ = self.app.attr(
-            &Id::Stream,
-            Attribute::Content,
-            AttrValue::String(self.projection.live_text.clone()),
-        );
-
-        snapshot.history
+        if self.projection.live_text != next_live_text {
+            self.projection.live_text = next_live_text;
+            let _ = self.app.attr(
+                &Id::Stream,
+                Attribute::Content,
+                AttrValue::String(self.projection.live_text.clone()),
+            );
+        }
     }
 
     pub fn update(&mut self, msg: UiMsg) {
@@ -401,9 +351,9 @@ impl<T: MisoTerminal> Model<T> {
                 }
                 self.redraw = true;
             }
-            UiMsg::ComposerChanged => {
+            UiMsg::ComposerChanged(line_count) => {
                 self.last_interrupt = None;
-                self.refresh_composer_line_count();
+                self.composer_line_count = line_count.max(1);
                 self.redraw = true;
             }
             UiMsg::Redraw => {
@@ -435,7 +385,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
                 self.turn = Self::turn_from_session(&session);
-                let _ = self.apply_session_snapshot(session);
+                self.apply_session_snapshot(session);
                 self.refresh_status();
                 self.redraw = true;
             }
@@ -545,6 +495,7 @@ mod tests {
     use crate::agent::types::{Entry, EntryContent, EntryStatus, Role, UserMessage};
     use crate::ui::realm::types::{Id, UiMsg};
     use ratatui::Frame;
+    use ratatui::text::Line;
 
     #[derive(Default)]
     struct FakeTerminal {
@@ -738,9 +689,8 @@ mod tests {
             .push(assistant_entry("partial", EntryStatus::Streaming));
         let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
 
-        let history = model.apply_session_snapshot(session);
+        model.apply_session_snapshot(session);
 
-        assert!(history.is_empty());
         assert_eq!(model.projection.committed_count, 1);
         assert_eq!(model.projection.live_text, "partial");
         assert_eq!(
@@ -764,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn finalized_assistant_snapshot_returns_history_and_clears_live_projection() {
+    fn finalized_assistant_snapshot_commits_history_and_clears_live_projection() {
         let mut session = Session::default();
         session.log.push(Entry::new_user("hello"));
         session
@@ -772,9 +722,8 @@ mod tests {
             .push(assistant_entry("hi\nthere", EntryStatus::Finalized));
         let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
 
-        let history = model.apply_session_snapshot(session);
+        model.apply_session_snapshot(session);
 
-        assert_eq!(history.len(), 2);
         assert_eq!(model.projection.committed_count, 2);
         assert_eq!(model.projection.live_text, "");
     }

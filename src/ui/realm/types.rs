@@ -13,7 +13,7 @@ pub enum Id {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
     SubmitComposer(String),
-    ComposerChanged,
+    ComposerChanged(usize),
     Interrupt,
     Agent(AgentEvent),
     Tick,
