@@ -3,6 +3,8 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const SUPPORTED_PROVIDERS: &[&str] = &["openai", "openrouter"];
+
 /// Static configuration read once at startup.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Config {
@@ -17,6 +19,8 @@ pub struct Config {
     pub provider: String,
     #[serde(default)]
     pub providers: ProvidersConfig,
+    // Legacy fields still exist until provider construction moves fully
+    // onto provider-specific runtime credentials.
     #[serde(default)]
     pub api_key: String,
     #[serde(default)]
@@ -71,7 +75,7 @@ fn default_provider() -> String {
     "openai".to_string()
 }
 
-    fn default_model() -> String {
+fn default_model() -> String {
     "openai/gpt-5.5".to_string()
 }
 
@@ -91,9 +95,61 @@ impl Config {
         }
         let contents = std::fs::read_to_string(path)
             .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))?;
-        let config: Config = toml::from_str(&contents)
+        let mut config: Config = toml::from_str(&contents)
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
+        config.apply_env_overrides_from(|key| std::env::var(key).ok())?;
+        config.validate()?;
         Ok(config)
+    }
+
+    fn apply_env_overrides_from<F>(&mut self, mut get_env: F) -> Result<(), ConfigError>
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        if let Some(provider) = get_env("MISO_PROVIDER") {
+            self.provider = provider;
+        }
+        if let Some(model) = get_env("MISO_MODEL") {
+            self.model = model;
+        }
+        if let Some(theme) = get_env("MISO_THEME") {
+            self.theme = theme;
+        }
+        if let Some(log_level) = get_env("MISO_LOG_LEVEL") {
+            self.log_level = log_level;
+        }
+        if let Some(reasoning_effort) = get_env("MISO_REASONING_EFFORT") {
+            self.reasoning_effort = Some(parse_effort(&reasoning_effort)?);
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if !SUPPORTED_PROVIDERS.contains(&self.provider.as_str()) {
+            return Err(ConfigError::Validation(format!(
+                "unsupported provider '{}'; supported providers: {}",
+                self.provider,
+                SUPPORTED_PROVIDERS.join(", ")
+            )));
+        }
+
+        if self.model.trim().is_empty() {
+            return Err(ConfigError::Validation("model must not be empty".to_string()));
+        }
+
+        Ok(())
+    }
+}
+
+fn parse_effort(value: &str) -> Result<Effort, ConfigError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "low" => Ok(Effort::Low),
+        "medium" => Ok(Effort::Medium),
+        "high" => Ok(Effort::High),
+        _ => Err(ConfigError::Validation(format!(
+            "unsupported reasoning effort '{}'; supported values: low, medium, high",
+            value
+        ))),
     }
 }
 
@@ -128,6 +184,7 @@ fn config_path() -> PathBuf {
 pub enum ConfigError {
     ReadError(std::path::PathBuf, std::io::Error),
     ParseError(std::path::PathBuf, toml::de::Error),
+    Validation(String),
 }
 
 impl std::fmt::Display for ConfigError {
@@ -139,6 +196,7 @@ impl std::fmt::Display for ConfigError {
             ConfigError::ParseError(path, e) => {
                 write!(f, "Failed to parse config file {}: {}", path.display(), e)
             }
+            ConfigError::Validation(message) => f.write_str(message),
         }
     }
 }
@@ -182,7 +240,7 @@ mod tests {
         write!(
             tmpfile,
             r#"
-provider = "anthropic"
+provider = "openai"
 api_key = "test-key-123"
 endpoint = "https://custom.example.com/v1"
 model = "claude-sonnet-4"
@@ -194,7 +252,7 @@ reasoning_effort = "high"
         .unwrap();
 
         let config = Config::load_from(tmpfile.path()).unwrap();
-        assert_eq!(config.provider, "anthropic");
+        assert_eq!(config.provider, "openai");
         assert_eq!(config.api_key, "test-key-123");
         assert_eq!(
             config.endpoint,
@@ -298,5 +356,61 @@ auth = "api_key"
         assert_eq!(config.model, "moonshotai/kimi-k2.6");
         assert_eq!(config.providers.openai.auth, "oauth");
         assert_eq!(config.providers.openrouter.auth, "api_key");
+    }
+
+    #[test]
+    fn env_values_override_file_values_for_supported_scalar_settings() {
+        let mut config = Config {
+            provider: "openai".to_string(),
+            model: "openai/gpt-5.5".to_string(),
+            theme: "default".to_string(),
+            log_level: "info".to_string(),
+            reasoning_effort: Some(Effort::Low),
+            ..Config::default()
+        };
+
+        config
+            .apply_env_overrides_from(|key| match key {
+                "MISO_PROVIDER" => Some("openrouter".to_string()),
+                "MISO_MODEL" => Some("moonshotai/kimi-k2.6".to_string()),
+                "MISO_THEME" => Some("catppuccin".to_string()),
+                "MISO_LOG_LEVEL" => Some("debug".to_string()),
+                "MISO_REASONING_EFFORT" => Some("high".to_string()),
+                _ => None,
+            })
+            .unwrap();
+
+        assert_eq!(config.provider, "openrouter");
+        assert_eq!(config.model, "moonshotai/kimi-k2.6");
+        assert_eq!(config.theme, "catppuccin");
+        assert_eq!(config.log_level, "debug");
+        assert_eq!(config.reasoning_effort, Some(Effort::High));
+    }
+
+    #[test]
+    fn unsupported_provider_values_return_startup_errors() {
+        let config = Config {
+            provider: "anthropic".to_string(),
+            ..Config::default()
+        };
+
+        let err = config.validate().unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "unsupported provider 'anthropic'; supported providers: openai, openrouter"
+        );
+    }
+
+    #[test]
+    fn empty_model_values_return_startup_errors() {
+        let config = Config {
+            model: "   ".to_string(),
+            ..Config::default()
+        };
+
+        let err = config.validate().unwrap_err();
+
+        assert_eq!(err.to_string(), "model must not be empty");
     }
 }

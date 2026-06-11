@@ -1,7 +1,14 @@
+pub mod openai_oauth;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub const OPENAI_PROVIDER: &str = "openai";
+pub const OPENROUTER_PROVIDER: &str = "openrouter";
+const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
+const OPENROUTER_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -69,6 +76,112 @@ impl AuthStore {
             fs::write(path, contents).map_err(|err| AuthError::Write(path.to_path_buf(), err))
         }
     }
+
+    pub fn get(&self, provider: &str) -> Option<&AuthRecord> {
+        self.records.get(provider)
+    }
+
+    pub fn insert(&mut self, provider: impl Into<String>, record: AuthRecord) {
+        self.records.insert(provider.into(), record);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedAuth {
+    OpenAiApiKey { key: String },
+    OpenAiOAuth {
+        access: String,
+        refresh: String,
+        expires: u64,
+        account_id: Option<String>,
+    },
+    OpenRouterApiKey { key: String },
+}
+
+pub fn auth_store_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("miso")
+        .join("auth.json")
+}
+
+pub fn resolve_credentials_for_provider<F>(
+    provider: &str,
+    store: &AuthStore,
+    mut get_env: F,
+) -> Result<ResolvedAuth, AuthError>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    match provider {
+        OPENAI_PROVIDER => {
+            if let Some(key) = get_env(OPENAI_API_KEY_ENV) {
+                return Ok(ResolvedAuth::OpenAiApiKey { key });
+            }
+
+            match store.get(OPENAI_PROVIDER) {
+                Some(AuthRecord::OAuth {
+                    access,
+                    refresh,
+                    expires,
+                    account_id,
+                }) => Ok(ResolvedAuth::OpenAiOAuth {
+                    access: access.clone(),
+                    refresh: refresh.clone(),
+                    expires: *expires,
+                    account_id: account_id.clone(),
+                }),
+                _ => Err(AuthError::MissingCredentials(
+                    "OpenAI credentials not found; run 'miso auth openai' or set 'OPENAI_API_KEY'"
+                        .to_string(),
+                )),
+            }
+        }
+        OPENROUTER_PROVIDER => {
+            if let Some(key) = get_env(OPENROUTER_API_KEY_ENV) {
+                return Ok(ResolvedAuth::OpenRouterApiKey { key });
+            }
+
+            match store.get(OPENROUTER_PROVIDER) {
+                Some(AuthRecord::ApiKey { key }) => {
+                    Ok(ResolvedAuth::OpenRouterApiKey { key: key.clone() })
+                }
+                _ => Err(AuthError::MissingCredentials(
+                    "OpenRouter credentials not found; run 'miso auth openrouter' or set 'OPENROUTER_API_KEY'"
+                        .to_string(),
+                )),
+            }
+        }
+        other => Err(AuthError::UnsupportedProvider(other.to_string())),
+    }
+}
+
+pub fn store_openrouter_api_key<P: AsRef<Path>>(path: P, key: String) -> Result<(), AuthError> {
+    let path = path.as_ref();
+    let mut store = AuthStore::load_from(path)?;
+    store.insert(OPENROUTER_PROVIDER, AuthRecord::ApiKey { key });
+    store.write_to(path)
+}
+
+pub fn store_openai_oauth_record<P: AsRef<Path>>(
+    path: P,
+    access: String,
+    refresh: String,
+    expires: u64,
+    account_id: Option<String>,
+) -> Result<(), AuthError> {
+    let path = path.as_ref();
+    let mut store = AuthStore::load_from(path)?;
+    store.insert(
+        OPENAI_PROVIDER,
+        AuthRecord::OAuth {
+            access,
+            refresh,
+            expires,
+            account_id,
+        },
+    );
+    store.write_to(path)
 }
 
 #[derive(Debug)]
@@ -76,6 +189,9 @@ pub enum AuthError {
     Read(std::path::PathBuf, std::io::Error),
     Parse(std::path::PathBuf, serde_json::Error),
     Write(std::path::PathBuf, std::io::Error),
+    MissingCredentials(String),
+    OAuth(String),
+    UnsupportedProvider(String),
 }
 
 impl std::fmt::Display for AuthError {
@@ -89,6 +205,11 @@ impl std::fmt::Display for AuthError {
             }
             AuthError::Write(path, err) => {
                 write!(f, "Failed to write auth store {}: {}", path.display(), err)
+            }
+            AuthError::MissingCredentials(message) => f.write_str(message),
+            AuthError::OAuth(message) => f.write_str(message),
+            AuthError::UnsupportedProvider(provider) => {
+                write!(f, "unsupported provider '{provider}'")
             }
         }
     }
@@ -184,5 +305,119 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn openai_api_key_env_wins_over_stored_oauth_preference() {
+        let mut store = AuthStore::default();
+        store.insert(
+            OPENAI_PROVIDER,
+            AuthRecord::OAuth {
+                access: "stored-access".to_string(),
+                refresh: "stored-refresh".to_string(),
+                expires: 42,
+                account_id: Some("acct-123".to_string()),
+            },
+        );
+
+        let resolved = resolve_credentials_for_provider(OPENAI_PROVIDER, &store, |key| {
+            (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
+        })
+        .unwrap();
+
+        assert_eq!(
+            resolved,
+            ResolvedAuth::OpenAiApiKey {
+                key: "env-openai-key".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn openrouter_api_key_env_wins_over_stored_api_key() {
+        let mut store = AuthStore::default();
+        store.insert(
+            OPENROUTER_PROVIDER,
+            AuthRecord::ApiKey {
+                key: "stored-openrouter-key".to_string(),
+            },
+        );
+
+        let resolved = resolve_credentials_for_provider(OPENROUTER_PROVIDER, &store, |key| {
+            (key == OPENROUTER_API_KEY_ENV).then(|| "env-openrouter-key".to_string())
+        })
+        .unwrap();
+
+        assert_eq!(
+            resolved,
+            ResolvedAuth::OpenRouterApiKey {
+                key: "env-openrouter-key".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn missing_openai_credentials_produce_setup_instructions() {
+        let err = resolve_credentials_for_provider(OPENAI_PROVIDER, &AuthStore::default(), |_| None)
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "OpenAI credentials not found; run 'miso auth openai' or set 'OPENAI_API_KEY'"
+        );
+    }
+
+    #[test]
+    fn missing_openrouter_credentials_produce_setup_instructions() {
+        let err =
+            resolve_credentials_for_provider(OPENROUTER_PROVIDER, &AuthStore::default(), |_| None)
+                .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "OpenRouter credentials not found; run 'miso auth openrouter' or set 'OPENROUTER_API_KEY'"
+        );
+    }
+
+    #[test]
+    fn store_openrouter_api_key_writes_expected_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        store_openrouter_api_key(&path, "sk-or-123".to_string()).unwrap();
+
+        let store = AuthStore::load_from(&path).unwrap();
+        assert_eq!(
+            store.get(OPENROUTER_PROVIDER),
+            Some(&AuthRecord::ApiKey {
+                key: "sk-or-123".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn store_openai_oauth_record_writes_expected_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        store_openai_oauth_record(
+            &path,
+            "access-token".to_string(),
+            "refresh-token".to_string(),
+            123,
+            Some("acct-123".to_string()),
+        )
+        .unwrap();
+
+        let store = AuthStore::load_from(&path).unwrap();
+        assert_eq!(
+            store.get(OPENAI_PROVIDER),
+            Some(&AuthRecord::OAuth {
+                access: "access-token".to_string(),
+                refresh: "refresh-token".to_string(),
+                expires: 123,
+                account_id: Some("acct-123".to_string()),
+            })
+        );
     }
 }
