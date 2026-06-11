@@ -2,7 +2,8 @@ pub mod openai_oauth;
 
 use crate::config::LEGACY_OPENAI_PROVIDER;
 pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
-use serde::{Deserialize, Serialize};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;
@@ -10,19 +11,76 @@ use std::path::{Path, PathBuf};
 const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 const OPENROUTER_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
 
+#[derive(Clone)]
+pub struct SecretValue(SecretString);
+
+impl SecretValue {
+    pub fn expose_secret(&self) -> &str {
+        self.0.expose_secret()
+    }
+
+    pub fn into_secret_string(self) -> SecretString {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl PartialEq for SecretValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.expose_secret() == other.expose_secret()
+    }
+}
+
+impl Eq for SecretValue {}
+
+impl Serialize for SecretValue {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.expose_secret())
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        String::deserialize(deserializer).map(Self::from)
+    }
+}
+
+impl From<String> for SecretValue {
+    fn from(value: String) -> Self {
+        Self(SecretString::from(value))
+    }
+}
+
+impl From<&str> for SecretValue {
+    fn from(value: &str) -> Self {
+        Self::from(value.to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum AuthRecord {
     #[serde(rename = "oauth")]
     OAuth {
-        access: String,
-        refresh: String,
+        access: SecretValue,
+        refresh: SecretValue,
         expires: u64,
         #[serde(default)]
         account_id: Option<String>,
     },
     #[serde(rename = "api_key")]
-    ApiKey { key: String },
+    ApiKey { key: SecretValue },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -121,16 +179,16 @@ impl AuthStore {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedAuth {
     OpenAiApiKey {
-        key: String,
+        key: SecretValue,
     },
     OpenAiOAuth {
-        access: String,
-        refresh: String,
+        access: SecretValue,
+        refresh: SecretValue,
         expires: u64,
         account_id: Option<String>,
     },
     OpenRouterApiKey {
-        key: String,
+        key: SecretValue,
     },
 }
 
@@ -205,7 +263,7 @@ where
                 access: refreshed.access,
                 refresh: refreshed.refresh,
                 expires: refreshed.expires,
-                account_id: refreshed.account_id,
+                account_id: Some(refreshed.account_id),
             })
         }
         other => Ok(other),
@@ -265,13 +323,13 @@ where
     }
 }
 
-fn usable_secret(value: Option<String>) -> Option<String> {
+fn usable_secret(value: Option<String>) -> Option<SecretValue> {
     value.and_then(|secret| {
         let trimmed = secret.trim();
         if trimmed.is_empty() {
             None
         } else {
-            Some(trimmed.to_string())
+            Some(SecretValue::from(trimmed.to_string()))
         }
     })
 }
@@ -311,8 +369,8 @@ pub fn store_openai_oauth_record<P: AsRef<Path>>(
     store.insert(
         OPENAI_OAUTH_PROVIDER,
         AuthRecord::OAuth {
-            access,
-            refresh,
+            access: SecretValue::from(access),
+            refresh: SecretValue::from(refresh),
             expires,
             account_id,
         },
@@ -358,6 +416,10 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn secret(value: &str) -> SecretValue {
+        SecretValue::from(value)
+    }
+
     #[test]
     fn auth_store_decodes_valid_records() {
         let dir = tempfile::tempdir().unwrap();
@@ -385,8 +447,8 @@ mod tests {
         assert_eq!(
             store.records.get(OPENAI_OAUTH_PROVIDER),
             Some(&AuthRecord::OAuth {
-                access: "access-token".to_string(),
-                refresh: "refresh-token".to_string(),
+                access: secret("access-token"),
+                refresh: secret("refresh-token"),
                 expires: 42,
                 account_id: Some("acct-123".to_string()),
             })
@@ -394,7 +456,7 @@ mod tests {
         assert_eq!(
             store.records.get(OPENROUTER_PROVIDER),
             Some(&AuthRecord::ApiKey {
-                key: "sk-or-123".to_string(),
+                key: secret("sk-or-123"),
             })
         );
     }
@@ -428,7 +490,7 @@ mod tests {
         store.records.insert(
             OPENROUTER_PROVIDER.to_string(),
             AuthRecord::ApiKey {
-                key: "sk-or-123".to_string(),
+                key: secret("sk-or-123"),
             },
         );
 
@@ -460,7 +522,7 @@ mod tests {
         store.records.insert(
             OPENROUTER_PROVIDER.to_string(),
             AuthRecord::ApiKey {
-                key: "sk-or-123".to_string(),
+                key: secret("sk-or-123"),
             },
         );
 
@@ -537,7 +599,7 @@ mod tests {
         assert_eq!(
             resolved,
             ResolvedAuth::OpenAiApiKey {
-                key: "env-openai-key".to_string()
+                key: secret("env-openai-key")
             }
         );
     }
@@ -548,7 +610,7 @@ mod tests {
         store.insert(
             OPENROUTER_PROVIDER,
             AuthRecord::ApiKey {
-                key: "stored-openrouter-key".to_string(),
+                key: secret("stored-openrouter-key"),
             },
         );
 
@@ -564,7 +626,7 @@ mod tests {
         assert_eq!(
             resolved,
             ResolvedAuth::OpenRouterApiKey {
-                key: "env-openrouter-key".to_string()
+                key: secret("env-openrouter-key")
             }
         );
     }
@@ -624,7 +686,7 @@ mod tests {
         assert_eq!(
             store.get(OPENROUTER_PROVIDER),
             Some(&AuthRecord::ApiKey {
-                key: "sk-or-123".to_string(),
+                key: secret("sk-or-123"),
             })
         );
     }
@@ -657,8 +719,8 @@ mod tests {
         assert_eq!(
             store.get(OPENAI_OAUTH_PROVIDER),
             Some(&AuthRecord::OAuth {
-                access: "access-token".to_string(),
-                refresh: "refresh-token".to_string(),
+                access: secret("access-token"),
+                refresh: secret("refresh-token"),
                 expires: 123,
                 account_id: Some("acct-123".to_string()),
             })
@@ -671,7 +733,7 @@ mod tests {
         store.insert(
             OPENROUTER_PROVIDER,
             AuthRecord::ApiKey {
-                key: "stored-openrouter-key".to_string(),
+                key: secret("stored-openrouter-key"),
             },
         );
         let config = crate::config::Config {
@@ -687,7 +749,7 @@ mod tests {
         assert_eq!(
             resolved,
             ResolvedAuth::OpenRouterApiKey {
-                key: "stored-openrouter-key".to_string()
+                key: secret("stored-openrouter-key")
             }
         );
     }
@@ -701,8 +763,8 @@ mod tests {
         store.insert(
             OPENAI_OAUTH_PROVIDER,
             AuthRecord::OAuth {
-                access: "old-access".to_string(),
-                refresh: "old-refresh".to_string(),
+                access: secret("old-access"),
+                refresh: secret("old-refresh"),
                 expires: 1_000,
                 account_id: Some("acct-1".to_string()),
             },
@@ -729,8 +791,8 @@ mod tests {
         assert_eq!(
             resolved,
             ResolvedAuth::OpenAiOAuth {
-                access: "new-access".to_string(),
-                refresh: "new-refresh".to_string(),
+                access: secret("new-access"),
+                refresh: secret("new-refresh"),
                 expires: 3_601_000,
                 account_id: Some("acct-1".to_string()),
             }

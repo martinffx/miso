@@ -1,5 +1,4 @@
-use crate::auth::AuthError;
-use crate::auth::store_openai_oauth_record;
+use crate::auth::{AuthError, SecretValue, store_openai_oauth_record};
 use base64::Engine;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -44,10 +43,77 @@ pub struct RefreshTokenResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefreshedOAuthRecord {
-    pub access: String,
-    pub refresh: String,
+    pub access: SecretValue,
+    pub refresh: SecretValue,
     pub expires: u64,
-    pub account_id: Option<String>,
+    pub account_id: String,
+}
+
+fn required_account_id(account_id: Option<String>) -> Result<String, AuthError> {
+    account_id.ok_or_else(|| {
+        AuthError::MissingCredentials(
+            "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
+                .to_string(),
+        )
+    })
+}
+
+fn validated_token_response(
+    tokens: TokenResponse,
+    now_ms: u64,
+) -> Result<(TokenResponse, String, u64), AuthError> {
+    if parse_jwt_claims(&tokens.id_token).is_none()
+        && parse_jwt_claims(&tokens.access_token).is_none()
+    {
+        return Err(AuthError::OAuth(
+            "invalid OpenAI OAuth token response".to_string(),
+        ));
+    }
+    let account_id = required_account_id(extract_account_id(&tokens))?;
+    let expires = now_ms + tokens.expires_in.unwrap_or(3600) * 1000;
+    Ok((tokens, account_id, expires))
+}
+
+fn finalize_authorization<P: AsRef<Path>>(
+    auth_path: P,
+    tokens: TokenResponse,
+    account_id: String,
+    expires: u64,
+) -> Result<(), AuthError> {
+    store_openai_oauth_record(
+        auth_path,
+        tokens.access_token,
+        tokens.refresh_token,
+        expires,
+        Some(account_id),
+    )
+}
+
+fn run_authorization<P, L, A, E, N>(
+    auth_path: P,
+    redirect_uri: &str,
+    launch_browser: L,
+    await_callback: A,
+    exchange_code: E,
+    now_ms: N,
+) -> Result<(), AuthError>
+where
+    P: AsRef<std::path::Path>,
+    L: FnOnce(&str) -> Result<(), AuthError>,
+    A: FnOnce(&str) -> Result<String, AuthError>,
+    E: FnOnce(&str, &str, &PkceCodes) -> Result<TokenResponse, AuthError>,
+    N: FnOnce() -> Result<u64, AuthError>,
+{
+    let pkce = generate_pkce();
+    let state = generate_state();
+    let auth_url = build_authorize_url(redirect_uri, &pkce, &state);
+
+    launch_browser(&auth_url)?;
+    let callback_url = await_callback(&state)?;
+    let code = parse_callback_url(&callback_url, &state)?;
+    let tokens = exchange_code(&code, redirect_uri, &pkce)?;
+    let (tokens, account_id, expires) = validated_token_response(tokens, now_ms()?)?;
+    finalize_authorization(auth_path, tokens, account_id, expires)
 }
 
 pub fn build_authorize_url(redirect_uri: &str, pkce: &PkceCodes, state: &str) -> String {
@@ -119,36 +185,18 @@ pub fn complete_authorization<P, L, A, E, N>(
 where
     P: AsRef<std::path::Path>,
     L: FnOnce(&str) -> Result<(), AuthError>,
-    A: FnOnce() -> Result<String, AuthError>,
+    A: FnOnce(&str) -> Result<String, AuthError>,
     E: FnOnce(&str, &str, &PkceCodes) -> Result<TokenResponse, AuthError>,
-    N: FnOnce() -> u64,
+    N: FnOnce() -> Result<u64, AuthError>,
 {
-    let pkce = generate_pkce();
-    let state = generate_state();
     let redirect_uri = format!("http://localhost:{DEFAULT_PORT}/auth/callback");
-    let auth_url = build_authorize_url(&redirect_uri, &pkce, &state);
-
-    launch_browser(&auth_url)?;
-    let callback_url = await_callback()?;
-    let code = parse_callback_url(&callback_url, &state)?;
-    let tokens = exchange_code(&code, &redirect_uri, &pkce)?;
-
-    if parse_jwt_claims(&tokens.id_token).is_none()
-        && parse_jwt_claims(&tokens.access_token).is_none()
-    {
-        return Err(AuthError::OAuth(
-            "invalid OpenAI OAuth token response".to_string(),
-        ));
-    }
-
-    let expires = now_ms() + tokens.expires_in.unwrap_or(3600) * 1000;
-    let account_id = extract_account_id(&tokens);
-    store_openai_oauth_record(
+    run_authorization(
         auth_path,
-        tokens.access_token,
-        tokens.refresh_token,
-        expires,
-        account_id,
+        &redirect_uri,
+        launch_browser,
+        await_callback,
+        exchange_code,
+        now_ms,
     )
 }
 
@@ -159,42 +207,59 @@ pub fn authorize_and_store<P: AsRef<Path>>(auth_path: P) -> Result<(), AuthError
         .map_err(|err| AuthError::OAuth(format!("failed to read OAuth callback port: {err}")))?
         .port();
     let redirect_uri = format!("http://localhost:{port}/auth/callback");
-    let pkce = generate_pkce();
-    let state = generate_state();
-    let auth_url = build_authorize_url(&redirect_uri, &pkce, &state);
+    run_authorization(
+        auth_path,
+        &redirect_uri,
+        open_browser,
+        |state| wait_for_callback(listener, state),
+        exchange_code_for_tokens,
+        current_time_ms,
+    )
+}
 
-    open_browser(&auth_url)?;
-    let callback_url = wait_for_callback(listener, &state)?;
-    let code = parse_callback_url(&callback_url, &state)?;
-    let tokens = exchange_code_for_tokens(&code, &redirect_uri, &pkce)?;
-
-    if parse_jwt_claims(&tokens.id_token).is_none()
-        && parse_jwt_claims(&tokens.access_token).is_none()
-    {
-        return Err(AuthError::OAuth(
-            "invalid OpenAI OAuth token response".to_string(),
-        ));
-    }
-
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| AuthError::OAuth(format!("system clock error: {err}")))?
-        .as_millis() as u64;
-    let expires = now_ms + tokens.expires_in.unwrap_or(3600) * 1000;
-    let account_id = extract_account_id(&tokens);
+pub async fn refresh_oauth_record<P, F, Fut>(
+    auth_path: P,
+    _access: SecretValue,
+    refresh: SecretValue,
+    _expires: u64,
+    account_id: Option<String>,
+    now_ms: u64,
+    refresh_tokens: F,
+) -> Result<RefreshedOAuthRecord, AuthError>
+where
+    P: AsRef<Path>,
+    F: FnOnce(&str) -> Fut,
+    Fut: Future<Output = Result<RefreshTokenResponse, AuthError>>,
+{
+    let tokens = refresh_tokens(refresh.expose_secret()).await?;
+    let next_refresh = tokens
+        .refresh_token
+        .clone()
+        .map(SecretValue::from)
+        .unwrap_or(refresh);
+    let next_expires = now_ms + tokens.expires_in.unwrap_or(3600) * 1000;
+    let next_account_id =
+        required_account_id(extract_account_id_from_refresh(&tokens).or(account_id))?;
     store_openai_oauth_record(
         auth_path,
-        tokens.access_token,
-        tokens.refresh_token,
-        expires,
-        account_id,
-    )
+        tokens.access_token.clone(),
+        next_refresh.expose_secret().to_string(),
+        next_expires,
+        Some(next_account_id.clone()),
+    )?;
+
+    Ok(RefreshedOAuthRecord {
+        access: SecretValue::from(tokens.access_token),
+        refresh: next_refresh,
+        expires: next_expires,
+        account_id: next_account_id,
+    })
 }
 
 pub async fn refresh_oauth_record_if_needed<P, F, Fut>(
     auth_path: P,
-    access: String,
-    refresh: String,
+    access: SecretValue,
+    refresh: SecretValue,
     expires: u64,
     account_id: Option<String>,
     now_ms: u64,
@@ -206,6 +271,7 @@ where
     Fut: Future<Output = Result<RefreshTokenResponse, AuthError>>,
 {
     if !should_refresh(expires, now_ms) {
+        let account_id = required_account_id(account_id)?;
         return Ok(RefreshedOAuthRecord {
             access,
             refresh,
@@ -214,24 +280,16 @@ where
         });
     }
 
-    let tokens = refresh_tokens(&refresh).await?;
-    let next_refresh = tokens.refresh_token.clone().unwrap_or(refresh);
-    let next_expires = now_ms + tokens.expires_in.unwrap_or(3600) * 1000;
-    let next_account_id = extract_account_id_from_refresh(&tokens).or(account_id);
-    store_openai_oauth_record(
+    refresh_oauth_record(
         auth_path,
-        tokens.access_token.clone(),
-        next_refresh.clone(),
-        next_expires,
-        next_account_id.clone(),
-    )?;
-
-    Ok(RefreshedOAuthRecord {
-        access: tokens.access_token,
-        refresh: next_refresh,
-        expires: next_expires,
-        account_id: next_account_id,
-    })
+        access,
+        refresh,
+        expires,
+        account_id,
+        now_ms,
+        refresh_tokens,
+    )
+    .await
 }
 
 pub fn current_time_ms() -> Result<u64, AuthError> {
@@ -301,15 +359,6 @@ fn extract_account_id_from_claims(claims: serde_json::Value) -> Option<String> {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string)
         })
-        .or_else(|| {
-            claims
-                .get("organizations")
-                .and_then(serde_json::Value::as_array)
-                .and_then(|orgs| orgs.first())
-                .and_then(|org| org.get("id"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        })
 }
 
 fn extract_account_id_from_refresh(tokens: &RefreshTokenResponse) -> Option<String> {
@@ -362,52 +411,61 @@ fn wait_for_callback(listener: TcpListener, expected_state: &str) -> Result<Stri
     })?;
 
     let deadline = std::time::Instant::now() + Duration::from_secs(CALLBACK_TIMEOUT_SECS);
-    let (mut stream, _) = loop {
-        match listener.accept() {
-            Ok(stream) => break stream,
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(AuthError::OAuth(
-                        "timed out waiting for OpenAI OAuth callback".to_string(),
-                    ));
+    loop {
+        let (mut stream, _) = loop {
+            match listener.accept() {
+                Ok(stream) => break stream,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(AuthError::OAuth(
+                            "timed out waiting for OpenAI OAuth callback".to_string(),
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(50));
                 }
-                thread::sleep(Duration::from_millis(50));
+                Err(err) => {
+                    return Err(AuthError::OAuth(format!(
+                        "failed to receive OAuth callback: {err}"
+                    )));
+                }
             }
-            Err(err) => {
-                return Err(AuthError::OAuth(format!(
-                    "failed to receive OAuth callback: {err}"
-                )));
-            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(CALLBACK_TIMEOUT_SECS)))
+            .map_err(|err| {
+                AuthError::OAuth(format!("failed to set OAuth callback timeout: {err}"))
+            })?;
+
+        let mut buffer = [0_u8; 8192];
+        let size = stream
+            .read(&mut buffer)
+            .map_err(|err| AuthError::OAuth(format!("failed to read OAuth callback: {err}")))?;
+        let request = String::from_utf8_lossy(&buffer[..size]);
+        let path = request
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .ok_or_else(|| AuthError::OAuth("invalid OAuth callback request".to_string()))?;
+        let callback_url = format!("http://localhost{path}");
+
+        let parsed = parse_callback_url(&callback_url, expected_state);
+        let body = match &parsed {
+            Ok(_) => html_success().to_string(),
+            Err(err) => html_error(&err.to_string()),
+        };
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+
+        if parsed.is_ok() {
+            return Ok(callback_url);
         }
-    };
-    stream
-        .set_read_timeout(Some(Duration::from_secs(CALLBACK_TIMEOUT_SECS)))
-        .map_err(|err| AuthError::OAuth(format!("failed to set OAuth callback timeout: {err}")))?;
 
-    let mut buffer = [0_u8; 8192];
-    let size = stream
-        .read(&mut buffer)
-        .map_err(|err| AuthError::OAuth(format!("failed to read OAuth callback: {err}")))?;
-    let request = String::from_utf8_lossy(&buffer[..size]);
-    let path = request
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .ok_or_else(|| AuthError::OAuth("invalid OAuth callback request".to_string()))?;
-    let callback_url = format!("http://localhost{path}");
-
-    let body = match parse_callback_url(&callback_url, expected_state) {
-        Ok(_) => html_success().to_string(),
-        Err(err) => html_error(&err.to_string()),
-    };
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    let _ = stream.write_all(response.as_bytes());
-
-    Ok(callback_url)
+        continue;
+    }
 }
 
 fn exchange_code_for_tokens(
@@ -511,6 +569,12 @@ fn escape_html(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    fn secret(value: &str) -> SecretValue {
+        SecretValue::from(value)
+    }
 
     fn test_pkce() -> PkceCodes {
         PkceCodes {
@@ -602,7 +666,7 @@ mod tests {
             },
             {
                 let state = state.clone();
-                move || {
+                move |_expected_state| {
                     Ok(format!(
                         "http://localhost:1455/auth/callback?code=auth-code&state={}",
                         state.lock().unwrap().clone()
@@ -619,7 +683,7 @@ mod tests {
                     expires_in: Some(3600),
                 })
             },
-            || 1_000,
+            || Ok(1_000),
         )
         .unwrap();
 
@@ -627,8 +691,8 @@ mod tests {
         assert_eq!(
             store.get(crate::auth::OPENAI_OAUTH_PROVIDER),
             Some(&crate::auth::AuthRecord::OAuth {
-                access: "access-token".to_string(),
-                refresh: "refresh-token".to_string(),
+                access: secret("access-token"),
+                refresh: secret("refresh-token"),
                 expires: 3_601_000,
                 account_id: Some("acct-123".to_string()),
             })
@@ -658,7 +722,7 @@ mod tests {
             },
             {
                 let state = state.clone();
-                move || {
+                move |_expected_state| {
                     Ok(format!(
                         "http://localhost:1455/auth/callback?code=auth-code&state={}",
                         state.lock().unwrap().clone()
@@ -673,7 +737,7 @@ mod tests {
                     expires_in: Some(3600),
                 })
             },
-            || 1_000,
+            || Ok(1_000),
         )
         .unwrap_err();
 
@@ -685,6 +749,66 @@ mod tests {
         assert!(should_refresh(1_000, 1_000));
         assert!(should_refresh(301_000, 1_000));
         assert!(!should_refresh(301_001, 1_000));
+    }
+
+    #[test]
+    fn extract_account_id_does_not_fall_back_to_organizations() {
+        let tokens = TokenResponse {
+            id_token: test_token(r#"{"organizations":[{"id":"org_123"}]}"#),
+            access_token: test_token(r#"{}"#),
+            refresh_token: "refresh".to_string(),
+            expires_in: Some(3600),
+        };
+
+        assert_eq!(extract_account_id(&tokens), None);
+    }
+
+    #[test]
+    fn complete_authorization_requires_explicit_chatgpt_account_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let state = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+
+        let err = complete_authorization(
+            &path,
+            {
+                let state = state.clone();
+                move |auth_url| {
+                    let url = Url::parse(auth_url).unwrap();
+                    let value = url
+                        .query_pairs()
+                        .find(|(key, _)| key == "state")
+                        .map(|(_, value)| value.into_owned())
+                        .unwrap();
+                    *state.lock().unwrap() = value;
+                    Ok(())
+                }
+            },
+            {
+                let state = state.clone();
+                move |_expected_state| {
+                    Ok(format!(
+                        "http://localhost:1455/auth/callback?code=auth-code&state={}",
+                        state.lock().unwrap().clone()
+                    ))
+                }
+            },
+            |_code, _redirect_uri, _pkce| {
+                Ok(TokenResponse {
+                    id_token: test_token(r#"{"sub":"user-1"}"#),
+                    access_token: test_token(r#"{"sub":"user-1"}"#),
+                    refresh_token: "refresh-token".to_string(),
+                    expires_in: Some(3600),
+                })
+            },
+            || Ok(1_000),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
+        );
     }
 
     #[test]
@@ -702,8 +826,8 @@ mod tests {
 
         let refreshed = refresh_oauth_record_if_needed(
             &path,
-            "old-access".to_string(),
-            "old-refresh".to_string(),
+            secret("old-access"),
+            secret("old-refresh"),
             1_000,
             Some("acct-1".to_string()),
             1_000,
@@ -722,11 +846,50 @@ mod tests {
         assert_eq!(
             refreshed,
             RefreshedOAuthRecord {
-                access: "new-access".to_string(),
-                refresh: "new-refresh".to_string(),
+                access: secret("new-access"),
+                refresh: secret("new-refresh"),
                 expires: 3_601_000,
-                account_id: Some("acct-2".to_string()),
+                account_id: "acct-2".to_string(),
             }
+        );
+    }
+
+    #[test]
+    fn callback_listener_ignores_invalid_requests_until_valid_callback_arrives() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = "expected-state".to_string();
+
+        let sender = std::thread::spawn({
+            let state = state.clone();
+            move || {
+                let mut invalid = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                invalid
+                    .write_all(
+                        b"GET /auth/callback?code=bad&state=wrong HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                    )
+                    .unwrap();
+                let mut response = String::new();
+                invalid.read_to_string(&mut response).unwrap();
+                assert!(response.contains("Authorization Failed"));
+
+                let mut valid = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let request = format!(
+                    "GET /auth/callback?code=good&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                );
+                valid.write_all(request.as_bytes()).unwrap();
+                let mut response = String::new();
+                valid.read_to_string(&mut response).unwrap();
+                assert!(response.contains("Authorization Successful"));
+            }
+        });
+
+        let callback = wait_for_callback(listener, &state).unwrap();
+        sender.join().unwrap();
+
+        assert_eq!(
+            callback,
+            format!("http://localhost/auth/callback?code=good&state={state}")
         );
     }
 }

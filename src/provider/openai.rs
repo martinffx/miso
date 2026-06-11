@@ -1,6 +1,8 @@
 use crate::agent::types::{
     CallSettings, Effort, Entry, EntryContent, EntryStatus, Role, UserMessage,
 };
+use crate::auth::SecretValue;
+use crate::auth::openai_oauth;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use async_stream::stream;
@@ -13,7 +15,10 @@ use reqwest_tracing::TracingMiddleware;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const OPENAI_CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
@@ -29,8 +34,6 @@ const SAFE_RESPONSE_HEADERS: &[&str] = &[
     "x-request-id",
     "cf-ray",
 ];
-const MAX_LOGGED_BODY_LEN: usize = 4096;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OpenAiBackend {
     PublicApi,
@@ -103,53 +106,192 @@ impl Middleware for DiagnosticsMiddleware {
     }
 }
 
-#[derive(Debug)]
 pub struct OpenAiProvider {
-    client: ClientWithMiddleware,
+    credentials: OpenAiCredentials,
     backend: OpenAiBackend,
     auth_mode: OpenAiAuthMode,
 }
 
+impl std::fmt::Debug for OpenAiProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiProvider")
+            .field("backend", &self.backend)
+            .field("auth_mode", &self.auth_mode)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+enum OpenAiCredentials {
+    ApiKey(ClientWithMiddleware),
+    OAuth(Arc<Mutex<OAuthSession>>),
+}
+
+struct OAuthSession {
+    auth_path: PathBuf,
+    access: SecretValue,
+    refresh: SecretValue,
+    expires: u64,
+    account_id: String,
+    client: ClientWithMiddleware,
+}
+
 impl OpenAiProvider {
-    pub fn for_api_key(api_key: String) -> Result<Self, ProviderError> {
+    pub fn for_api_key(api_key: SecretValue) -> Result<Self, ProviderError> {
         Self::new(
             api_key,
             OpenAiBackend::PublicApi,
             OpenAiAuthMode::ApiKey,
             None,
+            None,
+            None,
+            None,
         )
     }
 
     pub fn for_oauth(
-        access_token: String,
-        account_id: Option<String>,
+        access_token: SecretValue,
+        refresh_token: SecretValue,
+        expires: u64,
+        account_id: String,
+        auth_path: PathBuf,
     ) -> Result<Self, ProviderError> {
         Self::new(
             access_token,
             OpenAiBackend::ChatGptCodex,
             OpenAiAuthMode::OAuth,
-            account_id,
+            Some(refresh_token),
+            Some(expires),
+            Some(account_id),
+            Some(auth_path),
         )
     }
 
     fn new(
-        bearer_token: String,
+        bearer_token: SecretValue,
         backend: OpenAiBackend,
         auth_mode: OpenAiAuthMode,
+        refresh_token: Option<SecretValue>,
+        expires: Option<u64>,
         account_id: Option<String>,
+        auth_path: Option<PathBuf>,
     ) -> Result<Self, ProviderError> {
-        if bearer_token.trim().is_empty() {
+        if bearer_token.expose_secret().trim().is_empty() {
             return Err(ProviderError::Credential(
                 "OpenAI credentials must not be empty".to_string(),
             ));
         }
 
-        let client = build_client(&bearer_token, account_id.as_deref())?;
+        let credentials = match auth_mode {
+            OpenAiAuthMode::ApiKey => {
+                OpenAiCredentials::ApiKey(build_client(bearer_token.expose_secret(), None)?)
+            }
+            OpenAiAuthMode::OAuth => {
+                let refresh = refresh_token.ok_or_else(|| {
+                    ProviderError::Credential(
+                        "OpenAI OAuth refresh token missing; run 'miso auth openai'".to_string(),
+                    )
+                })?;
+                let expires = expires.ok_or_else(|| {
+                    ProviderError::Credential(
+                        "OpenAI OAuth expiry missing; run 'miso auth openai'".to_string(),
+                    )
+                })?;
+                let account_id = account_id.ok_or_else(|| {
+                    ProviderError::Credential(
+                        "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
+                            .to_string(),
+                    )
+                })?;
+                let auth_path = auth_path.ok_or_else(|| {
+                    ProviderError::Configuration(
+                        "OpenAI OAuth auth store path missing during provider construction"
+                            .to_string(),
+                    )
+                })?;
+                let client = build_client(bearer_token.expose_secret(), Some(&account_id))?;
+                OpenAiCredentials::OAuth(Arc::new(Mutex::new(OAuthSession {
+                    auth_path,
+                    access: bearer_token,
+                    refresh,
+                    expires,
+                    account_id,
+                    client,
+                })))
+            }
+        };
+
         Ok(Self {
-            client,
+            credentials,
             backend,
             auth_mode,
         })
+    }
+}
+
+impl OAuthSession {
+    fn client(&self) -> ClientWithMiddleware {
+        self.client.clone()
+    }
+
+    async fn refresh_if_needed(&mut self) -> Result<(), ProviderError> {
+        let now_ms = openai_oauth::current_time_ms().map_err(|err| {
+            ProviderError::Credential(format!("OpenAI OAuth refresh failed: {err}"))
+        })?;
+        if self.expires > now_ms.saturating_add(openai_oauth::REFRESH_WINDOW_MS) {
+            return Ok(());
+        }
+
+        self.refresh_with(now_ms).await
+    }
+
+    async fn force_refresh(&mut self) -> Result<(), ProviderError> {
+        let now_ms = openai_oauth::current_time_ms().map_err(|err| {
+            ProviderError::Credential(format!("OpenAI OAuth refresh failed: {err}"))
+        })?;
+        self.refresh_with(now_ms).await
+    }
+
+    async fn refresh_with(&mut self, now_ms: u64) -> Result<(), ProviderError> {
+        self.refresh_with_tokens(now_ms, |refresh_token| {
+            let refresh_token = refresh_token.to_string();
+            async move { openai_oauth::refresh_access_token(&refresh_token).await }
+        })
+        .await
+    }
+
+    async fn refresh_with_tokens<F, Fut>(
+        &mut self,
+        now_ms: u64,
+        refresh_tokens: F,
+    ) -> Result<(), ProviderError>
+    where
+        F: FnOnce(&str) -> Fut,
+        Fut: std::future::Future<
+                Output = Result<openai_oauth::RefreshTokenResponse, crate::auth::AuthError>,
+            >,
+    {
+        let refreshed = openai_oauth::refresh_oauth_record(
+            &self.auth_path,
+            self.access.clone(),
+            self.refresh.clone(),
+            self.expires,
+            Some(self.account_id.clone()),
+            now_ms,
+            refresh_tokens,
+        )
+        .await
+        .map_err(|err| ProviderError::Credential(format!("OpenAI OAuth refresh failed: {err}")))?;
+
+        self.client = build_client(
+            refreshed.access.expose_secret(),
+            Some(&refreshed.account_id),
+        )?;
+        self.access = refreshed.access;
+        self.refresh = refreshed.refresh;
+        self.expires = refreshed.expires;
+        self.account_id = refreshed.account_id;
+        Ok(())
     }
 }
 
@@ -363,7 +505,7 @@ fn parse_sse_message(frame: &str) -> Option<SseMessage> {
         }
     }
 
-    if data_lines.is_empty() && event.is_none() {
+    if data_lines.is_empty() {
         return None;
     }
 
@@ -449,7 +591,6 @@ fn non_success_error(status: StatusCode, headers: &HeaderMap, body: &str) -> Pro
     tracing::warn!(
         status = %status,
         safe_headers = ?collect_safe_headers(headers),
-        body = %truncate_for_log(body),
         "OpenAI Responses request failed"
     );
 
@@ -467,19 +608,26 @@ fn non_success_error(status: StatusCode, headers: &HeaderMap, body: &str) -> Pro
     }
 }
 
-fn truncate_for_log(body: &str) -> String {
-    let mut truncated = body.chars().take(MAX_LOGGED_BODY_LEN).collect::<String>();
-    if body.chars().count() > MAX_LOGGED_BODY_LEN {
-        truncated.push_str("...[truncated]");
-    }
-    truncated
-}
-
 fn request_error(error: reqwest_middleware::Error) -> ProviderError {
     ProviderError::Network {
         message: error.to_string(),
         retryable: false,
     }
+}
+
+async fn send_request(
+    client: &ClientWithMiddleware,
+    backend: OpenAiBackend,
+    request: &ResponsesRequest,
+) -> Result<Response, ProviderError> {
+    client
+        .post(backend.responses_url())
+        .header(ACCEPT, "text/event-stream")
+        .header(CONTENT_TYPE, "application/json")
+        .json(request)
+        .send()
+        .await
+        .map_err(request_error)
 }
 
 fn stream_end_error(decoder: &SseDecoder) -> ProviderError {
@@ -511,14 +659,12 @@ fn process_sse_messages(
             Ok(None) => {
                 tracing::trace!(
                     event_type = message.event.as_deref().unwrap_or("message"),
-                    data = %truncate_for_log(&message.data),
                     "ignoring OpenAI Responses event"
                 );
             }
             Err(err) => {
                 tracing::warn!(
                     event_type = message.event.as_deref().unwrap_or("message"),
-                    data = %truncate_for_log(&message.data),
                     error = %err,
                     "failed to parse OpenAI Responses event"
                 );
@@ -538,7 +684,7 @@ impl Provider for OpenAiProvider {
     ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
     {
         let request = build_request(log, &[], settings);
-        let client = self.client.clone();
+        let credentials = self.credentials.clone();
         let backend = self.backend;
         let auth_mode = self.auth_mode;
 
@@ -553,20 +699,59 @@ impl Provider for OpenAiProvider {
                 "starting OpenAI Responses request"
             );
 
-            let response = match client
-                .post(backend.responses_url())
-                .header(ACCEPT, "text/event-stream")
-                .header(CONTENT_TYPE, "application/json")
-                .json(&request)
-                .send()
-                .await
-            {
-                Ok(response) => response,
-                Err(err) => {
-                    return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
-                        request_error(err),
-                    )]))
-                        as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
+            let response = match credentials {
+                OpenAiCredentials::ApiKey(client) => {
+                    match send_request(&client, backend, &request).await {
+                        Ok(response) => response,
+                        Err(err) => {
+                            return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
+                                as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
+                        }
+                    }
+                }
+                OpenAiCredentials::OAuth(session) => {
+                    let first_client = {
+                        let mut session = session.lock().await;
+                        if let Err(err) = session.refresh_if_needed().await {
+                            return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
+                                as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
+                        }
+                        session.client()
+                    };
+
+                    let first_response = match send_request(&first_client, backend, &request).await
+                    {
+                        Ok(response) => response,
+                        Err(err) => {
+                            return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
+                                as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
+                        }
+                    };
+
+                    if first_response.status() != StatusCode::UNAUTHORIZED {
+                        first_response
+                    } else {
+                        let retry_client = {
+                            let mut session = session.lock().await;
+                            if let Err(err) = session.force_refresh().await {
+                                return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
+                                    err,
+                                )]))
+                                    as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
+                            }
+                            session.client()
+                        };
+
+                        match send_request(&retry_client, backend, &request).await {
+                            Ok(response) => response,
+                            Err(err) => {
+                                return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
+                                    err,
+                                )]))
+                                    as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
+                            }
+                        }
+                    }
                 }
             };
 
@@ -624,7 +809,12 @@ impl Provider for OpenAiProvider {
 mod tests {
     use super::*;
     use crate::agent::types::{Entry, EntryContent, EntryStatus, Role};
+    use base64::Engine;
     use std::io;
+
+    fn secret(value: &str) -> SecretValue {
+        SecretValue::from(value)
+    }
 
     fn collect_stream_events(chunks: Vec<Result<Vec<u8>, io::Error>>) -> Vec<ProviderEvent> {
         let mut decoder = SseDecoder::default();
@@ -714,9 +904,47 @@ mod tests {
 
     #[test]
     fn empty_openai_credentials_fail_during_provider_construction() {
-        let err = OpenAiProvider::for_api_key(String::new()).unwrap_err();
+        let err = OpenAiProvider::for_api_key(SecretValue::from(String::new())).unwrap_err();
 
         assert_eq!(err.to_string(), "OpenAI credentials must not be empty");
+    }
+
+    #[tokio::test]
+    async fn oauth_session_refresh_updates_credentials_before_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let initial_client = build_client("old-access", Some("acct-1")).unwrap();
+        let mut session = OAuthSession {
+            auth_path: path,
+            access: secret("old-access"),
+            refresh: secret("old-refresh"),
+            expires: 1_000,
+            account_id: "acct-1".to_string(),
+            client: initial_client,
+        };
+
+        session
+            .refresh_with_tokens(1_000, |_refresh| async {
+                Ok(openai_oauth::RefreshTokenResponse {
+                    id_token: Some({
+                        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .encode(r#"{"alg":"none"}"#);
+                        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .encode(r#"{"chatgpt_account_id":"acct-2"}"#);
+                        format!("{header}.{body}.sig")
+                    }),
+                    access_token: "new-access".to_string(),
+                    refresh_token: Some("new-refresh".to_string()),
+                    expires_in: Some(3600),
+                })
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(session.access.expose_secret(), "new-access");
+        assert_eq!(session.refresh.expose_secret(), "new-refresh");
+        assert_eq!(session.expires, 3_601_000);
+        assert_eq!(session.account_id, "acct-2");
     }
 
     #[test]
@@ -771,6 +999,11 @@ mod tests {
 
         assert_eq!(message.event.as_deref(), Some("response"));
         assert_eq!(message.data, "{\"type\":\"response.completed\"}");
+    }
+
+    #[test]
+    fn parse_sse_message_ignores_event_only_frames() {
+        assert!(parse_sse_message("event: ping\n\n").is_none());
     }
 
     #[test]
@@ -899,6 +1132,25 @@ mod tests {
                 status_code: Some(429),
                 error_code: Some("too_many_requests".to_string()),
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_provider_requires_account_id_for_construction() {
+        let err = OpenAiProvider::new(
+            secret("access"),
+            OpenAiBackend::ChatGptCodex,
+            OpenAiAuthMode::OAuth,
+            Some(secret("refresh")),
+            Some(1_000),
+            None,
+            Some(std::path::PathBuf::from("auth.json")),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
         );
     }
 }
