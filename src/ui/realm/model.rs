@@ -4,7 +4,7 @@ use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::UserMessage;
 use crate::agent::types::{EntryContent, EntryStatus, Role, Session};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
-use crate::ui::realm::components::{Composer, StatusPlaceholder, StreamView};
+use crate::ui::realm::components::{Composer, StatusLine, StreamView};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{
     AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg,
@@ -23,6 +23,7 @@ pub struct Model {
     pub agent_events: Option<AgentEventSource>,
     pub projection: RenderProjection,
     pub turn: TurnSummary,
+    pub status_tick: usize,
     pub quit: bool,
     pub redraw: bool,
 }
@@ -37,6 +38,7 @@ impl Model {
             agent_events: None,
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
+            status_tick: 0,
             quit: false,
             redraw: true,
         })
@@ -50,6 +52,7 @@ impl Model {
             agent_events: None,
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
+            status_tick: 0,
             quit: false,
             redraw: true,
         })
@@ -65,6 +68,7 @@ impl Model {
             agent_events: None,
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
+            status_tick: 0,
             quit: false,
             redraw: true,
         })
@@ -80,6 +84,7 @@ impl Model {
             agent_events: Some(AgentEventSource::new(agent_events)),
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
+            status_tick: 0,
             quit: false,
             redraw: true,
         })
@@ -97,16 +102,47 @@ impl Model {
         // inert until the agent protocol owns approval decision commands.
         app.mount(
             Id::Approval,
-            Box::new(StatusPlaceholder::new("approval reserved")),
+            Box::new(StatusLine::new("approval reserved")),
             Vec::new(),
         )?;
-        app.mount(
-            Id::Status,
-            Box::new(StatusPlaceholder::new("idle")),
-            Vec::new(),
-        )?;
+        app.mount(Id::Status, Box::new(StatusLine::new("idle")), Vec::new())?;
         app.active(&Id::Composer)?;
         Ok(app)
+    }
+
+    fn status_text(&self) -> String {
+        const SPINNER: [&str; 4] = ["-", "\\", "|", "/"];
+
+        match &self.turn {
+            TurnSummary::Idle => "idle".to_string(),
+            TurnSummary::Streaming => {
+                format!("{} streaming", SPINNER[self.status_tick % SPINNER.len()])
+            }
+            TurnSummary::Interrupted => "interrupted".to_string(),
+            TurnSummary::Error(err) => format!("error: {err}"),
+        }
+    }
+
+    fn refresh_status(&mut self) {
+        let _ = self.app.attr(
+            &Id::Status,
+            Attribute::Content,
+            AttrValue::String(self.status_text()),
+        );
+    }
+
+    fn turn_from_session(session: &Session) -> TurnSummary {
+        if session.is_in_flight() {
+            TurnSummary::Streaming
+        } else if session
+            .log
+            .last()
+            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+        {
+            TurnSummary::Interrupted
+        } else {
+            TurnSummary::Idle
+        }
     }
 
     pub fn send_agent_command(&self, command: Command) {
@@ -187,29 +223,39 @@ impl Model {
             UiMsg::SubmitComposer(text) => {
                 self.send_agent_command(Command::Enqueue(UserMessage::new(text)));
                 self.turn = TurnSummary::Streaming;
+                self.refresh_status();
                 self.redraw = true;
             }
-            UiMsg::ComposerChanged | UiMsg::Tick | UiMsg::Redraw => {
+            UiMsg::Tick => {
+                if matches!(self.turn, TurnSummary::Streaming) {
+                    self.status_tick = self.status_tick.wrapping_add(1);
+                    self.refresh_status();
+                }
+                self.redraw = true;
+            }
+            UiMsg::ComposerChanged | UiMsg::Redraw => {
                 self.redraw = true;
             }
             UiMsg::Interrupt => {
-                if matches!(self.turn, TurnSummary::Streaming) {
+                let was_streaming = matches!(self.turn, TurnSummary::Streaming);
+                if was_streaming {
                     self.send_agent_command(Command::Cancel);
+                    self.turn = TurnSummary::Interrupted;
+                } else {
+                    self.turn = TurnSummary::Idle;
                 }
-                self.turn = TurnSummary::Idle;
+                self.refresh_status();
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
-                self.turn = if session.is_in_flight() {
-                    TurnSummary::Streaming
-                } else {
-                    TurnSummary::Idle
-                };
+                self.turn = Self::turn_from_session(&session);
                 let _ = self.apply_session_snapshot(session);
+                self.refresh_status();
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Error(err)) => {
                 self.turn = TurnSummary::Error(err.to_string());
+                self.refresh_status();
                 self.redraw = true;
             }
             UiMsg::Quit => {
@@ -250,6 +296,15 @@ mod tests {
     use crate::agent::types::{Entry, EntryContent, EntryStatus, Role, UserMessage};
     use crate::ui::realm::types::{Id, UiMsg};
 
+    fn status_text(model: &Model) -> String {
+        model
+            .app
+            .state(&Id::Status)
+            .unwrap()
+            .unwrap_single()
+            .unwrap_string()
+    }
+
     #[test]
     fn validation_app_mounts_initial_components() {
         let app = Model::validation_app().unwrap();
@@ -275,6 +330,43 @@ mod tests {
 
         model.update(crate::ui::realm::types::UiMsg::Quit);
         assert!(model.quit);
+    }
+
+    #[test]
+    fn status_changes_on_submit_snapshot_interrupt_and_error() {
+        let mut model = Model::new_for_validation().unwrap();
+
+        model.update(UiMsg::SubmitComposer("hello".to_string()));
+        assert!(status_text(&model).contains("streaming"));
+
+        let mut session = Session::default();
+        session
+            .log
+            .push(assistant_entry("done", EntryStatus::Finalized));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        assert_eq!(status_text(&model), "idle");
+
+        model.turn = TurnSummary::Streaming;
+        model.update(UiMsg::Interrupt);
+        assert_eq!(status_text(&model), "interrupted");
+
+        model.update(UiMsg::Agent(AgentEvent::Error(
+            crate::agent::protocol::AgentError::Other("boom".to_string()),
+        )));
+        assert_eq!(status_text(&model), "error: boom");
+    }
+
+    #[test]
+    fn spinner_advances_on_tick_while_streaming() {
+        let mut model = Model::new_for_validation().unwrap();
+        model.update(UiMsg::SubmitComposer("hello".to_string()));
+        let first = status_text(&model);
+
+        model.update(UiMsg::Tick);
+        let second = status_text(&model);
+
+        assert_ne!(first, second);
+        assert!(second.contains("streaming"));
     }
 
     #[test]
@@ -307,6 +399,7 @@ mod tests {
         assert_eq!(drained, 1);
         assert_eq!(model.projection.live_text, "");
         assert_eq!(model.turn, TurnSummary::Streaming);
+        assert!(status_text(&model).contains("streaming"));
         assert!(model.redraw);
     }
 
@@ -358,6 +451,20 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_session_snapshot_sets_interrupted_status() {
+        let mut session = Session::default();
+        session
+            .log
+            .push(assistant_entry("partial", EntryStatus::Interrupted));
+        let mut model = Model::new_for_validation().unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+        assert_eq!(model.turn, TurnSummary::Interrupted);
+        assert_eq!(status_text(&model), "interrupted");
+    }
+
+    #[test]
     fn submit_composer_sends_enqueue_command() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Model::new_for_validation_with_command_sink(tx).unwrap();
@@ -381,7 +488,7 @@ mod tests {
         model.update(UiMsg::Interrupt);
 
         assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
-        assert_eq!(model.turn, TurnSummary::Idle);
+        assert_eq!(model.turn, TurnSummary::Interrupted);
         assert!(model.redraw);
     }
 

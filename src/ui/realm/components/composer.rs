@@ -1,7 +1,7 @@
 use crate::agent::protocol::AgentEvent;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::theme::{UiTheme, default_theme};
-use tui_realm_textarea::{TextArea, TEXTAREA_CMD_NEWLINE};
+use tui_realm_textarea::{TEXTAREA_CMD_NEWLINE, TextArea};
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
@@ -88,7 +88,7 @@ impl Component for Composer {
 impl AppComponent<UiMsg, AgentEvent> for Composer {
     fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
         match ev {
-            Event::Tick => return Some(UiMsg::Redraw),
+            Event::Tick => return Some(UiMsg::Tick),
             Event::User(event) => return Some(UiMsg::Agent(event.clone())),
             _ => {}
         }
@@ -129,7 +129,9 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             KeyEvent {
                 code: Key::Down, ..
             } => self.perform(Cmd::Move(Direction::Down)),
-            KeyEvent { code: Key::Home, .. } => self.perform(Cmd::GoTo(Position::Begin)),
+            KeyEvent {
+                code: Key::Home, ..
+            } => self.perform(Cmd::GoTo(Position::Begin)),
             KeyEvent { code: Key::End, .. } => self.perform(Cmd::GoTo(Position::End)),
             KeyEvent { code: Key::Tab, .. } => self.perform(Cmd::Type('\t')),
             KeyEvent {
@@ -182,8 +184,14 @@ mod tests {
     fn typing_changes_composer_state() {
         let mut composer = Composer::new();
 
-        assert_eq!(composer.on(&key(Key::Char('h'))), Some(UiMsg::ComposerChanged));
-        assert_eq!(composer.on(&key(Key::Char('i'))), Some(UiMsg::ComposerChanged));
+        assert_eq!(
+            composer.on(&key(Key::Char('h'))),
+            Some(UiMsg::ComposerChanged)
+        );
+        assert_eq!(
+            composer.on(&key(Key::Char('i'))),
+            Some(UiMsg::ComposerChanged)
+        );
 
         assert_eq!(composer_lines(&composer), vec!["hi".to_string()]);
     }
@@ -196,7 +204,10 @@ mod tests {
         assert_eq!(composer.on(&key(Key::Enter)), Some(UiMsg::ComposerChanged));
         composer.on(&key(Key::Char('i')));
 
-        assert_eq!(composer_lines(&composer), vec!["h".to_string(), "i".to_string()]);
+        assert_eq!(
+            composer_lines(&composer),
+            vec!["h".to_string(), "i".to_string()]
+        );
     }
 
     #[test]
@@ -219,7 +230,7 @@ mod tests {
         let mut composer = Composer::new();
         let event = AgentEvent::Error(AgentError::Other("boom".to_string()));
 
-        assert_eq!(composer.on(&Event::Tick), Some(UiMsg::Redraw));
+        assert_eq!(composer.on(&Event::Tick), Some(UiMsg::Tick));
         assert_eq!(
             composer.on(&Event::User(event.clone())),
             Some(UiMsg::Agent(event))
