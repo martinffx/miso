@@ -138,9 +138,17 @@ Effectful Edge                              tui-realm UI Framework
 | - inline viewport                 |        Components
 | - insert finalized scrollback     |        - Composer
 | - restore terminal state          |        - StreamView
-+----------------------------------+        - ApprovalPrompt (future v2)
-                                            - StatusLine
++----------------------------------+        - StatusLine
 ```
+
+### Composition Root
+
+Startup is owned by `MisoApp(MisoUi, MisoAgent)` rather than `main.rs` hand-wiring the whole runtime:
+- `MisoApp` creates the command/event channels and coordinates shutdown.
+- `MisoAgent` owns provider construction, initial call settings, and async `agent_task` spawning.
+- `MisoUi` owns the blocking TUI runtime boundary and runs the synchronous realm `Model` on Tokio's blocking pool.
+
+The realm `Model::run()` remains synchronous because terminal polling and ratatui/tui-realm drawing are synchronous operations. The async boundary lives at the composition root, not inside the model.
 
 ### Model Boundary
 
@@ -163,12 +171,11 @@ Initial component IDs:
 enum Id {
     Composer,
     Stream,
-    Approval,
     Status,
 }
 ```
 
-The composer is the default focused component. Approval is a reserved component ID for the v2 tool-approval protocol and should not drive this migration's protocol shape. Status and stream components render state and may subscribe to tick/user events as needed.
+The composer is the default focused component. Status and stream components render state and may subscribe to tick/user events as needed. Approval remains future protocol-v2 work, but no inert approval component is mounted in this migration.
 
 ### Agent Boundary
 
@@ -222,7 +229,7 @@ Required behavior:
 
 ### Approval Prompt
 
-The approval prompt is not implemented by this migration because the current agent protocol explicitly stubs approval for v2. The migrated architecture should leave a clean component and focus-management seam for this future work, but it must not invent duplicate UI-owned approval protocol types.
+The approval prompt is not implemented by this migration because the current agent protocol explicitly stubs approval for v2. The migrated architecture must not invent duplicate UI-owned approval protocol types or mount inert approval UI. The future approval seam should be added when the agent protocol exposes approval request and decision commands.
 
 When protocol support is added later:
 - approval owns focus.
@@ -283,7 +290,7 @@ Use tui-realm user events for agent output:
 type App = Application<Id, UiMsg, AgentEvent>;
 ```
 
-The event source can be implemented with tui-realm async ports if it fits the existing `mpsc::Receiver<AgentEvent>` channel model. If not, use an app-shell bridge that drains agent events and forwards equivalent messages through the model while keeping tui-realm as the UI owner.
+The event source can be implemented with tui-realm async ports if it fits the existing `mpsc::Receiver<AgentEvent>` channel model. The implemented bridge drains ready agent events inside the realm model loop and forwards them as `UiMsg::Agent` while keeping tui-realm as the UI owner.
 
 ### Terminal Bridge
 
@@ -291,13 +298,15 @@ The terminal bridge interface is intentionally small:
 
 ```rust
 trait MisoTerminal {
-    fn draw(&mut self, app: &mut App) -> io::Result<()>;
+    fn draw<F>(&mut self, render: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame<'_>);
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()>;
     fn restore(&mut self) -> io::Result<()>;
 }
 ```
 
-This is an adapter for the hard scrollback requirement, not a competing UI framework.
+This is an adapter for the hard scrollback requirement, not a competing UI framework. The model is generic over this trait so tests can inject fake terminals and verify successful and failed scrollback insertion behavior without opening a real terminal.
 
 ## Data Model
 
@@ -463,6 +472,16 @@ This approach removes the custom architecture early while still proving the hard
 - Tool approval remains a documented future protocol-v2 seam; this migration does not invent UI-owned approval protocol.
 - The old custom TEA shell is removed after migration.
 - `cargo check` and `cargo test` pass.
+
+## Implementation Notes
+
+- The cutover now uses `MisoApp(MisoUi, MisoAgent)` as the composition root. `main.rs` loads config, initializes tracing/theme, constructs `MisoApp`, and calls `run().await`.
+- `MisoUi` constructs the realm `Model` inside `tokio::task::spawn_blocking` and then calls the synchronous `Model::run()` loop there. This keeps terminal polling/rendering off Tokio async worker threads.
+- The realm model processes input with `PollStrategy::Once` so submit side effects are applied before another input event is polled.
+- Composer submit clears the textarea immediately, and the model defensively ignores empty or whitespace-only submissions.
+- `MisoTerminal` is an actual test seam. The realm model is generic over the terminal implementation, and tests use a fake terminal to verify scrollback commit success and failure behavior.
+- Terminal cleanup intentionally uses explicit `restore()?` during normal shutdown plus `Drop` as a fallback. Drop logs restore failures because it cannot propagate them.
+- The old custom TEA shell modules and old `cmd`/`msg` primitives were removed from the public module graph. Approval remains protocol-v2 work, with no inert component mounted in production.
 
 ## Open Questions
 
