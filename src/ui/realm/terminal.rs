@@ -1,5 +1,6 @@
 use std::io;
 
+use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::MoveTo;
 use ratatui::crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -8,8 +9,7 @@ use ratatui::crossterm::style::Print;
 use ratatui::crossterm::terminal::{self, supports_keyboard_enhancement};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Paragraph, Widget};
-use ratatui::{Frame, TerminalOptions, Viewport};
-use tuirealm::terminal::{CrosstermTerminalAdapter, TerminalAdapter, TerminalError};
+use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 
 const MIN_INLINE_VIEWPORT_HEIGHT: u16 = 8;
 
@@ -18,6 +18,12 @@ pub trait MisoTerminal {
     where
         F: FnOnce(&mut Frame<'_>);
 
+    fn draw_with_height<F>(&mut self, height: u16, render: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame<'_>);
+
+    fn size(&self) -> io::Result<(u16, u16)>;
+
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()>;
 
     fn restore(&mut self) -> io::Result<()>;
@@ -25,56 +31,61 @@ pub trait MisoTerminal {
 
 #[derive(Debug)]
 pub struct RealmTerminal {
-    adapter: CrosstermTerminalAdapter,
+    terminal: Terminal<CrosstermBackend<io::Stdout>>,
     kbd_enhanced: bool,
     restored: bool,
+    last_height: u16,
 }
 
 impl RealmTerminal {
     pub fn new() -> io::Result<Self> {
-        let mut adapter = CrosstermTerminalAdapter::new_with_options(Self::terminal_options())
-            .map_err(to_io_error)?;
-        adapter.enable_raw_mode().map_err(to_io_error)?;
+        let mut terminal = Terminal::with_options(
+            CrosstermBackend::new(io::stdout()),
+            TerminalOptions {
+                viewport: Viewport::Inline(MIN_INLINE_VIEWPORT_HEIGHT),
+            },
+        )?;
+        terminal::enable_raw_mode()?;
         let kbd_enhanced = Self::keyboard_enhancement_supported();
         if kbd_enhanced {
             let _ = ratatui::crossterm::execute!(
-                adapter.raw_mut().backend_mut(),
+                terminal.backend_mut(),
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             );
         }
         Ok(Self {
-            adapter,
+            terminal,
             kbd_enhanced,
             restored: false,
+            last_height: MIN_INLINE_VIEWPORT_HEIGHT,
         })
-    }
-
-    pub fn terminal_options() -> TerminalOptions {
-        TerminalOptions {
-            viewport: Viewport::Inline(Self::inline_viewport_height()),
-        }
-    }
-
-    fn inline_viewport_height() -> u16 {
-        terminal::size()
-            .map(|(_, height)| Self::inline_viewport_height_for_terminal(height))
-            .unwrap_or(MIN_INLINE_VIEWPORT_HEIGHT)
-    }
-
-    fn inline_viewport_height_for_terminal(terminal_height: u16) -> u16 {
-        terminal_height.max(MIN_INLINE_VIEWPORT_HEIGHT)
     }
 
     fn keyboard_enhancement_supported() -> bool {
         supports_keyboard_enhancement().unwrap_or(false)
     }
 
+    #[cfg(test)]
+    pub fn last_height(&self) -> u16 {
+        self.last_height
+    }
+
     fn finish_inline_viewport(&mut self) -> io::Result<()> {
-        let viewport_bottom = self.adapter.raw_mut().get_frame().area().bottom();
+        let viewport_bottom = self.terminal.get_frame().area().bottom();
         ratatui::crossterm::execute!(
-            self.adapter.raw_mut().backend_mut(),
+            self.terminal.backend_mut(),
             MoveTo(0, viewport_bottom),
             Print("\n"),
+        )
+    }
+
+    fn pop_keyboard_enhancement_flags(&mut self) -> io::Result<()> {
+        if !self.kbd_enhanced {
+            return Ok(());
+        }
+        ratatui::crossterm::execute!(
+            self.terminal.backend_mut(),
+            PopKeyboardEnhancementFlags
         )
     }
 }
@@ -84,23 +95,45 @@ impl MisoTerminal for RealmTerminal {
     where
         F: FnOnce(&mut Frame<'_>),
     {
-        self.adapter.draw(render).map_err(to_io_error)?;
+        self.draw_with_height(self.last_height, render)
+    }
+
+    fn draw_with_height<F>(&mut self, height: u16, render: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame<'_>),
+    {
+        if self.last_height != height {
+            let _ = self.terminal.draw(|_| {});
+            self.terminal = Terminal::with_options(
+                CrosstermBackend::new(io::stdout()),
+                TerminalOptions {
+                    viewport: Viewport::Inline(height),
+                },
+            )?;
+            self.last_height = height;
+        }
+        self.terminal.draw(render)?;
         Ok(())
+    }
+
+    fn size(&self) -> io::Result<(u16, u16)> {
+        let size = self.terminal
+            .size()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        Ok((size.width, size.height))
     }
 
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
         if lines.is_empty() {
             return Ok(());
         }
-
         let height = u16::try_from(lines.len()).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "history insert exceeds terminal height type",
             )
         })?;
-
-        self.adapter.raw_mut().insert_before(height, |buffer| {
+        self.terminal.insert_before(height, |buffer| {
             let text = Text::from(lines);
             let paragraph = Paragraph::new(text);
             paragraph.render(buffer.area, buffer);
@@ -111,29 +144,15 @@ impl MisoTerminal for RealmTerminal {
         if self.restored {
             return Ok(());
         }
-
         let viewport_result = self.finish_inline_viewport();
         let keyboard_result = self.pop_keyboard_enhancement_flags();
-        let cursor_result = self.adapter.raw_mut().show_cursor();
-        let restore_result = self.adapter.restore();
+        let cursor_result = self.terminal.show_cursor();
+        let raw_mode_result = terminal::disable_raw_mode();
         self.restored = true;
         viewport_result
             .and(keyboard_result)
             .and(cursor_result)
-            .and(restore_result)
-    }
-}
-
-impl RealmTerminal {
-    fn pop_keyboard_enhancement_flags(&mut self) -> io::Result<()> {
-        if !self.kbd_enhanced {
-            return Ok(());
-        }
-
-        ratatui::crossterm::execute!(
-            self.adapter.raw_mut().backend_mut(),
-            PopKeyboardEnhancementFlags
-        )
+            .and(raw_mode_result)
     }
 }
 
@@ -145,35 +164,42 @@ impl Drop for RealmTerminal {
     }
 }
 
-fn to_io_error(error: TerminalError) -> io::Error {
-    io::Error::other(error)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn terminal_options_use_inline_viewport() {
-        let Viewport::Inline(height) = RealmTerminal::terminal_options().viewport else {
-            panic!("terminal options should use inline viewport");
+    fn terminal_initializes_with_compact_height() {
+        let Ok(terminal) = RealmTerminal::new() else {
+            return;
         };
-
-        assert!(height >= MIN_INLINE_VIEWPORT_HEIGHT);
+        assert_eq!(terminal.last_height(), MIN_INLINE_VIEWPORT_HEIGHT);
     }
 
     #[test]
-    fn inline_viewport_uses_terminal_height() {
-        assert_eq!(RealmTerminal::inline_viewport_height_for_terminal(24), 24);
-    }
-
-    #[test]
-    fn inline_viewport_has_minimum_height() {
-        assert_eq!(RealmTerminal::inline_viewport_height_for_terminal(4), 8);
+    fn terminal_height_is_at_least_minimum() {
+        let Ok(terminal) = RealmTerminal::new() else {
+            return;
+        };
+        assert!(terminal.last_height() >= MIN_INLINE_VIEWPORT_HEIGHT);
     }
 
     #[test]
     fn keyboard_enhancement_probe_does_not_error() {
         let _ = RealmTerminal::keyboard_enhancement_supported();
+    }
+
+    #[test]
+    fn draw_with_height_changes_last_height() {
+        let Ok(mut terminal) = RealmTerminal::new() else {
+            return;
+        };
+        assert_eq!(terminal.last_height(), MIN_INLINE_VIEWPORT_HEIGHT);
+
+        terminal
+            .draw_with_height(12, |_frame| {})
+            .unwrap();
+
+        assert_eq!(terminal.last_height(), 12);
     }
 }
