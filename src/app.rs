@@ -6,9 +6,7 @@ use crate::agent::loop_task::agent_task;
 use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::CallSettings;
 use crate::provider::factory::ActiveProvider;
-use crate::ui::realm::agent_events::AgentEventReceiver;
-use crate::ui::realm::model::Model;
-use crate::ui::realm::types::AgentCommandSink;
+use crate::ui::realm::{AgentCommandSink, AgentEventReceiver, Model};
 use crate::ui::theme::UiTheme;
 
 pub struct MisoApp {

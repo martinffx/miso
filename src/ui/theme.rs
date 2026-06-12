@@ -74,7 +74,10 @@ mod tests {
     fn resolve_catppuccin_has_expected_rgb_values() {
         let theme = resolve("catppuccin");
         assert_eq!(theme.accent, Color::Rgb(203, 166, 247));
-        assert_eq!(theme.secondary, Style::default().fg(Color::Rgb(108, 112, 134)));
+        assert_eq!(
+            theme.secondary,
+            Style::default().fg(Color::Rgb(108, 112, 134))
+        );
     }
 
     #[test]

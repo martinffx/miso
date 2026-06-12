@@ -224,7 +224,7 @@ impl Composer {
         if text.trim().is_empty() {
             return None;
         }
-        self.clear();
+        // Clearing is owned by the model after accepting the submit.
         Some(UiMsg::SubmitComposer(text))
     }
 
@@ -290,11 +290,15 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             ComposerAction::Cancel => self.perform(Cmd::Cancel),
             ComposerAction::Newline => self.perform(Cmd::Custom(TEXTAREA_CMD_NEWLINE)),
             ComposerAction::DelLineByEnd => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_END)),
-            ComposerAction::DelLineByHead => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_HEAD)),
+            ComposerAction::DelLineByHead => {
+                self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_HEAD))
+            }
             ComposerAction::DelWord => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_WORD)),
             ComposerAction::DelNextWord => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_NEXT_WORD)),
             ComposerAction::MoveWordBack => self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_BACK)),
-            ComposerAction::MoveWordForward => self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD)),
+            ComposerAction::MoveWordForward => {
+                self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD))
+            }
         };
 
         self.changed_msg(result)
@@ -501,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_enter_submits_and_clears_current_text() {
+    fn plain_enter_submits_and_preserves_text_for_model_clear() {
         let mut composer = Composer::new();
 
         composer.on(&key(Key::Char('h')));
@@ -512,7 +516,8 @@ mod tests {
             composer.on(&key(Key::Enter)),
             Some(UiMsg::SubmitComposer("h\ni".to_string()))
         );
-        assert!(composer_text(&composer).is_empty());
+        // Clearing is now owned by the model, not the component.
+        assert_eq!(composer_text(&composer), "h\ni");
     }
 
     #[test]
