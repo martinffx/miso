@@ -1,4 +1,5 @@
 use crate::agent::protocol::AgentEvent;
+use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::UiMsg;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
@@ -11,7 +12,7 @@ use tuirealm::state::{State, StateValue};
 
 #[derive(Default)]
 pub struct StreamView {
-    text: String,
+    text: SafeText,
 }
 
 impl StreamView {
@@ -31,12 +32,12 @@ impl Component for StreamView {
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
         if let (Attribute::Content, AttrValue::String(text)) = (attr, value) {
-            self.text = text;
+            self.text = SafeText::from_raw(&text);
         }
     }
 
     fn state(&self) -> State {
-        State::Single(StateValue::String(self.text.clone()))
+        State::Single(StateValue::String(self.text.as_str().to_string()))
     }
 
     fn perform(&mut self, cmd: Cmd) -> CmdResult {
@@ -68,7 +69,7 @@ mod tests {
     }
 
     #[test]
-    fn stream_view_trusts_content_attribute() {
+    fn stream_view_sanitizes_content_attribute() {
         let mut stream = StreamView::new();
 
         stream.attr(
@@ -78,7 +79,7 @@ mod tests {
 
         assert_eq!(
             stream.state().unwrap_single(),
-            StateValue::String("safe\u{1b}]52;c;AAAA\u{7}".to_string())
+            StateValue::String("safe".to_string())
         );
     }
 }

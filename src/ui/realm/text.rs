@@ -20,6 +20,52 @@ pub fn sanitize_terminal_text(input: &str) -> String {
     output
 }
 
+/// Text that has been sanitized for terminal display.
+///
+/// `SafeText` is a type-level guarantee that the contained string has no
+/// terminal escape or control sequences. The only way to construct it is
+/// through [`SafeText::from_raw`] (which sanitizes) or [`SafeText::new`]
+/// (which requires the caller to provide already-sanitized text).
+///
+/// Components that render to a terminal should accept `SafeText` instead of
+/// raw `String` so that unsafe strings cannot be passed accidentally.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SafeText(String);
+
+impl SafeText {
+    /// Sanitize untrusted input and wrap the result.
+    pub fn from_raw(input: &str) -> Self {
+        Self(sanitize_terminal_text(input))
+    }
+
+    /// Wrap text that is already known to be safe (e.g., internal literals).
+    pub const fn new_unchecked(text: String) -> Self {
+        Self(text)
+    }
+
+    /// Borrow the underlying safe string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Take ownership of the underlying safe string.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl From<SafeText> for String {
+    fn from(value: SafeText) -> Self {
+        value.0
+    }
+}
+
+impl AsRef<str> for SafeText {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 fn strip_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     match chars.next() {
         Some('[') => strip_until_csi_final(chars),
@@ -67,5 +113,31 @@ mod tests {
     #[test]
     fn preserves_plain_whitespace() {
         assert_eq!(sanitize_terminal_text("a\n\tb\u{0}c"), "a\n\tbc");
+    }
+
+    #[test]
+    fn safe_text_from_raw_sanitizes() {
+        let safe = SafeText::from_raw("hello\u{1b}[31mred");
+        assert_eq!(safe.as_str(), "hellored");
+    }
+
+    #[test]
+    fn safe_text_from_safe_input_preserves_literal() {
+        let safe = SafeText::new_unchecked("safe literal".to_string());
+        assert_eq!(safe.as_str(), "safe literal");
+    }
+
+    #[test]
+    fn safe_text_converts_to_string() {
+        let safe = SafeText::from_raw("hi");
+        let s: String = safe.into();
+        assert_eq!(s, "hi");
+    }
+
+    #[test]
+    fn safe_text_implements_as_ref_str() {
+        let safe = SafeText::from_raw("hello");
+        let borrowed: &str = safe.as_ref();
+        assert_eq!(borrowed, "hello");
     }
 }
