@@ -45,6 +45,8 @@ fn build_request(
     queue: &[UserMessage],
     settings: &CallSettings,
 ) -> CreateChatCompletionRequest {
+    // Keep provider-specific request builders separate for now; once richer
+    // content types or another provider need the same mapping, extract it.
     let mut messages: Vec<ChatCompletionRequestMessage> = log
         .iter()
         .filter(|entry| entry.status != EntryStatus::Streaming)

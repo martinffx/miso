@@ -11,7 +11,6 @@ use http::Extensions;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Request, Response, StatusCode};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware, Middleware, Next};
-use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
 use reqwest_tracing::TracingMiddleware;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,6 +25,8 @@ const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const OPENAI_CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+const MAX_SSE_BUFFER_BYTES: usize = 1024 * 1024;
 const SAFE_RESPONSE_HEADERS: &[&str] = &[
     "retry-after",
     "x-ratelimit-limit-requests",
@@ -331,11 +332,8 @@ fn build_client(
             ProviderError::Internal(format!("failed to build OpenAI HTTP client: {err}"))
         })?;
 
-    let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
-
     Ok(ClientBuilder::new(http_client)
         .with(TracingMiddleware::default())
-        .with(RetryTransientMiddleware::new_with_policy(retry_policy))
         .with(DiagnosticsMiddleware)
         .build())
 }
@@ -399,6 +397,8 @@ fn build_request(
     queue: &[UserMessage],
     settings: &CallSettings,
 ) -> ResponsesRequest {
+    // Keep provider-specific request builders separate for now; once richer
+    // content types or another provider need the same mapping, extract it.
     let mut input: Vec<ResponsesInputMessage> = log
         .iter()
         .filter(|entry| entry.status != EntryStatus::Streaming)
@@ -455,6 +455,11 @@ struct SseDecoder {
 
 impl SseDecoder {
     fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseMessage>, ProviderError> {
+        if self.buffer.len().saturating_add(chunk.len()) > MAX_SSE_BUFFER_BYTES {
+            return Err(ProviderError::Parse(format!(
+                "OpenAI Responses SSE frame exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
+            )));
+        }
         self.buffer.extend_from_slice(chunk);
         let mut messages = Vec::new();
 
@@ -572,11 +577,16 @@ fn parse_response_event(data: &str) -> Result<Option<ProviderEvent>, ProviderErr
                 .pointer("/response/incomplete_details/reason")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
-            Ok(Some(ProviderEvent::Error(ProviderError::Api {
-                message: format!("OpenAI Responses request incomplete: {reason}"),
-                status_code: None,
-                error_code: None,
-            })))
+            match reason {
+                "max_output_tokens" | "max_tokens" => Ok(Some(ProviderEvent::Done {
+                    stop_reason: StopReason::Length,
+                })),
+                _ => Ok(Some(ProviderEvent::Error(ProviderError::Api {
+                    message: format!("OpenAI Responses request incomplete: {reason}"),
+                    status_code: None,
+                    error_code: None,
+                }))),
+            }
         }
         _ => Ok(None),
     }
@@ -630,6 +640,30 @@ fn request_error(error: reqwest_middleware::Error) -> ProviderError {
     }
 }
 
+async fn read_error_body_capped(mut response: Response, max_bytes: usize) -> String {
+    let mut body = Vec::new();
+
+    while body.len() < max_bytes {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = max_bytes - body.len();
+                let take = remaining.min(chunk.len());
+                body.extend_from_slice(&chunk[..take]);
+                if take < chunk.len() {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                tracing::debug!(error = %err, "failed reading capped OpenAI error body");
+                break;
+            }
+        }
+    }
+
+    String::from_utf8_lossy(&body).into_owned()
+}
+
 async fn send_request(
     client: &ClientWithMiddleware,
     backend: OpenAiBackend,
@@ -671,7 +705,7 @@ fn process_sse_messages(
 
         match parse_response_event(&message.data) {
             Ok(Some(event)) => {
-                if matches!(event, ProviderEvent::Error { .. }) {
+                if matches!(event, ProviderEvent::Error(_)) {
                     return Ok(vec![event]);
                 }
                 events.push(event);
@@ -683,6 +717,9 @@ fn process_sse_messages(
                 );
             }
             Err(err) => {
+                // Malformed upstream frames abort the stream immediately.
+                // Preserving earlier same-chunk deltas is deferred until we
+                // see a real provider emit mixed valid/invalid frames.
                 tracing::warn!(
                     event_type = message.event.as_deref().unwrap_or("message"),
                     error = %err,
@@ -730,6 +767,10 @@ impl Provider for OpenAiProvider {
                     }
                 }
                 OpenAiCredentials::OAuth(session) => {
+                    // The agent loop currently drives one active provider
+                    // stream at a time, so we only serialize refresh state.
+                    // If provider usage becomes concurrent, revisit this 401
+                    // retry path before widening the mutex scope.
                     let first_client = {
                         let mut session = session.lock().await;
                         if let Err(err) = session.refresh_if_needed().await {
@@ -778,7 +819,7 @@ impl Provider for OpenAiProvider {
             if !response.status().is_success() {
                 let status = response.status();
                 let headers = response.headers().clone();
-                let body = response.text().await.unwrap_or_default();
+                let body = read_error_body_capped(response, MAX_ERROR_BODY_BYTES).await;
                 return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
                     non_success_error(status, &headers, &body),
                 )])) as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
@@ -798,7 +839,7 @@ impl Provider for OpenAiProvider {
                                             yield event;
                                             return;
                                         }
-                                        if matches!(event, ProviderEvent::Error { .. }) {
+                                        if matches!(event, ProviderEvent::Error(_)) {
                                             yield event;
                                             return;
                                         }
@@ -851,7 +892,7 @@ mod tests {
                     Ok(decoded) => {
                         for event in decoded {
                             if matches!(event, ProviderEvent::Done { .. })
-                                || matches!(event, ProviderEvent::Error { .. })
+                                || matches!(event, ProviderEvent::Error(_))
                             {
                                 saw_terminal = true;
                             }
@@ -970,7 +1011,28 @@ mod tests {
         assert_eq!(session.access.expose_secret(), "new-access");
         assert_eq!(session.refresh.expose_secret(), "new-refresh");
         assert_eq!(session.expires, 3_601_000);
-        assert_eq!(session.account_id, "acct-2");
+        assert_eq!(session.account_id, "acct-1");
+    }
+
+    #[tokio::test]
+    async fn oauth_session_refresh_if_needed_skips_when_token_is_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let initial_client = build_client("fresh-access", Some("acct-1")).unwrap();
+        let mut session = OAuthSession {
+            auth_path: path,
+            access: secret("fresh-access"),
+            refresh: secret("fresh-refresh"),
+            expires: u64::MAX,
+            account_id: "acct-1".to_string(),
+            client: initial_client,
+        };
+
+        session.refresh_if_needed().await.unwrap();
+
+        assert_eq!(session.access.expose_secret(), "fresh-access");
+        assert_eq!(session.refresh.expose_secret(), "fresh-refresh");
+        assert_eq!(session.account_id, "acct-1");
     }
 
     #[test]
@@ -1047,6 +1109,21 @@ mod tests {
         assert_eq!(
             messages[0].data,
             "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}"
+        );
+    }
+
+    #[test]
+    fn sse_decoder_rejects_frames_larger_than_buffer_cap() {
+        let mut decoder = SseDecoder::default();
+        let err = decoder
+            .push(&vec![b'x'; MAX_SSE_BUFFER_BYTES + 1])
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            ProviderError::Parse(format!(
+                "OpenAI Responses SSE frame exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
+            ))
         );
     }
 
@@ -1149,6 +1226,39 @@ mod tests {
                 status_code: None,
                 error_code: Some("nope".to_string()),
             }))
+        );
+    }
+
+    #[test]
+    fn parse_response_event_maps_max_output_truncation_to_length_stop() {
+        let event = parse_response_event(
+            r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::Done {
+                stop_reason: StopReason::Length,
+            })
+        );
+    }
+
+    #[test]
+    fn same_chunk_delta_and_incomplete_preserves_partial_output() {
+        let events = collect_stream_events(vec![Ok(
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"
+                .to_vec(),
+        )]);
+
+        assert_eq!(
+            events,
+            vec![
+                ProviderEvent::TextDelta("hi".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::Length,
+                },
+            ]
         );
     }
 

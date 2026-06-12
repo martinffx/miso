@@ -53,6 +53,20 @@ fn default_model() -> String {
     "openai/gpt-5.5".to_string()
 }
 
+fn removed_config_key_error(key: &str) -> ConfigError {
+    match key {
+        "api_key" => ConfigError::Validation(
+            "config key 'api_key' has been removed; store provider credentials with `miso auth openai`, `miso auth openrouter`, or environment variables instead"
+                .to_string(),
+        ),
+        "endpoint" => ConfigError::Validation(
+            "config key 'endpoint' has been removed; custom OpenAI endpoints are no longer supported"
+                .to_string(),
+        ),
+        _ => ConfigError::Validation(format!("unsupported config key '{key}'")),
+    }
+}
+
 impl Config {
     pub fn load() -> Result<Self, ConfigError> {
         Self::load_from(config_path())
@@ -65,6 +79,7 @@ impl Config {
         }
         let contents = std::fs::read_to_string(path)
             .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))?;
+        reject_removed_keys_at_path(path, &contents)?;
         let mut config: Config = toml::from_str(&contents)
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
         config.apply_env_overrides_from(|key| std::env::var(key).ok())?;
@@ -123,6 +138,20 @@ impl Config {
         }
 
         Ok(())
+    }
+}
+
+fn reject_removed_keys_at_path(path: &Path, contents: &str) -> Result<(), ConfigError> {
+    match contents.parse::<toml::Table>() {
+        Ok(parsed) => {
+            for key in ["api_key", "endpoint"] {
+                if parsed.contains_key(key) {
+                    return Err(removed_config_key_error(key));
+                }
+            }
+            Ok(())
+        }
+        Err(err) => Err(ConfigError::ParseError(path.to_path_buf(), err)),
     }
 }
 
@@ -355,6 +384,32 @@ reasoning_effort = "high"
         assert_eq!(
             err.to_string(),
             "unsupported provider 'openai'; use 'openai_oauth', 'openai_api_key', or 'openrouter'"
+        );
+    }
+
+    #[test]
+    fn removed_api_key_config_returns_migration_guidance() {
+        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+        write!(tmpfile, "api_key = \"sk-test\"\n").unwrap();
+
+        let err = Config::load_from(tmpfile.path()).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "config key 'api_key' has been removed; store provider credentials with `miso auth openai`, `miso auth openrouter`, or environment variables instead"
+        );
+    }
+
+    #[test]
+    fn removed_endpoint_config_returns_migration_guidance() {
+        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+        write!(tmpfile, "endpoint = \"https://example.com/v1\"\n").unwrap();
+
+        let err = Config::load_from(tmpfile.path()).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "config key 'endpoint' has been removed; custom OpenAI endpoints are no longer supported"
         );
     }
 

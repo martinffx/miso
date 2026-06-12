@@ -256,7 +256,7 @@ pub enum ResolvedAuth {
         access: SecretValue,
         refresh: SecretValue,
         expires: u64,
-        account_id: Option<String>,
+        account_id: String,
     },
     OpenRouterApiKey {
         key: SecretValue,
@@ -328,22 +328,32 @@ where
             expires,
             account_id,
         } => {
+            let now_ms = now_ms()?;
             let refreshed = openai_oauth::refresh_oauth_record_if_needed(
                 auth_path,
-                access,
-                refresh,
+                access.clone(),
+                refresh.clone(),
                 expires,
-                account_id,
-                now_ms()?,
+                Some(account_id.clone()),
+                now_ms,
                 refresh_tokens,
             )
-            .await?;
-            Ok(ResolvedAuth::OpenAiOAuth {
-                access: refreshed.access,
-                refresh: refreshed.refresh,
-                expires: refreshed.expires,
-                account_id: Some(refreshed.account_id),
-            })
+            .await;
+            match refreshed {
+                Ok(refreshed) => Ok(ResolvedAuth::OpenAiOAuth {
+                    access: refreshed.access,
+                    refresh: refreshed.refresh,
+                    expires: refreshed.expires,
+                    account_id: refreshed.account_id,
+                }),
+                Err(_) if expires > now_ms => Ok(ResolvedAuth::OpenAiOAuth {
+                    access,
+                    refresh,
+                    expires,
+                    account_id,
+                }),
+                Err(err) => Err(err),
+            }
         }
         other => Ok(other),
     }
@@ -377,7 +387,7 @@ where
                 access: access.clone(),
                 refresh: refresh.clone(),
                 expires: *expires,
-                account_id: account_id.clone(),
+                account_id: required_openai_account_id(account_id.clone())?,
             }),
             _ => Err(AuthError::MissingCredentials(
                 "OpenAI OAuth credentials not found; run 'miso auth openai'".to_string(),
@@ -413,6 +423,15 @@ fn usable_secret(value: Option<String>) -> Option<SecretValue> {
     })
 }
 
+fn required_openai_account_id(account_id: Option<String>) -> Result<String, AuthError> {
+    account_id.ok_or_else(|| {
+        AuthError::MissingCredentials(
+            "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
+                .to_string(),
+        )
+    })
+}
+
 pub fn store_openrouter_api_key<P: AsRef<Path>>(path: P, key: String) -> Result<(), AuthError> {
     let path = path.as_ref();
     let key = usable_secret(Some(key)).ok_or_else(|| {
@@ -443,6 +462,9 @@ fn ensure_auth_store_path_not_symlink(
 ) -> Result<(), AuthError> {
     #[cfg(unix)]
     {
+        // This is best-effort hardening for a user-owned auth store path.
+        // Stronger descriptor-based no-follow handling is deferred until the
+        // extra platform-specific file-opening complexity is justified here.
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(map_error(
@@ -944,7 +966,45 @@ mod tests {
                 access: secret("new-access"),
                 refresh: secret("new-refresh"),
                 expires: 3_601_000,
+                account_id: "acct-1".to_string(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_uses_still_valid_oauth_token_when_refresh_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let config = crate::config::Config::default();
+        let mut store = AuthStore::default();
+        store.insert(
+            OPENAI_OAUTH_PROVIDER,
+            AuthRecord::OAuth {
+                access: secret("old-access"),
+                refresh: secret("old-refresh"),
+                expires: 1_200,
                 account_id: Some("acct-1".to_string()),
+            },
+        );
+
+        let resolved = resolve_credentials_for_startup_with(
+            &config,
+            &store,
+            &path,
+            |_| None,
+            || Ok(1_000),
+            |_refresh| async { Err(AuthError::OAuth("temporary refresh failure".to_string())) },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            resolved,
+            ResolvedAuth::OpenAiOAuth {
+                access: secret("old-access"),
+                refresh: secret("old-refresh"),
+                expires: 1_200,
+                account_id: "acct-1".to_string(),
             }
         );
     }
