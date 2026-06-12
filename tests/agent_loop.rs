@@ -7,6 +7,7 @@ use miso::provider::trait_def::Provider;
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 
 /// Fake provider that emits scripted events.
 struct FakeProvider {
@@ -17,6 +18,7 @@ impl Provider for FakeProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
         &self,
+        _session_id: Uuid,
         _log: &[Entry],
         _settings: &CallSettings,
     ) -> impl std::future::Future<
@@ -142,6 +144,7 @@ async fn cancel_mid_stream_keeps_partial() {
         #[allow(clippy::manual_async_fn)]
         fn stream(
             &self,
+            _session_id: Uuid,
             _log: &[Entry],
             _settings: &CallSettings,
         ) -> impl std::future::Future<
@@ -322,6 +325,7 @@ async fn cancel_when_idle_is_no_op() {
 #[tokio::test]
 async fn initial_settings_are_passed_to_provider() {
     struct RecordingProvider {
+        seen_session_ids: Arc<Mutex<Vec<Uuid>>>,
         seen_settings: Arc<Mutex<Option<CallSettings>>>,
     }
 
@@ -329,11 +333,13 @@ async fn initial_settings_are_passed_to_provider() {
         #[allow(clippy::manual_async_fn)]
         fn stream(
             &self,
+            session_id: Uuid,
             _log: &[Entry],
             settings: &CallSettings,
         ) -> impl std::future::Future<
             Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
         > + Send {
+            self.seen_session_ids.lock().unwrap().push(session_id);
             *self.seen_settings.lock().unwrap() = Some(settings.clone());
             async move {
                 Box::pin(stream::iter(vec![ProviderEvent::Done {
@@ -345,9 +351,11 @@ async fn initial_settings_are_passed_to_provider() {
 
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let seen_session_ids = Arc::new(Mutex::new(Vec::new()));
     let seen_settings = Arc::new(Mutex::new(None));
 
     let provider = RecordingProvider {
+        seen_session_ids: seen_session_ids.clone(),
         seen_settings: seen_settings.clone(),
     };
     let handle = tokio::spawn(agent_task(
@@ -371,4 +379,60 @@ async fn initial_settings_are_passed_to_provider() {
         .clone()
         .expect("provider should receive call settings");
     assert_eq!(settings.model, "gpt-test-model");
+
+    let session_ids = seen_session_ids.lock().unwrap().clone();
+    assert_eq!(session_ids.len(), 1);
+    assert_ne!(session_ids[0], Uuid::nil());
+}
+
+#[tokio::test]
+async fn same_agent_session_id_is_reused_across_turns() {
+    struct RecordingProvider {
+        seen_session_ids: Arc<Mutex<Vec<Uuid>>>,
+    }
+
+    impl Provider for RecordingProvider {
+        #[allow(clippy::manual_async_fn)]
+        fn stream(
+            &self,
+            session_id: Uuid,
+            _log: &[Entry],
+            _settings: &CallSettings,
+        ) -> impl std::future::Future<
+            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        > + Send {
+            self.seen_session_ids.lock().unwrap().push(session_id);
+            async move {
+                Box::pin(stream::iter(vec![ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            }
+        }
+    }
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let seen_session_ids = Arc::new(Mutex::new(Vec::new()));
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        RecordingProvider {
+            seen_session_ids: seen_session_ids.clone(),
+        },
+        CallSettings::default(),
+    ));
+
+    cmd_tx.send(Command::Enqueue(UserMessage::new("first"))).unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
+
+    cmd_tx.send(Command::Enqueue(UserMessage::new("second"))).unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let session_ids = seen_session_ids.lock().unwrap().clone();
+    assert_eq!(session_ids.len(), 2);
+    assert_eq!(session_ids[0], session_ids[1]);
 }

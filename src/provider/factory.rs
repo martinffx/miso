@@ -7,6 +7,7 @@ use crate::provider::types::{ProviderError, ProviderEvent};
 use futures::Stream;
 use std::path::Path;
 use std::pin::Pin;
+use uuid::Uuid;
 
 #[derive(Debug)]
 pub enum ActiveProvider {
@@ -53,14 +54,17 @@ pub fn build_provider(
 impl Provider for ActiveProvider {
     fn stream(
         &self,
+        session_id: Uuid,
         log: &[crate::agent::types::Entry],
         settings: &crate::agent::types::CallSettings,
     ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
     {
         async move {
             match self {
-                ActiveProvider::OpenAi(provider) => provider.stream(log, settings).await,
-                ActiveProvider::OpenRouter(provider) => provider.stream(log, settings).await,
+                ActiveProvider::OpenAi(provider) => provider.stream(session_id, log, settings).await,
+                ActiveProvider::OpenRouter(provider) => {
+                    provider.stream(session_id, log, settings).await
+                }
             }
         }
     }

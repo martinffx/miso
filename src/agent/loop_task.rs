@@ -37,7 +37,9 @@ pub async fn agent_task<P: Provider>(
             }
 
             // Call the provider
-            let stream = provider.stream(&session.log, &session.settings).await;
+            let stream = provider
+                .stream(session.id, &session.log, &session.settings)
+                .await;
             active_stream = Some(Box::pin(stream));
             continue;
         }

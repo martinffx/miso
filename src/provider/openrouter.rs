@@ -14,6 +14,7 @@ use async_openai::types::{
 };
 use futures::{Stream, StreamExt};
 use std::pin::Pin;
+use uuid::Uuid;
 
 const OPENROUTER_API_BASE: &str = "https://openrouter.ai/api/v1";
 
@@ -104,6 +105,7 @@ fn build_request(
 impl Provider for OpenRouterProvider {
     fn stream(
         &self,
+        _session_id: Uuid,
         log: &[Entry],
         settings: &CallSettings,
     ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send

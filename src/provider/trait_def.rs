@@ -2,6 +2,7 @@ use crate::agent::types::{CallSettings, Entry};
 use futures::Stream;
 use std::future::Future;
 use std::pin::Pin;
+use uuid::Uuid;
 
 use super::types::ProviderEvent;
 
@@ -26,6 +27,7 @@ pub trait Provider {
     /// sends a `Cancel` command.
     fn stream(
         &self,
+        session_id: Uuid,
         log: &[Entry],
         settings: &CallSettings,
     ) -> impl Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send;

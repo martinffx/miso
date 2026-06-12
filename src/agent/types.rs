@@ -119,11 +119,23 @@ pub enum Effort {
 /// The log is the conversation that happened. The queue is what the user
 /// has said while the agent was busy — already said, already part of the
 /// conversation, not a draft.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Session {
+    pub id: Uuid,
     pub log: Vec<Entry>,
     pub queue: Vec<UserMessage>,
     pub settings: CallSettings,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            log: Vec::new(),
+            queue: Vec::new(),
+            settings: CallSettings::default(),
+        }
+    }
 }
 
 impl Session {
@@ -209,10 +221,19 @@ mod tests {
     #[test]
     fn session_default_is_empty() {
         let session = Session::default();
+        assert_ne!(session.id, Uuid::nil());
         assert!(session.log.is_empty());
         assert!(session.queue.is_empty());
         assert_eq!(session.settings.model, "gpt-4o-mini");
         assert_eq!(session.settings.reasoning_effort, None);
+    }
+
+    #[test]
+    fn session_default_ids_are_unique() {
+        let first = Session::default();
+        let second = Session::default();
+
+        assert_ne!(first.id, second.id);
     }
 
     #[test]
