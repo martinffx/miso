@@ -8,11 +8,13 @@ use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use async_stream::stream;
 use futures::{Stream, StreamExt};
 use http::Extensions;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT,
+};
 use reqwest::{Request, Response, StatusCode};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware, Middleware, Next};
 use reqwest_tracing::TracingMiddleware;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -20,9 +22,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const OPENAI_CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
+const CODEX_DEFAULT_INSTRUCTIONS: &str = "You are a helpful assistant.";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
@@ -350,6 +354,37 @@ fn collect_safe_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn request_headers_for_backend(
+    backend: OpenAiBackend,
+    session_id: Uuid,
+) -> Result<HeaderMap, ProviderError> {
+    let mut headers = HeaderMap::new();
+
+    if backend != OpenAiBackend::ChatGptCodex {
+        return Ok(headers);
+    }
+
+    headers.insert(HeaderName::from_static("originator"), HeaderValue::from_static("miso"));
+    headers.insert(
+        USER_AGENT,
+        HeaderValue::from_str(&format!(
+            "miso/{} ({}; {})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        ))
+        .map_err(|err| ProviderError::Configuration(format!("invalid Codex user agent header: {err}")))?,
+    );
+    headers.insert(
+        HeaderName::from_static("session-id"),
+        HeaderValue::from_str(&session_id.to_string()).map_err(|err| {
+            ProviderError::Configuration(format!("invalid Codex session id header: {err}"))
+        })?,
+    );
+
+    Ok(headers)
+}
+
 fn normalize_model(model: &str) -> String {
     model.strip_prefix("openai/").unwrap_or(model).to_string()
 }
@@ -360,6 +395,8 @@ struct ResponsesRequest {
     input: Vec<ResponsesInputMessage>,
     stream: bool,
     store: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning: Option<ResponsesReasoning>,
 }
@@ -396,6 +433,7 @@ fn build_request(
     log: &[Entry],
     queue: &[UserMessage],
     settings: &CallSettings,
+    backend: OpenAiBackend,
 ) -> ResponsesRequest {
     // Keep provider-specific request builders separate for now; once richer
     // content types or another provider need the same mapping, extract it.
@@ -428,6 +466,8 @@ fn build_request(
         input,
         stream: true,
         store: false,
+        instructions: (backend == OpenAiBackend::ChatGptCodex)
+            .then(|| CODEX_DEFAULT_INSTRUCTIONS.to_string()),
         reasoning,
     }
 }
@@ -592,37 +632,60 @@ fn parse_response_event(data: &str) -> Result<Option<ProviderEvent>, ProviderErr
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct OpenAiErrorEnvelope {
-    error: OpenAiErrorBody,
+fn extract_error_message_and_code(body: &str) -> (Option<String>, Option<String>) {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return (None, None);
+    };
+
+    let message = value
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .or_else(|| value.pointer("/message").and_then(Value::as_str))
+        .or_else(|| value.pointer("/detail").and_then(Value::as_str))
+        .or_else(|| value.pointer("/error").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(str::to_string);
+    let error_code = value
+        .pointer("/error/code")
+        .and_then(Value::as_str)
+        .or_else(|| value.pointer("/code").and_then(Value::as_str))
+        .map(str::to_string);
+
+    (message, error_code)
 }
 
-#[derive(Debug, Deserialize)]
-struct OpenAiErrorBody {
-    #[serde(default)]
-    message: String,
-    #[serde(default)]
-    code: Option<String>,
+fn error_body_preview(body: &str) -> Option<String> {
+    let compact = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return None;
+    }
+
+    const MAX_BODY_PREVIEW_CHARS: usize = 240;
+    let mut chars = compact.chars();
+    let preview: String = chars.by_ref().take(MAX_BODY_PREVIEW_CHARS).collect();
+    let truncated = chars.next().is_some();
+
+    Some(if truncated {
+        format!("{preview}...")
+    } else {
+        preview
+    })
 }
 
 fn non_success_error(status: StatusCode, headers: &HeaderMap, body: &str) -> ProviderError {
-    let parsed = serde_json::from_str::<OpenAiErrorEnvelope>(body).ok();
-    let body_message = parsed.as_ref().and_then(|error| {
-        let message = error.error.message.trim();
-        (!message.is_empty()).then(|| message.to_string())
-    });
-    let error_code = parsed.as_ref().and_then(|error| error.error.code.clone());
+    let (body_message, error_code) = extract_error_message_and_code(body);
+    let body_preview = error_body_preview(body);
 
     tracing::warn!(
         status = %status,
         safe_headers = ?collect_safe_headers(headers),
+        body_preview = body_preview.as_deref().unwrap_or(""),
         "OpenAI Responses request failed"
     );
 
-    let message = match body_message {
-        Some(body_message) => {
-            format!("OpenAI Responses request failed: {status} {body_message}")
-        }
+    let message = match body_message.or_else(|| body_preview.clone()) {
+        Some(detail) => format!("OpenAI Responses request failed: {status} {detail}"),
         None => format!("OpenAI Responses request failed: {status}"),
     };
 
@@ -667,13 +730,21 @@ async fn read_error_body_capped(mut response: Response, max_bytes: usize) -> Str
 async fn send_request(
     client: &ClientWithMiddleware,
     backend: OpenAiBackend,
+    session_id: Uuid,
     request: &ResponsesRequest,
 ) -> Result<Response, ProviderError> {
-    client
+    let backend_headers = request_headers_for_backend(backend, session_id)?;
+    let mut request_builder = client
         .post(backend.responses_url())
         .header(ACCEPT, "text/event-stream")
         .header(CONTENT_TYPE, "application/json")
-        .json(request)
+        .json(request);
+
+    for (name, value) in &backend_headers {
+        request_builder = request_builder.header(name, value);
+    }
+
+    request_builder
         .send()
         .await
         .map_err(request_error)
@@ -736,11 +807,12 @@ fn process_sse_messages(
 impl Provider for OpenAiProvider {
     fn stream(
         &self,
+        session_id: Uuid,
         log: &[Entry],
         settings: &CallSettings,
     ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
     {
-        let request = build_request(log, &[], settings);
+        let request = build_request(log, &[], settings, self.backend);
         let credentials = self.credentials.clone();
         let backend = self.backend;
         let auth_mode = self.auth_mode;
@@ -758,7 +830,7 @@ impl Provider for OpenAiProvider {
 
             let response = match credentials {
                 OpenAiCredentials::ApiKey(client) => {
-                    match send_request(&client, backend, &request).await {
+                    match send_request(&client, backend, session_id, &request).await {
                         Ok(response) => response,
                         Err(err) => {
                             return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
@@ -780,8 +852,8 @@ impl Provider for OpenAiProvider {
                         session.client()
                     };
 
-                    let first_response = match send_request(&first_client, backend, &request).await
-                    {
+                    let first_response =
+                        match send_request(&first_client, backend, session_id, &request).await {
                         Ok(response) => response,
                         Err(err) => {
                             return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
@@ -803,7 +875,7 @@ impl Provider for OpenAiProvider {
                             session.client()
                         };
 
-                        match send_request(&retry_client, backend, &request).await {
+                        match send_request(&retry_client, backend, session_id, &request).await {
                             Ok(response) => response,
                             Err(err) => {
                                 return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
@@ -933,7 +1005,7 @@ mod tests {
             },
         ];
         let settings = CallSettings::default();
-        let request = build_request(&log, &[], &settings);
+        let request = build_request(&log, &[], &settings, OpenAiBackend::PublicApi);
 
         assert_eq!(request.input.len(), 2);
         assert_eq!(request.model, "gpt-4o-mini");
@@ -959,7 +1031,7 @@ mod tests {
             model: "o3-mini".to_string(),
             reasoning_effort: Some(Effort::High),
         };
-        let request = build_request(&[], &[], &settings);
+        let request = build_request(&[], &[], &settings, OpenAiBackend::PublicApi);
 
         assert_eq!(
             request.reasoning,
@@ -1044,6 +1116,7 @@ mod tests {
                 model: "openai/gpt-5.5".to_string(),
                 reasoning_effort: None,
             },
+            OpenAiBackend::PublicApi,
         );
 
         assert_eq!(request.model, "gpt-5.5");
@@ -1058,6 +1131,7 @@ mod tests {
                 model: "gpt-5.5".to_string(),
                 reasoning_effort: None,
             },
+            OpenAiBackend::PublicApi,
         );
 
         assert_eq!(request.model, "gpt-5.5");
@@ -1077,6 +1151,52 @@ mod tests {
             OpenAiBackend::ChatGptCodex.responses_url(),
             "https://chatgpt.com/backend-api/codex/responses"
         );
+    }
+
+    #[test]
+    fn codex_requests_include_default_instructions() {
+        let request = build_request(
+            &[],
+            &[],
+            &CallSettings::default(),
+            OpenAiBackend::ChatGptCodex,
+        );
+
+        assert_eq!(
+            request.instructions,
+            Some(CODEX_DEFAULT_INSTRUCTIONS.to_string())
+        );
+    }
+
+    #[test]
+    fn public_api_requests_omit_default_instructions() {
+        let request = build_request(&[], &[], &CallSettings::default(), OpenAiBackend::PublicApi);
+
+        assert_eq!(request.instructions, None);
+    }
+
+    #[test]
+    fn public_api_backend_adds_no_codex_headers() {
+        let headers = request_headers_for_backend(OpenAiBackend::PublicApi, Uuid::new_v4()).unwrap();
+
+        assert!(headers.is_empty());
+    }
+
+    #[test]
+    fn codex_backend_adds_agent_session_headers() {
+        let session_id = Uuid::new_v4();
+        let headers =
+            request_headers_for_backend(OpenAiBackend::ChatGptCodex, session_id).unwrap();
+
+        assert_eq!(
+            headers.get("originator").and_then(|value| value.to_str().ok()),
+            Some("miso")
+        );
+        assert_eq!(
+            headers.get("session-id").and_then(|value| value.to_str().ok()),
+            Some(session_id.to_string().as_str())
+        );
+        assert!(headers.contains_key(USER_AGENT));
     }
 
     #[test]
@@ -1284,6 +1404,46 @@ mod tests {
                     .to_string(),
                 status_code: Some(429),
                 error_code: Some("too_many_requests".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn non_success_error_reads_top_level_message_shape() {
+        let headers = HeaderMap::new();
+        let err = non_success_error(
+            StatusCode::BAD_REQUEST,
+            &headers,
+            r#"{"message":"bad payload","code":"bad_request"}"#,
+        );
+
+        assert_eq!(
+            err,
+            ProviderError::Api {
+                message: "OpenAI Responses request failed: 400 Bad Request bad payload".to_string(),
+                status_code: Some(400),
+                error_code: Some("bad_request".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn non_success_error_falls_back_to_plain_text_body_preview() {
+        let headers = HeaderMap::new();
+        let err = non_success_error(
+            StatusCode::BAD_REQUEST,
+            &headers,
+            "plain upstream failure body",
+        );
+
+        assert_eq!(
+            err,
+            ProviderError::Api {
+                message:
+                    "OpenAI Responses request failed: 400 Bad Request plain upstream failure body"
+                        .to_string(),
+                status_code: Some(400),
+                error_code: None,
             }
         );
     }
