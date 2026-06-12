@@ -7,8 +7,45 @@ use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberI
 
 static TRACING_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
 
+#[derive(Debug, PartialEq)]
+struct StartupConfig {
+    config: miso::config::Config,
+    deferred_error: Option<String>,
+}
+
 fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::new(kind, err.to_string())
+}
+
+fn resolve_startup_config(
+    command: &miso::cli::Command,
+    config_result: Result<miso::config::Config, miso::config::ConfigError>,
+) -> Result<StartupConfig, miso::config::ConfigError> {
+    match config_result {
+        Ok(config) => Ok(StartupConfig {
+            config,
+            deferred_error: None,
+        }),
+        Err(err)
+            if matches!(
+                command,
+                miso::cli::Command::AuthOpenAi | miso::cli::Command::AuthOpenRouter
+            ) =>
+        {
+            Ok(StartupConfig {
+                config: miso::config::Config::default(),
+                deferred_error: Some(err.to_string()),
+            })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn load_startup_config(
+    command: &miso::cli::Command,
+    config_path: &std::path::Path,
+) -> Result<StartupConfig, miso::config::ConfigError> {
+    resolve_startup_config(command, miso::config::Config::load_from(config_path))
 }
 
 async fn resolve_startup_state(
@@ -73,41 +110,85 @@ fn main() -> std::io::Result<()> {
             ));
         }
     };
+    let config_path = miso::config::config_path();
+    let startup_config = match load_startup_config(&command, &config_path) {
+        Ok(startup_config) => startup_config,
+        Err(err) => {
+            init_tracing(&miso::config::Config::default());
+            tracing::error!(config_path = %config_path.display(), error = %err, "failed to load config");
+            return Err(startup_error(std::io::ErrorKind::InvalidData, err));
+        }
+    };
+    init_tracing(&startup_config.config);
+    if let Some(err) = startup_config.deferred_error.as_deref() {
+        tracing::warn!(
+            config_path = %config_path.display(),
+            command = ?command,
+            error = %err,
+            "config load failed; continuing with default tracing config"
+        );
+    } else {
+        tracing::info!(config_path = %config_path.display(), "loaded config");
+    }
     match command {
         miso::cli::Command::Run => {}
         miso::cli::Command::AuthOpenAi => {
-            let auth_path = miso::auth::auth_store_path()
-                .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
+            let auth_path = miso::auth::auth_store_path().map_err(|e| {
+                tracing::error!(error = %e, "failed to resolve auth store path");
+                startup_error(std::io::ErrorKind::InvalidData, e)
+            })?;
             miso::cli::run_openai_auth_command(auth_path, |auth_path| {
                 miso::auth::openai_oauth::authorize_and_store(auth_path)
             })
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
+            .map_err(|e| {
+                tracing::error!(error = %e, "openai auth command failed");
+                std::io::Error::other(e.to_string())
+            })?;
             return Ok(());
         }
         miso::cli::Command::AuthOpenRouter => {
-            let auth_path = miso::auth::auth_store_path()
-                .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
+            let auth_path = miso::auth::auth_store_path().map_err(|e| {
+                tracing::error!(error = %e, "failed to resolve auth store path");
+                startup_error(std::io::ErrorKind::InvalidData, e)
+            })?;
             miso::cli::run_openrouter_auth_command(
                 auth_path,
                 miso::cli::prompt_for_openrouter_api_key,
             )
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
+            .map_err(|e| {
+                tracing::error!(error = %e, "openrouter auth command failed");
+                std::io::Error::other(e.to_string())
+            })?;
             return Ok(());
         }
     }
 
-    let config = miso::config::Config::load()
-        .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
-    let auth_path = miso::auth::auth_store_path()
-        .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
-    let auth_store = miso::auth::load_auth_store(&auth_path)
-        .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
+    let config = startup_config.config;
+    let auth_path = miso::auth::auth_store_path().map_err(|e| {
+        tracing::error!(error = %e, "failed to resolve auth store path");
+        startup_error(std::io::ErrorKind::InvalidData, e)
+    })?;
+    let auth_store = miso::auth::load_auth_store(&auth_path).map_err(|e| {
+        tracing::error!(error = %e, "failed to load auth store");
+        startup_error(std::io::ErrorKind::InvalidData, e)
+    })?;
 
-    let runtime =
-        tokio::runtime::Runtime::new().map_err(|e| startup_error(std::io::ErrorKind::Other, e))?;
-    let (provider, initial_settings) =
-        runtime.block_on(resolve_startup_state(&config, &auth_path, &auth_store))?;
-    runtime.block_on(run_app(config, provider, initial_settings))
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| {
+        tracing::error!(error = %e, "failed to create tokio runtime");
+        startup_error(std::io::ErrorKind::Other, e)
+    })?;
+    let (provider, initial_settings) = runtime
+        .block_on(resolve_startup_state(&config, &auth_path, &auth_store))
+        .map_err(|e| {
+            tracing::error!(error = %e, "failed to resolve startup state");
+            e
+        })?;
+    runtime
+        .block_on(run_app(config, provider, initial_settings))
+        .map_err(|e| {
+            tracing::error!(error = %e, "application exited with error");
+            e
+        })
 }
 
 async fn run_app(
@@ -115,7 +196,6 @@ async fn run_app(
     provider: miso::provider::factory::ActiveProvider,
     initial_settings: miso::agent::types::CallSettings,
 ) -> std::io::Result<()> {
-    init_tracing(&config);
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
     miso::ui::theme::init_theme(theme);
@@ -171,6 +251,33 @@ mod tests {
     use miso::auth::{AuthRecord, AuthStore, SecretValue};
     use miso::config::Config;
     use std::error::Error;
+
+    #[test]
+    fn auth_command_config_failures_fall_back_to_default_tracing_config() {
+        let startup = resolve_startup_config(
+            &miso::cli::Command::AuthOpenAi,
+            Err(miso::config::ConfigError::Validation(
+                "bad config".to_string(),
+            )),
+        )
+        .unwrap();
+
+        assert_eq!(startup.config, Config::default());
+        assert_eq!(startup.deferred_error.as_deref(), Some("bad config"));
+    }
+
+    #[test]
+    fn run_command_config_failures_remain_fatal() {
+        let err = resolve_startup_config(
+            &miso::cli::Command::Run,
+            Err(miso::config::ConfigError::Validation(
+                "bad config".to_string(),
+            )),
+        )
+        .unwrap_err();
+
+        assert_eq!(err.to_string(), "bad config");
+    }
 
     #[tokio::test]
     async fn successful_startup_passes_resolved_active_model_into_call_settings() {
