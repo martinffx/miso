@@ -15,6 +15,136 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::{State, StateValue};
 
+/// Actions the composer can perform in response to input events.
+///
+/// Separating the keybinding table from the execution logic makes the
+/// composer easier to audit and test: the table is a pure function from
+/// key events to actions, and `on()` only applies the resulting action.
+#[derive(Debug, Clone, PartialEq)]
+enum ComposerAction {
+    Submit,
+    Interrupt,
+    Type(char),
+    Move(Direction),
+    GoTo(Position),
+    Delete,
+    Cancel,
+    Newline,
+    DelLineByEnd,
+    DelLineByHead,
+    DelWord,
+    DelNextWord,
+    MoveWordBack,
+    MoveWordForward,
+}
+
+fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
+    let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let is_alt = key.modifiers.contains(KeyModifiers::ALT);
+    let is_modified_enter = key
+        .modifiers
+        .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+
+    match key {
+        KeyEvent {
+            code: Key::Enter, ..
+        } if is_modified_enter => Some(ComposerAction::Newline),
+        KeyEvent {
+            code: Key::Enter, ..
+        } => Some(ComposerAction::Submit),
+        KeyEvent {
+            code: Key::Char('c' | 'C'),
+            ..
+        } if is_ctrl => Some(ComposerAction::Interrupt),
+        KeyEvent {
+            code: Key::Char('b' | 'B'),
+            ..
+        } if is_ctrl => Some(ComposerAction::Move(Direction::Left)),
+        KeyEvent {
+            code: Key::Char('f' | 'F'),
+            ..
+        } if is_ctrl => Some(ComposerAction::Move(Direction::Right)),
+        KeyEvent {
+            code: Key::Char('p' | 'P'),
+            ..
+        } if is_ctrl => Some(ComposerAction::Move(Direction::Up)),
+        KeyEvent {
+            code: Key::Char('n' | 'N'),
+            ..
+        } if is_ctrl => Some(ComposerAction::Move(Direction::Down)),
+        KeyEvent {
+            code: Key::Char('a' | 'A'),
+            ..
+        } if is_ctrl => Some(ComposerAction::GoTo(Position::Begin)),
+        KeyEvent {
+            code: Key::Char('e' | 'E'),
+            ..
+        } if is_ctrl => Some(ComposerAction::GoTo(Position::End)),
+        KeyEvent {
+            code: Key::Char('d' | 'D'),
+            ..
+        } if is_ctrl => Some(ComposerAction::Cancel),
+        KeyEvent {
+            code: Key::Char('k' | 'K'),
+            ..
+        } if is_ctrl => Some(ComposerAction::DelLineByEnd),
+        KeyEvent {
+            code: Key::Char('u' | 'U'),
+            ..
+        } if is_ctrl => Some(ComposerAction::DelLineByHead),
+        KeyEvent {
+            code: Key::Char('w' | 'W'),
+            ..
+        } if is_ctrl => Some(ComposerAction::DelWord),
+        KeyEvent {
+            code: Key::Backspace,
+            ..
+        } if is_alt => Some(ComposerAction::DelWord),
+        KeyEvent {
+            code: Key::Char('b' | 'B'),
+            ..
+        } if is_alt => Some(ComposerAction::MoveWordBack),
+        KeyEvent {
+            code: Key::Char('f' | 'F'),
+            ..
+        } if is_alt => Some(ComposerAction::MoveWordForward),
+        KeyEvent {
+            code: Key::Char('d' | 'D'),
+            ..
+        } if is_alt => Some(ComposerAction::DelNextWord),
+        KeyEvent { code: Key::Esc, .. } => Some(ComposerAction::Interrupt),
+        KeyEvent {
+            code: Key::Backspace,
+            ..
+        } => Some(ComposerAction::Delete),
+        KeyEvent {
+            code: Key::Delete, ..
+        } => Some(ComposerAction::Cancel),
+        KeyEvent {
+            code: Key::Left, ..
+        } => Some(ComposerAction::Move(Direction::Left)),
+        KeyEvent {
+            code: Key::Right, ..
+        } => Some(ComposerAction::Move(Direction::Right)),
+        KeyEvent { code: Key::Up, .. } => Some(ComposerAction::Move(Direction::Up)),
+        KeyEvent {
+            code: Key::Down, ..
+        } => Some(ComposerAction::Move(Direction::Down)),
+        KeyEvent {
+            code: Key::Home, ..
+        } => Some(ComposerAction::GoTo(Position::Begin)),
+        KeyEvent { code: Key::End, .. } => Some(ComposerAction::GoTo(Position::End)),
+        KeyEvent { code: Key::Tab, .. } => Some(ComposerAction::Type('\t')),
+        KeyEvent {
+            code: Key::Char(ch),
+            ..
+        } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
+            Some(ComposerAction::Type(*ch))
+        }
+        _ => None,
+    }
+}
+
 pub struct Composer {
     component: TextArea<'static>,
     theme: UiTheme,
@@ -148,109 +278,23 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         }
 
         let key = ev.as_keyboard()?;
-        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let is_alt = key.modifiers.contains(KeyModifiers::ALT);
-        let is_modified_enter = key
-            .modifiers
-            .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let action = key_to_action(key)?;
 
-        let result = match key {
-            KeyEvent {
-                code: Key::Enter, ..
-            } if is_modified_enter => self.perform(Cmd::Custom(TEXTAREA_CMD_NEWLINE)),
-            KeyEvent {
-                code: Key::Enter, ..
-            } => return self.submit(),
-            KeyEvent {
-                code: Key::Char('c' | 'C'),
-                ..
-            } if is_ctrl => return Some(UiMsg::Interrupt),
-            KeyEvent {
-                code: Key::Char('b' | 'B'),
-                ..
-            } if is_ctrl => self.perform(Cmd::Move(Direction::Left)),
-            KeyEvent {
-                code: Key::Char('f' | 'F'),
-                ..
-            } if is_ctrl => self.perform(Cmd::Move(Direction::Right)),
-            KeyEvent {
-                code: Key::Char('p' | 'P'),
-                ..
-            } if is_ctrl => self.perform(Cmd::Move(Direction::Up)),
-            KeyEvent {
-                code: Key::Char('n' | 'N'),
-                ..
-            } if is_ctrl => self.perform(Cmd::Move(Direction::Down)),
-            KeyEvent {
-                code: Key::Char('a' | 'A'),
-                ..
-            } if is_ctrl => self.perform(Cmd::GoTo(Position::Begin)),
-            KeyEvent {
-                code: Key::Char('e' | 'E'),
-                ..
-            } if is_ctrl => self.perform(Cmd::GoTo(Position::End)),
-            KeyEvent {
-                code: Key::Char('d' | 'D'),
-                ..
-            } if is_ctrl => self.perform(Cmd::Cancel),
-            KeyEvent {
-                code: Key::Char('k' | 'K'),
-                ..
-            } if is_ctrl => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_END)),
-            KeyEvent {
-                code: Key::Char('u' | 'U'),
-                ..
-            } if is_ctrl => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_HEAD)),
-            KeyEvent {
-                code: Key::Char('w' | 'W'),
-                ..
-            } if is_ctrl => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_WORD)),
-            KeyEvent {
-                code: Key::Backspace,
-                ..
-            } if is_alt => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_WORD)),
-            KeyEvent {
-                code: Key::Char('b' | 'B'),
-                ..
-            } if is_alt => self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_BACK)),
-            KeyEvent {
-                code: Key::Char('f' | 'F'),
-                ..
-            } if is_alt => self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD)),
-            KeyEvent {
-                code: Key::Char('d' | 'D'),
-                ..
-            } if is_alt => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_NEXT_WORD)),
-            KeyEvent { code: Key::Esc, .. } => return Some(UiMsg::Interrupt),
-            KeyEvent {
-                code: Key::Backspace,
-                ..
-            } => self.perform(Cmd::Delete),
-            KeyEvent {
-                code: Key::Delete, ..
-            } => self.perform(Cmd::Cancel),
-            KeyEvent {
-                code: Key::Left, ..
-            } => self.perform(Cmd::Move(Direction::Left)),
-            KeyEvent {
-                code: Key::Right, ..
-            } => self.perform(Cmd::Move(Direction::Right)),
-            KeyEvent { code: Key::Up, .. } => self.perform(Cmd::Move(Direction::Up)),
-            KeyEvent {
-                code: Key::Down, ..
-            } => self.perform(Cmd::Move(Direction::Down)),
-            KeyEvent {
-                code: Key::Home, ..
-            } => self.perform(Cmd::GoTo(Position::Begin)),
-            KeyEvent { code: Key::End, .. } => self.perform(Cmd::GoTo(Position::End)),
-            KeyEvent { code: Key::Tab, .. } => self.perform(Cmd::Type('\t')),
-            KeyEvent {
-                code: Key::Char(ch),
-                ..
-            } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
-                self.perform(Cmd::Type(*ch))
-            }
-            _ => return None,
+        let result = match action {
+            ComposerAction::Submit => return self.submit(),
+            ComposerAction::Interrupt => return Some(UiMsg::Interrupt),
+            ComposerAction::Type(ch) => self.perform(Cmd::Type(ch)),
+            ComposerAction::Move(dir) => self.perform(Cmd::Move(dir)),
+            ComposerAction::GoTo(pos) => self.perform(Cmd::GoTo(pos)),
+            ComposerAction::Delete => self.perform(Cmd::Delete),
+            ComposerAction::Cancel => self.perform(Cmd::Cancel),
+            ComposerAction::Newline => self.perform(Cmd::Custom(TEXTAREA_CMD_NEWLINE)),
+            ComposerAction::DelLineByEnd => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_END)),
+            ComposerAction::DelLineByHead => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_HEAD)),
+            ComposerAction::DelWord => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_WORD)),
+            ComposerAction::DelNextWord => self.perform(Cmd::Custom(TEXTAREA_CMD_DEL_NEXT_WORD)),
+            ComposerAction::MoveWordBack => self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_BACK)),
+            ComposerAction::MoveWordForward => self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD)),
         };
 
         self.changed_msg(result)
@@ -288,6 +332,126 @@ mod tests {
 
     fn key_with_modifiers(code: Key, modifiers: KeyModifiers) -> Event<AgentEvent> {
         Event::Keyboard(KeyEvent { code, modifiers })
+    }
+
+    fn key_event(code: Key, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent { code, modifiers }
+    }
+
+    #[test]
+    fn key_to_action_maps_all_bindings() {
+        assert_eq!(
+            key_to_action(&key_event(Key::Enter, KeyModifiers::SHIFT)),
+            Some(ComposerAction::Newline)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Enter, KeyModifiers::NONE)),
+            Some(ComposerAction::Submit)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('c'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::Interrupt)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('b'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::Move(Direction::Left))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('f'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::Move(Direction::Right))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('a'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::GoTo(Position::Begin))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('e'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::GoTo(Position::End))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('k'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::DelLineByEnd)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('u'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::DelLineByHead)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('w'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::DelWord)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('b'), KeyModifiers::ALT)),
+            Some(ComposerAction::MoveWordBack)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('f'), KeyModifiers::ALT)),
+            Some(ComposerAction::MoveWordForward)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('d'), KeyModifiers::ALT)),
+            Some(ComposerAction::DelNextWord)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Backspace, KeyModifiers::ALT)),
+            Some(ComposerAction::DelWord)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Esc, KeyModifiers::NONE)),
+            Some(ComposerAction::Interrupt)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Backspace, KeyModifiers::NONE)),
+            Some(ComposerAction::Delete)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Delete, KeyModifiers::NONE)),
+            Some(ComposerAction::Cancel)
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Left, KeyModifiers::NONE)),
+            Some(ComposerAction::Move(Direction::Left))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Right, KeyModifiers::NONE)),
+            Some(ComposerAction::Move(Direction::Right))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Up, KeyModifiers::NONE)),
+            Some(ComposerAction::Move(Direction::Up))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Down, KeyModifiers::NONE)),
+            Some(ComposerAction::Move(Direction::Down))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Home, KeyModifiers::NONE)),
+            Some(ComposerAction::GoTo(Position::Begin))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::End, KeyModifiers::NONE)),
+            Some(ComposerAction::GoTo(Position::End))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Tab, KeyModifiers::NONE)),
+            Some(ComposerAction::Type('\t'))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('a'), KeyModifiers::NONE)),
+            Some(ComposerAction::Type('a'))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('A'), KeyModifiers::SHIFT)),
+            Some(ComposerAction::Type('A'))
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('1'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(
+            key_to_action(&key_event(Key::Char('x'), KeyModifiers::ALT)),
+            None
+        );
     }
 
     fn composer_lines(composer: &Composer) -> Vec<String> {
