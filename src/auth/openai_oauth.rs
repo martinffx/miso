@@ -16,6 +16,7 @@ use url::Url;
 
 pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub const ISSUER: &str = "https://auth.openai.com";
+const JWT_ISSUERS: &[&str] = &["https://auth0.openai.com/", "https://auth.openai.com"];
 pub const DEFAULT_PORT: u16 = 1455;
 pub const FALLBACK_PORT: u16 = 1457;
 pub const CALLBACK_TIMEOUT_SECS: u64 = 300;
@@ -50,6 +51,16 @@ pub struct RefreshedOAuthRecord {
     pub refresh: SecretValue,
     pub expires: u64,
     pub account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JwtDebugSummary {
+    parseable_claims: bool,
+    issuer: Option<String>,
+    audience_matches_client: Option<bool>,
+    exp: Option<u64>,
+    has_top_level_chatgpt_account_id: bool,
+    has_nested_chatgpt_account_id: bool,
 }
 
 fn required_account_id(account_id: Option<String>) -> Result<String, AuthError> {
@@ -122,13 +133,40 @@ pub fn validate_openai_jwt(token: &str, jwks: &JwkSet) -> Result<Value, AuthErro
     let key = DecodingKey::from_jwk(jwk)
         .map_err(|err| AuthError::OAuth(format!("invalid OpenAI JWT key: {err}")))?;
 
+    let summary = summarize_jwt_claims(token);
+    let issuer = summary.issuer.as_deref().unwrap_or("<missing>");
+    tracing::debug!(
+        kid = %kid,
+        alg = ?header.alg,
+        parseable_claims = summary.parseable_claims,
+        issuer,
+        audience_matches_client = ?summary.audience_matches_client,
+        exp = ?summary.exp,
+        has_top_level_chatgpt_account_id = summary.has_top_level_chatgpt_account_id,
+        has_nested_chatgpt_account_id = summary.has_nested_chatgpt_account_id,
+        "validating OpenAI JWT"
+    );
+
     let mut validation = Validation::new(Algorithm::RS256);
-    validation.set_issuer(&["https://auth0.openai.com/"]);
+    validation.set_issuer(JWT_ISSUERS);
     validation.set_audience(&[CLIENT_ID]);
     validation.set_required_spec_claims(&["iss", "aud", "exp"]);
 
-    let data = decode::<Value>(token, &key, &validation)
-        .map_err(|err| AuthError::OAuth(format!("OpenAI JWT validation failed: {err}")))?;
+    let data = decode::<Value>(token, &key, &validation).map_err(|err| {
+        tracing::debug!(
+            error = %err,
+            kid = %kid,
+            alg = ?header.alg,
+            parseable_claims = summary.parseable_claims,
+            issuer,
+            audience_matches_client = ?summary.audience_matches_client,
+            exp = ?summary.exp,
+            has_top_level_chatgpt_account_id = summary.has_top_level_chatgpt_account_id,
+            has_nested_chatgpt_account_id = summary.has_nested_chatgpt_account_id,
+            "OpenAI JWT validation rejected token"
+        );
+        AuthError::OAuth(format!("OpenAI JWT validation failed: {err}"))
+    })?;
 
     Ok(data.claims)
 }
@@ -451,6 +489,49 @@ fn parse_jwt_claims(token: &str) -> Option<serde_json::Value> {
     serde_json::from_slice(&payload).ok()
 }
 
+fn summarize_jwt_claims(token: &str) -> JwtDebugSummary {
+    let Some(claims) = parse_jwt_claims(token) else {
+        return JwtDebugSummary {
+            parseable_claims: false,
+            issuer: None,
+            audience_matches_client: None,
+            exp: None,
+            has_top_level_chatgpt_account_id: false,
+            has_nested_chatgpt_account_id: false,
+        };
+    };
+
+    let audience_matches_client = match claims.get("aud") {
+        Some(Value::String(aud)) => Some(aud == CLIENT_ID),
+        Some(Value::Array(values)) => Some(
+            values
+                .iter()
+                .any(|value| value.as_str().is_some_and(|aud| aud == CLIENT_ID)),
+        ),
+        Some(_) => Some(false),
+        None => None,
+    };
+
+    JwtDebugSummary {
+        parseable_claims: true,
+        issuer: claims
+            .get("iss")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        audience_matches_client,
+        exp: claims.get("exp").and_then(serde_json::Value::as_u64),
+        has_top_level_chatgpt_account_id: claims
+            .get("chatgpt_account_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some(),
+        has_nested_chatgpt_account_id: claims
+            .get("https://api.openai.com/auth")
+            .and_then(|value| value.get("chatgpt_account_id"))
+            .and_then(serde_json::Value::as_str)
+            .is_some(),
+    }
+}
+
 fn extract_account_id_from_claims(claims: serde_json::Value) -> Option<String> {
     claims
         .get("chatgpt_account_id")
@@ -739,13 +820,13 @@ mod tests {
         .unwrap()
     }
 
-    fn signed_test_token(account_id: &str) -> String {
+    fn signed_test_token_with_issuer(account_id: &str, issuer: &str) -> String {
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some(TEST_JWT_KID.to_string());
         encode(
             &header,
             &TestJwtClaims {
-                iss: "https://auth0.openai.com/".to_string(),
+                iss: issuer.to_string(),
                 aud: CLIENT_ID.to_string(),
                 exp: 4_102_444_800,
                 chatgpt_account_id: account_id.to_string(),
@@ -753,6 +834,10 @@ mod tests {
             &EncodingKey::from_rsa_pem(TEST_JWT_PRIVATE_KEY.as_bytes()).unwrap(),
         )
         .unwrap()
+    }
+
+    fn signed_test_token(account_id: &str) -> String {
+        signed_test_token_with_issuer(account_id, "https://auth0.openai.com/")
     }
 
     #[test]
@@ -827,6 +912,42 @@ mod tests {
         assert_eq!(
             extract_account_id_from_claims(claims),
             Some("acct-123".to_string())
+        );
+    }
+
+    #[test]
+    fn openai_jwt_validation_accepts_signed_token_with_current_issuer() {
+        let claims = validate_openai_jwt(
+            &signed_test_token_with_issuer("acct-123", "https://auth.openai.com"),
+            &test_jwks(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            extract_account_id_from_claims(claims),
+            Some("acct-123".to_string())
+        );
+    }
+
+    #[test]
+    fn summarize_jwt_claims_reports_safe_validation_metadata() {
+        let token = test_token(&format!(
+            r#"{{"iss":"https://auth.openai.com/","aud":["other","{}"],"exp":123,"chatgpt_account_id":"acct-1","https://api.openai.com/auth":{{"chatgpt_account_id":"acct-2"}}}}"#,
+            CLIENT_ID
+        ));
+
+        let summary = summarize_jwt_claims(&token);
+
+        assert_eq!(
+            summary,
+            JwtDebugSummary {
+                parseable_claims: true,
+                issuer: Some("https://auth.openai.com/".to_string()),
+                audience_matches_client: Some(true),
+                exp: Some(123),
+                has_top_level_chatgpt_account_id: true,
+                has_nested_chatgpt_account_id: true,
+            }
         );
     }
 

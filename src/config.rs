@@ -80,8 +80,13 @@ impl Config {
         let contents = std::fs::read_to_string(path)
             .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))?;
         reject_removed_keys_at_path(path, &contents)?;
-        let mut config: Config = toml::from_str(&contents)
+        let config: Config = toml::from_str(&contents)
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
+        if config.provider == LEGACY_OPENAI_PROVIDER {
+            write_default_config(path)?;
+            return Self::load_from(path);
+        }
+        let mut config = config;
         config.apply_env_overrides_from(|key| std::env::var(key).ok())?;
         config.validate()?;
         Ok(config)
@@ -184,11 +189,19 @@ fn default_config_toml() -> &'static str {
     )
 }
 
-fn config_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
+pub fn config_path() -> PathBuf {
+    config_path_from(
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+fn config_path_from(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    xdg_config_home
+        .or_else(|| home.map(|home| home.join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"))
         .join("miso")
-        .join("config.toml")
+        .join("miso.toml")
 }
 
 #[derive(Debug)]
@@ -232,7 +245,7 @@ mod tests {
     #[test]
     fn load_from_missing_file_returns_defaults() {
         let tempdir = tempfile::tempdir().unwrap();
-        let path = tempdir.path().join("config.toml");
+        let path = tempdir.path().join("miso.toml");
 
         let config = Config::load_from(&path).unwrap();
 
@@ -316,7 +329,7 @@ reasoning_effort = "high"
     #[test]
     fn load_from_missing_file_creates_default_config() {
         let tempdir = tempfile::tempdir().unwrap();
-        let path = tempdir.path().join("config.toml");
+        let path = tempdir.path().join("miso.toml");
 
         let config = Config::load_from(&path).unwrap();
 
@@ -373,18 +386,38 @@ reasoning_effort = "high"
     }
 
     #[test]
-    fn legacy_openai_provider_returns_migration_guidance() {
-        let config = Config {
-            provider: LEGACY_OPENAI_PROVIDER.to_string(),
-            ..Config::default()
-        };
-
-        let err = config.validate().unwrap_err();
-
-        assert_eq!(
-            err.to_string(),
-            "unsupported provider 'openai'; use 'openai_oauth', 'openai_api_key', or 'openrouter'"
+    fn config_path_prefers_xdg_config_home() {
+        let path = config_path_from(
+            Some(PathBuf::from("/tmp/xdg-config")),
+            Some(PathBuf::from("/Users/tester")),
         );
+
+        assert_eq!(path, PathBuf::from("/tmp/xdg-config/miso/miso.toml"));
+    }
+
+    #[test]
+    fn config_path_falls_back_to_home_dot_config() {
+        let path = config_path_from(None, Some(PathBuf::from("/Users/tester")));
+
+        assert_eq!(path, PathBuf::from("/Users/tester/.config/miso/miso.toml"));
+    }
+
+    #[test]
+    fn legacy_openai_provider_is_replaced_with_default_config() {
+        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+        write!(
+            tmpfile,
+            "provider = \"openai\"\nmodel = \"openai/gpt-4\"\nlog_level = \"debug\"\n"
+        )
+        .unwrap();
+
+        let config = Config::load_from(tmpfile.path()).unwrap();
+        let contents = std::fs::read_to_string(tmpfile.path()).unwrap();
+
+        assert_eq!(config, Config::default());
+        assert!(contents.contains("provider = \"openai_oauth\""));
+        assert!(contents.contains("model = \"openai/gpt-5.5\""));
+        assert!(contents.contains("log_level = \"info\""));
     }
 
     #[test]
