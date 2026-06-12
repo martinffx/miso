@@ -14,6 +14,7 @@ use crate::ui::realm::types::{
     AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg,
 };
 use crate::ui::theme::UiTheme;
+use ratatui::crossterm::terminal;
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::Style;
 use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
@@ -455,14 +456,25 @@ impl<T: MisoTerminal> Model<T> {
             return Ok(());
         };
 
+        let terminal_size = terminal.size().unwrap_or((24, 24));
+        let terminal_height = terminal_size.1;
+        let composer_height = Self::composer_height(composer_line_count, terminal_height);
+        let desired_height = MIN_STREAM_HEIGHT + STATUS_HEIGHT + composer_height;
+        let cap = ((terminal_height as u32 * 8).saturating_add(9) / 10) as u16;
+        let viewport_height = desired_height.min(cap);
+
         let app = &mut self.app;
-        terminal.draw(|frame| {
-            let composer_height = Self::composer_height(composer_line_count, frame.area().height);
+        terminal.draw_with_height(viewport_height, |frame| {
+            let stream_height = frame
+                .area()
+                .height
+                .saturating_sub(STATUS_HEIGHT)
+                .saturating_sub(composer_height);
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
-                    Constraint::Min(1),
-                    Constraint::Length(1),
+                    Constraint::Length(stream_height),
+                    Constraint::Length(STATUS_HEIGHT),
                     Constraint::Length(composer_height),
                 ])
                 .split(frame.area());
@@ -508,6 +520,7 @@ mod tests {
         fail_draw: bool,
         fail_insert: bool,
         restored: bool,
+        last_height: u16,
     }
 
     impl MisoTerminal for FakeTerminal {
@@ -519,6 +532,18 @@ mod tests {
                 return Err(io::Error::other("draw failed"));
             }
             Ok(())
+        }
+
+        fn draw_with_height<F>(&mut self, height: u16, _render: F) -> io::Result<()>
+        where
+            F: FnOnce(&mut Frame<'_>),
+        {
+            self.last_height = height;
+            self.draw(_render)
+        }
+
+        fn size(&self) -> io::Result<(u16, u16)> {
+            Ok((80, self.last_height))
         }
 
         fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
@@ -1044,6 +1069,7 @@ mod tests {
     struct TestBackendTerminal {
         terminal: ratatui::Terminal<ratatui::backend::TestBackend>,
         inserted: Vec<Vec<Line<'static>>>,
+        last_height: u16,
     }
 
     impl TestBackendTerminal {
@@ -1053,6 +1079,7 @@ mod tests {
             Self {
                 terminal,
                 inserted: Vec::new(),
+                last_height: height,
             }
         }
     }
@@ -1068,6 +1095,21 @@ mod tests {
                 .map_err(|e| io::Error::other(e.to_string()))
         }
 
+        fn draw_with_height<F>(&mut self, height: u16, render: F) -> io::Result<()>
+        where
+            F: FnOnce(&mut Frame<'_>),
+        {
+            self.last_height = height;
+            self.draw(render)
+        }
+
+        fn size(&self) -> io::Result<(u16, u16)> {
+            let size = self.terminal
+                .size()
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            Ok((size.width, size.height))
+        }
+
         fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
             self.inserted.push(lines);
             Ok(())
@@ -1076,6 +1118,87 @@ mod tests {
         fn restore(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn view_calls_draw_with_height_for_exact_height() {
+        let terminal = TestBackendTerminal::new(80, 24);
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        model.view().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        // Height = 1 (stream) + 1 (status) + 3 (composer minimum) = 5
+        assert_eq!(terminal.last_height, 5);
+    }
+
+    #[test]
+    fn view_height_grows_with_composer_lines() {
+        let terminal = TestBackendTerminal::new(80, 24);
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        // Insert 3 lines into composer
+        for _ in 0..3 {
+            let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+                &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                    code: tuirealm::event::Key::Char('a'),
+                    modifiers: tuirealm::event::KeyModifiers::NONE,
+                }),
+            );
+            model.process_realm_messages(msg.into_iter().collect());
+            let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+                &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                    code: tuirealm::event::Key::Enter,
+                    modifiers: tuirealm::event::KeyModifiers::SHIFT,
+                }),
+            );
+            model.process_realm_messages(msg.into_iter().collect());
+        }
+
+        model.view().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        // Height = 1 (stream) + 1 (status) + 6 (composer: 4 lines + border) = 8
+        assert_eq!(terminal.last_height, 8);
+    }
+
+    #[test]
+    fn view_height_caps_at_eighty_percent() {
+        let terminal = TestBackendTerminal::new(80, 10);
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        // Insert many lines into composer
+        for _ in 0..10 {
+            let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+                &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                    code: tuirealm::event::Key::Char('a'),
+                    modifiers: tuirealm::event::KeyModifiers::NONE,
+                }),
+            );
+            model.process_realm_messages(msg.into_iter().collect());
+            let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+                &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                    code: tuirealm::event::Key::Enter,
+                    modifiers: tuirealm::event::KeyModifiers::SHIFT,
+                }),
+            );
+            model.process_realm_messages(msg.into_iter().collect());
+        }
+
+        model.view().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        // 80% of 10 = 8, so height should be capped at 8
+        assert_eq!(terminal.last_height, 8);
     }
 
     #[test]
