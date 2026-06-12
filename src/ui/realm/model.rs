@@ -1,17 +1,17 @@
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::Session;
+use crate::agent::types::{EntryStatus, Session, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, Composer, GlobalEvents, StatusLine, StreamView,
 };
 use crate::ui::realm::projection::{project_session_snapshot, uncommitted_history_text};
-use crate::ui::realm::reducer::{Effect, UiState, reduce};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
+use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{
-    AgentCommandSink, Id, RealmApp, TurnSummary, UiMsg,
+    AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg,
 };
 use crate::ui::theme::UiTheme;
 use ratatui::layout::{Constraint, Direction, Layout};
@@ -33,8 +33,65 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     terminal: Option<T>,
     command_sink: Option<AgentCommandSink>,
     agent_events: Option<AgentEventSource>,
-    state: UiState,
+    projection: RenderProjection,
+    turn: TurnSummary,
+    status_tick: usize,
+    cursor_tick: usize,
+    cursor_visible: bool,
+    composer_line_count: usize,
+    last_interrupt: Option<Instant>,
+    quit: bool,
+    redraw: bool,
     theme: UiTheme,
+}
+
+struct ModelOpts<T = RealmTerminal> {
+    command_sink: Option<AgentCommandSink>,
+    agent_events: Option<AgentEventSource>,
+    terminal: Option<T>,
+    theme: UiTheme,
+}
+
+impl ModelOpts<RealmTerminal> {
+    fn runtime(
+        command_sink: AgentCommandSink,
+        agent_events: AgentEventReceiver,
+        theme: UiTheme,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            command_sink: Some(command_sink),
+            agent_events: Some(AgentEventSource::new(agent_events)),
+            terminal: Some(RealmTerminal::new()?),
+            theme,
+        })
+    }
+}
+
+#[cfg(test)]
+impl<T> ModelOpts<T> {
+    fn test(theme: UiTheme) -> Self {
+        Self {
+            command_sink: None,
+            agent_events: None,
+            terminal: None,
+            theme,
+        }
+    }
+
+    fn with_terminal(mut self, terminal: T) -> Self {
+        self.terminal = Some(terminal);
+        self
+    }
+
+    fn with_command_sink(mut self, command_sink: AgentCommandSink) -> Self {
+        self.command_sink = Some(command_sink);
+        self
+    }
+
+    fn with_agent_events(mut self, agent_events: AgentEventSource) -> Self {
+        self.agent_events = Some(agent_events);
+        self
+    }
 }
 
 impl Model<RealmTerminal> {
@@ -43,87 +100,53 @@ impl Model<RealmTerminal> {
         agent_events: AgentEventReceiver,
         theme: UiTheme,
     ) -> io::Result<Self> {
-        Self::new_with_io_and_terminal(
-            Some(command_sink),
-            Some(AgentEventSource::new(agent_events)),
-            Some(RealmTerminal::new()?),
-            theme,
-        )
-    }
-
-    fn new_with_io_and_terminal(
-        command_sink: Option<AgentCommandSink>,
-        agent_events: Option<AgentEventSource>,
-        terminal: Option<RealmTerminal>,
-        theme: UiTheme,
-    ) -> io::Result<Self> {
-        Ok(Self {
-            app: Self::runtime_app_with_composer(Composer::with_theme(theme.clone()))
-                .map_err(|err| io::Error::other(err.to_string()))?,
-            terminal,
-            command_sink,
-            agent_events,
-            state: UiState::new(),
-            theme,
-        })
+        Self::new(ModelOpts::runtime(command_sink, agent_events, theme)?)
     }
 }
 
 impl<T: MisoTerminal> Model<T> {
-    #[cfg(test)]
-    pub(crate) fn new_for_validation() -> ApplicationResult<Self> {
-        Self::new_for_validation_with_parts(None, None, None)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_for_validation_with_command_sink(
-        command_sink: AgentCommandSink,
-    ) -> ApplicationResult<Self> {
-        Self::new_for_validation_with_parts(Some(command_sink), None, None)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_for_validation_with_agent_events(
-        agent_events: AgentEventReceiver,
-    ) -> ApplicationResult<Self> {
-        Self::new_for_validation_with_parts(None, Some(AgentEventSource::new(agent_events)), None)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_for_validation_with_io(
-        command_sink: AgentCommandSink,
-        agent_events: AgentEventReceiver,
-    ) -> ApplicationResult<Self> {
-        Self::new_for_validation_with_parts(
-            Some(command_sink),
-            Some(AgentEventSource::new(agent_events)),
-            None,
-        )
-    }
-
-    #[cfg(test)]
-    fn new_for_validation_with_terminal(terminal: T) -> ApplicationResult<Self> {
-        Self::new_for_validation_with_parts(None, None, Some(terminal))
-    }
-
-    #[cfg(test)]
-    fn new_for_validation_with_parts(
-        command_sink: Option<AgentCommandSink>,
-        agent_events: Option<AgentEventSource>,
-        terminal: Option<T>,
-    ) -> ApplicationResult<Self> {
+    fn new(opts: ModelOpts<T>) -> io::Result<Self> {
         Ok(Self {
-            app: Self::validation_app()?,
-            terminal,
-            command_sink,
-            agent_events,
-            state: UiState::new(),
-            theme: crate::ui::theme::default_theme(),
+            app: Self::runtime_app_with_composer(Composer::with_theme(opts.theme.clone()))
+                .map_err(|err| io::Error::other(err.to_string()))?,
+            terminal: opts.terminal,
+            command_sink: opts.command_sink,
+            agent_events: opts.agent_events,
+            projection: RenderProjection::default(),
+            turn: TurnSummary::Idle,
+            status_tick: 0,
+            cursor_tick: 0,
+            cursor_visible: true,
+            composer_line_count: 1,
+            last_interrupt: None,
+            quit: false,
+            redraw: true,
+            theme: opts.theme,
         })
     }
 
     #[cfg(test)]
-    pub(crate) fn validation_app() -> ApplicationResult<RealmApp> {
+    fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
+        Ok(Self {
+            app: Self::validation_app()?,
+            terminal: opts.terminal,
+            command_sink: opts.command_sink,
+            agent_events: opts.agent_events,
+            projection: RenderProjection::default(),
+            turn: TurnSummary::Idle,
+            status_tick: 0,
+            cursor_tick: 0,
+            cursor_visible: true,
+            composer_line_count: 1,
+            last_interrupt: None,
+            quit: false,
+            redraw: true,
+            theme: opts.theme,
+        })
+    }
+
+    #[cfg(test)]
+    fn validation_app() -> ApplicationResult<RealmApp> {
         Self::app_with_composer(Composer::new(), EventListenerCfg::default())
     }
 
@@ -167,17 +190,45 @@ impl<T: MisoTerminal> Model<T> {
         PollStrategy::Once(Duration::from_millis(16))
     }
 
+    fn status_text(&self) -> String {
+        const SPINNER: [&str; 4] = ["-", "\\", "|", "/"];
+
+        match &self.turn {
+            TurnSummary::Idle => String::new(),
+            TurnSummary::Streaming => {
+                format!("{} streaming", SPINNER[self.status_tick % SPINNER.len()])
+            }
+            TurnSummary::Interrupted => "interrupted".to_string(),
+            TurnSummary::Error(err) => {
+                format!("error: {}", SafeText::from_raw(err).as_str())
+            }
+        }
+    }
+
+    fn turn_from_session(session: &Session) -> TurnSummary {
+        if session.is_in_flight() {
+            TurnSummary::Streaming
+        } else if session
+            .log
+            .last()
+            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+        {
+            TurnSummary::Interrupted
+        } else {
+            TurnSummary::Idle
+        }
+    }
+
     fn refresh_status(&mut self) {
-        let status = crate::ui::realm::reducer::status_text(&self.state.turn, self.state.status_tick);
         let _ = self.app.attr(
             &Id::Status,
             Attribute::Content,
-            AttrValue::String(status),
+            AttrValue::String(self.status_text()),
         );
     }
 
     fn refresh_cursor_style(&mut self) {
-        let style = if self.state.cursor_visible {
+        let style = if self.cursor_visible {
             self.theme.accent_bold.reversed()
         } else {
             Style::default()
@@ -201,7 +252,7 @@ impl<T: MisoTerminal> Model<T> {
         if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
             let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_CLEAR));
         }
-        self.state.composer_line_count = 1;
+        self.composer_line_count = 1;
         let _ = self.app.active(&Id::Composer);
         self.refresh_cursor_style();
     }
@@ -227,14 +278,14 @@ impl<T: MisoTerminal> Model<T> {
         }
 
         if drain.disconnected {
-            self.state.quit = true;
+            self.quit = true;
         }
 
         drained
     }
 
     pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
-        let snapshot = project_session_snapshot(&session, self.state.projection.committed_count);
+        let snapshot = project_session_snapshot(&session, self.projection.committed_count);
 
         let mut history_inserted = true;
         if !snapshot.history.is_empty()
@@ -247,87 +298,107 @@ impl<T: MisoTerminal> Model<T> {
 
         let next_live_text;
         if history_inserted {
-            self.state.projection.committed_count = snapshot.next_committed_count;
+            self.projection.committed_count = snapshot.next_committed_count;
             next_live_text = snapshot.live_text;
         } else {
             let mut uncommitted_text =
-                uncommitted_history_text(&session, self.state.projection.committed_count);
-            if !snapshot.live_text.is_empty() {
+                uncommitted_history_text(&session, self.projection.committed_count);
+            if !snapshot.live_text.as_str().is_empty() {
                 if !uncommitted_text.is_empty() {
                     uncommitted_text.push('\n');
                 }
-                uncommitted_text.push_str(&snapshot.live_text);
+                uncommitted_text.push_str(snapshot.live_text.as_str());
             }
-            next_live_text = uncommitted_text;
+            next_live_text = SafeText::from_raw(&uncommitted_text);
         }
 
-        if self.state.projection.live_text != next_live_text {
-            self.state.projection.live_text = next_live_text;
+        if self.projection.live_text.as_str() != next_live_text.as_str() {
+            self.projection.live_text = next_live_text.clone();
             let _ = self.app.attr(
                 &Id::Stream,
                 Attribute::Content,
-                AttrValue::String(self.state.projection.live_text.clone()),
+                AttrValue::String(next_live_text.into_string()),
             );
         }
     }
 
-    fn apply_effects(&mut self, effects: Vec<Effect>) {
-        for effect in effects {
-            match effect {
-                Effect::SendCommand(command) => self.send_agent_command(command),
-                Effect::UpdateStream(text) => {
-                    let _ = self.app.attr(
-                        &Id::Stream,
-                        Attribute::Content,
-                        AttrValue::String(text),
-                    );
-                }
-                Effect::UpdateStatus(text) => {
-                    let _ = self.app.attr(
-                        &Id::Status,
-                        Attribute::Content,
-                        AttrValue::String(text),
-                    );
-                }
-                Effect::ClearComposer => self.clear_composer(),
-                Effect::InsertHistory(lines) => {
-                    if let Some(terminal) = self.terminal.as_mut() {
-                        if let Err(err) = terminal.insert_history(lines) {
-                            tracing::warn!(error = %err, "failed to insert history from effect");
-                        }
-                    }
-                }
-                Effect::SetComposerLineCount(count) => {
-                    self.state.composer_line_count = count;
-                }
+    pub fn update(&mut self, msg: UiMsg) {
+        match msg {
+            UiMsg::SubmitComposer(text) => self.submit_composer(text),
+            UiMsg::Tick => self.tick(),
+            UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
+            UiMsg::Redraw => self.redraw = true,
+            UiMsg::Interrupt => self.interrupt(),
+            UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
+                self.turn = Self::turn_from_session(&session);
+                self.apply_session_snapshot(session);
+                self.refresh_status();
+                self.redraw = true;
             }
+            UiMsg::Agent(AgentEvent::Error(err)) => {
+                self.turn = TurnSummary::Error(err.to_string());
+                self.refresh_status();
+                self.redraw = true;
+            }
+            UiMsg::Quit => self.quit = true,
         }
     }
 
-    pub fn update(&mut self, msg: UiMsg) {
-        // Pre-check for interrupt when composer has content: the reducer
-        // cannot see the composer text, so we handle this edge case here.
-        if let UiMsg::Interrupt = msg {
-            if !matches!(self.state.turn, TurnSummary::Streaming)
-                && !self.composer_text().is_empty()
-            {
-                self.clear_composer();
-                self.state.last_interrupt = None;
-                self.refresh_status();
-                self.state.redraw = true;
-                return;
+    fn submit_composer(&mut self, text: String) {
+        if text.trim().is_empty() {
+            self.redraw = true;
+            return;
+        }
+        self.last_interrupt = None;
+        self.send_agent_command(Command::Enqueue(UserMessage::new(text)));
+        self.clear_composer();
+        self.turn = TurnSummary::Streaming;
+        self.refresh_status();
+        self.redraw = true;
+    }
+
+    fn tick(&mut self) {
+        self.cursor_tick = self.cursor_tick.wrapping_add(1);
+        if self.cursor_tick.is_multiple_of(2) {
+            self.cursor_visible = !self.cursor_visible;
+            self.refresh_cursor_style();
+        }
+        if matches!(self.turn, TurnSummary::Streaming) {
+            self.status_tick = self.status_tick.wrapping_add(1);
+        }
+        self.refresh_status();
+        self.redraw = true;
+    }
+
+    fn composer_changed(&mut self, line_count: usize) {
+        self.last_interrupt = None;
+        self.composer_line_count = line_count.max(1);
+        self.redraw = true;
+    }
+
+    fn interrupt(&mut self) {
+        let was_streaming = matches!(self.turn, TurnSummary::Streaming);
+        if was_streaming {
+            self.send_agent_command(Command::Cancel);
+            self.turn = TurnSummary::Interrupted;
+            self.last_interrupt = None;
+        } else if !self.composer_text().is_empty() {
+            self.clear_composer();
+            self.last_interrupt = None;
+        } else {
+            let now = Instant::now();
+            let should_quit = self
+                .last_interrupt
+                .map(|last| now.duration_since(last) < Duration::from_millis(500))
+                .unwrap_or(false);
+            if should_quit {
+                self.quit = true;
+            } else {
+                self.last_interrupt = Some(now);
             }
         }
-
-        let effects = reduce(&mut self.state, &msg);
-        self.apply_effects(effects);
-
-        // Session snapshots need special handling because they require
-        // terminal access for history insertion.
-        if let UiMsg::Agent(AgentEvent::SessionSnapshot(session)) = msg {
-            self.apply_session_snapshot(session);
-            self.refresh_status();
-        }
+        self.refresh_status();
+        self.redraw = true;
     }
 
     pub fn process_realm_messages(&mut self, messages: Vec<UiMsg>) {
@@ -341,7 +412,11 @@ impl<T: MisoTerminal> Model<T> {
         let restore_result = self.restore_terminal();
 
         match (result, restore_result) {
-            (Err(err), _) => Err(err),
+            (Err(err), Err(restore_err)) => {
+                tracing::error!(error = %restore_err, "terminal restore failed after run loop error");
+                Err(err)
+            }
+            (Err(err), Ok(())) => Err(err),
             (Ok(()), Err(err)) => Err(err),
             (Ok(()), Ok(())) => Ok(()),
         }
@@ -350,7 +425,7 @@ impl<T: MisoTerminal> Model<T> {
     fn run_loop(&mut self) -> io::Result<()> {
         self.view()?;
 
-        while !self.state.quit {
+        while !self.quit {
             self.drain_agent_events();
             let messages = self
                 .app
@@ -358,7 +433,7 @@ impl<T: MisoTerminal> Model<T> {
                 .map_err(|err| io::Error::other(err.to_string()))?;
             self.process_realm_messages(messages);
 
-            if self.state.redraw {
+            if self.redraw {
                 self.view()?;
             }
         }
@@ -396,12 +471,12 @@ impl<T: MisoTerminal> Model<T> {
             app.view(&Id::Status, frame, chunks[1]);
             app.view(&Id::Composer, frame, chunks[2]);
         })?;
-        self.state.redraw = false;
+        self.redraw = false;
         Ok(())
     }
 
     fn composer_line_count(&self) -> usize {
-        self.state.composer_line_count
+        self.composer_line_count
     }
 
     fn composer_height(line_count: usize, terminal_height: u16) -> u16 {
@@ -494,7 +569,10 @@ mod tests {
             fail_draw: true,
             ..FakeTerminal::default()
         };
-        let mut model = Model::new_for_validation_with_terminal(terminal).unwrap();
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
 
         let result = model.run();
 
@@ -504,23 +582,27 @@ mod tests {
 
     #[test]
     fn update_handles_tick_redraw_and_quit() {
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
-        model.state.redraw = false;
+        model.redraw = false;
         model.update(crate::ui::realm::types::UiMsg::Tick);
-        assert!(model.state.redraw);
+        assert!(model.redraw);
 
-        model.state.redraw = false;
+        model.redraw = false;
         model.update(crate::ui::realm::types::UiMsg::Redraw);
-        assert!(model.state.redraw);
+        assert!(model.redraw);
 
         model.update(crate::ui::realm::types::UiMsg::Quit);
-        assert!(model.state.quit);
+        assert!(model.quit);
     }
 
     #[test]
     fn status_changes_on_submit_snapshot_interrupt_and_error() {
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
         assert!(status_text(&model).contains("streaming"));
@@ -532,7 +614,7 @@ mod tests {
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
         assert_eq!(status_text(&model), "");
 
-        model.state.turn = TurnSummary::Streaming;
+        model.turn = TurnSummary::Streaming;
         model.update(UiMsg::Interrupt);
         assert_eq!(status_text(&model), "interrupted");
 
@@ -544,7 +626,9 @@ mod tests {
 
     #[test]
     fn spinner_advances_on_tick_while_streaming() {
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
         model.update(UiMsg::SubmitComposer("hello".to_string()));
         let first = status_text(&model);
 
@@ -558,7 +642,10 @@ mod tests {
     #[test]
     fn model_dispatches_existing_agent_command_protocol() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let model = Model::<RealmTerminal>::new_for_validation_with_command_sink(tx).unwrap();
+        let model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
 
         model.send_agent_command(Command::Enqueue(UserMessage::new("hello")));
         model.send_agent_command(Command::Cancel);
@@ -577,28 +664,36 @@ mod tests {
         session.log.push(Entry::new_assistant_streaming());
         tx.try_send(AgentEvent::SessionSnapshot(session.clone()))
             .unwrap();
-        let mut model = Model::<RealmTerminal>::new_for_validation_with_agent_events(rx).unwrap();
-        model.state.redraw = false;
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme())
+                .with_agent_events(AgentEventSource::new(rx)),
+        )
+        .unwrap();
+        model.redraw = false;
 
         let drained = model.drain_agent_events();
 
         assert_eq!(drained, 1);
-        assert_eq!(model.state.projection.live_text, "");
-        assert_eq!(model.state.turn, TurnSummary::Streaming);
+        assert_eq!(model.projection.live_text.as_str(), "");
+        assert_eq!(model.turn, TurnSummary::Streaming);
         assert!(status_text(&model).contains("streaming"));
-        assert!(model.state.redraw);
+        assert!(model.redraw);
     }
 
     #[test]
     fn drain_agent_events_quits_when_agent_channel_disconnects() {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         drop(tx);
-        let mut model = Model::<RealmTerminal>::new_for_validation_with_agent_events(rx).unwrap();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme())
+                .with_agent_events(AgentEventSource::new(rx)),
+        )
+        .unwrap();
 
         let drained = model.drain_agent_events();
 
         assert_eq!(drained, 0);
-        assert!(model.state.quit);
+        assert!(model.quit);
     }
 
     fn assistant_entry(text: &str, status: EntryStatus) -> Entry {
@@ -617,12 +712,14 @@ mod tests {
         session
             .log
             .push(assistant_entry("partial", EntryStatus::Streaming));
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.apply_session_snapshot(session);
 
-        assert_eq!(model.state.projection.committed_count, 1);
-        assert_eq!(model.state.projection.live_text, "partial");
+        assert_eq!(model.projection.committed_count, 1);
+        assert_eq!(model.projection.live_text.as_str(), "partial");
         assert_eq!(
             model.app.state(&Id::Stream).unwrap().unwrap_single(),
             tuirealm::state::StateValue::String("partial".to_string())
@@ -636,11 +733,13 @@ mod tests {
             "safe\u{1b}[31munsafe",
             EntryStatus::Streaming,
         ));
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.apply_session_snapshot(session);
 
-        assert_eq!(model.state.projection.live_text, "safeunsafe");
+        assert_eq!(model.projection.live_text.as_str(), "safeunsafe");
     }
 
     #[test]
@@ -650,12 +749,14 @@ mod tests {
         session
             .log
             .push(assistant_entry("hi\nthere", EntryStatus::Finalized));
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.apply_session_snapshot(session);
 
-        assert_eq!(model.state.projection.committed_count, 2);
-        assert_eq!(model.state.projection.live_text, "");
+        assert_eq!(model.projection.committed_count, 2);
+        assert_eq!(model.projection.live_text.as_str(), "");
     }
 
     #[test]
@@ -665,13 +766,16 @@ mod tests {
         session
             .log
             .push(assistant_entry("hi\nthere", EntryStatus::Finalized));
-        let mut model = Model::new_for_validation_with_terminal(terminal).unwrap();
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
 
         model.apply_session_snapshot(session);
 
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
-        assert_eq!(model.state.projection.committed_count, 1);
+        assert_eq!(model.projection.committed_count, 1);
     }
 
     #[test]
@@ -684,12 +788,15 @@ mod tests {
         session
             .log
             .push(assistant_entry("hi", EntryStatus::Finalized));
-        let mut model = Model::new_for_validation_with_terminal(terminal).unwrap();
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
 
         model.apply_session_snapshot(session);
 
-        assert_eq!(model.state.projection.committed_count, 0);
-        assert_eq!(model.state.projection.live_text, "hi");
+        assert_eq!(model.projection.committed_count, 0);
+        assert_eq!(model.projection.live_text.as_str(), "hi");
     }
 
     #[test]
@@ -698,18 +805,23 @@ mod tests {
         session
             .log
             .push(assistant_entry("partial", EntryStatus::Interrupted));
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
 
-        assert_eq!(model.state.turn, TurnSummary::Interrupted);
+        assert_eq!(model.turn, TurnSummary::Interrupted);
         assert_eq!(status_text(&model), "interrupted");
     }
 
     #[test]
     fn submit_composer_sends_enqueue_command() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut model = Model::<RealmTerminal>::new_for_validation_with_command_sink(tx).unwrap();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
 
@@ -717,25 +829,31 @@ mod tests {
             rx.try_recv().unwrap(),
             Command::Enqueue(UserMessage::new("hello"))
         );
-        assert_eq!(model.state.turn, TurnSummary::Streaming);
-        assert!(model.state.redraw);
+        assert_eq!(model.turn, TurnSummary::Streaming);
+        assert!(model.redraw);
     }
 
     #[test]
     fn submit_composer_ignores_empty_text() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut model = Model::<RealmTerminal>::new_for_validation_with_command_sink(tx).unwrap();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
 
         model.update(UiMsg::SubmitComposer("   \n".to_string()));
 
         assert!(rx.try_recv().is_err());
-        assert_eq!(model.state.turn, TurnSummary::Idle);
+        assert_eq!(model.turn, TurnSummary::Idle);
     }
 
     #[test]
     fn submit_clears_and_refocuses_composer() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut model = Model::<RealmTerminal>::new_for_validation_with_command_sink(tx).unwrap();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
         let composer = model.app.get_component_mut(&Id::Composer).unwrap();
         composer.on(&tuirealm::event::Event::Keyboard(
             tuirealm::event::KeyEvent {
@@ -762,37 +880,45 @@ mod tests {
     #[test]
     fn interrupt_sends_cancel_when_work_is_active() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut model = Model::<RealmTerminal>::new_for_validation_with_command_sink(tx).unwrap();
-        model.state.turn = TurnSummary::Streaming;
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model.turn = TurnSummary::Streaming;
 
         model.update(UiMsg::Interrupt);
 
         assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
-        assert_eq!(model.state.turn, TurnSummary::Interrupted);
-        assert!(model.state.redraw);
+        assert_eq!(model.turn, TurnSummary::Interrupted);
+        assert!(model.redraw);
     }
 
     #[test]
     fn interrupt_idle_empty_sets_timestamp_then_quits_on_second_press() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut model = Model::<RealmTerminal>::new_for_validation_with_command_sink(tx).unwrap();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
 
         model.update(UiMsg::Interrupt);
 
         assert!(rx.try_recv().is_err());
-        assert_eq!(model.state.turn, TurnSummary::Idle);
-        assert!(model.state.last_interrupt.is_some());
-        assert!(!model.state.quit);
-        assert!(model.state.redraw);
+        assert_eq!(model.turn, TurnSummary::Idle);
+        assert!(model.last_interrupt.is_some());
+        assert!(!model.quit);
+        assert!(model.redraw);
 
         model.update(UiMsg::Interrupt);
 
-        assert!(model.state.quit);
+        assert!(model.quit);
     }
 
     #[test]
     fn interrupt_idle_non_empty_composer_clears_text() {
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
         let composer = model.app.get_component_mut(&Id::Composer).unwrap();
         composer.on(&tuirealm::event::Event::Keyboard(
             tuirealm::event::KeyEvent {
@@ -804,7 +930,7 @@ mod tests {
         model.update(UiMsg::Interrupt);
 
         assert_eq!(model.composer_text(), "");
-        assert!(!model.state.quit);
+        assert!(!model.quit);
     }
 
     #[test]
@@ -817,8 +943,12 @@ mod tests {
             .try_send(AgentEvent::SessionSnapshot(session))
             .unwrap();
 
-        let mut model =
-            Model::<RealmTerminal>::new_for_validation_with_io(command_tx, event_rx).unwrap();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme())
+                .with_command_sink(command_tx)
+                .with_agent_events(AgentEventSource::new(event_rx)),
+        )
+        .unwrap();
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
         assert_eq!(
@@ -826,22 +956,26 @@ mod tests {
             Command::Enqueue(UserMessage::new("hello"))
         );
         assert_eq!(model.drain_agent_events(), 1);
-        assert_eq!(model.state.turn, TurnSummary::Streaming);
+        assert_eq!(model.turn, TurnSummary::Streaming);
     }
 
     #[test]
     fn process_realm_messages_updates_model_without_old_msg_channel() {
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.process_realm_messages(vec![UiMsg::Tick, UiMsg::Quit]);
 
-        assert!(model.state.redraw);
-        assert!(model.state.quit);
+        assert!(model.redraw);
+        assert!(model.quit);
     }
 
     #[test]
     fn idle_status_is_blank() {
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.refresh_status();
 
@@ -850,7 +984,9 @@ mod tests {
 
     #[test]
     fn composer_height_tracks_text_line_count() {
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         assert_eq!(
             Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24),
@@ -889,16 +1025,18 @@ mod tests {
 
     #[test]
     fn cursor_visibility_toggles_every_second_tick_for_blinking() {
-        let mut model = Model::<RealmTerminal>::new_for_validation().unwrap();
-        assert!(model.state.cursor_visible);
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        assert!(model.cursor_visible);
 
         model.update(UiMsg::Tick);
 
-        assert!(model.state.cursor_visible);
+        assert!(model.cursor_visible);
 
         model.update(UiMsg::Tick);
 
-        assert!(!model.state.cursor_visible);
+        assert!(!model.cursor_visible);
     }
 
     /// A terminal backed by `ratatui::TestBackend` so that the render closure
@@ -943,7 +1081,10 @@ mod tests {
     #[test]
     fn render_smoke_test_exercises_view_path() {
         let terminal = TestBackendTerminal::new(80, 24);
-        let mut model = Model::new_for_validation_with_terminal(terminal).unwrap();
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
         model.view().unwrap();
@@ -961,7 +1102,10 @@ mod tests {
     #[test]
     fn render_includes_stream_status_and_composer_areas() {
         let terminal = TestBackendTerminal::new(80, 24);
-        let mut model = Model::new_for_validation_with_terminal(terminal).unwrap();
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
         model.view().unwrap();

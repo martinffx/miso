@@ -1,4 +1,5 @@
 use crate::agent::protocol::{AgentEvent, Command};
+use crate::ui::realm::text::SafeText;
 use tokio::sync::mpsc;
 use tuirealm::application::Application;
 
@@ -32,7 +33,7 @@ pub enum TurnSummary {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RenderProjection {
-    pub live_text: String,
+    pub live_text: SafeText,
     pub committed_count: usize,
 }
 

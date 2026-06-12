@@ -1,5 +1,5 @@
 use crate::agent::types::{EntryContent, EntryStatus, Role, Session};
-use crate::ui::realm::text::sanitize_terminal_text;
+use crate::ui::realm::text::{SafeText, sanitize_terminal_text};
 use ratatui::text::Line;
 
 fn normalize_committed_count(session: &Session, committed_count: usize) -> usize {
@@ -45,7 +45,7 @@ fn assistant_lines(
 
 pub(crate) struct SnapshotProjection {
     pub(crate) history: Vec<Line<'static>>,
-    pub(crate) live_text: String,
+    pub(crate) live_text: SafeText,
     pub(crate) next_committed_count: usize,
 }
 
@@ -55,13 +55,13 @@ pub(crate) fn project_session_snapshot(
 ) -> SnapshotProjection {
     let committed_count = normalize_committed_count(session, committed_count);
     let mut history = Vec::new();
-    let mut live_text = String::new();
+    let mut live_text = SafeText::default();
 
     let next_committed_count = assistant_lines(
         session,
         committed_count,
         |line| history.push(Line::from(line.to_string())),
-        |text| live_text = sanitize_terminal_text(text),
+        |text| live_text = SafeText::from_raw(text),
     );
 
     SnapshotProjection {
