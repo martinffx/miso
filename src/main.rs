@@ -22,7 +22,7 @@ async fn resolve_startup_state(
     let resolved_auth = miso::auth::resolve_credentials_for_startup(config, auth_store, auth_path)
         .await
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
-    let provider = miso::provider::factory::build_provider(config, &resolved_auth)
+    let provider = miso::provider::factory::build_provider(config, &resolved_auth, auth_path)
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
     let initial_settings = miso::agent::types::CallSettings {
         model: config.model.clone(),
@@ -233,7 +233,7 @@ mod tests {
                 access: SecretValue::from("access"),
                 refresh: SecretValue::from("refresh"),
                 expires: 1_000,
-                account_id: None,
+                account_id: Some("acct-1".to_string()),
             },
         );
 

@@ -264,7 +264,8 @@ pub fn parse_callback_url_for_redirect(
         .ok_or_else(|| AuthError::OAuth("missing authorization code in callback".to_string()))
 }
 
-pub fn complete_authorization<P, L, A, E, N>(
+#[cfg(test)]
+fn complete_authorization<P, L, A, E, N>(
     auth_path: P,
     launch_browser: L,
     await_callback: A,
@@ -337,8 +338,10 @@ where
                 .ok_or_else(|| AuthError::OAuth("expires_in overflow".to_string()))?,
         )
         .ok_or_else(|| AuthError::OAuth("expires_in overflow".to_string()))?;
-    let next_account_id =
-        required_account_id(extract_account_id_from_refresh(&tokens).or(account_id))?;
+    // Keep the previously verified account_id during refresh. The token
+    // endpoint response is trusted over HTTPS, but we do not re-run JWKS
+    // verification here before considering claim-derived account changes.
+    let next_account_id = required_account_id(account_id)?;
     store_openai_oauth_record(
         auth_path,
         tokens.access_token.clone(),
@@ -399,6 +402,8 @@ pub fn current_time_ms() -> Result<u64, AuthError> {
 }
 
 pub async fn refresh_access_token(refresh_token: &str) -> Result<RefreshTokenResponse, AuthError> {
+    // Keep OAuth refresh failures explicit for now. If the token endpoint
+    // proves flaky, add bounded retry and safe error-body parsing here.
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(TOKEN_EXCHANGE_TIMEOUT_SECS))
         .build()
@@ -458,15 +463,6 @@ fn extract_account_id_from_claims(claims: serde_json::Value) -> Option<String> {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string)
         })
-}
-
-fn extract_account_id_from_refresh(tokens: &RefreshTokenResponse) -> Option<String> {
-    tokens
-        .id_token
-        .as_deref()
-        .and_then(parse_jwt_claims)
-        .and_then(extract_account_id_from_claims)
-        .or_else(|| parse_jwt_claims(&tokens.access_token).and_then(extract_account_id_from_claims))
 }
 
 fn should_refresh(expires: u64, now_ms: u64) -> bool {
@@ -1041,7 +1037,7 @@ mod tests {
                 access: secret("new-access"),
                 refresh: secret("new-refresh"),
                 expires: 3_601_000,
-                account_id: "acct-2".to_string(),
+                account_id: "acct-1".to_string(),
             }
         );
     }
