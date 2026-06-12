@@ -76,15 +76,19 @@ fn main() -> std::io::Result<()> {
     match command {
         miso::cli::Command::Run => {}
         miso::cli::Command::AuthOpenAi => {
-            miso::cli::run_openai_auth_command(miso::auth::auth_store_path(), |auth_path| {
+            let auth_path = miso::auth::auth_store_path()
+                .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
+            miso::cli::run_openai_auth_command(auth_path, |auth_path| {
                 miso::auth::openai_oauth::authorize_and_store(auth_path)
             })
             .map_err(|e| std::io::Error::other(e.to_string()))?;
             return Ok(());
         }
         miso::cli::Command::AuthOpenRouter => {
+            let auth_path = miso::auth::auth_store_path()
+                .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
             miso::cli::run_openrouter_auth_command(
-                miso::auth::auth_store_path(),
+                auth_path,
                 miso::cli::prompt_for_openrouter_api_key,
             )
             .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -94,7 +98,8 @@ fn main() -> std::io::Result<()> {
 
     let config = miso::config::Config::load()
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
-    let auth_path = miso::auth::auth_store_path();
+    let auth_path = miso::auth::auth_store_path()
+        .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
     let auth_store = miso::auth::load_auth_store(&auth_path)
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidData, e))?;
 

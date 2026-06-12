@@ -39,7 +39,8 @@ pub fn build_provider(
                         .to_string(),
                 )
             })?,
-            crate::auth::auth_store_path(),
+            crate::auth::auth_store_path()
+                .map_err(|e| ProviderError::Configuration(e.to_string()))?,
         )?)),
         (crate::config::OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
             ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),

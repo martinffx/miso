@@ -3,10 +3,11 @@ pub mod openai_oauth;
 use crate::config::LEGACY_OPENAI_PROVIDER;
 pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
 use secrecy::{ExposeSecret, SecretString};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;
+use std::io;
 use std::path::{Path, PathBuf};
 const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 const OPENROUTER_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
@@ -38,24 +39,6 @@ impl PartialEq for SecretValue {
 
 impl Eq for SecretValue {}
 
-impl Serialize for SecretValue {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(self.expose_secret())
-    }
-}
-
-impl<'de> Deserialize<'de> for SecretValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        String::deserialize(deserializer).map(Self::from)
-    }
-}
-
 impl From<String> for SecretValue {
     fn from(value: String) -> Self {
         Self(SecretString::from(value))
@@ -68,30 +51,115 @@ impl From<&str> for SecretValue {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthRecord {
-    #[serde(rename = "oauth")]
     OAuth {
         access: SecretValue,
         refresh: SecretValue,
+        expires: u64,
+        account_id: Option<String>,
+    },
+    ApiKey {
+        key: SecretValue,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AuthStore {
+    records: BTreeMap<String, AuthRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+enum PersistedAuthRecord {
+    #[serde(rename = "oauth")]
+    OAuth {
+        access: String,
+        refresh: String,
         expires: u64,
         #[serde(default)]
         account_id: Option<String>,
     },
     #[serde(rename = "api_key")]
-    ApiKey { key: SecretValue },
+    ApiKey { key: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct AuthStore {
-    records: BTreeMap<String, AuthRecord>,
+struct PersistedAuthStore {
+    records: BTreeMap<String, PersistedAuthRecord>,
+}
+
+impl From<&AuthStore> for PersistedAuthStore {
+    fn from(store: &AuthStore) -> Self {
+        Self {
+            records: store
+                .records
+                .iter()
+                .map(|(provider, record)| (provider.clone(), PersistedAuthRecord::from(record)))
+                .collect(),
+        }
+    }
+}
+
+impl From<PersistedAuthStore> for AuthStore {
+    fn from(store: PersistedAuthStore) -> Self {
+        Self {
+            records: store
+                .records
+                .into_iter()
+                .map(|(provider, record)| (provider, AuthRecord::from(record)))
+                .collect(),
+        }
+    }
+}
+
+impl From<&AuthRecord> for PersistedAuthRecord {
+    fn from(record: &AuthRecord) -> Self {
+        match record {
+            AuthRecord::OAuth {
+                access,
+                refresh,
+                expires,
+                account_id,
+            } => Self::OAuth {
+                access: access.expose_secret().to_string(),
+                refresh: refresh.expose_secret().to_string(),
+                expires: *expires,
+                account_id: account_id.clone(),
+            },
+            AuthRecord::ApiKey { key } => Self::ApiKey {
+                key: key.expose_secret().to_string(),
+            },
+        }
+    }
+}
+
+impl From<PersistedAuthRecord> for AuthRecord {
+    fn from(record: PersistedAuthRecord) -> Self {
+        match record {
+            PersistedAuthRecord::OAuth {
+                access,
+                refresh,
+                expires,
+                account_id,
+            } => Self::OAuth {
+                access: SecretValue::from(access),
+                refresh: SecretValue::from(refresh),
+                expires,
+                account_id,
+            },
+            PersistedAuthRecord::ApiKey { key } => Self::ApiKey {
+                key: SecretValue::from(key),
+            },
+        }
+    }
 }
 
 impl AuthStore {
     pub fn load_from<P: AsRef<Path>>(path: P) -> Result<Self, AuthError> {
         let path = path.as_ref();
+        ensure_auth_store_path_not_symlink(path, AuthError::Read)?;
         if !path.exists() {
             return Ok(Self::default());
         }
@@ -100,17 +168,20 @@ impl AuthStore {
 
         let contents =
             fs::read_to_string(path).map_err(|err| AuthError::Read(path.to_path_buf(), err))?;
-        serde_json::from_str(&contents).map_err(|err| AuthError::Parse(path.to_path_buf(), err))
+        let persisted = serde_json::from_str::<PersistedAuthStore>(&contents)
+            .map_err(|err| AuthError::Parse(path.to_path_buf(), err))?;
+        Ok(persisted.into())
     }
 
     pub fn write_to<P: AsRef<Path>>(&self, path: P) -> Result<(), AuthError> {
         let path = path.as_ref();
+        ensure_auth_store_path_not_symlink(path, AuthError::Write)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|err| AuthError::Write(parent.to_path_buf(), err))?;
         }
 
-        let contents = serde_json::to_string_pretty(self)
+        let contents = serde_json::to_string_pretty(&PersistedAuthStore::from(self))
             .map_err(|err| AuthError::Parse(path.to_path_buf(), err))?;
 
         #[cfg(unix)]
@@ -192,11 +263,19 @@ pub enum ResolvedAuth {
     },
 }
 
-pub fn auth_store_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("miso")
-        .join("auth.json")
+pub(crate) fn auth_store_path_from(base_dir: Option<PathBuf>) -> Result<PathBuf, AuthError> {
+    base_dir
+        .map(|dir| dir.join("miso").join("auth.json"))
+        .ok_or_else(|| {
+            AuthError::MissingCredentials(
+                "unable to resolve a local data directory for auth storage; set HOME or XDG_DATA_HOME"
+                    .to_string(),
+            )
+        })
+}
+
+pub fn auth_store_path() -> Result<PathBuf, AuthError> {
+    auth_store_path_from(dirs::data_local_dir())
 }
 
 pub fn load_auth_store<P: AsRef<Path>>(path: P) -> Result<AuthStore, AuthError> {
@@ -350,8 +429,34 @@ fn repair_private_permissions(path: &Path) -> Result<(), AuthError> {
         use std::fs::Permissions;
         use std::os::unix::fs::PermissionsExt;
 
+        ensure_auth_store_path_not_symlink(path, AuthError::Read)?;
         fs::set_permissions(path, Permissions::from_mode(0o600))
             .map_err(|err| AuthError::Read(path.to_path_buf(), err))?;
+    }
+
+    Ok(())
+}
+
+fn ensure_auth_store_path_not_symlink(
+    path: &Path,
+    map_error: fn(PathBuf, io::Error) -> AuthError,
+) -> Result<(), AuthError> {
+    #[cfg(unix)]
+    {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(map_error(
+                    path.to_path_buf(),
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "auth store path must not be a symlink",
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(map_error(path.to_path_buf(), err)),
+        }
     }
 
     Ok(())
@@ -415,6 +520,8 @@ impl std::error::Error for AuthError {}
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
 
     fn secret(value: &str) -> SecretValue {
         SecretValue::from(value)
@@ -725,6 +832,49 @@ mod tests {
                 account_id: Some("acct-123".to_string()),
             })
         );
+    }
+
+    #[test]
+    fn auth_store_path_requires_data_dir_resolution() {
+        let err = auth_store_path_from(None).unwrap_err();
+
+        assert!(err.to_string().contains("data directory"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auth_store_write_rejects_symlink_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.json");
+        let path = dir.path().join("auth.json");
+        fs::write(&target, "{}\n").unwrap();
+        symlink(&target, &path).unwrap();
+
+        let mut store = AuthStore::default();
+        store.records.insert(
+            OPENROUTER_PROVIDER.to_string(),
+            AuthRecord::ApiKey {
+                key: secret("sk-or-123"),
+            },
+        );
+
+        let err = store.write_to(&path).unwrap_err();
+
+        assert!(matches!(err, AuthError::Write(_, _)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auth_store_load_rejects_symlink_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.json");
+        let path = dir.path().join("auth.json");
+        fs::write(&target, "{}\n").unwrap();
+        symlink(&target, &path).unwrap();
+
+        let err = AuthStore::load_from(&path).unwrap_err();
+
+        assert!(matches!(err, AuthError::Read(_, _)));
     }
 
     #[test]

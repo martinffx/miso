@@ -11,6 +11,7 @@ use http::Extensions;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Request, Response, StatusCode};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware, Middleware, Next};
+use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
 use reqwest_tracing::TracingMiddleware;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,10 +19,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const OPENAI_CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
 const SAFE_RESPONSE_HEADERS: &[&str] = &[
     "retry-after",
     "x-ratelimit-limit-requests",
@@ -93,9 +97,15 @@ impl Middleware for DiagnosticsMiddleware {
         if let Ok(response) = &result
             && !response.status().is_success()
         {
+            let sanitized_url = format!(
+                "{}://{}{}",
+                url.scheme(),
+                url.host_str().unwrap_or("unknown"),
+                url.path()
+            );
             tracing::warn!(
                 http_method = %method,
-                url = %url,
+                url = %sanitized_url,
                 status = %response.status(),
                 safe_headers = ?collect_safe_headers(response.headers()),
                 "provider response returned non-success status"
@@ -314,13 +324,18 @@ fn build_client(
 
     let http_client = reqwest::Client::builder()
         .default_headers(headers)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
         .build()
         .map_err(|err| {
             ProviderError::Internal(format!("failed to build OpenAI HTTP client: {err}"))
         })?;
 
+    let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
+
     Ok(ClientBuilder::new(http_client)
         .with(TracingMiddleware::default())
+        .with(RetryTransientMiddleware::new_with_policy(retry_policy))
         .with(DiagnosticsMiddleware)
         .build())
 }
@@ -655,7 +670,12 @@ fn process_sse_messages(
         }
 
         match parse_response_event(&message.data) {
-            Ok(Some(event)) => events.push(event),
+            Ok(Some(event)) => {
+                if matches!(event, ProviderEvent::Error { .. }) {
+                    return Ok(vec![event]);
+                }
+                events.push(event);
+            }
             Ok(None) => {
                 tracing::trace!(
                     event_type = message.event.as_deref().unwrap_or("message"),
@@ -778,6 +798,10 @@ impl Provider for OpenAiProvider {
                                             yield event;
                                             return;
                                         }
+                                        if matches!(event, ProviderEvent::Error { .. }) {
+                                            yield event;
+                                            return;
+                                        }
                                         yield event;
                                     }
                                 }
@@ -826,7 +850,9 @@ mod tests {
                 Ok(chunk) => match process_sse_messages(&mut decoder, &chunk) {
                     Ok(decoded) => {
                         for event in decoded {
-                            if matches!(event, ProviderEvent::Done { .. }) {
+                            if matches!(event, ProviderEvent::Done { .. })
+                                || matches!(event, ProviderEvent::Error { .. })
+                            {
                                 saw_terminal = true;
                             }
                             events.push(event);
@@ -834,7 +860,7 @@ mod tests {
                     }
                     Err(err) => {
                         events.push(ProviderEvent::Error(err));
-                        return events;
+                        saw_terminal = true;
                     }
                 },
                 Err(err) => {
@@ -842,7 +868,7 @@ mod tests {
                         message: err.to_string(),
                         retryable: false,
                     }));
-                    return events;
+                    saw_terminal = true;
                 }
             }
         }
@@ -1066,6 +1092,23 @@ mod tests {
                     retryable: false,
                 }),
             ]
+        );
+    }
+
+    #[test]
+    fn response_failed_event_is_terminal_even_if_done_frame_follows() {
+        let events = collect_stream_events(vec![Ok(
+            b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\",\"code\":\"nope\"}}}\n\ndata: [DONE]\n\n"
+                .to_vec(),
+        )]);
+
+        assert_eq!(
+            events,
+            vec![ProviderEvent::Error(ProviderError::Api {
+                message: "denied".to_string(),
+                status_code: None,
+                error_code: Some("nope".to_string()),
+            })]
         );
     }
 
