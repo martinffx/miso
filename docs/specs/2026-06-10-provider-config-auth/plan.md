@@ -174,14 +174,13 @@ Introduce a small CLI surface with `miso`, `miso auth openai`, and `miso auth op
 - Design section `API Design`
 
 **Description:**
-Implement the OpenRouter auth command. Support both interactive prompt mode and `--api-key` flag mode. The command should store the API key in the auth store without logging secrets and exit cleanly without starting the TUI.
+Implement the OpenRouter auth command in interactive prompt mode. The command should store the API key in the auth store without logging secrets and exit cleanly without starting the TUI.
 
 **Files:**
 - Modify: `src/cli.rs`
 - Modify: `src/auth.rs`
 
 **Validation:**
-- `miso auth openrouter --api-key ...` writes the expected auth record
 - Interactive path stores the same record shape
 - Auth store file is created with `0600`
 - No secret values appear in logs or error messages
