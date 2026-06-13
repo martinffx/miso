@@ -1,6 +1,7 @@
 use crate::agent::protocol::AgentEvent;
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::UiMsg;
+use ratatui::text::Text;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -12,7 +13,7 @@ use tuirealm::state::{State, StateValue};
 
 #[derive(Default)]
 pub struct StreamView {
-    text: SafeText,
+    text: Text<'static>,
 }
 
 impl StreamView {
@@ -23,7 +24,7 @@ impl StreamView {
 
 impl Component for StreamView {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        frame.render_widget(Paragraph::new(self.text.as_str()), area);
+        frame.render_widget(Paragraph::new(self.text.clone()), area);
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -31,13 +32,23 @@ impl Component for StreamView {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
-        if let (Attribute::Content, AttrValue::String(text)) = (attr, value) {
-            self.text = SafeText::from_raw(&text);
+        if attr != Attribute::Content {
+            return;
+        }
+
+        match value {
+            AttrValue::String(text) => {
+                self.text = Text::from(SafeText::from_raw(&text).into_string());
+            }
+            AttrValue::Text(text) => {
+                self.text = text;
+            }
+            _ => {}
         }
     }
 
     fn state(&self) -> State {
-        State::Single(StateValue::String(self.text.as_str().to_string()))
+        State::Single(StateValue::String(self.text.to_string()))
     }
 
     fn perform(&mut self, cmd: Cmd) -> CmdResult {
@@ -80,6 +91,21 @@ mod tests {
         assert_eq!(
             stream.state().unwrap_single(),
             StateValue::String("safe".to_string())
+        );
+    }
+
+    #[test]
+    fn stream_view_updates_content_from_text_lines() {
+        let mut stream = StreamView::new();
+
+        stream.attr(
+            Attribute::Content,
+            AttrValue::Text(Text::from(vec!["one".into(), "two".into()])),
+        );
+
+        assert_eq!(
+            stream.state().unwrap_single(),
+            StateValue::String("one\ntwo".to_string())
         );
     }
 }

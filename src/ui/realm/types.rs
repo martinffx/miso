@@ -34,7 +34,7 @@ pub enum TurnSummary {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RenderProjection {
     pub live_text: SafeText,
-    pub committed_count: usize,
+    pub committed_line_count: usize,
 }
 
 pub type AgentCommandSink = mpsc::UnboundedSender<Command>;

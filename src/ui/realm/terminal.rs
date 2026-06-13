@@ -1,18 +1,124 @@
 use std::io;
 
-use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::cursor::MoveTo;
+use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::buffer::{Buffer, Cell};
+use ratatui::crossterm::cursor::{MoveTo, position as cursor_position};
 use ratatui::crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::style::Print;
-use ratatui::crossterm::terminal::{self, supports_keyboard_enhancement};
+use ratatui::crossterm::terminal::{self, Clear, ClearType, supports_keyboard_enhancement};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Paragraph, Widget};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 
 const MIN_INLINE_VIEWPORT_HEIGHT: u16 = 8;
+
+fn initial_viewport_area(screen_size: (u16, u16), desired_height: u16, cursor_y: u16) -> Rect {
+    let height = desired_height.min(screen_size.1).max(1);
+    let y = if cursor_y.saturating_add(height) > screen_size.1 {
+        screen_size.1.saturating_sub(height)
+    } else {
+        cursor_y
+    };
+
+    Rect::new(0, y, screen_size.0, height)
+}
+
+fn next_viewport_area(previous: Rect, screen_size: (u16, u16), desired_height: u16) -> Rect {
+    let height = desired_height.min(screen_size.1).max(1);
+    let width = screen_size.0;
+    let mut y = previous.y.min(screen_size.1.saturating_sub(height));
+    let bottom = y.saturating_add(height);
+    if bottom > screen_size.1 {
+        y = screen_size.1.saturating_sub(height);
+    }
+
+    Rect::new(0, y, width, height)
+}
+
+fn stale_rows_after_shrink(previous: Rect, next: Rect) -> Option<Rect> {
+    if previous.bottom() <= next.bottom() {
+        return None;
+    }
+
+    Some(Rect::new(
+        previous.x.min(next.x),
+        next.bottom(),
+        previous.width.max(next.width),
+        previous.bottom().saturating_sub(next.bottom()),
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryInsertStep {
+    PushViewportDown {
+        draw_y: u16,
+        draw_height: u16,
+        next_viewport: Rect,
+    },
+    ScrollAbove {
+        draw_y: u16,
+        draw_height: u16,
+    },
+    FullHeight {
+        draw_height: u16,
+    },
+}
+
+fn plan_history_insert(
+    mut viewport: Rect,
+    screen_height: u16,
+    mut height: u16,
+) -> Vec<HistoryInsertStep> {
+    if height == 0 {
+        return Vec::new();
+    }
+
+    if viewport.height >= screen_height {
+        return vec![HistoryInsertStep::FullHeight {
+            draw_height: height,
+        }];
+    }
+
+    let mut steps = Vec::new();
+
+    let viewport_bottom = viewport.bottom();
+    if viewport_bottom < screen_height {
+        let draw_height = height.min(screen_height - viewport_bottom);
+        let next_viewport = Rect::new(
+            viewport.x,
+            viewport.y + draw_height,
+            viewport.width,
+            viewport.height,
+        );
+        steps.push(HistoryInsertStep::PushViewportDown {
+            draw_y: viewport.y,
+            draw_height,
+            next_viewport,
+        });
+        viewport = next_viewport;
+        height -= draw_height;
+    }
+
+    while height > 0 {
+        let draw_height = height.min(viewport.y);
+        if draw_height == 0 {
+            steps.push(HistoryInsertStep::FullHeight {
+                draw_height: height,
+            });
+            break;
+        }
+        steps.push(HistoryInsertStep::ScrollAbove {
+            draw_y: viewport.y - draw_height,
+            draw_height,
+        });
+        height -= draw_height;
+    }
+
+    steps
+}
 
 pub trait MisoTerminal {
     fn draw<F>(&mut self, render: F) -> io::Result<()>
@@ -36,20 +142,25 @@ pub struct RealmTerminal {
     kbd_enhanced: bool,
     restored: bool,
     last_height: u16,
-    last_area: Rect,
+    viewport_area: Rect,
 }
 
 impl RealmTerminal {
     pub fn new() -> io::Result<Self> {
+        let screen_size = terminal::size().unwrap_or((80, 24));
+        let cursor_y = cursor_position()
+            .map(|(_, y)| y)
+            .unwrap_or_else(|_| screen_size.1.saturating_sub(MIN_INLINE_VIEWPORT_HEIGHT));
+        let viewport_area =
+            initial_viewport_area(screen_size, MIN_INLINE_VIEWPORT_HEIGHT, cursor_y);
         #[cfg(not(test))]
-        Self::print_start_separator()?;
+        Self::reserve_viewport_rows(viewport_area.height)?;
         let mut terminal = Terminal::with_options(
             CrosstermBackend::new(io::stdout()),
             TerminalOptions {
-                viewport: Viewport::Inline(MIN_INLINE_VIEWPORT_HEIGHT),
+                viewport: Viewport::Fixed(viewport_area),
             },
         )?;
-        let last_area = terminal.get_frame().area();
         terminal::enable_raw_mode()?;
         let kbd_enhanced = Self::keyboard_enhancement_supported();
         if kbd_enhanced {
@@ -63,19 +174,20 @@ impl RealmTerminal {
             kbd_enhanced,
             restored: false,
             last_height: MIN_INLINE_VIEWPORT_HEIGHT,
-            last_area,
+            viewport_area,
         })
-    }
-
-    #[cfg(not(test))]
-    fn print_start_separator() -> io::Result<()> {
-        let (width, _) = terminal::size().unwrap_or((80, 24));
-        let line = "─".repeat(width as usize);
-        ratatui::crossterm::execute!(io::stdout(), Print(line), Print("\n"))
     }
 
     fn keyboard_enhancement_supported() -> bool {
         supports_keyboard_enhancement().unwrap_or(false)
+    }
+
+    #[cfg(not(test))]
+    fn reserve_viewport_rows(height: u16) -> io::Result<()> {
+        for _ in 0..height {
+            ratatui::crossterm::execute!(io::stdout(), Print("\n"))?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -83,13 +195,46 @@ impl RealmTerminal {
         self.last_height
     }
 
-    fn finish_inline_viewport(&mut self) -> io::Result<()> {
-        let viewport_bottom = self.terminal.get_frame().area().bottom();
+    fn finish_viewport(&mut self) -> io::Result<()> {
         ratatui::crossterm::execute!(
             self.terminal.backend_mut(),
-            MoveTo(0, viewport_bottom),
-            Print("\n"),
+            MoveTo(0, self.viewport_area.bottom().saturating_sub(1)),
+            Print("\n")
         )
+    }
+
+    fn clear_rect(&mut self, area: Rect) -> io::Result<()> {
+        for y in area.y..area.bottom() {
+            ratatui::crossterm::execute!(
+                self.terminal.backend_mut(),
+                MoveTo(area.x, y),
+                Clear(ClearType::CurrentLine)
+            )?;
+        }
+        Ok(())
+    }
+
+    fn draw_history_lines<'a>(
+        &mut self,
+        y_offset: u16,
+        lines_to_draw: u16,
+        cells: &'a [Cell],
+    ) -> io::Result<&'a [Cell]> {
+        let width = usize::from(self.viewport_area.width);
+        let draw_len = width.saturating_mul(usize::from(lines_to_draw));
+        let (to_draw, remainder) = cells.split_at(draw_len);
+        if lines_to_draw > 0 {
+            let iter = to_draw.iter().enumerate().map(|(index, cell)| {
+                (
+                    (index % width) as u16,
+                    y_offset + (index / width) as u16,
+                    cell,
+                )
+            });
+            self.terminal.backend_mut().draw(iter)?;
+            self.terminal.backend_mut().flush()?;
+        }
+        Ok(remainder)
     }
 
     fn pop_keyboard_enhancement_flags(&mut self) -> io::Result<()> {
@@ -112,19 +257,22 @@ impl MisoTerminal for RealmTerminal {
     where
         F: FnOnce(&mut Frame<'_>),
     {
-        if self.last_height != height {
-            let _ = self.terminal.draw(|_| {});
-            ratatui::crossterm::execute!(self.terminal.backend_mut(), MoveTo(0, self.last_area.y))?;
-            self.terminal = Terminal::with_options(
-                CrosstermBackend::new(io::stdout()),
-                TerminalOptions {
-                    viewport: Viewport::Inline(height),
-                },
-            )?;
-            self.last_height = height;
+        let screen_size =
+            terminal::size().unwrap_or((self.viewport_area.width, self.viewport_area.bottom()));
+        let next_area = next_viewport_area(self.viewport_area, screen_size, height);
+        if self.viewport_area != next_area {
+            let previous_area = self.viewport_area;
+            if let Some(stale_area) = stale_rows_after_shrink(previous_area, next_area) {
+                self.clear_rect(stale_area)?;
+            }
+            self.viewport_area = next_area;
+            self.terminal
+                .resize(self.viewport_area)
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            self.terminal.clear()?;
         }
-        let frame = self.terminal.draw(render)?;
-        self.last_area = frame.area;
+        self.last_height = height;
+        self.terminal.draw(render)?;
         Ok(())
     }
 
@@ -146,18 +294,57 @@ impl MisoTerminal for RealmTerminal {
                 "history insert exceeds terminal height type",
             )
         })?;
-        self.terminal.insert_before(height, |buffer| {
-            let text = Text::from(lines);
-            let paragraph = Paragraph::new(text);
-            paragraph.render(buffer.area, buffer);
-        })
+        let screen_height = terminal::size()
+            .map(|(_, height)| height)
+            .unwrap_or_else(|_| self.viewport_area.bottom());
+        let mut buffer = Buffer::empty(Rect::new(0, 0, self.viewport_area.width, height));
+        Paragraph::new(Text::from(lines)).render(buffer.area, &mut buffer);
+        let mut remaining = buffer.content.as_slice();
+
+        for step in plan_history_insert(self.viewport_area, screen_height, height) {
+            match step {
+                HistoryInsertStep::PushViewportDown {
+                    draw_y,
+                    draw_height,
+                    next_viewport,
+                } => {
+                    self.terminal.backend_mut().scroll_region_down(
+                        self.viewport_area.y..next_viewport.bottom(),
+                        draw_height,
+                    )?;
+                    remaining = self.draw_history_lines(draw_y, draw_height, remaining)?;
+                    self.viewport_area = next_viewport;
+                    self.terminal
+                        .resize(self.viewport_area)
+                        .map_err(|err| io::Error::other(err.to_string()))?;
+                }
+                HistoryInsertStep::ScrollAbove {
+                    draw_y,
+                    draw_height,
+                } => {
+                    self.terminal
+                        .backend_mut()
+                        .scroll_region_up(0..self.viewport_area.y, draw_height)?;
+                    remaining = self.draw_history_lines(draw_y, draw_height, remaining)?;
+                }
+                HistoryInsertStep::FullHeight { draw_height } => {
+                    let _ = draw_height;
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "full-height fixed viewport history insertion cannot preserve the live viewport",
+                    ));
+                }
+            }
+        }
+
+        Ok(())
     }
 
     fn restore(&mut self) -> io::Result<()> {
         if self.restored {
             return Ok(());
         }
-        let viewport_result = self.finish_inline_viewport();
+        let viewport_result = self.finish_viewport();
         let keyboard_result = self.pop_keyboard_enhancement_flags();
         let cursor_result = self.terminal.show_cursor();
         let raw_mode_result = terminal::disable_raw_mode();
@@ -212,5 +399,109 @@ mod tests {
         terminal.draw_with_height(12, |_frame| {}).unwrap();
 
         assert_eq!(terminal.last_height(), 12);
+    }
+
+    #[test]
+    fn insert_history_accepts_non_empty_lines() {
+        let Ok(mut terminal) = RealmTerminal::new() else {
+            return;
+        };
+
+        let result = terminal.insert_history(vec![Line::from("history")]);
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn initial_viewport_area_starts_at_cursor_when_it_fits() {
+        assert_eq!(
+            initial_viewport_area((80, 24), 8, 10),
+            Rect::new(0, 10, 80, 8)
+        );
+    }
+
+    #[test]
+    fn initial_viewport_area_bottom_aligns_when_cursor_would_overflow() {
+        assert_eq!(
+            initial_viewport_area((80, 24), 8, 20),
+            Rect::new(0, 16, 80, 8)
+        );
+    }
+
+    #[test]
+    fn viewport_area_grows_without_reanchoring_from_cursor() {
+        let previous = Rect::new(0, 10, 80, 3);
+
+        let next = next_viewport_area(previous, (80, 24), 8);
+
+        assert_eq!(next, Rect::new(0, 10, 80, 8));
+    }
+
+    #[test]
+    fn viewport_area_bottom_aligns_when_growth_would_overflow() {
+        let previous = Rect::new(0, 18, 80, 4);
+
+        let next = next_viewport_area(previous, (80, 24), 8);
+
+        assert_eq!(next, Rect::new(0, 16, 80, 8));
+    }
+
+    #[test]
+    fn stale_rows_after_shrink_are_below_new_viewport() {
+        let previous = Rect::new(0, 10, 80, 8);
+        let next = Rect::new(0, 10, 80, 3);
+
+        assert_eq!(
+            stale_rows_after_shrink(previous, next),
+            Some(Rect::new(0, 13, 80, 5))
+        );
+    }
+
+    #[test]
+    fn stale_rows_after_shrink_clears_across_width_changes() {
+        let previous = Rect::new(0, 10, 80, 8);
+        let next = Rect::new(0, 10, 100, 3);
+
+        assert_eq!(
+            stale_rows_after_shrink(previous, next),
+            Some(Rect::new(0, 13, 100, 5))
+        );
+    }
+
+    #[test]
+    fn history_insert_plan_pushes_viewport_down_before_bottom_alignment() {
+        let steps = plan_history_insert(Rect::new(0, 10, 80, 4), 20, 3);
+
+        assert_eq!(
+            steps,
+            vec![HistoryInsertStep::PushViewportDown {
+                draw_y: 10,
+                draw_height: 3,
+                next_viewport: Rect::new(0, 13, 80, 4),
+            }]
+        );
+    }
+
+    #[test]
+    fn history_insert_plan_scrolls_above_bottom_aligned_viewport() {
+        let steps = plan_history_insert(Rect::new(0, 16, 80, 4), 20, 2);
+
+        assert_eq!(
+            steps,
+            vec![HistoryInsertStep::ScrollAbove {
+                draw_y: 14,
+                draw_height: 2,
+            }]
+        );
+    }
+
+    #[test]
+    fn history_insert_plan_handles_full_height_viewport() {
+        let steps = plan_history_insert(Rect::new(0, 0, 80, 20), 20, 2);
+
+        assert_eq!(
+            steps,
+            vec![HistoryInsertStep::FullHeight { draw_height: 2 }]
+        );
     }
 }

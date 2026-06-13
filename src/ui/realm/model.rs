@@ -7,7 +7,7 @@ use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, Composer, GlobalEvents, StatusLine, StreamView,
 };
-use crate::ui::realm::projection::{project_session_snapshot, uncommitted_history_text};
+use crate::ui::realm::projection::{plan_line_commit, render_session_lines};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{
@@ -16,6 +16,7 @@ use crate::ui::realm::types::{
 use crate::ui::theme::UiTheme;
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::Style;
+use ratatui::text::Text;
 use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
@@ -28,11 +29,27 @@ const STATUS_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutMetrics {
+    viewport_height: u16,
+    stream_height: u16,
+    composer_height: u16,
+    status_height: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutAreas {
+    stream: ratatui::layout::Rect,
+    composer: ratatui::layout::Rect,
+    status: ratatui::layout::Rect,
+}
+
 pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
     terminal: Option<T>,
     command_sink: Option<AgentCommandSink>,
     agent_events: Option<AgentEventSource>,
+    latest_session: Option<Session>,
     projection: RenderProjection,
     turn: TurnSummary,
     status_tick: usize,
@@ -112,6 +129,7 @@ impl<T: MisoTerminal> Model<T> {
             terminal: opts.terminal,
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
+            latest_session: None,
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -132,6 +150,7 @@ impl<T: MisoTerminal> Model<T> {
             terminal: opts.terminal,
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
+            latest_session: None,
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -285,41 +304,73 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
-        let snapshot = project_session_snapshot(&session, self.projection.committed_count);
+        self.latest_session = Some(session.clone());
+        self.replan_session(&session);
+    }
+
+    fn replan_latest_session(&mut self) {
+        if let Some(session) = self.latest_session.clone() {
+            self.replan_session(&session);
+        }
+    }
+
+    fn replan_session(&mut self, session: &Session) {
+        let rendered = render_session_lines(session);
+        let stream_height = self.current_stream_height();
+        let plan = plan_line_commit(
+            &rendered,
+            self.projection.committed_line_count,
+            stream_height,
+        );
 
         let mut history_inserted = true;
-        if !snapshot.history.is_empty()
+        if !plan.newly_committed.is_empty()
             && let Some(terminal) = self.terminal.as_mut()
-            && let Err(err) = terminal.insert_history(snapshot.history)
+            && let Err(err) = terminal.insert_history(plan.newly_committed)
         {
             tracing::warn!(error = %err, "failed to insert finalized output into terminal history");
             history_inserted = false;
         }
 
-        let next_live_text;
-        if history_inserted {
-            self.projection.committed_count = snapshot.next_committed_count;
-            next_live_text = snapshot.live_text;
+        let visible_tail = if history_inserted {
+            self.projection.committed_line_count = plan.next_committed_line_count;
+            plan.visible_tail
         } else {
-            let mut uncommitted_text =
-                uncommitted_history_text(&session, self.projection.committed_count);
-            if !snapshot.live_text.as_str().is_empty() {
-                if !uncommitted_text.is_empty() {
-                    uncommitted_text.push('\n');
-                }
-                uncommitted_text.push_str(snapshot.live_text.as_str());
-            }
-            next_live_text = SafeText::from_raw(&uncommitted_text);
-        }
+            rendered
+                .lines
+                .get(self.projection.committed_line_count..)
+                .unwrap_or(&[])
+                .to_vec()
+        };
+
+        let next_live_text = Self::rendered_lines_to_safe_text(&visible_tail);
 
         if self.projection.live_text.as_str() != next_live_text.as_str() {
             self.projection.live_text = next_live_text.clone();
             let _ = self.app.attr(
                 &Id::Stream,
                 Attribute::Content,
-                AttrValue::String(next_live_text.into_string()),
+                AttrValue::Text(Text::from(visible_tail)),
             );
         }
+    }
+
+    fn current_stream_height(&self) -> u16 {
+        let Some(terminal) = self.terminal.as_ref() else {
+            return u16::MAX;
+        };
+
+        let terminal_height = terminal.size().map(|(_, height)| height).unwrap_or(24);
+        Self::layout_metrics(self.composer_line_count(), terminal_height).stream_height
+    }
+
+    fn rendered_lines_to_safe_text(rendered: &[ratatui::text::Line<'static>]) -> SafeText {
+        let text = rendered
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        SafeText::from_raw(&text)
     }
 
     pub fn update(&mut self, msg: UiMsg) {
@@ -373,6 +424,7 @@ impl<T: MisoTerminal> Model<T> {
     fn composer_changed(&mut self, line_count: usize) {
         self.last_interrupt = None;
         self.composer_line_count = line_count.max(1);
+        self.replan_latest_session();
         self.redraw = true;
     }
 
@@ -442,11 +494,37 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn restore_terminal(&mut self) -> io::Result<()> {
+        self.flush_stable_uncommitted_lines();
         if let Some(terminal) = self.terminal.as_mut() {
             terminal.restore()?;
         }
 
         Ok(())
+    }
+
+    fn flush_stable_uncommitted_lines(&mut self) {
+        let Some(session) = &self.latest_session else {
+            return;
+        };
+
+        let rendered = render_session_lines(session);
+        let flush_until = rendered.stable_line_count.min(rendered.lines.len());
+        let committed = self.projection.committed_line_count.min(flush_until);
+        if committed >= flush_until {
+            return;
+        }
+
+        let lines = rendered.lines[committed..flush_until].to_vec();
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+
+        if let Err(err) = terminal.insert_history(lines) {
+            tracing::warn!(error = %err, "failed to flush stable output into terminal history");
+            return;
+        }
+
+        self.projection.committed_line_count = flush_until;
     }
 
     pub fn view(&mut self) -> io::Result<()> {
@@ -457,30 +535,15 @@ impl<T: MisoTerminal> Model<T> {
 
         let terminal_size = terminal.size().unwrap_or((24, 24));
         let terminal_height = terminal_size.1;
-        let composer_height = Self::composer_height(composer_line_count, terminal_height);
-        let desired_height = MIN_STREAM_HEIGHT + STATUS_HEIGHT + composer_height;
-        let cap = ((terminal_height as u32 * 8).saturating_add(9) / 10) as u16;
-        let viewport_height = desired_height.min(cap);
+        let metrics = Self::layout_metrics(composer_line_count, terminal_height);
 
         let app = &mut self.app;
-        terminal.draw_with_height(viewport_height, |frame| {
-            let stream_height = frame
-                .area()
-                .height
-                .saturating_sub(STATUS_HEIGHT)
-                .saturating_sub(composer_height);
-            let chunks = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Length(stream_height),
-                    Constraint::Length(STATUS_HEIGHT),
-                    Constraint::Length(composer_height),
-                ])
-                .split(frame.area());
+        terminal.draw_with_height(metrics.viewport_height, |frame| {
+            let areas = Self::layout_areas(frame.area(), metrics);
 
-            app.view(&Id::Stream, frame, chunks[0]);
-            app.view(&Id::Status, frame, chunks[1]);
-            app.view(&Id::Composer, frame, chunks[2]);
+            app.view(&Id::Stream, frame, areas.stream);
+            app.view(&Id::Composer, frame, areas.composer);
+            app.view(&Id::Status, frame, areas.status);
         })?;
         self.redraw = false;
         Ok(())
@@ -501,6 +564,40 @@ impl<T: MisoTerminal> Model<T> {
             .max(MIN_COMPOSER_HEIGHT);
 
         preferred_height.min(max_height)
+    }
+
+    fn layout_metrics(line_count: usize, terminal_height: u16) -> LayoutMetrics {
+        let composer_height = Self::composer_height(line_count, terminal_height);
+        let desired_height = MIN_STREAM_HEIGHT + STATUS_HEIGHT + composer_height;
+        let viewport_height = desired_height.min(terminal_height);
+        let stream_height = viewport_height
+            .saturating_sub(STATUS_HEIGHT)
+            .saturating_sub(composer_height)
+            .max(MIN_STREAM_HEIGHT.min(viewport_height));
+
+        LayoutMetrics {
+            viewport_height,
+            stream_height,
+            composer_height,
+            status_height: STATUS_HEIGHT,
+        }
+    }
+
+    fn layout_areas(area: ratatui::layout::Rect, metrics: LayoutMetrics) -> LayoutAreas {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(metrics.stream_height),
+                Constraint::Length(metrics.composer_height),
+                Constraint::Length(metrics.status_height),
+            ])
+            .split(area);
+
+        LayoutAreas {
+            stream: chunks[0],
+            composer: chunks[1],
+            status: chunks[2],
+        }
     }
 }
 
@@ -742,11 +839,11 @@ mod tests {
 
         model.apply_session_snapshot(session);
 
-        assert_eq!(model.projection.committed_count, 1);
-        assert_eq!(model.projection.live_text.as_str(), "partial");
+        assert_eq!(model.projection.committed_line_count, 0);
+        assert_eq!(model.projection.live_text.as_str(), "hello\npartial");
         assert_eq!(
             model.app.state(&Id::Stream).unwrap().unwrap_single(),
-            tuirealm::state::StateValue::String("partial".to_string())
+            tuirealm::state::StateValue::String("hello\npartial".to_string())
         );
     }
 
@@ -767,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn finalized_assistant_snapshot_commits_history_and_clears_live_projection() {
+    fn finalized_assistant_snapshot_without_terminal_keeps_visible_projection() {
         let mut session = Session::default();
         session.log.push(Entry::new_user("hello"));
         session
@@ -779,8 +876,8 @@ mod tests {
 
         model.apply_session_snapshot(session);
 
-        assert_eq!(model.projection.committed_count, 2);
-        assert_eq!(model.projection.live_text.as_str(), "");
+        assert_eq!(model.projection.committed_line_count, 0);
+        assert_eq!(model.projection.live_text.as_str(), "hello\nhi\nthere");
     }
 
     #[test]
@@ -799,7 +896,8 @@ mod tests {
 
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
-        assert_eq!(model.projection.committed_count, 1);
+        assert_eq!(terminal.inserted[0].len(), 2);
+        assert_eq!(model.projection.committed_line_count, 2);
     }
 
     #[test]
@@ -819,8 +917,114 @@ mod tests {
 
         model.apply_session_snapshot(session);
 
-        assert_eq!(model.projection.committed_count, 0);
+        assert_eq!(model.projection.committed_line_count, 0);
         assert_eq!(model.projection.live_text.as_str(), "hi");
+    }
+
+    #[test]
+    fn composer_changed_replans_latest_session_without_new_snapshot() {
+        let terminal = FakeTerminal {
+            last_height: 8,
+            fail_insert: true,
+            ..FakeTerminal::default()
+        };
+        let mut session = Session::default();
+        session.log.push(assistant_entry(
+            "one\ntwo\nthree\nfour\nfive",
+            EntryStatus::Finalized,
+        ));
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        model.apply_session_snapshot(session);
+        assert_eq!(model.projection.committed_line_count, 0);
+
+        model.terminal.as_mut().unwrap().fail_insert = false;
+
+        model.update(UiMsg::ComposerChanged(4));
+
+        assert_eq!(model.projection.committed_line_count, 4);
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.inserted.len(), 1);
+        assert_eq!(terminal.inserted[0].len(), 4);
+    }
+
+    #[test]
+    fn composer_changed_does_not_commit_streaming_partial_tail() {
+        let terminal = FakeTerminal {
+            last_height: 5,
+            ..FakeTerminal::default()
+        };
+        let mut session = Session::default();
+        session
+            .log
+            .push(assistant_entry("stable\npartial", EntryStatus::Streaming));
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        model.apply_session_snapshot(session);
+        model.update(UiMsg::ComposerChanged(3));
+
+        assert_eq!(model.projection.committed_line_count, 1);
+        assert_eq!(model.projection.live_text.as_str(), "partial");
+    }
+
+    #[test]
+    fn restore_flushes_stable_uncommitted_lines() {
+        let terminal = FakeTerminal {
+            fail_insert: true,
+            last_height: 8,
+            ..FakeTerminal::default()
+        };
+        let mut session = Session::default();
+        session
+            .log
+            .push(assistant_entry("one\ntwo", EntryStatus::Finalized));
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        model.apply_session_snapshot(session);
+        model.terminal.as_mut().unwrap().fail_insert = false;
+
+        model.restore_terminal().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.inserted.len(), 1);
+        assert_eq!(terminal.inserted[0].len(), 2);
+        assert!(terminal.restored);
+    }
+
+    #[test]
+    fn restore_does_not_flush_unstable_streaming_partial() {
+        let terminal = FakeTerminal {
+            fail_insert: true,
+            last_height: 8,
+            ..FakeTerminal::default()
+        };
+        let mut session = Session::default();
+        session
+            .log
+            .push(assistant_entry("stable\npartial", EntryStatus::Streaming));
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        model.apply_session_snapshot(session);
+        model.terminal.as_mut().unwrap().fail_insert = false;
+
+        model.restore_terminal().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.inserted.len(), 1);
+        assert_eq!(terminal.inserted[0].len(), 1);
+        assert_eq!(terminal.inserted[0][0].to_string(), "stable");
     }
 
     #[test]
@@ -1048,6 +1252,30 @@ mod tests {
     }
 
     #[test]
+    fn layout_metrics_use_full_terminal_height_cap() {
+        let metrics = Model::<RealmTerminal>::layout_metrics(30, 10);
+
+        assert_eq!(metrics.viewport_height, 10);
+        assert_eq!(metrics.stream_height, 1);
+        assert_eq!(metrics.status_height, 1);
+        assert_eq!(metrics.composer_height, 8);
+    }
+
+    #[test]
+    fn layout_areas_order_stream_composer_status() {
+        let metrics = Model::<RealmTerminal>::layout_metrics(2, 10);
+        let areas = Model::<RealmTerminal>::layout_areas(
+            ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
+            metrics,
+        );
+
+        assert_eq!(areas.stream.y, 0);
+        assert_eq!(areas.composer.y, areas.stream.bottom());
+        assert_eq!(areas.status.y, areas.composer.bottom());
+        assert_eq!(areas.status.bottom(), metrics.viewport_height);
+    }
+
+    #[test]
     fn cursor_visibility_toggles_every_second_tick_for_blinking() {
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -1169,7 +1397,7 @@ mod tests {
     }
 
     #[test]
-    fn view_height_caps_at_eighty_percent() {
+    fn view_height_caps_at_terminal_height() {
         let terminal = TestBackendTerminal::new(80, 10);
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
@@ -1197,8 +1425,7 @@ mod tests {
         model.view().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
-        // 80% of 10 = 8, so height should be capped at 8
-        assert_eq!(terminal.last_height, 8);
+        assert_eq!(terminal.last_height, 10);
     }
 
     #[test]

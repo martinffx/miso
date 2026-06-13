@@ -1,0 +1,289 @@
+{
+  "feature": "dynamic-persistent-viewport-rendered-session",
+  "spec": "docs/specs/2026-06-13-dynamic-persistent-viewport-rendered-session/design.md",
+  "goal": "Implement a Codex-style dynamic persistent inline viewport that renders agent-owned sessions as line-oriented UI output with native scrollback commitment.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Rendered-Line Projection Core",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Implement rendered-session projection",
+          "depends_on": [],
+          "inputs": [
+            "Session, Entry, Role, and EntryStatus in src/agent/types.rs",
+            "Current projection behavior in src/ui/realm/projection.rs",
+            "Line stability rules from design.md"
+          ],
+          "description": "Replace entry-oriented projection with pure rendered-line projection. Introduce RenderedSession, RenderedLine, and LineCommitPlan. Render finalized user entries, finalized/interrupted assistant entries, and stable complete streaming lines. Keep trailing streaming partial lines uncommitted. Preserve sanitization before text reaches terminal rendering.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "stable finalized user and assistant lines",
+              "streaming stable-prefix lines plus unstable trailing partial text",
+              "monotonic commit cursor behavior",
+              "stream-height visible tail behavior",
+              "terminal-control sanitization"
+            ],
+            "acceptance": [
+              "projection is pure and does not perform terminal IO",
+              "rendered stable line count follows design.md stability rules",
+              "commit planning never moves the committed cursor backward"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Replace entry cursor state with line cursor state",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Existing RenderProjection in src/ui/realm/types.rs",
+            "Rendered projection output from T1"
+          ],
+          "description": "Replace committed_count with committed_line_count. Store visible rendered tail state in a form usable by the stream component. Keep the committed cursor monotonic and advance it only after terminal insertion succeeds.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "failed history insertion does not advance the cursor",
+              "entry-count assumptions are removed from projection/model state"
+            ],
+            "acceptance": [
+              "model state tracks committed rendered lines, not committed session entries",
+              "terminal insertion success is required before committed_line_count advances"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Stream And Layout Shape",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Make stream rendering line-oriented",
+          "depends_on": ["T1", "T2"],
+          "inputs": [
+            "Current stream component in src/ui/realm/components/stream.rs",
+            "Rendered tail output from T1 and T2"
+          ],
+          "description": "Update StreamView to render projected lines rather than only one SafeText string. Keep sanitization responsibility at the projection/text boundary. Preserve existing component behavior where possible.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/stream.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "stream component renders multiple projected lines",
+              "stream sanitization tests still pass or are updated to the new boundary"
+            ],
+            "acceptance": [
+              "stream visible tail can be updated from rendered line vectors",
+              "raw unsanitized session text does not bypass projection/text sanitization"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Centralize layout metrics and reorder main UI",
+          "depends_on": [],
+          "inputs": [
+            "Current layout in src/ui/realm/model.rs",
+            "Composer line-count behavior in src/ui/realm/components/composer.rs",
+            "Target layout order from design.md: stream, composer, status"
+          ],
+          "description": "Extract shared layout metric calculation for desired viewport height, composer visible height, status height, and stream height. Change layout order to stream, composer, status. Allocate status from the bottom, composer immediately above status, and stream above composer. Remove the current 80% terminal-height cap in favor of min(desired_height, terminal_height).",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/realm/model.rs"]
+          },
+          "validation": {
+            "tests": [
+              "status is below composer",
+              "composer growth shrinks stream before overflow",
+              "status remains bottom-most inside the live viewport"
+            ],
+            "acceptance": [
+              "layout order is stream, composer, status",
+              "layout metrics are shared by draw and commit-planning paths"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Persistent Terminal Viewport",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Replace inline viewport recreation with persistent fixed viewport mutation",
+          "depends_on": [],
+          "inputs": [
+            "Current RealmTerminal in src/ui/realm/terminal.rs",
+            "Ratatui Viewport::Fixed(Rect) and Terminal::resize(Rect) behavior",
+            "Dynamic viewport rules from design.md"
+          ],
+          "description": "Stop recreating Terminal::with_options(Viewport::Inline(height)) on height changes. Remove standalone native separator behavior, last_area, and the cursor-position recreation workaround. Track bridge-owned viewport area. Grow, shrink, move, and invalidate the viewport through persistent mutation. Clear stale rows after shrink and force repaint when the viewport changes.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/realm/terminal.rs"]
+          },
+          "validation": {
+            "tests": [
+              "draw_with_height does not recreate terminal on height changes",
+              "viewport grow, shrink, stale-row clearing, and full repaint invalidation through extracted helper logic where possible"
+            ],
+            "acceptance": [
+              "composer height changes mutate a persistent viewport instead of recreating an inline viewport",
+              "standalone native separator behavior is removed"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Implement custom native history insertion for fixed viewport",
+          "depends_on": ["T5"],
+          "inputs": [
+            "Existing insert_history(Vec<Line<'static>>) behavior",
+            "Ratatui/crossterm scrolling-region support",
+            "Bridge-owned viewport area from T5"
+          ],
+          "description": "Replace reliance on inline-only Terminal::insert_before(). Insert committed rendered lines into native scrollback above the live viewport. Preserve current live viewport content and repaint after insertion. Handle viewport-at-bottom and full-height viewport cases conservatively.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/realm/terminal.rs"]
+          },
+          "validation": {
+            "tests": [
+              "history insertion lands above the viewport after viewport size changes",
+              "full-height viewport fallback behavior"
+            ],
+            "acceptance": [
+              "inserted stable lines appear in native scrollback above the current live viewport",
+              "fixed viewport path does not rely on inline-only Terminal::insert_before()"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Model Orchestration",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Re-plan rendered lines on session snapshots and composer changes",
+          "depends_on": ["T2", "T3", "T4", "T6"],
+          "inputs": [
+            "Projection from P1",
+            "Layout metrics from T4",
+            "Terminal insertion from T6"
+          ],
+          "description": "Store the latest Session in Model. On SessionSnapshot, render session lines, compute stream height, plan commits, insert stable overflow, update the line cursor, and update the visible stream tail. On ComposerChanged, re-run the same planning against the retained latest session. Keep insertion failure behavior conservative: no cursor advance and no line loss.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "ComposerChanged re-plans without a new snapshot",
+              "composer growth commits stable overflow",
+              "streaming partial tail is not committed",
+              "insertion failure preserves uncommitted visible content"
+            ],
+            "acceptance": [
+              "session snapshots and composer line changes use the same rendered-line commit path",
+              "latest Session is retained only as projection source, not as a second canonical session"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Flush remaining stable lines before restore",
+          "depends_on": ["T7"],
+          "inputs": [
+            "Projection from P1",
+            "Latest session state from T7",
+            "Terminal restore path in src/ui/realm/model.rs and src/ui/realm/terminal.rs"
+          ],
+          "description": "Before terminal restore on exit, render the current session and insert all remaining stable uncommitted lines. Keep terminal restore responsible only for raw mode, cursor, keyboard flags, and terminal cleanup. Do not flush unstable trailing streaming partials.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/terminal.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "restore flushes stable uncommitted lines",
+              "unstable streaming partial is not inserted"
+            ],
+            "acceptance": [
+              "stable transcript remains in native scrollback after exit",
+              "terminal restore remains focused on terminal state cleanup"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Verification",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Update focused tests and run quality gates",
+          "depends_on": ["T8"],
+          "inputs": [
+            "Completed implementation from P1 through P4",
+            "Existing Rust test organization and commands"
+          ],
+          "description": "Add or update unit tests in projection, model, stream component, and terminal bridge. Prefer pure helper tests for terminal viewport math and command planning. Avoid expanding live terminal/raw-mode tests beyond minimal smoke coverage. Run the focused and full quality gates.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/terminal.rs",
+              "src/ui/realm/components/stream.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo check",
+              "cargo test --lib ui::realm",
+              "cargo test --test agent_loop",
+              "cargo test"
+            ],
+            "acceptance": [
+              "all focused realm tests pass",
+              "full project test suite passes"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
