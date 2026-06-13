@@ -7,6 +7,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::style::Print;
 use ratatui::crossterm::terminal::{self, supports_keyboard_enhancement};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Paragraph, Widget};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
@@ -35,16 +36,20 @@ pub struct RealmTerminal {
     kbd_enhanced: bool,
     restored: bool,
     last_height: u16,
+    last_area: Rect,
 }
 
 impl RealmTerminal {
     pub fn new() -> io::Result<Self> {
+        #[cfg(not(test))]
+        Self::print_start_separator()?;
         let mut terminal = Terminal::with_options(
             CrosstermBackend::new(io::stdout()),
             TerminalOptions {
                 viewport: Viewport::Inline(MIN_INLINE_VIEWPORT_HEIGHT),
             },
         )?;
+        let last_area = terminal.get_frame().area();
         terminal::enable_raw_mode()?;
         let kbd_enhanced = Self::keyboard_enhancement_supported();
         if kbd_enhanced {
@@ -58,7 +63,15 @@ impl RealmTerminal {
             kbd_enhanced,
             restored: false,
             last_height: MIN_INLINE_VIEWPORT_HEIGHT,
+            last_area,
         })
+    }
+
+    #[cfg(not(test))]
+    fn print_start_separator() -> io::Result<()> {
+        let (width, _) = terminal::size().unwrap_or((80, 24));
+        let line = "─".repeat(width as usize);
+        ratatui::crossterm::execute!(io::stdout(), Print(line), Print("\n"))
     }
 
     fn keyboard_enhancement_supported() -> bool {
@@ -83,10 +96,7 @@ impl RealmTerminal {
         if !self.kbd_enhanced {
             return Ok(());
         }
-        ratatui::crossterm::execute!(
-            self.terminal.backend_mut(),
-            PopKeyboardEnhancementFlags
-        )
+        ratatui::crossterm::execute!(self.terminal.backend_mut(), PopKeyboardEnhancementFlags)
     }
 }
 
@@ -104,6 +114,7 @@ impl MisoTerminal for RealmTerminal {
     {
         if self.last_height != height {
             let _ = self.terminal.draw(|_| {});
+            ratatui::crossterm::execute!(self.terminal.backend_mut(), MoveTo(0, self.last_area.y))?;
             self.terminal = Terminal::with_options(
                 CrosstermBackend::new(io::stdout()),
                 TerminalOptions {
@@ -112,12 +123,14 @@ impl MisoTerminal for RealmTerminal {
             )?;
             self.last_height = height;
         }
-        self.terminal.draw(render)?;
+        let frame = self.terminal.draw(render)?;
+        self.last_area = frame.area;
         Ok(())
     }
 
     fn size(&self) -> io::Result<(u16, u16)> {
-        let size = self.terminal
+        let size = self
+            .terminal
             .size()
             .map_err(|e| io::Error::other(e.to_string()))?;
         Ok((size.width, size.height))
@@ -196,9 +209,7 @@ mod tests {
         };
         assert_eq!(terminal.last_height(), MIN_INLINE_VIEWPORT_HEIGHT);
 
-        terminal
-            .draw_with_height(12, |_frame| {})
-            .unwrap();
+        terminal.draw_with_height(12, |_frame| {}).unwrap();
 
         assert_eq!(terminal.last_height(), 12);
     }
