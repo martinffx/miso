@@ -183,7 +183,7 @@ Approach C matches the product model and Codex behavior while preserving `tui-re
 
 ```text
 ╭────────────────────────────╮
-│ rendered session tail       │
+│ rendered session tail      │
 ├────────────────────────────┤
 │ composer line 1            │
 │ composer line 2            │
@@ -497,3 +497,195 @@ Manual verification:
 - Should tool calls/results have a dedicated rendered line format in this version, or is plain text placeholder formatting enough until protocol v2 expands?
 - Should interrupted assistant entries include an explicit visual marker in rendered session lines?
 - Should markdown holdback be added later for reflow-prone blocks such as tables and code fences?
+
+## Implementation Plan Draft
+
+Status: draft for review
+
+### Planning Assumptions
+
+- Use `Viewport::Fixed(Rect)` plus `Terminal::resize(Rect)` as the first implementation path for persistent viewport mutation.
+- Implement custom native history insertion because Ratatui `Terminal::insert_before()` is inline-viewport-specific.
+- Render user messages as simple stable rendered text lines in the stream projection.
+- Render tool entries as plain placeholder lines if present; richer tool rendering remains out of scope.
+- Keep terminal-width reflow and markdown holdback out of scope for this version.
+
+### Phase P1: Rendered-Line Projection Core
+
+#### T1: Implement Rendered-Session Projection
+
+**Inputs:**
+- `Session`, `Entry`, `Role`, and `EntryStatus` in `src/agent/types.rs`.
+- Current projection behavior in `src/ui/realm/projection.rs`.
+- Line stability rules from this spec.
+
+**Description:**
+Replace entry-oriented projection with pure rendered-line projection. Introduce `RenderedSession`, `RenderedLine`, and `LineCommitPlan`. Render finalized user entries, finalized/interrupted assistant entries, and stable complete streaming lines. Keep trailing streaming partial lines uncommitted. Preserve sanitization before text reaches terminal rendering.
+
+**Files:**
+- Modify `src/ui/realm/projection.rs`.
+- Modify `src/ui/realm/types.rs` if projection state types move there.
+
+**Validation:**
+- Unit tests cover stable finalized user and assistant lines.
+- Unit tests cover streaming stable-prefix lines plus unstable trailing partial text.
+- Unit tests cover monotonic commit cursor behavior.
+- Unit tests cover stream-height visible tail behavior.
+- Unit tests cover terminal-control sanitization.
+
+#### T2: Replace Entry Cursor State With Line Cursor State
+
+**Inputs:**
+- Existing `RenderProjection` in `src/ui/realm/types.rs`.
+- Rendered projection output from T1.
+
+**Description:**
+Replace `committed_count` with `committed_line_count`. Store visible rendered tail state in a form usable by the stream component. Keep the committed cursor monotonic and advance it only after terminal insertion succeeds.
+
+**Files:**
+- Modify `src/ui/realm/types.rs`.
+- Modify `src/ui/realm/model.rs`.
+
+**Validation:**
+- Model tests prove failed history insertion does not advance the cursor.
+- Existing entry-count assumptions are removed from projection/model state.
+
+### Phase P2: Stream And Layout Shape
+
+#### T3: Make Stream Rendering Line-Oriented
+
+**Inputs:**
+- Current stream component in `src/ui/realm/components/stream.rs`.
+- Rendered tail output from T1 and T2.
+
+**Description:**
+Update `StreamView` to render projected lines rather than only one `SafeText` string. Keep sanitization responsibility at the projection/text boundary. Preserve existing component behavior where possible.
+
+**Files:**
+- Modify `src/ui/realm/components/stream.rs`.
+- Modify `src/ui/realm/model.rs` call sites.
+
+**Validation:**
+- Component tests render multiple projected lines.
+- Existing stream sanitization tests still pass or are updated to the new boundary.
+
+#### T4: Centralize Layout Metrics And Reorder Main UI
+
+**Inputs:**
+- Current layout in `src/ui/realm/model.rs`.
+- Composer line-count behavior in `src/ui/realm/components/composer.rs`.
+- Target layout order from this spec: stream, composer, status.
+
+**Description:**
+Extract shared layout metric calculation for desired viewport height, composer visible height, status height, and stream height. Change layout order to stream, composer, status. Allocate status from the bottom, composer immediately above status, and stream above composer. Remove the current 80% terminal-height cap in favor of `min(desired_height, terminal_height)`.
+
+**Files:**
+- Modify `src/ui/realm/model.rs`.
+
+**Validation:**
+- Render/layout tests prove status is below composer.
+- Composer growth shrinks stream before overflow.
+- Status remains bottom-most inside the live viewport.
+
+### Phase P3: Persistent Terminal Viewport
+
+#### T5: Replace Inline Viewport Recreation With Persistent Fixed Viewport Mutation
+
+**Inputs:**
+- Current `RealmTerminal` in `src/ui/realm/terminal.rs`.
+- Ratatui `Viewport::Fixed(Rect)` and `Terminal::resize(Rect)` behavior.
+- Dynamic viewport rules from this spec.
+
+**Description:**
+Stop recreating `Terminal::with_options(Viewport::Inline(height))` on height changes. Remove standalone native separator behavior, `last_area`, and the cursor-position recreation workaround. Track bridge-owned viewport area. Grow, shrink, move, and invalidate the viewport through persistent mutation. Clear stale rows after shrink and force repaint when the viewport changes.
+
+**Files:**
+- Modify `src/ui/realm/terminal.rs`.
+
+**Validation:**
+- Terminal tests prove `draw_with_height` does not recreate terminal on height changes.
+- Tests cover grow, shrink, stale-row clearing, and full repaint invalidation through extracted helper logic where possible.
+- Manual verification confirms `Shift+Enter` grows composer without full UI jump.
+
+#### T6: Implement Custom Native History Insertion For Fixed Viewport
+
+**Inputs:**
+- Existing `insert_history(Vec<Line<'static>>)` behavior.
+- Ratatui/crossterm scrolling-region support.
+- Bridge-owned viewport area from T5.
+
+**Description:**
+Replace reliance on inline-only `Terminal::insert_before()`. Insert committed rendered lines into native scrollback above the live viewport. Preserve current live viewport content and repaint after insertion. Handle viewport-at-bottom and full-height viewport cases conservatively.
+
+**Files:**
+- Modify `src/ui/realm/terminal.rs`.
+
+**Validation:**
+- Terminal tests cover history insertion above the viewport after viewport size changes.
+- Tests cover full-height viewport fallback behavior.
+- Manual verification confirms older stable lines appear in native terminal scrollback.
+
+### Phase P4: Model Orchestration
+
+#### T7: Re-Plan Rendered Lines On Session Snapshots And Composer Changes
+
+**Inputs:**
+- Projection from P1.
+- Layout metrics from T4.
+- Terminal insertion from T6.
+
+**Description:**
+Store the latest `Session` in `Model`. On `SessionSnapshot`, render session lines, compute stream height, plan commits, insert stable overflow, update the line cursor, and update the visible stream tail. On `ComposerChanged`, re-run the same planning against the retained latest session. Keep insertion failure behavior conservative: no cursor advance and no line loss.
+
+**Files:**
+- Modify `src/ui/realm/model.rs`.
+- Modify `src/ui/realm/types.rs` if needed.
+
+**Validation:**
+- Model tests cover `ComposerChanged` re-planning without a new snapshot.
+- Model tests cover composer growth committing stable overflow.
+- Model tests cover streaming partial tail not being committed.
+- Model tests cover insertion failure preserving uncommitted visible content.
+
+#### T8: Flush Remaining Stable Lines Before Restore
+
+**Inputs:**
+- Projection from P1.
+- Latest session state from T7.
+- Terminal restore path in `src/ui/realm/model.rs` and `src/ui/realm/terminal.rs`.
+
+**Description:**
+Before terminal restore on exit, render the current session and insert all remaining stable uncommitted lines. Keep terminal restore responsible only for raw mode, cursor, keyboard flags, and terminal cleanup. Do not flush unstable trailing streaming partials.
+
+**Files:**
+- Modify `src/ui/realm/model.rs`.
+- Modify `src/ui/realm/terminal.rs` only if trait/API adjustment is required.
+
+**Validation:**
+- Model tests cover restore flushing stable uncommitted lines.
+- Model tests cover unstable streaming partial not being inserted.
+- Manual verification confirms stable transcript remains in native scrollback after exit.
+
+### Phase P5: Verification
+
+#### T9: Update Focused Tests And Run Quality Gates
+
+**Inputs:**
+- Completed implementation from P1 through P4.
+- Existing Rust test organization and commands.
+
+**Description:**
+Add or update unit tests in projection, model, stream component, and terminal bridge. Prefer pure helper tests for terminal viewport math and command planning. Avoid expanding live terminal/raw-mode tests beyond minimal smoke coverage.
+
+**Files:**
+- Modify `src/ui/realm/projection.rs`.
+- Modify `src/ui/realm/model.rs`.
+- Modify `src/ui/realm/terminal.rs`.
+- Modify `src/ui/realm/components/stream.rs`.
+
+**Validation:**
+- `cargo fmt --check` passes.
+- `cargo check` passes.
+- `cargo test --lib ui::realm` passes.
+- `cargo test --test agent_loop` passes.
+- `cargo test` passes.
