@@ -50,6 +50,22 @@ _Avoid_: Transcript, history pane, scroll view.
 The live terminal region Miso actively redraws while it is running. It contains in-flight output and interactive controls, but not the already-finalized scrollback record.
 _Avoid_: Screen, canvas, window.
 
+**Panel**:
+The visible bordered UI drawn inside the viewport. The panel contains the stream section, composer, and status.
+_Avoid_: Window, screen, box when the distinction from viewport matters.
+
+**Stream section**:
+The elastic panel region that displays the uncommitted tail of the rendered session. It shrinks as the composer grows and expands when the composer clears.
+_Avoid_: Transcript, history pane, scrollback.
+
+**Rendered session lines**:
+The UI's line-oriented visual projection of the agent-owned session. A prefix may be committed to native scrollback while the remaining tail is shown in the stream section.
+_Avoid_: Transcript when referring to UI-rendered terminal lines.
+
+**Committed line cursor**:
+The count of rendered session lines already inserted into native scrollback. The cursor is monotonic within a session.
+_Avoid_: Entry cursor when the unit is rendered lines rather than session entries.
+
 **Transcript**:
 The structured conversation record used by the agent. The UI does not own the transcript; it displays live output and commits finalized text to native scrollback.
 _Avoid_: Scrollback, viewport history.
