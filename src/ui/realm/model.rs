@@ -16,7 +16,6 @@ use crate::ui::realm::types::{
 use crate::ui::theme::UiTheme;
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::Style;
-use ratatui::widgets::Paragraph;
 use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
@@ -24,7 +23,6 @@ use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::{AttrValue, Attribute};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
 
-const SEPARATOR_HEIGHT: u16 = 1;
 const MIN_STREAM_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
@@ -460,37 +458,29 @@ impl<T: MisoTerminal> Model<T> {
         let terminal_size = terminal.size().unwrap_or((24, 24));
         let terminal_height = terminal_size.1;
         let composer_height = Self::composer_height(composer_line_count, terminal_height);
-        let desired_height = SEPARATOR_HEIGHT + MIN_STREAM_HEIGHT + STATUS_HEIGHT + composer_height;
+        let desired_height = MIN_STREAM_HEIGHT + STATUS_HEIGHT + composer_height;
         let cap = ((terminal_height as u32 * 8).saturating_add(9) / 10) as u16;
         let viewport_height = desired_height.min(cap);
 
-        let theme = &self.theme;
         let app = &mut self.app;
         terminal.draw_with_height(viewport_height, |frame| {
             let stream_height = frame
                 .area()
                 .height
-                .saturating_sub(SEPARATOR_HEIGHT)
                 .saturating_sub(STATUS_HEIGHT)
                 .saturating_sub(composer_height);
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
-                    Constraint::Length(SEPARATOR_HEIGHT),
                     Constraint::Length(stream_height),
                     Constraint::Length(STATUS_HEIGHT),
                     Constraint::Length(composer_height),
                 ])
                 .split(frame.area());
 
-            let separator_text = "─".repeat(chunks[0].width as usize);
-            frame.render_widget(
-                Paragraph::new(separator_text).style(theme.secondary),
-                chunks[0],
-            );
-            app.view(&Id::Stream, frame, chunks[1]);
-            app.view(&Id::Status, frame, chunks[2]);
-            app.view(&Id::Composer, frame, chunks[3]);
+            app.view(&Id::Stream, frame, chunks[0]);
+            app.view(&Id::Status, frame, chunks[1]);
+            app.view(&Id::Composer, frame, chunks[2]);
         })?;
         self.redraw = false;
         Ok(())
@@ -1113,7 +1103,8 @@ mod tests {
         }
 
         fn size(&self) -> io::Result<(u16, u16)> {
-            let size = self.terminal
+            let size = self
+                .terminal
                 .size()
                 .map_err(|e| io::Error::other(e.to_string()))?;
             Ok((size.width, size.height))
@@ -1140,8 +1131,8 @@ mod tests {
         model.view().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
-        // Height = 1 (separator) + 1 (stream) + 1 (status) + 3 (composer minimum) = 6
-        assert_eq!(terminal.last_height, 6);
+        // Height = 1 (stream) + 1 (status) + 3 (composer minimum) = 5
+        assert_eq!(terminal.last_height, 5);
     }
 
     #[test]
@@ -1173,8 +1164,8 @@ mod tests {
         model.view().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
-        // Height = 1 (separator) + 1 (stream) + 1 (status) + 6 (composer: 4 lines + border) = 9
-        assert_eq!(terminal.last_height, 9);
+        // Height = 1 (stream) + 1 (status) + 6 (composer: 4 lines + border) = 8
+        assert_eq!(terminal.last_height, 8);
     }
 
     #[test]
@@ -1206,7 +1197,7 @@ mod tests {
         model.view().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
-        // 80% of 10 = 8, so height should be capped at 8 (including separator)
+        // 80% of 10 = 8, so height should be capped at 8
         assert_eq!(terminal.last_height, 8);
     }
 
@@ -1246,20 +1237,15 @@ mod tests {
         let buffer = &terminal.terminal.backend().buffer();
         let area = buffer.area();
 
-        // Verify layout: separator at top (height 1), stream fills the rest,
-        // status above composer (height 1 each), composer at bottom (height 3).
+        // Verify layout: composer at bottom (height 3), status above it (height 1),
+        // stream fills the rest.
         assert_eq!(area.width, 80);
         assert_eq!(area.height, 24);
 
         // The composer area should be at the bottom (height 3). We verify by
-        // checking that the last two rows have the composer border.
-        let last_rows = buffer.content().iter().skip(area.width as usize * 22);
-        let has_composer_content = last_rows.clone().any(|cell| !cell.symbol().is_empty());
+        // checking that the last row has the composer border.
+        let last_row = buffer.content().iter().skip(area.width as usize * 21);
+        let has_composer_content = last_row.clone().any(|cell| !cell.symbol().is_empty());
         assert!(has_composer_content, "composer area should have content");
-
-        // Verify the separator is present at the top
-        let mut top_row = buffer.content().iter().take(area.width as usize);
-        let has_separator = top_row.any(|cell| cell.symbol() == "─");
-        assert!(has_separator, "separator line should be present at top");
     }
 }
