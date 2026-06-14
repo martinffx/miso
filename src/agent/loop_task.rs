@@ -72,6 +72,19 @@ pub async fn agent_task<P: Provider>(
                             break;
                         }
                     }
+                    Some(Command::NewSession) => {
+                        active_stream = None;
+                        session = new_session_with_current_settings(&session);
+                        if !send_snapshot(&event_tx, &session).await {
+                            break;
+                        }
+                    }
+                    Some(Command::SetModel(model)) => {
+                        session.settings.model = model;
+                        if !send_snapshot(&event_tx, &session).await {
+                            break;
+                        }
+                    }
                     None => {
                         break;
                     }
@@ -92,6 +105,10 @@ pub async fn agent_task<P: Provider>(
     }
 }
 
+fn new_session_with_current_settings(session: &Session) -> Session {
+    Session::with_settings(session.settings.clone())
+}
+
 /// Process a command when no stream is active.
 /// Returns false if the event channel is closed (time to shut down).
 async fn process_command(
@@ -104,7 +121,19 @@ async fn process_command(
             session.enqueue(msg);
             send_snapshot(event_tx, session).await
         }
-        Command::Cancel => true,
+<<<<<<< HEAD
+        Command::Cancel => {
+            // No-op when idle
+            true
+        }
+        Command::NewSession => {
+            *session = new_session_with_current_settings(session);
+            send_snapshot(event_tx, session).await
+        }
+        Command::SetModel(model) => {
+            session.settings.model = model;
+            send_snapshot(event_tx, session).await
+        }
     }
 }
 

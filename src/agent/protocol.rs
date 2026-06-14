@@ -8,6 +8,10 @@ pub enum Command {
     Enqueue(UserMessage),
     /// Abort the in-flight model call.
     Cancel,
+    /// Replace the current session with a fresh empty one.
+    NewSession,
+    /// Update the active session model for future provider calls.
+    SetModel(String),
     // Approve(ApprovalId, Decision) is stubbed for v2
 }
 
@@ -44,6 +48,8 @@ mod tests {
     fn command_variants_exist() {
         let _ = Command::Enqueue(UserMessage::new("hello"));
         let _ = Command::Cancel;
+        let _ = Command::NewSession;
+        let _ = Command::SetModel("gpt-test".to_string());
     }
 
     #[test]

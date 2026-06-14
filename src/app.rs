@@ -5,8 +5,9 @@ use tokio::task::JoinHandle;
 use crate::agent::loop_task::agent_task;
 use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::CallSettings;
+use crate::config::Config;
 use crate::provider::factory::ActiveProvider;
-use crate::ui::realm::{AgentCommandSink, AgentEventReceiver, Model};
+use crate::ui::realm::{AgentCommandSink, AgentEventReceiver, Model, StartupSelectionMetadata};
 use crate::ui::theme::UiTheme;
 
 pub struct MisoApp {
@@ -19,9 +20,16 @@ impl MisoApp {
         theme: UiTheme,
         provider: ActiveProvider,
         initial_settings: CallSettings,
+        config: &Config,
     ) -> io::Result<Self> {
         Ok(Self {
-            ui: MisoUi { theme },
+            ui: MisoUi {
+                theme,
+                selection_metadata: StartupSelectionMetadata {
+                    provider_profile: config.provider.clone(),
+                    current_model: config.model.clone(),
+                },
+            },
             agent: MisoAgent::new(provider, initial_settings),
         })
     }
@@ -49,6 +57,7 @@ impl MisoApp {
 
 pub struct MisoUi {
     theme: UiTheme,
+    selection_metadata: StartupSelectionMetadata,
 }
 
 impl MisoUi {
@@ -58,8 +67,9 @@ impl MisoUi {
         agent_events: AgentEventReceiver,
     ) -> io::Result<()> {
         let theme = self.theme;
+        let selection_metadata = self.selection_metadata;
         tokio::task::spawn_blocking(move || {
-            let mut model = Model::new_with_io(command_sink, agent_events, theme)?;
+            let mut model = Model::new_with_io(command_sink, agent_events, theme, selection_metadata)?;
             model.run()
         })
         .await
@@ -99,6 +109,32 @@ mod tests {
     use super::*;
     use crate::auth::SecretValue;
     use crate::provider::openai::OpenAiProvider;
+
+    #[test]
+    fn app_construction_passes_provider_profile_and_current_model_into_ui_state() {
+        let provider = ActiveProvider::OpenAi(
+            OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+        );
+        let config = Config {
+            provider: crate::config::OPENROUTER_PROVIDER.to_string(),
+            model: "moonshotai/kimi-k2.6".to_string(),
+            ..Config::default()
+        };
+
+        let app = MisoApp::new(
+            crate::ui::theme::default_theme(),
+            provider,
+            CallSettings::with_model("moonshotai/kimi-k2.6"),
+            &config,
+        )
+        .unwrap();
+
+        assert_eq!(
+            app.ui.selection_metadata.provider_profile,
+            crate::config::OPENROUTER_PROVIDER
+        );
+        assert_eq!(app.ui.selection_metadata.current_model, "moonshotai/kimi-k2.6");
+    }
 
     #[test]
     fn miso_agent_uses_configured_call_settings() {
