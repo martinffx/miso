@@ -5,8 +5,8 @@ use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::{Session, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
-    COMPOSER_CMD_CLEAR, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE, Composer,
-    GlobalEvents, StatusLine, StreamView,
+    COMPOSER_CMD_CLEAR, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
+    COMPOSER_THEME_ATTR, Composer, GlobalEvents, StatusLine, StreamView,
 };
 use crate::ui::realm::projection::{plan_line_commit, render_session_lines};
 use crate::ui::realm::slash::{
@@ -72,7 +72,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     redraw: bool,
     theme: UiTheme,
     selection_metadata: StartupSelectionMetadata,
-    model_choices: Vec<PickerItem>,
+    pending_model: Option<String>,
     picker: Option<PickerState>,
 }
 
@@ -150,11 +150,7 @@ impl Model<RealmTerminal> {
 
 impl<T: MisoTerminal> Model<T> {
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
-        let model_choices = model_catalog(
-            &opts.selection_metadata.provider_profile,
-            &opts.selection_metadata.current_model,
-        );
-        Ok(Self {
+        let mut model = Self {
             app: Self::runtime_app_with_composer(Composer::with_theme(opts.theme.clone()))
                 .map_err(|err| io::Error::other(err.to_string()))?,
             terminal: opts.terminal,
@@ -172,18 +168,16 @@ impl<T: MisoTerminal> Model<T> {
             redraw: true,
             theme: opts.theme,
             selection_metadata: opts.selection_metadata,
-            model_choices,
+            pending_model: None,
             picker: None,
-        })
+        };
+        model.refresh_themed_components();
+        Ok(model)
     }
 
     #[cfg(test)]
     fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
-        let model_choices = model_catalog(
-            &opts.selection_metadata.provider_profile,
-            &opts.selection_metadata.current_model,
-        );
-        Ok(Self {
+        let mut model = Self {
             app: Self::validation_app()?,
             terminal: opts.terminal,
             command_sink: opts.command_sink,
@@ -200,9 +194,11 @@ impl<T: MisoTerminal> Model<T> {
             redraw: true,
             theme: opts.theme,
             selection_metadata: opts.selection_metadata,
-            model_choices,
+            pending_model: None,
             picker: None,
-        })
+        };
+        model.refresh_themed_components();
+        Ok(model)
     }
 
     #[cfg(test)]
@@ -313,10 +309,12 @@ impl<T: MisoTerminal> Model<T> {
         self.refresh_cursor_style();
     }
 
-    pub fn send_agent_command(&self, command: Command) {
+    pub fn send_agent_command(&self, command: Command) -> bool {
         if let Some(command_sink) = &self.command_sink {
-            let _ = command_sink.send(command);
+            return command_sink.send(command).is_ok();
         }
+
+        false
     }
 
     pub fn drain_agent_events(&mut self) -> usize {
@@ -341,6 +339,13 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
+        if self
+            .pending_model
+            .as_deref()
+            .is_some_and(|model| model == session.settings.model)
+        {
+            self.pending_model = None;
+        }
         self.latest_session = Some(session.clone());
         self.replan_session(&session);
     }
@@ -471,7 +476,10 @@ impl<T: MisoTerminal> Model<T> {
                     )
                 })
                 .collect(),
-            PickerKind::Models => self.model_choices.clone(),
+            PickerKind::Models => model_catalog(
+                &self.selection_metadata.provider_profile,
+                self.current_model_name(),
+            ),
             PickerKind::Themes => theme_catalog(self.current_theme_name()),
         };
 
@@ -536,9 +544,20 @@ impl<T: MisoTerminal> Model<T> {
                     self.submit_composer(format!("/{query}"));
                 }
             }
+            (Some(PickerKind::Models), Some(item)) => {
+                self.close_picker();
+                let model = item.value;
+                if self.send_agent_command(Command::SetModel(model.clone())) {
+                    self.pending_model = Some(model);
+                }
+            }
+            (Some(PickerKind::Themes), Some(item)) => {
+                self.apply_theme(&item.value);
+                self.close_picker();
+            }
             (Some(PickerKind::Help), _)
-            | (Some(PickerKind::Models), _)
-            | (Some(PickerKind::Themes), _)
+            | (Some(PickerKind::Models), None)
+            | (Some(PickerKind::Themes), None)
             | (None, _) => {}
         }
         self.redraw = true;
@@ -547,7 +566,9 @@ impl<T: MisoTerminal> Model<T> {
     fn apply_slash_outcome(&mut self, outcome: SlashOutcome) {
         match outcome {
             SlashOutcome::OpenPicker(kind) => self.open_picker(kind),
-            SlashOutcome::NewSession => self.send_agent_command(Command::NewSession),
+            SlashOutcome::NewSession => {
+                let _ = self.send_agent_command(Command::NewSession);
+            }
             SlashOutcome::Quit => self.quit = true,
         }
     }
@@ -561,6 +582,42 @@ impl<T: MisoTerminal> Model<T> {
             };
             let _ = composer.perform(Cmd::Custom(command));
         }
+    }
+
+    fn refresh_themed_components(&mut self) {
+        let theme_name = self.current_theme_name().to_string();
+        let _ = self.app.attr(
+            &Id::Composer,
+            Attribute::Custom(COMPOSER_THEME_ATTR),
+            AttrValue::String(theme_name),
+        );
+        let _ = self.app.attr(
+            &Id::Status,
+            Attribute::Style,
+            AttrValue::Style(self.theme.secondary),
+        );
+        let _ = self.app.attr(
+            &Id::Stream,
+            Attribute::Style,
+            AttrValue::Style(self.theme.primary_bold),
+        );
+        self.refresh_cursor_style();
+    }
+
+    fn apply_theme(&mut self, theme_name: &str) {
+        self.theme = crate::ui::theme::resolve(theme_name);
+        self.refresh_themed_components();
+    }
+
+    fn current_model_name(&self) -> &str {
+        if let Some(model) = self.pending_model.as_deref() {
+            return model;
+        }
+
+        self.latest_session
+            .as_ref()
+            .map(|session| session.settings.model.as_str())
+            .unwrap_or(&self.selection_metadata.current_model)
     }
 
     fn current_theme_name(&self) -> &str {
@@ -1680,7 +1737,7 @@ mod tests {
 
     #[test]
     fn model_catalog_includes_the_current_configured_model() {
-        let model = Model::<RealmTerminal>::new_test(ModelOpts {
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
             command_sink: None,
             agent_events: None,
             terminal: None,
@@ -1691,11 +1748,15 @@ mod tests {
             },
         })
         .unwrap();
+        model.update(UiMsg::OpenPicker(PickerKind::Models));
 
         assert!(
             model
-                .model_choices
-                .iter()
+                .picker
+                .as_ref()
+                .unwrap()
+                .visible_items()
+                .into_iter()
                 .any(|item| item.value == "custom/model" && item.current)
         );
     }
@@ -1892,5 +1953,239 @@ mod tests {
             Command::Enqueue(UserMessage::new("/unknown"))
         );
         assert!(model.picker.is_none());
+    }
+
+    #[test]
+    fn model_selection_sends_set_model() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            command_sink: Some(tx),
+            agent_events: None,
+            terminal: None,
+            theme: crate::ui::theme::default_theme(),
+            selection_metadata: StartupSelectionMetadata {
+                provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+                current_model: "custom/model".to_string(),
+            },
+        })
+        .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Models));
+        model.update(UiMsg::PickerMovePrevious);
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SetModel("openai/gpt-5.5".to_string())
+        );
+        assert!(model.picker.is_none());
+    }
+
+    #[test]
+    fn theme_selection_changes_live_theme_state() {
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
+            crate::ui::theme::default_theme(),
+        ))
+        .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Themes));
+        model.update(UiMsg::PickerMoveNext);
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
+        assert!(model.picker.is_none());
+    }
+
+    #[test]
+    fn current_selection_marker_appears_in_model_and_theme_row_data() {
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
+            crate::ui::theme::default_theme(),
+        ))
+        .unwrap();
+        model.apply_session_snapshot(Session::with_settings(CallSettings::with_model(
+            "custom/model",
+        )));
+
+        model.update(UiMsg::OpenPicker(PickerKind::Models));
+        let model_picker = model.picker.as_ref().unwrap();
+        let current_model = model_picker
+            .visible_items()
+            .into_iter()
+            .find(|item| item.current)
+            .unwrap();
+        assert_eq!(current_model.value, "custom/model");
+
+        model.theme = crate::ui::theme::resolve("catppuccin");
+        model.update(UiMsg::OpenPicker(PickerKind::Themes));
+        let theme_picker = model.picker.as_ref().unwrap();
+        let current_theme = theme_picker
+            .visible_items()
+            .into_iter()
+            .find(|item| item.current)
+            .unwrap();
+        assert_eq!(current_theme.value, "catppuccin");
+    }
+
+    #[test]
+    fn theme_selection_does_not_send_an_agent_command() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Themes));
+        model.update(UiMsg::PickerMoveNext);
+        model.update(UiMsg::PickerSelect);
+
+        assert!(rx.try_recv().is_err());
+        assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
+    }
+
+    #[test]
+    fn theme_selection_updates_live_component_styles() {
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
+            crate::ui::theme::default_theme(),
+        ))
+        .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Themes));
+        model.update(UiMsg::PickerMoveNext);
+        model.update(UiMsg::PickerSelect);
+
+        let composer_borders = model
+            .app
+            .query(&Id::Composer, Attribute::Borders)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .unwrap_borders();
+        let status_style = model
+            .app
+            .query(&Id::Status, Attribute::Style)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .unwrap_style();
+        let stream_style = model
+            .app
+            .query(&Id::Stream, Attribute::Style)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .unwrap_style();
+
+        assert_eq!(composer_borders.color, model.theme.accent);
+        assert_eq!(status_style, model.theme.secondary);
+        assert_eq!(stream_style, model.theme.primary_bold);
+    }
+
+    #[test]
+    fn model_picker_select_preserves_current_selection_by_default() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            command_sink: Some(tx),
+            agent_events: None,
+            terminal: None,
+            theme: crate::ui::theme::default_theme(),
+            selection_metadata: StartupSelectionMetadata {
+                provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+                current_model: "custom/model".to_string(),
+            },
+        })
+        .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Models));
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SetModel("custom/model".to_string())
+        );
+    }
+
+    #[test]
+    fn theme_picker_select_preserves_current_selection_by_default() {
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
+            crate::ui::theme::resolve("catppuccin"),
+        ))
+        .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Themes));
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
+    }
+
+    #[test]
+    fn reopening_model_picker_before_snapshot_uses_pending_selection() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            command_sink: Some(tx),
+            agent_events: None,
+            terminal: None,
+            theme: crate::ui::theme::default_theme(),
+            selection_metadata: StartupSelectionMetadata {
+                provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+                current_model: "custom/model".to_string(),
+            },
+        })
+        .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Models));
+        model.update(UiMsg::PickerMovePrevious);
+        model.update(UiMsg::PickerSelect);
+        model.update(UiMsg::OpenPicker(PickerKind::Models));
+
+        let current = model
+            .picker
+            .as_ref()
+            .unwrap()
+            .visible_items()
+            .into_iter()
+            .find(|item| item.current)
+            .unwrap();
+        assert_eq!(current.value, "openai/gpt-5.5");
+        assert_eq!(
+            model
+                .picker
+                .as_ref()
+                .and_then(PickerState::selected_item)
+                .unwrap()
+                .value,
+            "openai/gpt-5.5"
+        );
+    }
+
+    #[test]
+    fn failed_model_send_does_not_set_pending_selection() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            command_sink: Some(tx),
+            agent_events: None,
+            terminal: None,
+            theme: crate::ui::theme::default_theme(),
+            selection_metadata: StartupSelectionMetadata {
+                provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+                current_model: "custom/model".to_string(),
+            },
+        })
+        .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Models));
+        model.update(UiMsg::PickerMovePrevious);
+        model.update(UiMsg::PickerSelect);
+        model.update(UiMsg::OpenPicker(PickerKind::Models));
+
+        let current = model
+            .picker
+            .as_ref()
+            .unwrap()
+            .visible_items()
+            .into_iter()
+            .find(|item| item.current)
+            .unwrap();
+        assert_eq!(current.value, "custom/model");
     }
 }

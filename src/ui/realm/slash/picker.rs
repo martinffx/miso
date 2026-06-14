@@ -44,12 +44,30 @@ pub struct PickerState {
 
 impl PickerState {
     pub fn new(kind: PickerKind, items: Vec<PickerItem>) -> Self {
+        let selected = Self::default_selected(kind, &items);
         Self {
             kind,
             query: String::new(),
-            selected: 0,
+            selected,
             items,
         }
+    }
+
+    fn default_selected(kind: PickerKind, items: &[PickerItem]) -> usize {
+        match kind {
+            PickerKind::Models | PickerKind::Themes => {
+                items.iter().position(|item| item.current).unwrap_or(0)
+            }
+            PickerKind::Commands | PickerKind::Help => 0,
+        }
+    }
+
+    fn reset_selection(&mut self) {
+        self.selected = if self.query.is_empty() {
+            Self::default_selected(self.kind, &self.items)
+        } else {
+            0
+        };
     }
 
     pub fn kind(&self) -> PickerKind {
@@ -79,17 +97,17 @@ impl PickerState {
 
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = query.into();
-        self.selected = 0;
+        self.reset_selection();
     }
 
     pub fn append_query(&mut self, ch: char) {
         self.query.push(ch);
-        self.selected = 0;
+        self.reset_selection();
     }
 
     pub fn pop_query(&mut self) {
         self.query.pop();
-        self.selected = 0;
+        self.reset_selection();
     }
 
     pub fn select_next(&mut self) {
@@ -177,5 +195,25 @@ mod tests {
         let picker = PickerState::new(PickerKind::Themes, items());
         let current = picker.visible_items().into_iter().find(|item| item.current).unwrap();
         assert_eq!(current.value, "theme");
+    }
+
+    #[test]
+    fn current_item_starts_selected_when_present() {
+        let picker = PickerState::new(PickerKind::Themes, items());
+
+        assert_eq!(picker.selected(), 2);
+        assert_eq!(picker.selected_item().unwrap().value, "theme");
+    }
+
+    #[test]
+    fn clearing_query_restores_current_item_selection() {
+        let mut picker = PickerState::new(PickerKind::Themes, items());
+
+        picker.append_query('c');
+        assert_eq!(picker.selected(), 0);
+
+        picker.pop_query();
+        assert_eq!(picker.selected(), 2);
+        assert_eq!(picker.selected_item().unwrap().value, "theme");
     }
 }
