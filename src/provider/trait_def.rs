@@ -1,4 +1,5 @@
-use crate::agent::types::{CallSettings, Entry};
+use crate::agent::projection::PromptTurn;
+use crate::agent::types::CallSettings;
 use futures::Stream;
 use std::future::Future;
 use std::pin::Pin;
@@ -18,7 +19,7 @@ pub trait Provider {
     /// Start a new streaming completion from the provider.
     ///
     /// # Arguments
-    /// * `log` — the conversation history including any interrupted entries
+    /// * `prompt` — the provider-facing prompt projection for this call
     /// * `settings` — per-call model and reasoning-effort configuration
     ///
     /// # Returns
@@ -28,7 +29,7 @@ pub trait Provider {
     fn stream(
         &self,
         session_id: Uuid,
-        log: &[Entry],
+        prompt: &[PromptTurn],
         settings: &CallSettings,
     ) -> impl Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send;
 }

@@ -1,71 +1,119 @@
 use serde::Deserialize;
 use uuid::Uuid;
 
-/// Unique identifier for a conversation entry.
-pub type EntryId = Uuid;
+/// Unique identifier for a session turn.
+pub type TurnId = Uuid;
 
-/// A single entry in the conversation log.
+/// Unique identifier for a durable assistant item.
+pub type ItemId = Uuid;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub id: EntryId,
-    pub role: Role,
-    pub content: EntryContent,
-    pub status: EntryStatus,
+pub struct Session {
+    pub id: Uuid,
+    pub turns: Vec<Turn>,
+    pub pending_user_turn_ids: Vec<TurnId>,
+    pub settings: CallSettings,
 }
 
-impl Entry {
-    pub fn new_user(text: impl Into<String>) -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            role: Role::User,
-            content: EntryContent::Text(text.into()),
-            status: EntryStatus::Finalized,
-        }
-    }
-
-    pub fn new_assistant_streaming() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            role: Role::Assistant,
-            content: EntryContent::Text(String::new()),
-            status: EntryStatus::Streaming,
-        }
-    }
-
-    pub fn append_text(&mut self, delta: &str) {
-        let EntryContent::Text(ref mut text) = self.content;
-        text.push_str(delta);
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Turn {
+    User(UserTurn),
+    Assistant(AssistantTurn),
+    Summary(SummaryTurn),
 }
 
-/// Who spoke in this entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserTurn {
+    pub id: TurnId,
+    pub content: Vec<ContentBlock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssistantTurn {
+    pub id: TurnId,
+    pub items: Vec<Item>,
+    pub status: TurnStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryTurn {
+    pub id: TurnId,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Response(ResponseItem),
+    Thinking(ThinkingItem),
+    Tool(ToolItem),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentBlock {
+    Text { text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseItem {
+    pub id: ItemId,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThinkingItem {
+    pub id: ItemId,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolItem {
+    pub id: ItemId,
+    pub name: String,
+    pub status: ToolItemStatus,
+    pub input: String,
+    pub output: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Role {
-    User,
-    Assistant,
-    Tool,
+pub enum ToolItemStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
 }
 
-/// The content of an entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EntryContent {
-    Text(String),
-    // ToolCall and ToolResult are stubbed for v2
-}
-
-/// The lifecycle status of an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum EntryStatus {
-    /// Entry is being built, text is growing.
+pub enum TurnStatus {
     #[default]
     Streaming,
-    /// Complete, ready for scrollback.
     Finalized,
-    /// Partial, kept but marked as cut.
     Interrupted,
 }
 
-/// A user message waiting to be submitted.
+impl UserTurn {
+    pub fn text(&self) -> String {
+        self.content
+            .iter()
+            .map(|block| match block {
+                ContentBlock::Text { text } => text.as_str(),
+            })
+            .collect()
+    }
+}
+
+impl AssistantTurn {
+    pub fn response_text(&self) -> String {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Response(response) => Some(response.text.as_str()),
+                Item::Thinking(_) | Item::Tool(_) => None,
+            })
+            .collect()
+    }
+}
+
+/// A user message arriving at the agent command boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserMessage {
     pub content: String,
@@ -114,25 +162,12 @@ pub enum Effort {
     High,
 }
 
-/// The session owns the conversation log and queued messages.
-///
-/// The log is the conversation that happened. The queue is what the user
-/// has said while the agent was busy — already said, already part of the
-/// conversation, not a draft.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Session {
-    pub id: Uuid,
-    pub log: Vec<Entry>,
-    pub queue: Vec<UserMessage>,
-    pub settings: CallSettings,
-}
-
 impl Default for Session {
     fn default() -> Self {
         Self {
             id: Uuid::new_v4(),
-            log: Vec::new(),
-            queue: Vec::new(),
+            turns: Vec::new(),
+            pending_user_turn_ids: Vec::new(),
             settings: CallSettings::default(),
         }
     }
@@ -150,30 +185,89 @@ impl Session {
         }
     }
 
-    /// Enqueue a user message to be submitted on the next cycle.
-    pub fn enqueue(&mut self, message: UserMessage) {
-        self.queue.push(message);
+    pub fn enqueue(&mut self, message: UserMessage) -> TurnId {
+        let id = Uuid::new_v4();
+        self.turns.push(Turn::User(UserTurn {
+            id,
+            content: vec![ContentBlock::Text {
+                text: message.content,
+            }],
+        }));
+        self.pending_user_turn_ids.push(id);
+        id
     }
 
-    /// Drain the queue into the log as finalized user entries.
-    pub fn drain_queue_into_log(&mut self) {
-        for msg in self.queue.drain(..) {
-            self.log.push(Entry::new_user(msg.content));
+    pub fn take_pending_user_turns_for_call(&mut self) -> Vec<TurnId> {
+        std::mem::take(&mut self.pending_user_turn_ids)
+    }
+
+    pub fn start_assistant_turn(&mut self) {
+        self.turns.push(Turn::Assistant(AssistantTurn {
+            id: Uuid::new_v4(),
+            items: vec![Item::Response(ResponseItem {
+                id: Uuid::new_v4(),
+                text: String::new(),
+            })],
+            status: TurnStatus::Streaming,
+        }));
+    }
+
+    pub fn append_response_text(&mut self, delta: &str) {
+        if let Some(response) = self.active_response_item_mut() {
+            response.text.push_str(delta);
         }
     }
 
-    /// Returns true if the last entry is streaming (i.e., a cycle is in flight).
-    pub fn is_in_flight(&self) -> bool {
-        self.log
-            .last()
-            .is_some_and(|e| e.status == EntryStatus::Streaming)
+    pub fn finalize_assistant_turn(&mut self) {
+        if let Some(assistant) = self.active_assistant_turn_mut() {
+            assistant.status = TurnStatus::Finalized;
+        }
     }
 
-    /// Returns the in-flight entry if any.
-    pub fn in_flight_entry_mut(&mut self) -> Option<&mut Entry> {
-        self.log
-            .last_mut()
-            .filter(|e| e.status == EntryStatus::Streaming)
+    pub fn interrupt_assistant_turn(&mut self) {
+        if let Some(assistant) = self.active_assistant_turn_mut() {
+            assistant.status = TurnStatus::Interrupted;
+        }
+    }
+
+    pub fn is_in_flight(&self) -> bool {
+        self.turns.iter().rev().any(|turn| {
+            matches!(
+                turn,
+                Turn::Assistant(assistant) if assistant.status == TurnStatus::Streaming
+            )
+        })
+    }
+
+    pub fn last_turn_interrupted(&self) -> bool {
+        self.turns
+            .iter()
+            .rev()
+            .find_map(|turn| match turn {
+                Turn::Assistant(assistant) => Some(assistant.status == TurnStatus::Interrupted),
+                Turn::User(_) | Turn::Summary(_) => None,
+            })
+            .unwrap_or(false)
+    }
+
+    fn active_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
+        self.turns.iter_mut().rev().find_map(|turn| match turn {
+            Turn::Assistant(assistant) if assistant.status == TurnStatus::Streaming => {
+                Some(assistant)
+            }
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    fn active_response_item_mut(&mut self) -> Option<&mut ResponseItem> {
+        self.active_assistant_turn_mut()?
+            .items
+            .iter_mut()
+            .rev()
+            .find_map(|item| match item {
+                Item::Response(response) => Some(response),
+                Item::Thinking(_) | Item::Tool(_) => None,
+            })
     }
 }
 
@@ -181,35 +275,19 @@ impl Session {
 mod tests {
     use super::*;
 
-    #[test]
-    fn entry_new_user_has_correct_fields() {
-        let entry = Entry::new_user("hello");
-        assert_eq!(entry.role, Role::User);
-        assert_eq!(entry.content, EntryContent::Text("hello".to_string()));
-        assert_eq!(entry.status, EntryStatus::Finalized);
+    fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
+        Turn::Assistant(AssistantTurn {
+            id: Uuid::new_v4(),
+            items,
+            status,
+        })
     }
 
-    #[test]
-    fn entry_new_assistant_streaming_is_empty() {
-        let entry = Entry::new_assistant_streaming();
-        assert_eq!(entry.role, Role::Assistant);
-        assert_eq!(entry.content, EntryContent::Text(String::new()));
-        assert_eq!(entry.status, EntryStatus::Streaming);
-    }
-
-    #[test]
-    fn entry_append_text_grows_content() {
-        let mut entry = Entry::new_assistant_streaming();
-        entry.append_text("hello");
-        entry.append_text(" world");
-        assert_eq!(entry.content, EntryContent::Text("hello world".to_string()));
-    }
-
-    #[test]
-    fn entry_id_is_unique() {
-        let e1 = Entry::new_user("a");
-        let e2 = Entry::new_user("b");
-        assert_ne!(e1.id, e2.id);
+    fn response_item(text: &str) -> Item {
+        Item::Response(ResponseItem {
+            id: Uuid::new_v4(),
+            text: text.to_string(),
+        })
     }
 
     #[test]
@@ -222,8 +300,8 @@ mod tests {
     fn session_default_is_empty() {
         let session = Session::default();
         assert_ne!(session.id, Uuid::nil());
-        assert!(session.log.is_empty());
-        assert!(session.queue.is_empty());
+        assert!(session.turns.is_empty());
+        assert!(session.pending_user_turn_ids.is_empty());
         assert_eq!(session.settings.model, "gpt-4o-mini");
         assert_eq!(session.settings.reasoning_effort, None);
     }
@@ -237,48 +315,107 @@ mod tests {
     }
 
     #[test]
-    fn session_enqueue_adds_to_queue() {
+    fn session_enqueue_creates_user_turn_and_pending_id() {
         let mut session = Session::default();
-        session.enqueue(UserMessage::new("hello"));
-        assert_eq!(session.queue.len(), 1);
-        assert_eq!(session.queue[0].content, "hello");
-    }
 
-    #[test]
-    fn session_drain_queue_moves_to_log() {
-        let mut session = Session::default();
-        session.enqueue(UserMessage::new("hello"));
-        session.enqueue(UserMessage::new("world"));
-        session.drain_queue_into_log();
-        assert!(session.queue.is_empty());
-        assert_eq!(session.log.len(), 2);
-        assert_eq!(session.log[0].role, Role::User);
-        assert_eq!(session.log[1].role, Role::User);
-    }
+        let turn_id = session.enqueue(UserMessage::new("hello"));
 
-    #[test]
-    fn session_is_in_flight_when_last_entry_streaming() {
-        let mut session = Session::default();
-        assert!(!session.is_in_flight());
-        session.log.push(Entry::new_user("hello"));
-        assert!(!session.is_in_flight());
-        session.log.push(Entry::new_assistant_streaming());
-        assert!(session.is_in_flight());
-    }
-
-    #[test]
-    fn session_in_flight_entry_mut_returns_last_when_streaming() {
-        let mut session = Session::default();
-        assert!(session.in_flight_entry_mut().is_none());
-        session.log.push(Entry::new_user("hello"));
-        assert!(session.in_flight_entry_mut().is_none());
-        session.log.push(Entry::new_assistant_streaming());
-        let entry = session.in_flight_entry_mut().unwrap();
-        assert_eq!(entry.role, Role::Assistant);
-        entry.append_text("partial");
+        assert_eq!(session.pending_user_turn_ids, vec![turn_id]);
+        assert_eq!(session.turns.len(), 1);
         assert_eq!(
-            session.log.last().unwrap().content,
-            EntryContent::Text("partial".to_string())
+            session.turns[0],
+            Turn::User(UserTurn {
+                id: turn_id,
+                content: vec![ContentBlock::Text {
+                    text: "hello".to_string(),
+                }],
+            })
         );
+    }
+
+    #[test]
+    fn pending_ids_are_returned_in_order_and_cleared() {
+        let mut session = Session::default();
+        let first = session.enqueue(UserMessage::new("first"));
+        let second = session.enqueue(UserMessage::new("second"));
+
+        let pending = session.take_pending_user_turns_for_call();
+
+        assert_eq!(pending, vec![first, second]);
+        assert!(session.pending_user_turn_ids.is_empty());
+    }
+
+    #[test]
+    fn assistant_turn_start_append_finalize_and_in_flight_detection() {
+        let mut session = Session::default();
+
+        assert!(!session.is_in_flight());
+        session.start_assistant_turn();
+        assert!(session.is_in_flight());
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.status, TurnStatus::Streaming);
+        assert_eq!(assistant.response_text(), "");
+
+        session.append_response_text("hello");
+        session.append_response_text(" world");
+        session.finalize_assistant_turn();
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.response_text(), "hello world");
+        assert_eq!(assistant.status, TurnStatus::Finalized);
+        assert!(!session.is_in_flight());
+    }
+
+    #[test]
+    fn interrupt_keeps_partial_text_even_when_pending_user_turns_follow() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        session.append_response_text("partial");
+        let user_turn_id = session.enqueue(UserMessage::new("follow up"));
+
+        session.interrupt_assistant_turn();
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.response_text(), "partial");
+        assert_eq!(assistant.status, TurnStatus::Interrupted);
+        assert!(session.last_turn_interrupted());
+        assert_eq!(session.pending_user_turn_ids, vec![user_turn_id]);
+    }
+
+    #[test]
+    fn multiple_response_items_concatenate_without_separator() {
+        let assistant = AssistantTurn {
+            id: Uuid::new_v4(),
+            items: vec![response_item("hello"), response_item(" world")],
+            status: TurnStatus::Finalized,
+        };
+
+        assert_eq!(assistant.response_text(), "hello world");
+    }
+
+    #[test]
+    fn append_response_text_updates_streaming_assistant_before_later_user_turns() {
+        let mut session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Streaming,
+                vec![response_item("hello")],
+            )],
+            ..Session::default()
+        };
+        session.enqueue(UserMessage::new("follow up"));
+
+        session.append_response_text(" world");
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.response_text(), "hello world");
     }
 }

@@ -1,33 +1,85 @@
 use futures::StreamExt;
 use futures::stream;
 use miso::agent::loop_task::agent_task;
+use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{AgentEvent, Command};
-use miso::agent::types::{CallSettings, Entry, EntryContent, EntryStatus, Session, UserMessage};
+use miso::agent::types::{CallSettings, Session, Turn, TurnStatus, UserMessage};
 use miso::provider::trait_def::Provider;
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-/// Fake provider that emits scripted events.
-struct FakeProvider {
-    events: Vec<ProviderEvent>,
+enum StreamScript {
+    Finite(Vec<ProviderEvent>),
+    Hanging(Vec<ProviderEvent>),
 }
 
-impl Provider for FakeProvider {
+#[derive(Clone, Default)]
+struct ProviderObservations {
+    prompts: Arc<Mutex<Vec<Vec<PromptTurn>>>>,
+    session_ids: Arc<Mutex<Vec<Uuid>>>,
+    settings: Arc<Mutex<Vec<CallSettings>>>,
+}
+
+struct ScriptedProvider {
+    scripts: Arc<Mutex<VecDeque<StreamScript>>>,
+    observations: ProviderObservations,
+}
+
+impl ScriptedProvider {
+    fn new(scripts: Vec<StreamScript>, observations: ProviderObservations) -> Self {
+        Self {
+            scripts: Arc::new(Mutex::new(scripts.into())),
+            observations,
+        }
+    }
+}
+
+impl Provider for ScriptedProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
         &self,
-        _session_id: Uuid,
-        _log: &[Entry],
-        _settings: &CallSettings,
+        session_id: Uuid,
+        prompt: &[PromptTurn],
+        settings: &CallSettings,
     ) -> impl std::future::Future<
         Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
     > + Send {
-        let events = self.events.clone();
+        self.observations
+            .prompts
+            .lock()
+            .unwrap()
+            .push(prompt.to_vec());
+        self.observations
+            .session_ids
+            .lock()
+            .unwrap()
+            .push(session_id);
+        self.observations
+            .settings
+            .lock()
+            .unwrap()
+            .push(settings.clone());
+        let script = self
+            .scripts
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(StreamScript::Finite(vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }]));
+
         async move {
-            Box::pin(stream::iter(events))
-                as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            match script {
+                StreamScript::Finite(events) => Box::pin(stream::iter(events))
+                    as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+                StreamScript::Hanging(events) => {
+                    Box::pin(stream::iter(events).chain(futures::stream::pending()))
+                        as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+                }
+            }
         }
     }
 }
@@ -41,7 +93,7 @@ async fn wait_for_snapshot(
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            panic!("Timed out waiting for in-flight session");
+            panic!("Timed out waiting for expected session snapshot");
         }
         match tokio::time::timeout(remaining, event_rx.recv()).await {
             Ok(Some(AgentEvent::SessionSnapshot(session))) => {
@@ -85,20 +137,41 @@ async fn wait_for_error_and_snapshot(
     }
 }
 
+fn user_turn_text(turn: &Turn) -> Option<String> {
+    match turn {
+        Turn::User(user) => Some(user.text()),
+        Turn::Assistant(_) | Turn::Summary(_) => None,
+    }
+}
+
+fn assistant_turn_text(turn: &Turn) -> Option<String> {
+    match turn {
+        Turn::Assistant(assistant) => Some(assistant.response_text()),
+        Turn::User(_) | Turn::Summary(_) => None,
+    }
+}
+
+fn assistant_turn_status(turn: &Turn) -> Option<TurnStatus> {
+    match turn {
+        Turn::Assistant(assistant) => Some(assistant.status),
+        Turn::User(_) | Turn::Summary(_) => None,
+    }
+}
+
 #[tokio::test]
-async fn plain_text_turn_completes() {
+async fn plain_text_turn_completes_as_user_and_assistant_turns() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-
-    let provider = FakeProvider {
-        events: vec![
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
             ProviderEvent::TextDelta("hello".to_string()),
             ProviderEvent::TextDelta(" world".to_string()),
             ProviderEvent::Done {
                 stop_reason: StopReason::EndTurn,
             },
-        ],
-    };
+        ])],
+        ProviderObservations::default(),
+    );
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -112,55 +185,36 @@ async fn plain_text_turn_completes() {
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session
-            .log
-            .get(1)
-            .is_some_and(|entry| entry.status == EntryStatus::Finalized)
+        session.turns.len() == 2
+            && session.turns.get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.log.len(), 2);
+    assert_eq!(session.turns.len(), 2);
+    assert_eq!(user_turn_text(&session.turns[0]).as_deref(), Some("test"));
     assert_eq!(
-        session.log[1].content,
-        EntryContent::Text("hello world".to_string())
+        assistant_turn_text(&session.turns[1]).as_deref(),
+        Some("hello world")
     );
-    assert_eq!(session.log[1].status, EntryStatus::Finalized);
+    assert_eq!(
+        assistant_turn_status(&session.turns[1]),
+        Some(TurnStatus::Finalized)
+    );
 }
 
 #[tokio::test]
-async fn cancel_mid_stream_keeps_partial() {
+async fn cancel_mid_stream_keeps_partial_assistant_response() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-
-    // Provider that yields one event then hangs forever
-    struct HangingProvider {
-        events: Vec<ProviderEvent>,
-    }
-
-    impl Provider for HangingProvider {
-        #[allow(clippy::manual_async_fn)]
-        fn stream(
-            &self,
-            _session_id: Uuid,
-            _log: &[Entry],
-            _settings: &CallSettings,
-        ) -> impl std::future::Future<
-            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
-        > + Send {
-            let events = self.events.clone();
-            async move {
-                Box::pin(stream::iter(events).chain(futures::stream::pending()))
-                    as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
-            }
-        }
-    }
-
-    let provider = HangingProvider {
-        events: vec![ProviderEvent::TextDelta("partial".to_string())],
-    };
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
+            "partial".to_string(),
+        )])],
+        ProviderObservations::default(),
+    );
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -169,54 +223,52 @@ async fn cancel_mid_stream_keeps_partial() {
         CallSettings::default(),
     ));
 
-    // Start a cycle
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("test")))
         .unwrap();
 
     wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.get(1).is_some_and(|entry| {
-            entry.status == EntryStatus::Streaming
-                && entry.content == EntryContent::Text("partial".to_string())
-        })
+        session.turns.get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+            && session
+                .turns
+                .get(1)
+                .and_then(assistant_turn_text)
+                .as_deref()
+                == Some("partial")
     })
     .await;
 
-    // Cancel mid-stream
     cmd_tx.send(Command::Cancel).unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session
-            .log
-            .get(1)
-            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+        session.turns.get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.log.len(), 2);
-    assert_eq!(session.log[1].status, EntryStatus::Interrupted);
+    assert_eq!(session.turns.len(), 2);
     assert_eq!(
-        session.log[1].content,
-        EntryContent::Text("partial".to_string())
+        assistant_turn_status(&session.turns[1]),
+        Some(TurnStatus::Interrupted)
+    );
+    assert_eq!(
+        assistant_turn_text(&session.turns[1]).as_deref(),
+        Some("partial")
     );
 }
 
 #[tokio::test]
-async fn enqueued_messages_folded_at_boundary() {
+async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-
-    let provider = FakeProvider {
-        events: vec![
-            ProviderEvent::TextDelta("response".to_string()),
-            ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            },
-        ],
-    };
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
+            "partial".to_string(),
+        )])],
+        ProviderObservations::default(),
+    );
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -225,42 +277,120 @@ async fn enqueued_messages_folded_at_boundary() {
         CallSettings::default(),
     ));
 
-    // Start first cycle
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("first")))
         .unwrap();
-
     wait_for_snapshot(&mut event_rx, 500, Session::is_in_flight).await;
 
-    // Queue second message while cycle is in flight
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("second")))
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns.len() == 3 && session.pending_user_turn_ids.len() == 1
+    })
+    .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    // user("first"), assistant("response"), user("second"), assistant("response")
-    assert_eq!(session.log.len(), 4);
+    assert_eq!(
+        assistant_turn_text(&session.turns[1]).as_deref(),
+        Some("partial")
+    );
+    assert_eq!(user_turn_text(&session.turns[2]).as_deref(), Some("second"));
+    let Turn::User(user) = &session.turns[2] else {
+        panic!("expected second turn to be a user turn");
+    };
+    assert_eq!(session.pending_user_turn_ids, vec![user.id]);
 }
 
 #[tokio::test]
-async fn error_mid_stream_sets_interrupted() {
+async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Hanging(vec![ProviderEvent::TextDelta("partial".to_string())]),
+            StreamScript::Hanging(vec![]),
+        ],
+        observations.clone(),
+    );
 
-    let provider = FakeProvider {
-        events: vec![
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    wait_for_snapshot(&mut event_rx, 500, Session::is_in_flight).await;
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("second")))
+        .unwrap();
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("third")))
+        .unwrap();
+    wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.pending_user_turn_ids.len() == 2
+    })
+    .await;
+
+    cmd_tx.send(Command::Cancel).unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns.len() == 5
+            && session.is_in_flight()
+            && session.pending_user_turn_ids.is_empty()
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(session.turns.len(), 5);
+    let prompts = observations.prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(
+        prompts[1],
+        vec![
+            PromptTurn::User {
+                content: "first".to_string(),
+            },
+            PromptTurn::Assistant {
+                content: "partial".to_string(),
+            },
+            PromptTurn::User {
+                content: "second".to_string(),
+            },
+            PromptTurn::User {
+                content: "third".to_string(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_user_turns() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
             ProviderEvent::TextDelta("partial".to_string()),
             ProviderEvent::Error(ProviderError::Api {
                 message: "model error".to_string(),
                 status_code: Some(500),
                 error_code: None,
             }),
-        ],
-    };
+        ])],
+        observations.clone(),
+    );
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -274,30 +404,26 @@ async fn error_mid_stream_sets_interrupted() {
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
-        session
-            .log
-            .get(1)
-            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+        session.turns.get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.log.len(), 2);
-    assert_eq!(session.log[1].status, EntryStatus::Interrupted);
     assert_eq!(
-        session.log[1].content,
-        EntryContent::Text("partial".to_string())
+        assistant_turn_text(&session.turns[1]).as_deref(),
+        Some("partial")
     );
+    assert!(session.pending_user_turn_ids.is_empty());
+    assert_eq!(observations.prompts.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn cancel_when_idle_is_no_op() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-
-    let provider = FakeProvider { events: vec![] };
+    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -306,58 +432,26 @@ async fn cancel_when_idle_is_no_op() {
         CallSettings::default(),
     ));
 
-    // Send Cancel when nothing is in flight
     cmd_tx.send(Command::Cancel).unwrap();
-
-    // Then enqueue a real message
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| !session.log.is_empty()).await;
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| !session.turns.is_empty()).await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert!(!session.log.is_empty());
+    assert!(!session.turns.is_empty());
 }
 
 #[tokio::test]
 async fn initial_settings_are_passed_to_provider() {
-    struct RecordingProvider {
-        seen_session_ids: Arc<Mutex<Vec<Uuid>>>,
-        seen_settings: Arc<Mutex<Option<CallSettings>>>,
-    }
-
-    impl Provider for RecordingProvider {
-        #[allow(clippy::manual_async_fn)]
-        fn stream(
-            &self,
-            session_id: Uuid,
-            _log: &[Entry],
-            settings: &CallSettings,
-        ) -> impl std::future::Future<
-            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
-        > + Send {
-            self.seen_session_ids.lock().unwrap().push(session_id);
-            *self.seen_settings.lock().unwrap() = Some(settings.clone());
-            async move {
-                Box::pin(stream::iter(vec![ProviderEvent::Done {
-                    stop_reason: StopReason::EndTurn,
-                }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
-            }
-        }
-    }
-
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-    let seen_session_ids = Arc::new(Mutex::new(Vec::new()));
-    let seen_settings = Arc::new(Mutex::new(None));
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(vec![], observations.clone());
 
-    let provider = RecordingProvider {
-        seen_session_ids: seen_session_ids.clone(),
-        seen_settings: seen_settings.clone(),
-    };
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         event_tx,
@@ -368,75 +462,48 @@ async fn initial_settings_are_passed_to_provider() {
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns.len() == 2).await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    let settings = seen_settings
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("provider should receive call settings");
-    assert_eq!(settings.model, "gpt-test-model");
-
-    let session_ids = seen_session_ids.lock().unwrap().clone();
-    assert_eq!(session_ids.len(), 1);
-    assert_ne!(session_ids[0], Uuid::nil());
+    let settings = observations.settings.lock().unwrap().clone();
+    assert_eq!(settings.len(), 1);
+    assert_eq!(settings[0].model, "gpt-test-model");
 }
 
 #[tokio::test]
 async fn same_agent_session_id_is_reused_across_turns() {
-    struct RecordingProvider {
-        seen_session_ids: Arc<Mutex<Vec<Uuid>>>,
-    }
-
-    impl Provider for RecordingProvider {
-        #[allow(clippy::manual_async_fn)]
-        fn stream(
-            &self,
-            session_id: Uuid,
-            _log: &[Entry],
-            _settings: &CallSettings,
-        ) -> impl std::future::Future<
-            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
-        > + Send {
-            self.seen_session_ids.lock().unwrap().push(session_id);
-            async move {
-                Box::pin(stream::iter(vec![ProviderEvent::Done {
-                    stop_reason: StopReason::EndTurn,
-                }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
-            }
-        }
-    }
-
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-    let seen_session_ids = Arc::new(Mutex::new(Vec::new()));
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![]), StreamScript::Finite(vec![])],
+        observations.clone(),
+    );
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         event_tx,
-        RecordingProvider {
-            seen_session_ids: seen_session_ids.clone(),
-        },
+        provider,
         CallSettings::default(),
     ));
 
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("first")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns.len() == 2).await;
 
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("second")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns.len() == 4).await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    let session_ids = seen_session_ids.lock().unwrap().clone();
+    let session_ids = observations.session_ids.lock().unwrap().clone();
     assert_eq!(session_ids.len(), 2);
     assert_eq!(session_ids[0], session_ids[1]);
+    assert_ne!(session_ids[0], Uuid::nil());
 }

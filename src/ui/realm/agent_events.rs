@@ -59,7 +59,7 @@ impl AgentEventSource {
 mod tests {
     use super::*;
     use crate::agent::protocol::{AgentError, AgentEvent};
-    use crate::agent::types::Session;
+    use crate::agent::types::{Session, UserMessage};
 
     #[test]
     fn drains_ready_agent_events_without_old_msg() {
@@ -82,13 +82,9 @@ mod tests {
     fn coalesces_ready_session_snapshots_to_latest() {
         let (tx, rx) = mpsc::channel(4);
         let mut first = Session::default();
-        first
-            .queue
-            .push(crate::agent::types::UserMessage::new("first"));
+        first.enqueue(UserMessage::new("first"));
         let mut second = Session::default();
-        second
-            .queue
-            .push(crate::agent::types::UserMessage::new("second"));
+        second.enqueue(UserMessage::new("second"));
         tx.try_send(AgentEvent::SessionSnapshot(first)).unwrap();
         tx.try_send(AgentEvent::SessionSnapshot(second)).unwrap();
         let mut source = AgentEventSource::new(rx);
@@ -99,7 +95,10 @@ mod tests {
         let AgentEvent::SessionSnapshot(session) = &drain.events[0] else {
             panic!("expected latest session snapshot");
         };
-        assert_eq!(session.queue[0].content, "second");
+        let Some(crate::agent::types::Turn::User(user)) = session.turns.first() else {
+            panic!("expected user turn");
+        };
+        assert_eq!(user.text(), "second");
     }
 
     #[test]

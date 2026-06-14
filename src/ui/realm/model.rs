@@ -2,7 +2,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::{EntryStatus, Session, UserMessage};
+use crate::agent::types::{Session, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, Composer, GlobalEvents, StatusLine, StreamView,
@@ -227,11 +227,7 @@ impl<T: MisoTerminal> Model<T> {
     fn turn_from_session(session: &Session) -> TurnSummary {
         if session.is_in_flight() {
             TurnSummary::Streaming
-        } else if session
-            .log
-            .last()
-            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
-        {
+        } else if session.last_turn_interrupted() {
             TurnSummary::Interrupted
         } else {
             TurnSummary::Idle
@@ -605,7 +601,10 @@ impl<T: MisoTerminal> Model<T> {
 mod tests {
     use super::*;
     use crate::agent::protocol::Command;
-    use crate::agent::types::{Entry, EntryContent, EntryStatus, Role, UserMessage};
+    use crate::agent::types::{
+        AssistantTurn, ContentBlock, Item, ResponseItem, Session, Turn, TurnStatus, UserMessage,
+        UserTurn,
+    };
     use crate::ui::realm::types::{Id, UiMsg};
     use ratatui::Frame;
     use ratatui::text::Line;
@@ -730,8 +729,8 @@ mod tests {
 
         let mut session = Session::default();
         session
-            .log
-            .push(assistant_entry("done", EntryStatus::Finalized));
+            .turns
+            .push(assistant_turn("done", TurnStatus::Finalized));
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
         assert_eq!(status_text(&model), "");
 
@@ -782,7 +781,9 @@ mod tests {
     fn drain_agent_events_updates_model_from_session_snapshot() {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let mut session = Session::default();
-        session.log.push(Entry::new_assistant_streaming());
+        session
+            .turns
+            .push(assistant_turn("", TurnStatus::Streaming));
         tx.try_send(AgentEvent::SessionSnapshot(session.clone()))
             .unwrap();
         let mut model = Model::<RealmTerminal>::new_test(
@@ -817,22 +818,33 @@ mod tests {
         assert!(model.quit);
     }
 
-    fn assistant_entry(text: &str, status: EntryStatus) -> Entry {
-        Entry {
+    fn user_turn(text: &str) -> Turn {
+        Turn::User(UserTurn {
             id: uuid::Uuid::new_v4(),
-            role: Role::Assistant,
-            content: EntryContent::Text(text.to_string()),
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+            }],
+        })
+    }
+
+    fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
+        Turn::Assistant(AssistantTurn {
+            id: uuid::Uuid::new_v4(),
+            items: vec![Item::Response(ResponseItem {
+                id: uuid::Uuid::new_v4(),
+                text: text.to_string(),
+            })],
             status,
-        }
+        })
     }
 
     #[test]
     fn streaming_snapshot_updates_live_projection_without_committed_history() {
         let mut session = Session::default();
-        session.log.push(Entry::new_user("hello"));
+        session.turns.push(user_turn("hello"));
         session
-            .log
-            .push(assistant_entry("partial", EntryStatus::Streaming));
+            .turns
+            .push(assistant_turn("partial", TurnStatus::Streaming));
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
@@ -850,9 +862,9 @@ mod tests {
     #[test]
     fn streaming_snapshot_sanitizes_live_projection() {
         let mut session = Session::default();
-        session.log.push(assistant_entry(
+        session.turns.push(assistant_turn(
             "safe\u{1b}[31munsafe",
-            EntryStatus::Streaming,
+            TurnStatus::Streaming,
         ));
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -866,10 +878,10 @@ mod tests {
     #[test]
     fn finalized_assistant_snapshot_without_terminal_keeps_visible_projection() {
         let mut session = Session::default();
-        session.log.push(Entry::new_user("hello"));
+        session.turns.push(user_turn("hello"));
         session
-            .log
-            .push(assistant_entry("hi\nthere", EntryStatus::Finalized));
+            .turns
+            .push(assistant_turn("hi\nthere", TurnStatus::Finalized));
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
@@ -885,8 +897,8 @@ mod tests {
         let terminal = FakeTerminal::default();
         let mut session = Session::default();
         session
-            .log
-            .push(assistant_entry("hi\nthere", EntryStatus::Finalized));
+            .turns
+            .push(assistant_turn("hi\nthere", TurnStatus::Finalized));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -908,8 +920,8 @@ mod tests {
         };
         let mut session = Session::default();
         session
-            .log
-            .push(assistant_entry("hi", EntryStatus::Finalized));
+            .turns
+            .push(assistant_turn("hi", TurnStatus::Finalized));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -929,9 +941,9 @@ mod tests {
             ..FakeTerminal::default()
         };
         let mut session = Session::default();
-        session.log.push(assistant_entry(
+        session.turns.push(assistant_turn(
             "one\ntwo\nthree\nfour\nfive",
-            EntryStatus::Finalized,
+            TurnStatus::Finalized,
         ));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
@@ -959,8 +971,8 @@ mod tests {
         };
         let mut session = Session::default();
         session
-            .log
-            .push(assistant_entry("stable\npartial", EntryStatus::Streaming));
+            .turns
+            .push(assistant_turn("stable\npartial", TurnStatus::Streaming));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -982,8 +994,8 @@ mod tests {
         };
         let mut session = Session::default();
         session
-            .log
-            .push(assistant_entry("one\ntwo", EntryStatus::Finalized));
+            .turns
+            .push(assistant_turn("one\ntwo", TurnStatus::Finalized));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -1009,8 +1021,8 @@ mod tests {
         };
         let mut session = Session::default();
         session
-            .log
-            .push(assistant_entry("stable\npartial", EntryStatus::Streaming));
+            .turns
+            .push(assistant_turn("stable\npartial", TurnStatus::Streaming));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -1031,8 +1043,8 @@ mod tests {
     fn interrupted_session_snapshot_sets_interrupted_status() {
         let mut session = Session::default();
         session
-            .log
-            .push(assistant_entry("partial", EntryStatus::Interrupted));
+            .turns
+            .push(assistant_turn("partial", TurnStatus::Interrupted));
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
@@ -1166,7 +1178,9 @@ mod tests {
         let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
         let (event_tx, event_rx) = tokio::sync::mpsc::channel(4);
         let mut session = Session::default();
-        session.log.push(Entry::new_assistant_streaming());
+        session
+            .turns
+            .push(assistant_turn("", TurnStatus::Streaming));
         event_tx
             .try_send(AgentEvent::SessionSnapshot(session))
             .unwrap();
