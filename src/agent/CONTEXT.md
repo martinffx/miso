@@ -68,6 +68,32 @@ _Avoid_: UI-only command.
 An event emitted by the Agent boundary toward the UI.
 _Avoid_: Turn, Item.
 
+## Diagram
+
+### User Turn Sequence
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant UI
+    participant Agent
+    participant Session
+    participant Provider
+    participant SessionStore
+
+    User->>UI: submit user turn
+    UI->>Agent: Agent Command
+    Agent->>Session: append User Turn
+    Agent->>Provider: send Prompt Projection as Provider Request
+    Provider-->>Agent: stream Provider Events
+    Agent->>Session: update Thinking Item
+    Agent->>Session: update Tool Item
+    Agent->>Session: finalize Response Item
+    Agent->>SessionStore: persist Session
+    Session-->>UI: Session Projection
+    UI-->>User: render updated session
+```
+
 ## Example Dialogue
 
 Developer: "Does the UI own the conversation?"
