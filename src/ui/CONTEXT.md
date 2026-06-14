@@ -44,6 +44,30 @@ _Avoid_: Turn cursor.
 A renderable block of user or assistant content, such as paragraph, code, or preformatted output.
 _Avoid_: Token stream.
 
+## Diagram
+
+### UI Rendering Flow
+
+```mermaid
+flowchart TD
+    Session[Session]
+    SessionProjection[Session Projection]
+    RenderedLines[Rendered Session Lines]
+    NativeScrollback[Native Scrollback]
+    StreamSection[Stream Section]
+    Composer[Composer]
+    Status[Status]
+    Viewport[Viewport]
+
+    Session --> SessionProjection
+    SessionProjection --> RenderedLines
+    RenderedLines --> NativeScrollback
+    RenderedLines --> StreamSection
+    Composer --> Viewport
+    StreamSection --> Viewport
+    Status --> Viewport
+```
+
 ## Example Dialogue
 
 Developer: "Does the UI own the conversation state?"

@@ -90,6 +90,59 @@ _Avoid_: System context, transcript.
 The initial Turn in a compacted child Session that carries the Session Summary.
 _Avoid_: Assistant turn, system turn.
 
+## Diagrams
+
+### Architecture
+
+```mermaid
+flowchart TD
+    Config[Config]
+    Auth[Auth]
+    Theme[Theme]
+    Provider[Provider]
+    MisoApp[MisoApp]
+    UI[UI]
+    Agent[Agent]
+    Session[Session]
+    SessionStore[Session Store]
+
+    Config --> Theme
+    Config --> Provider
+    Auth --> Provider
+    Theme --> MisoApp
+    Provider --> MisoApp
+    MisoApp --> UI
+    MisoApp --> Agent
+    Agent --> Session
+    Session --> SessionStore
+    Session --> UI
+    Agent --> Provider
+```
+
+### Startup Sequence
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant CLI
+    participant Config
+    participant Auth
+    participant Provider
+    participant MisoApp
+    participant UI
+    participant Agent
+
+    User->>CLI: launch Miso
+    CLI->>Config: load config
+    CLI->>Auth: resolve credential source
+    Auth-->>CLI: credential
+    CLI->>Provider: build provider from config + auth
+    Provider-->>CLI: active provider
+    CLI->>MisoApp: create with theme, provider, call settings
+    MisoApp->>UI: start UI
+    MisoApp->>Agent: start Agent
+```
+
 ## Example Dialogue
 
 Developer: "If the user resumes work tomorrow, do we reopen the same app state?"

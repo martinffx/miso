@@ -36,6 +36,41 @@ _Avoid_: Session status.
 The provider-facing input assembled from System Context and Session Turns.
 _Avoid_: Session history when the provider-specific mapping matters.
 
+## Diagram
+
+### Projection Dataflow
+
+```mermaid
+flowchart LR
+    SystemContext[System Context]
+    SessionTurns[Session Turns]
+    PromptProjection[Prompt Projection]
+    CachePrefix[Cache Prefix]
+    PromptCacheKey[Prompt Cache Key]
+    ProviderRequest[Provider Request]
+    Provider[Provider]
+    ProviderEvents[Provider Events]
+    Agent[Agent]
+    Session[Session]
+    SessionProjection[Session Projection]
+    UI[UI]
+    SessionStore[Session Store]
+
+    SystemContext --> PromptProjection
+    SessionTurns --> PromptProjection
+    PromptProjection --> CachePrefix
+    PromptProjection --> ProviderRequest
+    PromptCacheKey --> ProviderRequest
+    CachePrefix --> ProviderRequest
+    ProviderRequest --> Provider
+    Provider --> ProviderEvents
+    ProviderEvents --> Agent
+    Agent --> Session
+    Session --> SessionProjection
+    SessionProjection --> UI
+    Session --> SessionStore
+```
+
 ## Example Dialogue
 
 Developer: "Is `openrouter` a backend or a provider?"
