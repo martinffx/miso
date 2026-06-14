@@ -440,3 +440,225 @@ async fn same_agent_session_id_is_reused_across_turns() {
     assert_eq!(session_ids.len(), 2);
     assert_eq!(session_ids[0], session_ids[1]);
 }
+
+#[tokio::test]
+async fn new_session_resets_id_log_and_queue_while_preserving_settings() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        FakeProvider {
+            events: vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }],
+        },
+        CallSettings::with_model("gpt-before-clear"),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+
+    let populated = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
+    let old_id = populated.id;
+    let old_settings = populated.settings.clone();
+
+    cmd_tx.send(Command::NewSession).unwrap();
+
+    let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.log.is_empty() && session.queue.is_empty()
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_ne!(cleared.id, old_id);
+    assert_eq!(cleared.settings, old_settings);
+    assert!(cleared.log.is_empty());
+    assert!(cleared.queue.is_empty());
+}
+
+#[tokio::test]
+async fn set_model_updates_session_settings_model() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        FakeProvider { events: vec![] },
+        CallSettings::with_model("gpt-before"),
+    ));
+
+    cmd_tx
+        .send(Command::SetModel("gpt-after".to_string()))
+        .unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.settings.model == "gpt-after"
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(session.settings.model, "gpt-after");
+}
+
+#[tokio::test]
+async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snapshot() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    struct HangingProvider;
+
+    impl Provider for HangingProvider {
+        #[allow(clippy::manual_async_fn)]
+        fn stream(
+            &self,
+            _session_id: Uuid,
+            _log: &[Entry],
+            _settings: &CallSettings,
+        ) -> impl std::future::Future<
+            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        > + Send {
+            async move {
+                Box::pin(
+                    stream::iter(vec![ProviderEvent::TextDelta("partial".to_string())])
+                        .chain(futures::stream::pending()),
+                ) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            }
+        }
+    }
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        HangingProvider,
+        CallSettings::with_model("gpt-streaming"),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+
+    let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.log.get(1).is_some_and(|entry| {
+            entry.status == EntryStatus::Streaming
+                && entry.content == EntryContent::Text("partial".to_string())
+        })
+    })
+    .await;
+
+    let old_id = streaming.id;
+    let old_settings = streaming.settings.clone();
+
+    cmd_tx.send(Command::NewSession).unwrap();
+
+    let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.log.is_empty() && session.queue.is_empty()
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_ne!(cleared.id, old_id);
+    assert_eq!(cleared.settings, old_settings);
+    assert!(cleared.log.is_empty());
+}
+
+#[tokio::test]
+async fn set_model_while_streaming_does_not_affect_the_current_stream() {
+    struct RecordingProvider {
+        seen_settings: Arc<Mutex<Vec<String>>>,
+        stream_count: Arc<Mutex<usize>>,
+    }
+
+    impl Provider for RecordingProvider {
+        #[allow(clippy::manual_async_fn)]
+        fn stream(
+            &self,
+            _session_id: Uuid,
+            _log: &[Entry],
+            settings: &CallSettings,
+        ) -> impl std::future::Future<
+            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        > + Send {
+            self.seen_settings
+                .lock()
+                .unwrap()
+                .push(settings.model.clone());
+            let stream_index = {
+                let mut count = self.stream_count.lock().unwrap();
+                *count += 1;
+                *count
+            };
+            async move {
+                if stream_index == 1 {
+                    Box::pin(
+                        stream::iter(vec![ProviderEvent::TextDelta("partial".to_string())])
+                            .chain(futures::stream::pending()),
+                    ) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+                } else {
+                    Box::pin(stream::iter(vec![ProviderEvent::Done {
+                        stop_reason: StopReason::EndTurn,
+                    }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+                }
+            }
+        }
+    }
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let seen_settings = Arc::new(Mutex::new(Vec::new()));
+    let stream_count = Arc::new(Mutex::new(0));
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        RecordingProvider {
+            seen_settings: seen_settings.clone(),
+            stream_count: stream_count.clone(),
+        },
+        CallSettings::with_model("gpt-before"),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.log.get(1).is_some_and(|entry| {
+            entry.status == EntryStatus::Streaming
+                && entry.content == EntryContent::Text("partial".to_string())
+        })
+    })
+    .await;
+
+    cmd_tx
+        .send(Command::SetModel("gpt-after".to_string()))
+        .unwrap();
+    cmd_tx.send(Command::Cancel).unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session
+            .log
+            .get(1)
+            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+    })
+    .await;
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("second")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let seen = seen_settings.lock().unwrap().clone();
+    assert_eq!(seen, vec!["gpt-before".to_string(), "gpt-after".to_string()]);
+}

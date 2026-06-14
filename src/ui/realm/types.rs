@@ -1,4 +1,5 @@
 use crate::agent::protocol::{AgentEvent, Command};
+use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::SafeText;
 use tokio::sync::mpsc;
 use tuirealm::application::Application;
@@ -15,6 +16,13 @@ pub enum Id {
 pub enum UiMsg {
     SubmitComposer(String),
     ComposerChanged(usize),
+    OpenPicker(PickerKind),
+    PickerAppend(char),
+    PickerBackspace,
+    PickerMoveNext,
+    PickerMovePrevious,
+    PickerSelect,
+    PickerClose,
     Interrupt,
     Agent(AgentEvent),
     Tick,

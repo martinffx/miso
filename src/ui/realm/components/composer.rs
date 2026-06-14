@@ -1,4 +1,5 @@
 use crate::agent::protocol::AgentEvent;
+use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::theme::{UiTheme, default_theme};
@@ -149,9 +150,13 @@ pub struct Composer {
     component: TextArea<'static>,
     theme: UiTheme,
     line_count: usize,
+    picker_active: bool,
+    start_position_hint: bool,
 }
 
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
+pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
+pub const COMPOSER_CMD_PICKER_INACTIVE: &str = "miso.composer.picker.inactive";
 
 impl Default for Composer {
     fn default() -> Self {
@@ -169,6 +174,8 @@ impl Composer {
             component: Self::textarea(theme.clone()),
             theme,
             line_count: 1,
+            picker_active: false,
+            start_position_hint: true,
         }
     }
 
@@ -210,6 +217,15 @@ impl Composer {
     pub fn clear(&mut self) {
         self.component = Self::textarea(self.theme.clone());
         self.line_count = 1;
+        self.start_position_hint = true;
+    }
+
+    fn current_text(&self) -> String {
+        Self::text_from_state(self.state()).unwrap_or_default()
+    }
+
+    fn is_at_start_position(&self) -> bool {
+        self.start_position_hint && !self.current_text().contains('\n')
     }
 
     fn line_count(&self) -> usize {
@@ -238,6 +254,38 @@ impl Composer {
             _ => None,
         }
     }
+
+    fn picker_msg(&self, key: &KeyEvent) -> Option<UiMsg> {
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        match key {
+            KeyEvent {
+                code: Key::Enter, ..
+            } => Some(UiMsg::PickerSelect),
+            KeyEvent { code: Key::Esc, .. } => Some(UiMsg::PickerClose),
+            KeyEvent { code: Key::Up, .. } => Some(UiMsg::PickerMovePrevious),
+            KeyEvent {
+                code: Key::Char('p' | 'P'),
+                ..
+            } if is_ctrl => Some(UiMsg::PickerMovePrevious),
+            KeyEvent { code: Key::Down, .. } => Some(UiMsg::PickerMoveNext),
+            KeyEvent {
+                code: Key::Char('n' | 'N'),
+                ..
+            } if is_ctrl => Some(UiMsg::PickerMoveNext),
+            KeyEvent {
+                code: Key::Backspace,
+                ..
+            } => Some(UiMsg::PickerBackspace),
+            KeyEvent {
+                code: Key::Char(ch),
+                ..
+            } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
+                Some(UiMsg::PickerAppend(*ch))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Component for Composer {
@@ -263,6 +311,16 @@ impl Component for Composer {
             return CmdResult::Changed(self.state());
         }
 
+        if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE) {
+            self.picker_active = true;
+            return CmdResult::Changed(self.state());
+        }
+
+        if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_INACTIVE) {
+            self.picker_active = false;
+            return CmdResult::Changed(self.state());
+        }
+
         self.component.perform(cmd)
     }
 }
@@ -278,6 +336,24 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         }
 
         let key = ev.as_keyboard()?;
+        if self.picker_active {
+            return self.picker_msg(key);
+        }
+
+        if matches!(key.code, Key::Char('/'))
+            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+            && (self.current_text().is_empty() || self.is_at_start_position())
+        {
+            return Some(UiMsg::OpenPicker(PickerKind::Commands));
+        }
+
+        if matches!(key.code, Key::Char('?'))
+            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+            && self.current_text().is_empty()
+        {
+            return Some(UiMsg::OpenPicker(PickerKind::Help));
+        }
+
         let action = key_to_action(key)?;
 
         let result = match action {
@@ -300,6 +376,8 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                 self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD))
             }
         };
+
+        self.start_position_hint = matches!(action, ComposerAction::GoTo(Position::Begin));
 
         self.changed_msg(result)
     }
@@ -662,5 +740,72 @@ mod tests {
         );
 
         assert_eq!(composer_text(&composer), "hi!");
+    }
+
+    #[test]
+    fn typing_slash_from_empty_opens_command_picker() {
+        let mut composer = Composer::new();
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn typing_slash_inside_text_remains_normal_input() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+
+        assert_eq!(composer.on(&key(Key::Char('/'))), Some(UiMsg::ComposerChanged(1)));
+        assert_eq!(composer_text(&composer), "a/");
+    }
+
+    #[test]
+    fn typing_slash_at_start_position_opens_command_picker() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+        composer.on(&ctrl_key(Key::Char('a')));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert_eq!(composer_text(&composer), "a");
+    }
+
+    #[test]
+    fn typing_question_mark_from_empty_opens_help() {
+        let mut composer = Composer::new();
+
+        assert_eq!(
+            composer.on(&key(Key::Char('?'))),
+            Some(UiMsg::OpenPicker(PickerKind::Help))
+        );
+        assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn typing_question_mark_in_ordinary_text_remains_normal_input() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+
+        assert_eq!(composer.on(&key(Key::Char('?'))), Some(UiMsg::ComposerChanged(1)));
+        assert_eq!(composer_text(&composer), "a?");
+    }
+
+    #[test]
+    fn active_picker_consumes_filter_and_navigation_keys() {
+        let mut composer = Composer::new();
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+
+        assert_eq!(composer.on(&key(Key::Char('m'))), Some(UiMsg::PickerAppend('m')));
+        assert_eq!(composer.on(&key(Key::Down)), Some(UiMsg::PickerMoveNext));
+        assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::PickerMovePrevious));
+        assert_eq!(composer.on(&key(Key::Backspace)), Some(UiMsg::PickerBackspace));
+        assert_eq!(composer.on(&key(Key::Enter)), Some(UiMsg::PickerSelect));
+        assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::PickerClose));
+        assert!(composer_text(&composer).is_empty());
     }
 }
