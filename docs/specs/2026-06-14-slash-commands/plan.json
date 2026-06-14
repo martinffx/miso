@@ -1,0 +1,445 @@
+{
+  "feature": "slash-commands",
+  "spec": "docs/specs/2026-06-14-slash-commands/design.md",
+  "goal": "Add built-in slash commands, picker overlays, and explicit Agent/UI command routing for help, new-session, model, and theme controls.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Slash Core",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Implement slash parser and registry",
+          "depends_on": [],
+          "inputs": [
+            "Slash parsing and alias rules from design.md",
+            "Current submit path in src/ui/realm/model.rs",
+            "Built-in commands /help, /clear, /quit, /model, /theme and alias /exit"
+          ],
+          "description": "Create the pure slash module skeleton and implement parser and registry behavior for leading slash input, empty slash detection, exact command lookup, alias resolution, and unknown-slash fallback. Keep the result explicit so the UI can distinguish recognized commands from ordinary user text without performing side effects in the parser layer.",
+          "files": {
+            "create": [
+              "src/ui/realm/slash/mod.rs",
+              "src/ui/realm/slash/parser.rs",
+              "src/ui/realm/slash/registry.rs"
+            ],
+            "modify": [
+              "src/ui/realm/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "parses /name rest",
+              "treats empty / as picker trigger",
+              "treats leading-whitespace slash as non-command text",
+              "registry contains all v1 built-ins",
+              "/exit resolves to canonical /quit",
+              "unknown slash input is not recognized as a command"
+            ],
+            "acceptance": [
+              "parser and registry are pure and unit-tested",
+              "registry is the only source of command names, aliases, and descriptions",
+              "unknown slash input remains available for ordinary enqueue behavior"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Implement picker core state",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Picker behavior in design.md",
+            "Ratatui ListState selection pattern",
+            "Slash registry output from T1"
+          ],
+          "description": "Add pure picker state for active picker kind, query text, selected row, visible items, and current-item marking. Support selection movement, reset/close behavior, and filtering without embedding Ratatui rendering or UI side effects in the picker core.",
+          "files": {
+            "create": [
+              "src/ui/realm/slash/picker.rs"
+            ],
+            "modify": [
+              "src/ui/realm/slash/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "command picker starts with first item selected",
+              "filtering narrows items predictably",
+              "selection movement behaves consistently",
+              "current model and theme row can be marked"
+            ],
+            "acceptance": [
+              "picker logic is testable without terminal IO",
+              "no UI side effects live in picker core"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Implement model and theme catalogs",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Provider profile constants in src/config.rs",
+            "Theme names in src/ui/theme.rs",
+            "Approved v1 model defaults: openai/gpt-5.5 for OpenAI profiles and moonshotai/kimi-k2.6 for OpenRouter, always including the active model if missing"
+          ],
+          "description": "Add a pure catalog for model picker choices and theme picker choices. Model choices are derived from provider profile plus the active/configured model. Theme choices list default and catppuccin. Keep catalog generation local and deterministic with no remote discovery.",
+          "files": {
+            "create": [
+              "src/ui/realm/slash/catalog.rs"
+            ],
+            "modify": [
+              "src/ui/realm/slash/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "OpenAI profiles include openai/gpt-5.5",
+              "OpenRouter includes moonshotai/kimi-k2.6",
+              "current model is included when missing from defaults",
+              "theme catalog contains default and catppuccin"
+            ],
+            "acceptance": [
+              "no remote model discovery is added",
+              "catalog does not persist selections to config",
+              "provider-profile defaults remain isolated from provider runtime internals"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Agent Protocol",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Add Agent commands for new session and model selection",
+          "depends_on": [],
+          "inputs": [
+            "Existing Command::{Enqueue, Cancel} protocol",
+            "Session::with_settings and current agent loop semantics",
+            "Streaming and /clear behavior from design.md"
+          ],
+          "description": "Extend the Agent command protocol with explicit operations for creating a new Session and updating the active model. Idle handling should update Session state and emit snapshots. Streaming /clear should drop the active stream and replace the Session immediately. Streaming model changes should affect future cycles only.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "new session resets id, log, and queue while preserving settings",
+              "set model updates Session.settings.model",
+              "new session while streaming drops interrupted work and emits empty snapshot",
+              "set model while streaming does not affect the current stream"
+            ],
+            "acceptance": [
+              "Session mutation remains Agent-owned",
+              "UI does not directly mutate Agent Session data",
+              "stream cancellation semantics remain explicit and test-covered"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Startup And UI State",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Pass provider profile and initial model choices to the UI",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "Startup config flow in src/main.rs",
+            "MisoApp, MisoUi, and Model construction in src/app.rs and src/ui/realm/model.rs",
+            "Provider-profile catalog rules from T3"
+          ],
+          "description": "Thread enough startup metadata into the UI to build the provider-profile model picker without making the UI inspect provider runtime internals. Preserve current ownership: the Agent still receives the provider and call settings, and the UI receives read-only selection metadata.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "src/app.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "app construction passes configured provider profile and current model into UI state",
+              "model catalog includes the current configured model"
+            ],
+            "acceptance": [
+              "UI does not inspect provider runtime internals",
+              "provider-profile data remains read-only UI selection metadata"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Add picker state to the UI model",
+          "depends_on": [
+            "T2",
+            "T5"
+          ],
+          "inputs": [
+            "Existing Model state and tests in src/ui/realm/model.rs",
+            "Picker core from T2",
+            "Startup metadata passed in T5"
+          ],
+          "description": "Store active picker state in Model and add UI-local methods for opening command, help, model, and theme pickers, closing pickers, and applying picker selection state. Keep recognized commands as UI control actions rather than Session turns.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "opening command picker updates model state and redraws",
+              "opening help picker updates model state and redraws",
+              "closing picker clears picker state and redraws"
+            ],
+            "acceptance": [
+              "picker state is UI-local",
+              "stream projection and committed line cursor are unaffected by picker state changes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Input Routing And Dispatch",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Route slash and help triggers from the Composer",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "Existing Composer key handling in src/ui/realm/components/composer.rs",
+            "Requirement that the Composer remains side-effect-free",
+            "Picker ownership rule from design.md"
+          ],
+          "description": "Extend Composer and UiMsg behavior so leading slash can open the command picker and empty-composer question mark can open help. While a picker is active, typed input and navigation keys should be routed to picker behavior rather than editing the Composer draft. Composer may emit picker-oriented UI messages, but command execution remains in Model.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "typing slash from empty or start position opens the command picker",
+              "typing slash inside ordinary text remains normal input",
+              "typing question mark from empty Composer opens help",
+              "typing question mark in ordinary text remains normal input",
+              "active picker consumes filter and navigation keys"
+            ],
+            "acceptance": [
+              "Composer performs no Agent side effects",
+              "normal multiline editing behavior remains intact"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Dispatch slash submissions and picker selections",
+          "depends_on": [
+            "T1",
+            "T4",
+            "T6",
+            "T7"
+          ],
+          "inputs": [
+            "Slash parser and registry from T1",
+            "Agent commands from T4",
+            "Picker state from T6"
+          ],
+          "description": "Implement typed slash command outcomes for help, new-session, quit, model, and theme actions. Recognized slash submissions execute UI or Agent command outcomes and do not enqueue user text. Unknown slash input falls through to normal enqueue behavior. Selecting /model or /theme from the command picker should open the secondary picker immediately.",
+          "files": {
+            "create": [
+              "src/ui/realm/slash/dispatch.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/slash/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "/help opens help and does not enqueue",
+              "/clear sends the new-session Agent command and does not enqueue",
+              "/quit and /exit set quit and do not enqueue",
+              "/model opens the model picker",
+              "/theme opens the theme picker",
+              "unknown slash input enqueues as ordinary user text"
+            ],
+            "acceptance": [
+              "recognized slash commands are not Session history",
+              "unknown slash text remains available for model-directed prompts"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Apply model and theme picker selections",
+          "depends_on": [
+            "T3",
+            "T4",
+            "T6",
+            "T8"
+          ],
+          "inputs": [
+            "Model and theme catalogs from T3",
+            "Agent SetModel command from T4",
+            "Theme resolver in src/ui/theme.rs"
+          ],
+          "description": "Selecting a model sends the Agent model-setting command and closes the picker. Selecting a theme updates live UI theme state, refreshes styled components, and redraws. Model and theme picker rows should visibly mark the current active selection.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/status.rs",
+              "src/ui/realm/components/stream.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "model selection sends SetModel",
+              "theme selection changes live theme state",
+              "current selection marker appears in model and theme row data",
+              "theme selection does not send an Agent command"
+            ],
+            "acceptance": [
+              "/model is Session-local and not persisted",
+              "/theme is runtime UI-only and not persisted",
+              "current selection state is visible in both secondary pickers"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Rendering",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Render picker overlays with Ratatui List",
+          "depends_on": [
+            "T2",
+            "T6",
+            "T9"
+          ],
+          "inputs": [
+            "Existing Model::view draw closure",
+            "Layout areas and viewport constraints in src/ui/realm/model.rs",
+            "Picker row data from T2, T6, and T9"
+          ],
+          "description": "Render active picker overlays after Stream, Composer, and Status using Ratatui List and ListState patterns. Keep overlays out of Session Projection and Native Scrollback planning. Include row descriptions and current-selection markers where applicable.",
+          "files": {
+            "create": [
+              "src/ui/realm/slash/render.rs"
+            ],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/slash/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "rendering with no picker preserves existing view behavior",
+              "rendering with picker uses overlay path without changing projection",
+              "row formatting includes command names, descriptions, and current markers"
+            ],
+            "acceptance": [
+              "picker overlay is transient UI only",
+              "no committed-line cursor changes come from picker rendering"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Documentation And Verification",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Update UI context glossary",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "Agreed glossary terms from the grill session",
+            "Current src/ui/CONTEXT.md"
+          ],
+          "description": "Add canonical UI glossary terms for Slash Command, Command Registry, Command Picker, Help Menu, Model Picker, and Theme Picker. Keep entries glossary-only with no implementation detail.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/CONTEXT.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "documentation review only"
+            ],
+            "acceptance": [
+              "terms match the approved feature semantics",
+              "no implementation details are added to CONTEXT.md"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Run quality gates and final verification",
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "Completed implementation tasks T1 through T11",
+            "Existing Rust test workflow"
+          ],
+          "description": "Run focused and full verification for the slash-command feature, including unit tests, integration tests, and formatting or diff checks that the repo normally uses. Confirm that recognized command behavior, Agent command semantics, picker overlays, and glossary updates all align with the approved design.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo check",
+              "cargo test --lib ui::realm",
+              "cargo test --test agent_loop",
+              "cargo test",
+              "git diff --check"
+            ],
+            "acceptance": [
+              "all focused and full quality gates pass",
+              "design semantics and implemented behavior agree",
+              "recognized slash commands never become Session history"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
