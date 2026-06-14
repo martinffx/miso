@@ -423,7 +423,7 @@ reasoning_effort = "high"
     #[test]
     fn removed_api_key_config_returns_migration_guidance() {
         let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
-        write!(tmpfile, "api_key = \"sk-test\"\n").unwrap();
+        writeln!(tmpfile, "api_key = \"sk-test\"").unwrap();
 
         let err = Config::load_from(tmpfile.path()).unwrap_err();
 
@@ -436,7 +436,7 @@ reasoning_effort = "high"
     #[test]
     fn removed_endpoint_config_returns_migration_guidance() {
         let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
-        write!(tmpfile, "endpoint = \"https://example.com/v1\"\n").unwrap();
+        writeln!(tmpfile, "endpoint = \"https://example.com/v1\"").unwrap();
 
         let err = Config::load_from(tmpfile.path()).unwrap_err();
 

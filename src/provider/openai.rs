@@ -364,7 +364,10 @@ fn request_headers_for_backend(
         return Ok(headers);
     }
 
-    headers.insert(HeaderName::from_static("originator"), HeaderValue::from_static("miso"));
+    headers.insert(
+        HeaderName::from_static("originator"),
+        HeaderValue::from_static("miso"),
+    );
     headers.insert(
         USER_AGENT,
         HeaderValue::from_str(&format!(
@@ -373,7 +376,9 @@ fn request_headers_for_backend(
             std::env::consts::OS,
             std::env::consts::ARCH,
         ))
-        .map_err(|err| ProviderError::Configuration(format!("invalid Codex user agent header: {err}")))?,
+        .map_err(|err| {
+            ProviderError::Configuration(format!("invalid Codex user agent header: {err}"))
+        })?,
     );
     headers.insert(
         HeaderName::from_static("session-id"),
@@ -509,7 +514,7 @@ impl SseDecoder {
             let frame = std::str::from_utf8(&frame).map_err(|err| {
                 ProviderError::Parse(format!("invalid OpenAI Responses SSE frame: {err}"))
             })?;
-            if let Some(message) = parse_sse_message(&frame) {
+            if let Some(message) = parse_sse_message(frame) {
                 messages.push(message);
             }
         }
@@ -744,10 +749,7 @@ async fn send_request(
         request_builder = request_builder.header(name, value);
     }
 
-    request_builder
-        .send()
-        .await
-        .map_err(request_error)
+    request_builder.send().await.map_err(request_error)
 }
 
 fn stream_end_error(decoder: &SseDecoder) -> ProviderError {
@@ -854,12 +856,14 @@ impl Provider for OpenAiProvider {
 
                     let first_response =
                         match send_request(&first_client, backend, session_id, &request).await {
-                        Ok(response) => response,
-                        Err(err) => {
-                            return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
-                                as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
-                        }
-                    };
+                            Ok(response) => response,
+                            Err(err) => {
+                                return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
+                                    err,
+                                )]))
+                                    as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
+                            }
+                        };
 
                     if first_response.status() != StatusCode::UNAUTHORIZED {
                         first_response
@@ -1177,7 +1181,8 @@ mod tests {
 
     #[test]
     fn public_api_backend_adds_no_codex_headers() {
-        let headers = request_headers_for_backend(OpenAiBackend::PublicApi, Uuid::new_v4()).unwrap();
+        let headers =
+            request_headers_for_backend(OpenAiBackend::PublicApi, Uuid::new_v4()).unwrap();
 
         assert!(headers.is_empty());
     }
@@ -1185,15 +1190,18 @@ mod tests {
     #[test]
     fn codex_backend_adds_agent_session_headers() {
         let session_id = Uuid::new_v4();
-        let headers =
-            request_headers_for_backend(OpenAiBackend::ChatGptCodex, session_id).unwrap();
+        let headers = request_headers_for_backend(OpenAiBackend::ChatGptCodex, session_id).unwrap();
 
         assert_eq!(
-            headers.get("originator").and_then(|value| value.to_str().ok()),
+            headers
+                .get("originator")
+                .and_then(|value| value.to_str().ok()),
             Some("miso")
         );
         assert_eq!(
-            headers.get("session-id").and_then(|value| value.to_str().ok()),
+            headers
+                .get("session-id")
+                .and_then(|value| value.to_str().ok()),
             Some(session_id.to_string().as_str())
         );
         assert!(headers.contains_key(USER_AGENT));
