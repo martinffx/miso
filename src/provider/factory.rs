@@ -52,19 +52,16 @@ pub fn build_provider(
 }
 
 impl Provider for ActiveProvider {
-    fn stream(
+    async fn stream(
         &self,
         session_id: Uuid,
         log: &[crate::agent::types::Entry],
         settings: &crate::agent::types::CallSettings,
-    ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
-    {
-        async move {
-            match self {
-                ActiveProvider::OpenAi(provider) => provider.stream(session_id, log, settings).await,
-                ActiveProvider::OpenRouter(provider) => {
-                    provider.stream(session_id, log, settings).await
-                }
+    ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
+        match self {
+            ActiveProvider::OpenAi(provider) => provider.stream(session_id, log, settings).await,
+            ActiveProvider::OpenRouter(provider) => {
+                provider.stream(session_id, log, settings).await
             }
         }
     }

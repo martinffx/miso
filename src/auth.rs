@@ -202,7 +202,7 @@ impl AuthStore {
                 .map_err(|err| AuthError::Write(path.to_path_buf(), err))?;
             fs::set_permissions(path, Permissions::from_mode(0o600))
                 .map_err(|err| AuthError::Write(path.to_path_buf(), err))?;
-            return Ok(());
+            Ok(())
         }
 
         #[cfg(not(unix))]

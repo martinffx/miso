@@ -103,62 +103,58 @@ fn build_request(
 }
 
 impl Provider for OpenRouterProvider {
-    fn stream(
+    async fn stream(
         &self,
         _session_id: Uuid,
         log: &[Entry],
         settings: &CallSettings,
-    ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
-    {
-        async move {
-            let request = build_request(log, &[], settings);
+    ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
+        let request = build_request(log, &[], settings);
 
-            let inner: async_openai::types::ChatCompletionResponseStream =
-                match self.client.chat().create_stream(request).await {
-                    Ok(stream) => stream,
-                    Err(e) => {
-                        return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
-                            ProviderError::Api {
-                                message: e.to_string(),
-                                status_code: None,
-                                error_code: None,
-                            },
-                        )]))
-                            as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
-                    }
-                };
+        let inner: async_openai::types::ChatCompletionResponseStream =
+            match self.client.chat().create_stream(request).await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
+                        ProviderError::Api {
+                            message: e.to_string(),
+                            status_code: None,
+                            error_code: None,
+                        },
+                    )]));
+                }
+            };
 
-            Box::pin(
-                inner
-                    .map(|result| match result {
-                        Ok(response) => {
-                            let mut events = Vec::new();
-                            for choice in response.choices {
-                                if let Some(content) = choice.delta.content {
-                                    events.push(ProviderEvent::TextDelta(content));
-                                }
-                                if let Some(finish_reason) = choice.finish_reason {
-                                    let stop_reason = match finish_reason {
-                                        FinishReason::Stop => StopReason::EndTurn,
-                                        FinishReason::Length => StopReason::Length,
-                                        _ => StopReason::Other,
-                                    };
-                                    events.push(ProviderEvent::Done { stop_reason });
-                                }
+        Box::pin(
+            inner
+                .map(|result| match result {
+                    Ok(response) => {
+                        let mut events = Vec::new();
+                        for choice in response.choices {
+                            if let Some(content) = choice.delta.content {
+                                events.push(ProviderEvent::TextDelta(content));
                             }
-                            futures::stream::iter(events)
+                            if let Some(finish_reason) = choice.finish_reason {
+                                let stop_reason = match finish_reason {
+                                    FinishReason::Stop => StopReason::EndTurn,
+                                    FinishReason::Length => StopReason::Length,
+                                    _ => StopReason::Other,
+                                };
+                                events.push(ProviderEvent::Done { stop_reason });
+                            }
                         }
-                        Err(e) => {
-                            futures::stream::iter(vec![ProviderEvent::Error(ProviderError::Api {
-                                message: e.to_string(),
-                                status_code: None,
-                                error_code: None,
-                            })])
-                        }
-                    })
-                    .flatten(),
-            ) as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>
-        }
+                        futures::stream::iter(events)
+                    }
+                    Err(e) => {
+                        futures::stream::iter(vec![ProviderEvent::Error(ProviderError::Api {
+                            message: e.to_string(),
+                            status_code: None,
+                            error_code: None,
+                        })])
+                    }
+                })
+                .flatten(),
+        )
     }
 }
 

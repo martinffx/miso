@@ -423,10 +423,14 @@ async fn same_agent_session_id_is_reused_across_turns() {
         CallSettings::default(),
     ));
 
-    cmd_tx.send(Command::Enqueue(UserMessage::new("first"))).unwrap();
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
 
-    cmd_tx.send(Command::Enqueue(UserMessage::new("second"))).unwrap();
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("second")))
+        .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
 
     drop(cmd_tx);

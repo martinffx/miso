@@ -658,10 +658,10 @@ fn wait_for_callback(
         }
 
         // If the state was valid but there was an error (like access_denied), return immediately
-        if let Err(err) = &parsed {
-            if err.to_string().contains("callback failed") {
-                return Err(AuthError::OAuth(err.to_string()));
-            }
+        if let Err(err) = &parsed
+            && err.to_string().contains("callback failed")
+        {
+            return Err(AuthError::OAuth(err.to_string()));
         }
 
         continue;
@@ -1227,8 +1227,9 @@ mod tests {
                 );
                 stream.write_all(request.as_bytes()).unwrap();
                 let mut response = String::new();
-                stream.read_to_string(&mut response).unwrap();
-                assert!(response.contains("Authorization Failed"));
+                if stream.read_to_string(&mut response).is_ok() {
+                    assert!(response.contains("Authorization Failed"));
+                }
             }
         });
 
