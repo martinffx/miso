@@ -1,0 +1,375 @@
+{
+  "feature": "agent-turn-item-session-model",
+  "spec": "docs/specs/2026-06-14-agent-turn-item-session/design.md",
+  "goal": "Refactor the agent-owned in-memory session from flat Entry history to canonical Turn and Item session state while preserving current text-only runtime behavior and provider/UI output.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Agent Domain Model",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Replace Entry domain with Turn and Item session types",
+          "depends_on": [],
+          "inputs": [
+            "Domain model and operations from docs/specs/2026-06-14-agent-turn-item-session/design.md",
+            "Current src/agent/types.rs",
+            "Glossary terms in src/agent/CONTEXT.md"
+          ],
+          "description": "Remove Entry, EntryId, EntryContent, EntryStatus, and Role. Add TurnId, ItemId, Session, Turn, UserTurn, AssistantTurn, SummaryTurn, Item, ResponseItem, ThinkingItem, ToolItem, ToolItemStatus, ContentBlock, and TurnStatus. Replace Session.log with Session.turns. Replace Session.queue with pending_user_turn_ids. Keep UserMessage, CallSettings, and Effort. Implement Session operations so enqueue creates a UserTurn immediately, pending ids are taken in order for a provider call, and assistant response mutation is hidden behind session methods.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Session::enqueue creates a UserTurn and pending id",
+              "pending ids are returned in order and cleared",
+              "assistant turn start, append, finalize, interrupt, and in-flight detection",
+              "multiple ResponseItems concatenate with no implicit separator"
+            ],
+            "acceptance": [
+              "No Entry, EntryContent, EntryStatus, or Role remains in src/agent/types.rs",
+              "Submitted user content becomes canonical session content immediately",
+              "Pending User Turn Queue semantics match design.md"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Add provider prompt projection",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Provider projection rules from design.md",
+            "Current provider request builders in src/provider/openai.rs and src/provider/openrouter.rs"
+          ],
+          "description": "Add a provider-facing projection module. Define PromptTurn as provider-facing user and assistant text turns. Implement projection from Session plus selected pending turn ids into ordered PromptTurns. Include processed user turns, finalized and interrupted assistant response text, and selected pending user turns. Exclude streaming assistant turns, summary turns, thinking items, and tool items. Preserve distinct pending user turns as distinct user messages. Flatten ContentBlock::Text into provider text. Concatenate multiple ResponseItem texts in order with no implicit separator.",
+          "files": {
+            "create": [
+              "src/agent/projection.rs"
+            ],
+            "modify": [
+              "src/agent/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "processed user turns become PromptTurn::User",
+              "finalized and interrupted assistant turns become PromptTurn::Assistant",
+              "streaming assistant turns are excluded",
+              "selected pending user turns appear as distinct user prompt turns",
+              "multiple response items concatenate with no inserted separator",
+              "summary, thinking, and tool placeholders are excluded"
+            ],
+            "acceptance": [
+              "Providers can consume PromptTurn without importing Session internals",
+              "Projection preserves prompt ordering for processed and pending turns"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Provider Boundary",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Change Provider trait to consume PromptTurn",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Current src/provider/trait_def.rs",
+            "Current src/provider/factory.rs",
+            "Fake provider implementations in tests/agent_loop.rs"
+          ],
+          "description": "Change Provider::stream to accept prompt: &[PromptTurn] instead of log: &[Entry]. Update ActiveProvider forwarding and all fake provider implementations. Keep provider stream event semantics unchanged.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/trait_def.rs",
+              "src/provider/factory.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "fake providers compile with prompt argument",
+              "provider factory tests still pass"
+            ],
+            "acceptance": [
+              "No provider trait signature references Entry",
+              "Provider call sites compile against PromptTurn"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Update OpenAI and OpenRouter request builders",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "PromptTurn from src/agent/projection.rs",
+            "Existing provider request mapping behavior",
+            "Existing provider tests for model normalization and reasoning effort"
+          ],
+          "description": "Update OpenAI and OpenRouter request builders to map PromptTurn user and assistant values instead of Entry and raw queue data. Remove queue arguments from request builders. Preserve model normalization, streaming flags, reasoning effort handling, auth behavior, and SSE parsing behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "OpenAI request builder maps PromptTurn user and assistant content",
+              "OpenRouter request builder maps PromptTurn user and assistant content",
+              "existing model normalization and reasoning effort tests still pass"
+            ],
+            "acceptance": [
+              "Provider modules do not import removed Entry types",
+              "Request builders no longer accept queue arguments"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Agent Loop",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Refactor agent loop to use session operations and prompt projection",
+          "depends_on": [
+            "T2",
+            "T3"
+          ],
+          "inputs": [
+            "Current src/agent/loop_task.rs",
+            "Session operations from src/agent/types.rs",
+            "Prompt projection from src/agent/projection.rs",
+            "Current cancellation and error semantics in tests/agent_loop.rs"
+          ],
+          "description": "Replace raw queue and entry mutation in agent_task with Session operations. On Command::Enqueue, create a UserTurn immediately and emit a snapshot. When idle and pending user turn ids exist, take the pending batch in order, clear it at provider-call start, start a streaming AssistantTurn, emit a snapshot, build the provider prompt from the selected pending ids, and call provider.stream. On text deltas append assistant response text. On done finalize the assistant turn. On cancel, provider error, or abnormal stream end interrupt the assistant turn. Preserve session id reuse and current error signaling.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "plain text turn completes as user and assistant turns",
+              "submitted-while-streaming input appears as pending user turns immediately",
+              "pending ids are cleared when the provider call starts",
+              "cancel keeps partial assistant response and marks assistant turn interrupted",
+              "provider error interrupts active assistant turn and emits AgentEvent::Error",
+              "same session id is reused across turns"
+            ],
+            "acceptance": [
+              "The loop no longer constructs Entry or mutates Session.log directly",
+              "Provider call boundaries follow Pending User Turn Queue semantics from design.md"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "UI Projection And Model Adapter",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Refactor rendered session projection to read turns and items",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Current src/ui/realm/projection.rs",
+            "UI projection rules from design.md",
+            "Existing line commit behavior"
+          ],
+          "description": "Replace Session.log traversal with Session.turns traversal. Render UserTurn text blocks as stable lines. Render AssistantTurn response item text. Treat finalized and interrupted assistant turns as stable. Treat streaming assistant turns with the same newline stability rule as today. Render pending user turns immediately. Preserve contiguous-prefix stability so pending user turns after an unstable assistant tail are visible but not commit-eligible. Keep sanitization at the rendered-line boundary. Do not render summary, thinking, or tool placeholders in normal runtime projection.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "finalized user and assistant turns render as stable lines",
+              "streaming assistant trailing partial line remains unstable",
+              "interrupted assistant turns are stable",
+              "pending user turns after a streaming assistant tail remain visible but uncommitted",
+              "later assistant deltas stay above later pending user turns",
+              "multiple response items concatenate with no implicit separators"
+            ],
+            "acceptance": [
+              "Commit planning behavior remains unchanged",
+              "Projection preserves immediate rendering of pending user turns"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Update UI model turn summary derivation and tests",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "Current src/ui/realm/model.rs",
+            "Session::is_in_flight and Session::last_turn_interrupted from src/agent/types.rs",
+            "Agent event coalescing tests in src/ui/realm/agent_events.rs"
+          ],
+          "description": "Replace direct Session.log and EntryStatus checks in the UI realm model and related tests with Session methods and turn-based fixtures. Preserve status text behavior for idle, streaming, interrupted, and error states. Preserve composer submit, cancel, and projection replanning behavior. Update any queue-oriented tests to use pending user turns instead of raw queued messages.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "status transitions still pass for submit, snapshot, interrupt, and error",
+              "rendered projection application tests pass with turn-based session fixtures",
+              "agent event coalescing works with pending user turns instead of raw queue messages"
+            ],
+            "acceptance": [
+              "UI realm code no longer imports removed Entry types",
+              "TurnSummary derivation uses Session methods and turn semantics"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Integration Test Conversion",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Rewrite agent loop integration tests around turn and item model",
+          "depends_on": [
+            "T5",
+            "T7"
+          ],
+          "inputs": [
+            "Current tests/agent_loop.rs",
+            "New session helpers from src/agent/types.rs",
+            "Provider trait using PromptTurn"
+          ],
+          "description": "Replace Entry assertions with turn and item assertions. Add helper functions for extracting user turn text, assistant response text, and assistant turn status. Update fake providers to record PromptTurns where needed. Add explicit coverage for pending user turns being visible immediately and later consumed as distinct PromptTurn user messages. Preserve coverage for cancellation, provider errors, idle cancel, initial settings, and session id reuse.",
+          "files": {
+            "create": [],
+            "modify": [
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "plain text turn",
+              "cancel mid-stream",
+              "submitting while streaming creates pending user turns immediately",
+              "pending user turns are consumed as distinct prompt turns in order",
+              "provider errors do not re-pend already-consumed user turns",
+              "same session id is reused across turns"
+            ],
+            "acceptance": [
+              "cargo test --test agent_loop passes",
+              "No integration test uses Entry fixtures or Session.log"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Cleanup And Verification",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Remove old entry-model references across the repo",
+          "depends_on": [
+            "T1",
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T8"
+          ],
+          "inputs": [
+            "Content search results for Entry, EntryContent, EntryStatus, Role, .log, .queue, drain_queue_into_log, and in_flight_entry_mut",
+            "Files surfaced in src/ and tests/ during planning"
+          ],
+          "description": "Sweep all source and test files for old flat-entry model references and replace them with turn, item, or pending-queue concepts. Keep UserMessage only as an inbound command payload, not durable queue state. Ensure provider, agent, UI, and test code no longer assume Session.log or Session.queue exist.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/types.rs",
+              "src/provider/trait_def.rs",
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs",
+              "src/provider/factory.rs",
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "content search returns no Entry, EntryContent, EntryStatus, or Role references",
+              "content search returns no Session.log, Session.queue, drain_queue_into_log, or in_flight_entry_mut references"
+            ],
+            "acceptance": [
+              "Codebase compiles without compatibility aliases",
+              "UserMessage remains only at the command boundary"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Run focused and full quality gates",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "Completed implementation from all prior tasks",
+            "Existing Rust test organization and commands"
+          ],
+          "description": "Run formatting, compilation, focused tests, and the full test suite. Fix only issues directly related to the turn and item session refactor. Do not expand scope into persistence, resume UX, compaction execution, or tool behavior.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo check",
+              "cargo test --lib agent",
+              "cargo test --lib provider",
+              "cargo test --lib ui::realm",
+              "cargo test --test agent_loop",
+              "cargo test"
+            ],
+            "acceptance": [
+              "Focused agent, provider, and UI realm tests pass",
+              "Full project test suite passes"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

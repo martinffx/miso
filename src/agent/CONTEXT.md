@@ -28,6 +28,14 @@ _Avoid_: Entry, message.
 A Turn that carries user-authored content blocks.
 _Avoid_: Prompt when referring to durable session history.
 
+**Pending User Turn**:
+A User Turn already recorded in the Session but not yet included in a provider call.
+_Avoid_: Draft, unsent message.
+
+**Pending User Turn Queue**:
+The ordered list of Pending User Turn identifiers waiting for the next provider call.
+_Avoid_: Composer buffer, raw message queue.
+
 **Assistant Turn**:
 A Turn that carries agent-authored durable Items.
 _Avoid_: Response stream when the durable record matters.
@@ -107,3 +115,7 @@ Domain expert: "No. `Event`s update durable `Item`s inside an `Assistant Turn`. 
 Developer: "What gets stored on disk?"
 
 Domain expert: "A `Session Record` in the `Session Store`, representing one durable `Session`."
+
+Developer: "If the user submits another message while the assistant is still streaming, is that message outside the session until the next call starts?"
+
+Domain expert: "No. The submitted content becomes a `Pending User Turn` in the `Session` immediately. The `Pending User Turn Queue` only tracks which recorded User Turns still need to be included in the next provider call."
