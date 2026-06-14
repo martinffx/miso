@@ -1,4 +1,4 @@
-use crate::agent::types::{EntryContent, EntryStatus, Role, Session};
+use crate::agent::types::{AssistantTurn, ContentBlock, Session, Turn, TurnStatus, UserTurn};
 use crate::ui::realm::text::sanitize_terminal_text;
 use ratatui::text::Line;
 
@@ -19,21 +19,41 @@ pub(crate) struct LineCommitPlan {
 
 pub(crate) fn render_session_lines(session: &Session) -> RenderedSession {
     let mut rendered = RenderedSession::default();
+    let mut stable_prefix_open = true;
 
-    for entry in &session.log {
-        let EntryContent::Text(text) = &entry.content;
-        let text = sanitize_terminal_text(text);
-        if text.is_empty() {
-            continue;
-        }
+    for turn in &session.turns {
+        match turn {
+            Turn::User(user) => {
+                let text = sanitize_terminal_text(&user_turn_text(user));
+                if text.is_empty() {
+                    continue;
+                }
+                push_visible_lines(&mut rendered, &text, stable_prefix_open);
+            }
+            Turn::Assistant(assistant) => {
+                let text = sanitize_terminal_text(&assistant.response_text());
+                if text.is_empty() {
+                    continue;
+                }
 
-        match entry.status {
-            EntryStatus::Finalized | EntryStatus::Interrupted => {
-                push_stable_lines(&mut rendered, &text);
+                match assistant.status {
+                    TurnStatus::Finalized | TurnStatus::Interrupted => {
+                        push_visible_lines(&mut rendered, &text, stable_prefix_open);
+                    }
+                    TurnStatus::Streaming => {
+                        let has_unstable_tail = push_streaming_lines(
+                            &mut rendered,
+                            assistant,
+                            &text,
+                            stable_prefix_open,
+                        );
+                        if has_unstable_tail {
+                            stable_prefix_open = false;
+                        }
+                    }
+                }
             }
-            EntryStatus::Streaming => {
-                push_streaming_lines(&mut rendered, entry.role, &text);
-            }
+            Turn::Summary(_) => {}
         }
     }
 
@@ -75,39 +95,74 @@ pub(crate) fn plan_line_commit(
     }
 }
 
-fn push_stable_lines(rendered: &mut RenderedSession, text: &str) {
-    let start_len = rendered.lines.len();
-    for line in text.split('\n') {
-        rendered.lines.push(Line::from(line.to_string()));
-    }
-    rendered.stable_line_count += rendered.lines.len() - start_len;
+fn user_turn_text(user: &UserTurn) -> String {
+    user.content
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text { text } => text.as_str(),
+        })
+        .collect()
 }
 
-fn push_streaming_lines(rendered: &mut RenderedSession, role: Role, text: &str) {
-    if role != Role::Assistant {
-        return;
-    }
-
+fn push_visible_lines(rendered: &mut RenderedSession, text: &str, count_as_stable: bool) {
     let start_len = rendered.lines.len();
     for line in text.split('\n') {
         rendered.lines.push(Line::from(line.to_string()));
     }
+    if count_as_stable {
+        rendered.stable_line_count += rendered.lines.len() - start_len;
+    }
+}
+
+fn push_streaming_lines(
+    rendered: &mut RenderedSession,
+    _assistant: &AssistantTurn,
+    text: &str,
+    count_as_stable: bool,
+) -> bool {
+    let start_len = rendered.lines.len();
+    for line in text.split('\n') {
+        rendered.lines.push(Line::from(line.to_string()));
+    }
+
     let stable_prefix = text.matches('\n').count();
-    rendered.stable_line_count += stable_prefix.min(rendered.lines.len() - start_len);
+    let added = rendered.lines.len() - start_len;
+    if count_as_stable {
+        rendered.stable_line_count += stable_prefix.min(added);
+    }
+
+    stable_prefix < added
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::{Entry, EntryContent};
+    use crate::agent::types::{AssistantTurn, Item, ResponseItem, TurnId};
+    use uuid::Uuid;
 
-    fn entry(role: Role, text: &str, status: EntryStatus) -> Entry {
-        Entry {
-            id: uuid::Uuid::new_v4(),
-            role,
-            content: EntryContent::Text(text.to_string()),
+    fn user_turn(id: TurnId, text: &str) -> Turn {
+        Turn::User(UserTurn {
+            id,
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+            }],
+        })
+    }
+
+    fn assistant_turn(status: TurnStatus, chunks: &[&str]) -> Turn {
+        Turn::Assistant(AssistantTurn {
+            id: Uuid::new_v4(),
+            items: chunks
+                .iter()
+                .map(|text| {
+                    Item::Response(ResponseItem {
+                        id: Uuid::new_v4(),
+                        text: (*text).to_string(),
+                    })
+                })
+                .collect(),
             status,
-        }
+        })
     }
 
     fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
@@ -115,14 +170,12 @@ mod tests {
     }
 
     #[test]
-    fn finalized_user_and_assistant_entries_render_as_stable_lines() {
+    fn finalized_user_and_assistant_turns_render_as_stable_lines() {
         let mut session = Session::default();
+        session.turns.push(user_turn(Uuid::new_v4(), "hello"));
         session
-            .log
-            .push(entry(Role::User, "hello", EntryStatus::Finalized));
-        session
-            .log
-            .push(entry(Role::Assistant, "hi\nthere", EntryStatus::Finalized));
+            .turns
+            .push(assistant_turn(TurnStatus::Finalized, &["hi\nthere"]));
 
         let rendered = render_session_lines(&session);
 
@@ -133,10 +186,9 @@ mod tests {
     #[test]
     fn streaming_assistant_trailing_partial_line_is_not_stable() {
         let mut session = Session::default();
-        session.log.push(entry(
-            Role::Assistant,
-            "complete one\ncomplete two\npartial",
-            EntryStatus::Streaming,
+        session.turns.push(assistant_turn(
+            TurnStatus::Streaming,
+            &["complete one\ncomplete two\npartial"],
         ));
 
         let rendered = render_session_lines(&session);
@@ -151,10 +203,9 @@ mod tests {
     #[test]
     fn rendered_lines_are_sanitized() {
         let mut session = Session::default();
-        session.log.push(entry(
-            Role::Assistant,
-            "safe\u{1b}[31munsafe",
-            EntryStatus::Finalized,
+        session.turns.push(assistant_turn(
+            TurnStatus::Finalized,
+            &["safe\u{1b}[31munsafe"],
         ));
 
         let rendered = render_session_lines(&session);
@@ -166,10 +217,9 @@ mod tests {
     #[test]
     fn commit_plan_keeps_newest_tail_visible_and_commits_stable_overflow() {
         let mut session = Session::default();
-        session.log.push(entry(
-            Role::Assistant,
-            "one\ntwo\nthree\nfour",
-            EntryStatus::Finalized,
+        session.turns.push(assistant_turn(
+            TurnStatus::Finalized,
+            &["one\ntwo\nthree\nfour"],
         ));
         let rendered = render_session_lines(&session);
 
@@ -184,8 +234,8 @@ mod tests {
     fn commit_plan_never_moves_cursor_backward() {
         let mut session = Session::default();
         session
-            .log
-            .push(entry(Role::Assistant, "one\ntwo", EntryStatus::Finalized));
+            .turns
+            .push(assistant_turn(TurnStatus::Finalized, &["one\ntwo"]));
         let rendered = render_session_lines(&session);
 
         let plan = plan_line_commit(&rendered, 2, 10);
@@ -224,15 +274,76 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_assistant_entries_are_stable() {
+    fn interrupted_assistant_turns_are_stable() {
         let mut session = Session::default();
         session
-            .log
-            .push(entry(Role::Assistant, "cut off", EntryStatus::Interrupted));
+            .turns
+            .push(assistant_turn(TurnStatus::Interrupted, &["cut off"]));
 
         let rendered = render_session_lines(&session);
 
         assert_eq!(line_texts(&rendered.lines), ["cut off"]);
+        assert_eq!(rendered.stable_line_count, 1);
+    }
+
+    #[test]
+    fn pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
+        let mut session = Session::default();
+        session.turns.push(user_turn(Uuid::new_v4(), "first"));
+        session
+            .turns
+            .push(assistant_turn(TurnStatus::Streaming, &["stable\npartial"]));
+        session.turns.push(user_turn(Uuid::new_v4(), "follow up"));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(
+            line_texts(&rendered.lines),
+            ["first", "stable", "partial", "follow up"]
+        );
+        assert_eq!(rendered.stable_line_count, 2);
+    }
+
+    #[test]
+    fn later_assistant_deltas_stay_above_later_pending_user_turns() {
+        let mut session = Session::default();
+        session.turns.push(user_turn(Uuid::new_v4(), "first"));
+        session
+            .turns
+            .push(assistant_turn(TurnStatus::Streaming, &["stable\npartial"]));
+        session.turns.push(user_turn(Uuid::new_v4(), "follow up"));
+
+        let rendered = render_session_lines(&session);
+        assert_eq!(
+            line_texts(&rendered.lines),
+            ["first", "stable", "partial", "follow up"]
+        );
+
+        let Turn::Assistant(assistant) = &mut session.turns[1] else {
+            panic!("expected assistant turn");
+        };
+        let Item::Response(response) = &mut assistant.items[0] else {
+            panic!("expected response item");
+        };
+        response.text.push_str(" more");
+
+        let rendered = render_session_lines(&session);
+        assert_eq!(
+            line_texts(&rendered.lines),
+            ["first", "stable", "partial more", "follow up"]
+        );
+    }
+
+    #[test]
+    fn multiple_response_items_concatenate_without_separator() {
+        let mut session = Session::default();
+        session
+            .turns
+            .push(assistant_turn(TurnStatus::Finalized, &["hello", " world"]));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(line_texts(&rendered.lines), ["hello world"]);
         assert_eq!(rendered.stable_line_count, 1);
     }
 }

@@ -1,5 +1,6 @@
+use crate::agent::projection::prompt_turns_for_pending_call;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
-use crate::agent::types::{CallSettings, Entry, EntryStatus, Session};
+use crate::agent::types::{CallSettings, Session};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 use futures::StreamExt;
@@ -24,27 +25,24 @@ pub async fn agent_task<P: Provider>(
         None;
 
     loop {
-        // If we should start a cycle, do so now
-        if active_stream.is_none() && !session.queue.is_empty() && !session.is_in_flight() {
-            // Drain queue into log as finalized user entries
-            session.drain_queue_into_log();
-
-            // Create a new streaming assistant entry
-            let assistant_entry = Entry::new_assistant_streaming();
-            session.log.push(assistant_entry);
+        if active_stream.is_none()
+            && !session.pending_user_turn_ids.is_empty()
+            && !session.is_in_flight()
+        {
+            let pending_turn_ids = session.take_pending_user_turns_for_call();
+            session.start_assistant_turn();
             if !send_snapshot(&event_tx, &session).await {
                 break;
             }
 
-            // Call the provider
+            let prompt = prompt_turns_for_pending_call(&session, &pending_turn_ids);
             let stream = provider
-                .stream(session.id, &session.log, &session.settings)
+                .stream(session.id, &prompt, &session.settings)
                 .await;
             active_stream = Some(Box::pin(stream));
             continue;
         }
 
-        // If no stream is active, just wait for commands
         if active_stream.is_none() {
             let cmd = match command_rx.recv().await {
                 Some(cmd) => cmd,
@@ -56,8 +54,7 @@ pub async fn agent_task<P: Provider>(
             continue;
         }
 
-        // Stream is active: race between commands and stream events
-        let stream = active_stream.as_mut().unwrap();
+        let stream = active_stream.as_mut().expect("active stream must exist");
         tokio::select! {
             biased;
             cmd = command_rx.recv() => {
@@ -69,17 +66,13 @@ pub async fn agent_task<P: Provider>(
                         }
                     }
                     Some(Command::Cancel) => {
-                        // Drop the stream, mark in-flight as Interrupted
                         active_stream = None;
-                        if let Some(entry) = session.in_flight_entry_mut() {
-                            entry.status = EntryStatus::Interrupted;
-                            if !send_snapshot(&event_tx, &session).await {
-                                break;
-                            }
+                        session.interrupt_assistant_turn();
+                        if !send_snapshot(&event_tx, &session).await {
+                            break;
                         }
                     }
                     None => {
-                        // Command channel closed, UI is gone
                         break;
                     }
                 }
@@ -111,20 +104,14 @@ async fn process_command(
             session.enqueue(msg);
             send_snapshot(event_tx, session).await
         }
-        Command::Cancel => {
-            // No-op when idle
-            true
-        }
+        Command::Cancel => true,
     }
 }
 
 /// What to do after handling a stream event.
 enum StreamAction {
-    /// Keep the stream active and continue the loop.
     Continue,
-    /// The stream is done or errored; drop it.
     DropStream,
-    /// The event channel is closed; shut down the agent task.
     Shutdown,
 }
 
@@ -136,31 +123,24 @@ async fn handle_stream_event(
 ) -> StreamAction {
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
-            if let Some(entry) = session.in_flight_entry_mut() {
-                entry.append_text(&delta);
-                if !send_snapshot(event_tx, session).await {
-                    return StreamAction::Shutdown;
-                }
+            session.append_response_text(&delta);
+            if !send_snapshot(event_tx, session).await {
+                return StreamAction::Shutdown;
             }
             StreamAction::Continue
         }
         Some(ProviderEvent::Done { stop_reason }) => {
-            if let Some(entry) = session.in_flight_entry_mut() {
-                entry.status = EntryStatus::Finalized;
-                // TODO(#42): store stop_reason in entry for v2
-                let _ = stop_reason;
-                if !send_snapshot(event_tx, session).await {
-                    return StreamAction::Shutdown;
-                }
+            session.finalize_assistant_turn();
+            let _ = stop_reason;
+            if !send_snapshot(event_tx, session).await {
+                return StreamAction::Shutdown;
             }
             StreamAction::DropStream
         }
         Some(ProviderEvent::Error(err)) => {
-            if let Some(entry) = session.in_flight_entry_mut() {
-                entry.status = EntryStatus::Interrupted;
-                if !send_snapshot(event_tx, session).await {
-                    return StreamAction::Shutdown;
-                }
+            session.interrupt_assistant_turn();
+            if !send_snapshot(event_tx, session).await {
+                return StreamAction::Shutdown;
             }
             if event_tx
                 .send(AgentEvent::Error(AgentError::Provider(err)))
@@ -172,12 +152,9 @@ async fn handle_stream_event(
             StreamAction::DropStream
         }
         None => {
-            // Stream ended without Done — connection drop or abnormal termination
-            if let Some(entry) = session.in_flight_entry_mut() {
-                entry.status = EntryStatus::Interrupted;
-                if !send_snapshot(event_tx, session).await {
-                    return StreamAction::Shutdown;
-                }
+            session.interrupt_assistant_turn();
+            if !send_snapshot(event_tx, session).await {
+                return StreamAction::Shutdown;
             }
             StreamAction::DropStream
         }

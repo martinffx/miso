@@ -1,6 +1,5 @@
-use crate::agent::types::{
-    CallSettings, Effort, Entry, EntryContent, EntryStatus, Role, UserMessage,
-};
+use crate::agent::projection::PromptTurn;
+use crate::agent::types::{CallSettings, Effort};
 use crate::auth::SecretValue;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
@@ -41,50 +40,33 @@ impl OpenRouterProvider {
     }
 }
 
-fn build_request(
-    log: &[Entry],
-    queue: &[UserMessage],
-    settings: &CallSettings,
-) -> CreateChatCompletionRequest {
+fn build_request(prompt: &[PromptTurn], settings: &CallSettings) -> CreateChatCompletionRequest {
     // Keep provider-specific request builders separate for now; once richer
     // content types or another provider need the same mapping, extract it.
-    let mut messages: Vec<ChatCompletionRequestMessage> = log
+    let messages: Vec<ChatCompletionRequestMessage> = prompt
         .iter()
-        .filter(|entry| entry.status != EntryStatus::Streaming)
-        .filter_map(|entry| match (&entry.role, &entry.content) {
-            (Role::User, EntryContent::Text(text)) => Some(ChatCompletionRequestMessage::User(
-                ChatCompletionRequestUserMessage {
-                    content: ChatCompletionRequestUserMessageContent::Text(text.clone()),
+        .map(|prompt_turn| match prompt_turn {
+            PromptTurn::User { content } => {
+                ChatCompletionRequestMessage::User(ChatCompletionRequestUserMessage {
+                    content: ChatCompletionRequestUserMessageContent::Text(content.clone()),
                     name: None,
-                },
-            )),
-            (Role::Assistant, EntryContent::Text(text)) => {
-                Some(ChatCompletionRequestMessage::Assistant({
-                    #[allow(deprecated)]
-                    ChatCompletionRequestAssistantMessage {
-                        content: Some(ChatCompletionRequestAssistantMessageContent::Text(
-                            text.clone(),
-                        )),
-                        refusal: None,
-                        name: None,
-                        audio: None,
-                        tool_calls: None,
-                        function_call: None,
-                    }
-                }))
+                })
             }
-            (Role::Tool, _) => None,
+            PromptTurn::Assistant { content } => ChatCompletionRequestMessage::Assistant({
+                #[allow(deprecated)]
+                ChatCompletionRequestAssistantMessage {
+                    content: Some(ChatCompletionRequestAssistantMessageContent::Text(
+                        content.clone(),
+                    )),
+                    refusal: None,
+                    name: None,
+                    audio: None,
+                    tool_calls: None,
+                    function_call: None,
+                }
+            }),
         })
         .collect();
-
-    for msg in queue {
-        messages.push(ChatCompletionRequestMessage::User(
-            ChatCompletionRequestUserMessage {
-                content: ChatCompletionRequestUserMessageContent::Text(msg.content.clone()),
-                name: None,
-            },
-        ));
-    }
 
     let reasoning_effort = settings.reasoning_effort.map(|effort| match effort {
         Effort::Low => ReasoningEffort::Low,
@@ -106,10 +88,10 @@ impl Provider for OpenRouterProvider {
     async fn stream(
         &self,
         _session_id: Uuid,
-        log: &[Entry],
+        prompt: &[PromptTurn],
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-        let request = build_request(log, &[], settings);
+        let request = build_request(prompt, settings);
 
         let inner: async_openai::types::ChatCompletionResponseStream =
             match self.client.chat().create_stream(request).await {
@@ -174,14 +156,12 @@ mod tests {
     fn openrouter_model_ids_pass_through_unchanged() {
         let request = build_request(
             &[],
-            &[],
             &CallSettings {
                 model: "moonshotai/kimi-k2.6".to_string(),
                 reasoning_effort: None,
             },
         );
         let prefixed_request = build_request(
-            &[],
             &[],
             &CallSettings {
                 model: "openai/gpt-5.5".to_string(),
@@ -198,5 +178,22 @@ mod tests {
         let err = OpenRouterProvider::new(SecretValue::from(String::new())).unwrap_err();
 
         assert_eq!(err.to_string(), "OpenRouter credentials must not be empty");
+    }
+
+    #[test]
+    fn openrouter_request_builder_maps_prompt_turns() {
+        let request = build_request(
+            &[
+                PromptTurn::User {
+                    content: "hello".to_string(),
+                },
+                PromptTurn::Assistant {
+                    content: "hi".to_string(),
+                },
+            ],
+            &CallSettings::default(),
+        );
+
+        assert_eq!(request.messages.len(), 2);
     }
 }
