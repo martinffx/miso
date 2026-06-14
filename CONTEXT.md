@@ -1,105 +1,105 @@
 # Miso
 
-Miso is a terminal coding-agent interface. This context defines the project language for provider configuration, the user-facing agent experience, and UI architecture terms that carry product meaning.
+Miso is a terminal coding-agent interface. This context defines the product-wide language for how Miso, the agent runtime, sessions, provider selection, and prompt projection relate to each other.
 
-## Provider Glossary
-
-**Provider**:
-User-selected LLM service profile in Miso configuration. Current provider IDs are `openai_oauth`, `openai_api_key`, and `openrouter`.
-
-**Endpoint**:
-Provider API family used for model requests. Current endpoint family is `responses`. Planned later families are `completions` and `messages`.
-
-**Backend**:
-Concrete HTTP base URL selected by a provider profile. Example: OpenAI public API vs ChatGPT Codex backend.
-
-**AuthMode**:
-Credential shape required by a provider profile, such as `api_key` or `oauth`.
-
-**ProviderClient**:
-Internal HTTP client used by a provider implementation for one provider/backend/endpoint family.
-
-**ProviderEvent**:
-Normalized stream event emitted by the provider layer and consumed by the agent loop.
-
-**AuthStore**:
-Local persisted credential storage in `auth.json`.
-
-**AuthRecord**:
-One persisted credential record in the auth store, keyed by provider profile or credential family.
-
-## Language
+## Product Language
 
 **Miso**:
-The terminal application that hosts the coding-agent experience.
+The product the user launches to work with a coding agent in the terminal.
 _Avoid_: App, client, shell when referring to the product.
 
+**MisoApp**:
+The application runtime that coordinates the UI and the Agent for one active run of Miso.
+_Avoid_: Product, shell when the distinction from Miso matters.
+
+**UI**:
+The terminal interface that accepts user input and renders a projection of the active Session.
+_Avoid_: Agent, transcript owner.
+
 **Agent**:
-The assistant that receives user instructions, produces responses, and may request tool execution. The agent owns the structured conversation history.
-_Avoid_: Bot, model, LLM when referring to the whole assistant workflow.
+The assistant runtime that receives instructions, works on a Session, and produces user-visible output and tool activity.
+_Avoid_: Bot, model, LLM when referring to the whole workflow.
 
-**Composer**:
-The interactive text area where the user writes the next instruction for the agent.
-_Avoid_: Prompt box, input field, editor.
+**Session**:
+A durable conversation context that the Agent works on and the user can later continue or resume.
+_Avoid_: Transcript, chat log when the resumable scope matters.
 
-**Native scrollback**:
-The terminal emulator's own scrollable history, not an in-application transcript buffer. Finalized conversation output should remain visible there after Miso exits.
-_Avoid_: Transcript, history pane, scroll view.
+**Turn**:
+The canonical ordered unit inside a Session.
+_Avoid_: Entry, message when referring to the product-level session model.
 
-**Viewport**:
-The live terminal region Miso actively redraws while it is running. It contains in-flight output and interactive controls, but not the already-finalized scrollback record.
-_Avoid_: Screen, canvas, window.
+**Provider**:
+The selected LLM service integration that Miso uses for model interaction.
+_Avoid_: Model when referring to the whole external service boundary.
 
-**Panel**:
-The visible bordered UI drawn inside the viewport. The panel contains the stream section, composer, and status.
-_Avoid_: Window, screen, box when the distinction from viewport matters.
+**Model**:
+The model identifier selected for a Provider call, such as `openai/gpt-5.5`.
+_Avoid_: Provider, agent.
 
-**Stream section**:
-The elastic panel region that displays the uncommitted tail of the rendered session. It shrinks as the composer grows and expands when the composer clears.
-_Avoid_: Transcript, history pane, scrollback.
+**Config**:
+The user-controlled startup configuration that selects product behavior such as Provider, Model, Theme, and log level.
+_Avoid_: Session state, auth state.
 
-**Rendered session lines**:
-The UI's line-oriented visual projection of the agent-owned session. A prefix may be committed to native scrollback while the remaining tail is shown in the stream section.
-_Avoid_: Transcript when referring to UI-rendered terminal lines.
+**Theme**:
+The configured visual style used by the UI.
+_Avoid_: Palette when referring to the user-facing setting.
 
-**Committed line cursor**:
-The count of rendered session lines already inserted into native scrollback. The cursor is monotonic within a session.
-_Avoid_: Entry cursor when the unit is rendered lines rather than session entries.
+**Auth Command**:
+A CLI flow that acquires or stores credentials for a Provider.
+_Avoid_: Login when the distinction from generic account access matters.
 
-**Transcript**:
-The structured conversation record used by the agent. The UI does not own the transcript; it displays live output and commits finalized text to native scrollback.
-_Avoid_: Scrollback, viewport history.
+## Session Language
 
-**Tool call**:
-An agent-requested operation outside normal text generation, such as reading files or running a command.
-_Avoid_: Action, function call, job.
+**System Context**:
+Stable model-facing instructions and contextual guidance that are separate from Session history.
+_Avoid_: Session turn, transcript.
 
-**Approval**:
-The user's decision to allow or deny a proposed tool call.
-_Avoid_: Confirmation, permission prompt.
+**Prompt Projection**:
+The provider-specific input assembled from System Context plus Session Turns.
+_Avoid_: Transcript, request body when the domain boundary matters.
 
-**Agent command**:
-A request from the UI boundary to the agent boundary, such as submitting user text, running a tool, or interrupting in-flight work.
-_Avoid_: UI command, component command.
+**Cache Prefix**:
+The stable leading portion of Prompt Projection that should remain unchanged while new Turns append at the end.
+_Avoid_: Prompt cache key, system prompt.
 
-**Agent event**:
-An event emitted by the agent boundary into the UI, such as a token delta, proposed tool call, tool result, completion, or error.
-_Avoid_: Callback, message when the distinction from user input matters.
+**Prompt Cache Key**:
+The provider-facing cache identity associated with a prompt request.
+_Avoid_: Cache Prefix.
 
-**Migration**:
-The replacement of Miso's custom UI architecture with tui-realm as the UI framework. Migration is not limited to adopting individual widgets.
-_Avoid_: Audit, wrapper, component-only adoption.
+**Continue**:
+Open the most recent existing Session.
+_Avoid_: Resume when the user is not selecting a specific Session.
+
+**Resume**:
+Open a specific existing Session.
+_Avoid_: Continue when the user is selecting by identity.
+
+**Compaction**:
+Create a new Session from a summary of an older Session.
+_Avoid_: In-place rewrite, truncation.
+
+**Parent Session**:
+The source Session summarized to create a compacted child Session.
+_Avoid_: Previous session when the durable source relationship matters.
+
+**Session Summary**:
+The summary carried forward from a Parent Session into a compacted child Session.
+_Avoid_: System context, transcript.
+
+**Summary Turn**:
+The initial Turn in a compacted child Session that carries the Session Summary.
+_Avoid_: Assistant turn, system turn.
 
 ## Example Dialogue
 
-Developer: "When the agent streams a response, does the UI append it to the transcript?"
+Developer: "If the user resumes work tomorrow, do we reopen the same app state?"
 
-Domain expert: "No. The agent owns the transcript. The UI shows the live tail in the viewport, then commits finalized text to native scrollback."
+Domain expert: "No. `MisoApp` is the runtime coordinator for one run. The durable thing is the `Session`, which the `Agent` continues and the `UI` renders."
 
-Developer: "If a tool call is proposed, where does approval happen?"
+Developer: "When a new user message arrives, do we rebuild the whole prompt?"
 
-Domain expert: "Approval is an interactive UI decision. If allowed, the UI sends an agent command to run the tool; the agent later emits a tool-result event."
+Domain expert: "We append a new `Turn` to the `Session`, then produce a new `Prompt Projection`. The `Cache Prefix` should stay stable while new Turns append at the end."
 
-Developer: "Does migration mean we keep the old reducer and just use tui-realm widgets?"
+Developer: "What happens when a Session gets too large?"
 
-Domain expert: "No. Migration means tui-realm becomes the UI framework. Any old custom architecture is transitional only."
+Domain expert: "We use `Compaction`: create a new Session with a `Summary Turn`, and link it back to the original `Parent Session`."

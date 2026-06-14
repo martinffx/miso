@@ -1,0 +1,51 @@
+# Provider
+
+This context defines the language for the external model-service boundary and the normalized stream data emitted back into Miso.
+
+## Language
+
+**Provider**:
+The LLM service integration selected by the user.
+_Avoid_: Model when referring to the whole integration boundary.
+
+**Provider Profile**:
+The configured Provider selection used at startup, such as `openai_oauth`, `openai_api_key`, or `openrouter`.
+_Avoid_: Credential, backend.
+
+**Backend**:
+The concrete HTTP service target used by a Provider Profile.
+_Avoid_: Endpoint when referring to the host or base URL.
+
+**Endpoint**:
+The provider API family used for model interaction.
+_Avoid_: Route, URL.
+
+**ProviderClient**:
+The internal client that speaks to one Provider Backend through one Endpoint family.
+_Avoid_: Agent, session.
+
+**ProviderEvent**:
+The normalized stream output emitted by the Provider boundary.
+_Avoid_: Durable Session item.
+
+**Stop Reason**:
+The normalized reason a Provider finished generating output.
+_Avoid_: Session status.
+
+**Prompt Projection**:
+The provider-facing input assembled from System Context and Session Turns.
+_Avoid_: Session history when the provider-specific mapping matters.
+
+## Example Dialogue
+
+Developer: "Is `openrouter` a backend or a provider?"
+
+Domain expert: "It is a `Provider Profile`. A `Backend` is the concrete service target selected by that profile."
+
+Developer: "What does the provider stream back to the agent?"
+
+Domain expert: "`ProviderEvent`s. The provider normalizes its wire format before the Agent sees it."
+
+Developer: "Does Endpoint mean the full URL?"
+
+Domain expert: "No. `Endpoint` means the provider API family, such as `responses`."
