@@ -153,7 +153,7 @@ fn assistant_turn_text(turn: &Turn) -> Option<String> {
 
 fn assistant_turn_status(turn: &Turn) -> Option<TurnStatus> {
     match turn {
-        Turn::Assistant(assistant) => Some(assistant.status),
+        Turn::Assistant(assistant) => Some(assistant.status()),
         Turn::User(_) | Turn::Summary(_) => None,
     }
 }
@@ -185,22 +185,22 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns.len() == 2
-            && session.turns.get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        session.turns().len() == 2
+            && session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.turns.len(), 2);
-    assert_eq!(user_turn_text(&session.turns[0]).as_deref(), Some("test"));
+    assert_eq!(session.turns().len(), 2);
+    assert_eq!(user_turn_text(&session.turns()[0]).as_deref(), Some("test"));
     assert_eq!(
-        assistant_turn_text(&session.turns[1]).as_deref(),
+        assistant_turn_text(&session.turns()[1]).as_deref(),
         Some("hello world")
     );
     assert_eq!(
-        assistant_turn_status(&session.turns[1]),
+        assistant_turn_status(&session.turns()[1]),
         Some(TurnStatus::Finalized)
     );
 }
@@ -228,9 +228,9 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
         .unwrap();
 
     wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns.get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
             && session
-                .turns
+                .turns()
                 .get(1)
                 .and_then(assistant_turn_text)
                 .as_deref()
@@ -241,20 +241,20 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
     cmd_tx.send(Command::Cancel).unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns.get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.turns.len(), 2);
+    assert_eq!(session.turns().len(), 2);
     assert_eq!(
-        assistant_turn_status(&session.turns[1]),
+        assistant_turn_status(&session.turns()[1]),
         Some(TurnStatus::Interrupted)
     );
     assert_eq!(
-        assistant_turn_text(&session.turns[1]).as_deref(),
+        assistant_turn_text(&session.turns()[1]).as_deref(),
         Some("partial")
     );
 }
@@ -287,7 +287,7 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns.len() == 3 && session.pending_user_turn_ids.len() == 1
+        session.turns().len() == 3 && session.pending_user_turn_ids().len() == 1
     })
     .await;
 
@@ -295,14 +295,14 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
     let _ = handle.await;
 
     assert_eq!(
-        assistant_turn_text(&session.turns[1]).as_deref(),
+        assistant_turn_text(&session.turns()[1]).as_deref(),
         Some("partial")
     );
-    assert_eq!(user_turn_text(&session.turns[2]).as_deref(), Some("second"));
-    let Turn::User(user) = &session.turns[2] else {
+    assert_eq!(user_turn_text(&session.turns()[2]).as_deref(), Some("second"));
+    let Turn::User(user) = &session.turns()[2] else {
         panic!("expected second turn to be a user turn");
     };
-    assert_eq!(session.pending_user_turn_ids, vec![user.id]);
+    assert_eq!(session.pending_user_turn_ids(), &[user.id()]);
 }
 
 #[tokio::test]
@@ -337,23 +337,23 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
         .send(Command::Enqueue(UserMessage::new("third")))
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.pending_user_turn_ids.len() == 2
+        session.pending_user_turn_ids().len() == 2
     })
     .await;
 
     cmd_tx.send(Command::Cancel).unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns.len() == 5
+        session.turns().len() == 5
             && session.is_in_flight()
-            && session.pending_user_turn_ids.is_empty()
+            && session.pending_user_turn_ids().is_empty()
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.turns.len(), 5);
+    assert_eq!(session.turns().len(), 5);
     let prompts = observations.prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 2);
     assert_eq!(
@@ -404,7 +404,7 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
-        session.turns.get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
     })
     .await;
 
@@ -412,10 +412,10 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
     let _ = handle.await;
 
     assert_eq!(
-        assistant_turn_text(&session.turns[1]).as_deref(),
+        assistant_turn_text(&session.turns()[1]).as_deref(),
         Some("partial")
     );
-    assert!(session.pending_user_turn_ids.is_empty());
+    assert!(session.pending_user_turn_ids().is_empty());
     assert_eq!(observations.prompts.lock().unwrap().len(), 1);
 }
 
@@ -437,12 +437,12 @@ async fn cancel_when_idle_is_no_op() {
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| !session.turns.is_empty()).await;
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| !session.turns().is_empty()).await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert!(!session.turns.is_empty());
+    assert!(!session.turns().is_empty());
 }
 
 #[tokio::test]
@@ -462,7 +462,7 @@ async fn initial_settings_are_passed_to_provider() {
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns.len() == 2).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -492,12 +492,12 @@ async fn same_agent_session_id_is_reused_across_turns() {
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("first")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns.len() == 2).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("second")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns.len() == 4).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
 
     drop(cmd_tx);
     let _ = handle.await;
