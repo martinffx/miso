@@ -2,11 +2,11 @@ use crate::agent::protocol::AgentEvent;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::theme::{UiTheme, default_theme};
+use crate::ui::theme::{UiTheme, default_theme, resolve};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
     TEXTAREA_CMD_DEL_WORD, TEXTAREA_CMD_MOVE_WORD_BACK, TEXTAREA_CMD_MOVE_WORD_FORWARD,
-    TEXTAREA_CMD_NEWLINE, TextArea,
+    TEXTAREA_CMD_NEWLINE, TEXTAREA_CURSOR_LINE_STYLE, TEXTAREA_CURSOR_STYLE, TextArea,
 };
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
@@ -157,6 +157,7 @@ pub struct Composer {
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
 pub const COMPOSER_CMD_PICKER_INACTIVE: &str = "miso.composer.picker.inactive";
+pub const COMPOSER_THEME_ATTR: &str = "miso.composer.theme";
 
 impl Default for Composer {
     fn default() -> Self {
@@ -218,6 +219,24 @@ impl Composer {
         self.component = Self::textarea(self.theme.clone());
         self.line_count = 1;
         self.start_position_hint = true;
+    }
+
+    fn apply_theme(&mut self, theme: UiTheme) {
+        self.theme = theme.clone();
+        self.component.attr(
+            Attribute::Borders,
+            AttrValue::Borders(Borders::default().color(theme.accent)),
+        );
+        self.component
+            .attr(Attribute::Style, AttrValue::Style(theme.primary_bold));
+        self.component.attr(
+            Attribute::Custom(TEXTAREA_CURSOR_STYLE),
+            AttrValue::Style(theme.accent_bold.reversed()),
+        );
+        self.component.attr(
+            Attribute::Custom(TEXTAREA_CURSOR_LINE_STYLE),
+            AttrValue::Style(theme.secondary),
+        );
     }
 
     fn current_text(&self) -> String {
@@ -298,6 +317,13 @@ impl Component for Composer {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if attr == Attribute::Custom(COMPOSER_THEME_ATTR)
+            && let AttrValue::String(theme_name) = value
+        {
+            self.apply_theme(resolve(&theme_name));
+            return;
+        }
+
         self.component.attr(attr, value);
     }
 
@@ -807,5 +833,23 @@ mod tests {
         assert_eq!(composer.on(&key(Key::Enter)), Some(UiMsg::PickerSelect));
         assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::PickerClose));
         assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn theme_change_preserves_start_position_hint_and_cursor() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+        composer.on(&ctrl_key(Key::Char('a')));
+
+        composer.attr(
+            Attribute::Custom(COMPOSER_THEME_ATTR),
+            AttrValue::String("catppuccin".to_string()),
+        );
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert_eq!(composer_text(&composer), "a");
     }
 }
