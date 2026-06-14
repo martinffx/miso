@@ -89,7 +89,7 @@ Miso supports user-configurable color themes via a TOML config file.
 
 ### Config File Location
 
-`~/.config/miso/config.toml` (Linux/macOS)
+`$XDG_CONFIG_HOME/miso/miso.toml` when `XDG_CONFIG_HOME` is set, otherwise `~/.config/miso/miso.toml` (Linux/macOS)
 
 ### Available Themes
 
@@ -99,8 +99,17 @@ Miso supports user-configurable color themes via a TOML config file.
 ### Example Config
 
 ```toml
-# ~/.config/miso/config.toml
+# ~/.config/miso/miso.toml
 theme = "catppuccin"
 ```
 
 If the config file is missing or the theme is unrecognized, the `default` theme is used.
+
+## Documentation Map
+
+- `README.md` - human-facing project overview, commands, and configuration
+- `CONTEXT.md` - canonical product language and session model
+- `src/agent/CONTEXT.md` - session, turn, item, and event language
+- `src/auth/CONTEXT.md` - credential source and auth storage language
+- `src/provider/CONTEXT.md` - provider, backend, endpoint, and stream language
+- `src/ui/CONTEXT.md` - terminal rendering and scrollback language

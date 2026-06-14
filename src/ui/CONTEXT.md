@@ -1,0 +1,59 @@
+# UI
+
+This context defines the language for terminal rendering, session projection, and the distinction between the live viewport and terminal scrollback.
+
+## Language
+
+**UI**:
+The terminal interface coordinated by MisoApp that accepts user input and renders a Session Projection.
+_Avoid_: Agent, session owner.
+
+**Session Projection**:
+The rendered view the UI derives from the Agent-owned Session.
+_Avoid_: Session itself.
+
+**Viewport**:
+The live terminal region Miso redraws while it is running.
+_Avoid_: Scrollback, transcript.
+
+**Panel**:
+The bordered interface drawn inside the Viewport.
+_Avoid_: Window when the Viewport distinction matters.
+
+**Composer**:
+The interactive area where the user writes the next instruction.
+_Avoid_: Prompt box, editor.
+
+**Stream Section**:
+The region of the Panel that shows the visible tail of the Session Projection.
+_Avoid_: Transcript, history pane.
+
+**Native Scrollback**:
+The terminal emulator's own retained history outside the live Viewport.
+_Avoid_: Session history.
+
+**Rendered Session Lines**:
+The line-oriented UI rendering of a Session Projection.
+_Avoid_: Turns when referring to terminal output lines.
+
+**Committed Line Cursor**:
+The count of Rendered Session Lines already inserted into Native Scrollback.
+_Avoid_: Turn cursor.
+
+**Content Block**:
+A renderable block of user or assistant content, such as paragraph, code, or preformatted output.
+_Avoid_: Token stream.
+
+## Example Dialogue
+
+Developer: "Does the UI own the conversation state?"
+
+Domain expert: "No. The UI renders a `Session Projection`; the `Agent` owns the `Session`."
+
+Developer: "What stays visible after Miso exits?"
+
+Domain expert: "The committed portion in `Native Scrollback`, not the live `Viewport`."
+
+Developer: "What is the stream showing?"
+
+Domain expert: "The `Stream Section` shows the visible tail of the `Rendered Session Lines`."
