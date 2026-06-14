@@ -32,15 +32,18 @@ pub(crate) fn render_session_lines(session: &Session) -> RenderedSession {
             }
             Turn::Assistant(assistant) => {
                 let text = sanitize_terminal_text(&assistant.response_text());
-                if text.is_empty() {
-                    continue;
-                }
-
                 match assistant.status {
                     TurnStatus::Finalized | TurnStatus::Interrupted => {
+                        if text.is_empty() {
+                            continue;
+                        }
                         push_visible_lines(&mut rendered, &text, stable_prefix_open);
                     }
                     TurnStatus::Streaming => {
+                        if text.is_empty() {
+                            stable_prefix_open = false;
+                            continue;
+                        }
                         let has_unstable_tail = push_streaming_lines(
                             &mut rendered,
                             assistant,
@@ -302,6 +305,25 @@ mod tests {
             ["first", "stable", "partial", "follow up"]
         );
         assert_eq!(rendered.stable_line_count, 2);
+    }
+
+    #[test]
+    fn pending_user_turns_after_empty_streaming_assistant_remain_uncommitted() {
+        let mut session = Session::default();
+        session.turns.push(user_turn(Uuid::new_v4(), "first"));
+        session
+            .turns
+            .push(assistant_turn(TurnStatus::Streaming, &[""]));
+        session.turns.push(user_turn(Uuid::new_v4(), "follow up"));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(line_texts(&rendered.lines), ["first", "follow up"]);
+        assert_eq!(rendered.stable_line_count, 1);
+
+        let plan = plan_line_commit(&rendered, 0, 1);
+        assert_eq!(line_texts(&plan.newly_committed), ["first"]);
+        assert_eq!(line_texts(&plan.visible_tail), ["follow up"]);
     }
 
     #[test]

@@ -9,10 +9,10 @@ pub type ItemId = Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
-    pub id: Uuid,
-    pub turns: Vec<Turn>,
-    pub pending_user_turn_ids: Vec<TurnId>,
-    pub settings: CallSettings,
+    pub(crate) id: Uuid,
+    pub(crate) turns: Vec<Turn>,
+    pub(crate) pending_user_turn_ids: Vec<TurnId>,
+    pub(crate) settings: CallSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,21 +24,21 @@ pub enum Turn {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserTurn {
-    pub id: TurnId,
-    pub content: Vec<ContentBlock>,
+    pub(crate) id: TurnId,
+    pub(crate) content: Vec<ContentBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssistantTurn {
-    pub id: TurnId,
-    pub items: Vec<Item>,
-    pub status: TurnStatus,
+    pub(crate) id: TurnId,
+    pub(crate) items: Vec<Item>,
+    pub(crate) status: TurnStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryTurn {
-    pub id: TurnId,
-    pub summary: String,
+    pub(crate) id: TurnId,
+    pub(crate) summary: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,23 +55,23 @@ pub enum ContentBlock {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseItem {
-    pub id: ItemId,
-    pub text: String,
+    pub(crate) id: ItemId,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThinkingItem {
-    pub id: ItemId,
-    pub text: String,
+    pub(crate) id: ItemId,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolItem {
-    pub id: ItemId,
-    pub name: String,
-    pub status: ToolItemStatus,
-    pub input: String,
-    pub output: Option<String>,
+    pub(crate) id: ItemId,
+    pub(crate) name: String,
+    pub(crate) status: ToolItemStatus,
+    pub(crate) input: String,
+    pub(crate) output: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,6 +91,10 @@ pub enum TurnStatus {
 }
 
 impl UserTurn {
+    pub fn id(&self) -> TurnId {
+        self.id
+    }
+
     pub fn text(&self) -> String {
         self.content
             .iter()
@@ -102,6 +106,10 @@ impl UserTurn {
 }
 
 impl AssistantTurn {
+    pub fn status(&self) -> TurnStatus {
+        self.status
+    }
+
     pub fn response_text(&self) -> String {
         self.items
             .iter()
@@ -183,6 +191,14 @@ impl Session {
             settings,
             ..Self::default()
         }
+    }
+
+    pub fn turns(&self) -> &[Turn] {
+        &self.turns
+    }
+
+    pub fn pending_user_turn_ids(&self) -> &[TurnId] {
+        &self.pending_user_turn_ids
     }
 
     pub fn enqueue(&mut self, message: UserMessage) -> TurnId {
