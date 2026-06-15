@@ -1,0 +1,397 @@
+{
+  "feature": "pretty-session-ui",
+  "spec": "docs/specs/2026-06-14-pretty-session-ui/design.md",
+  "goal": "Render Miso's Agent-owned Session as scrollback-matching, styled terminal session lines with full-width user blocks, assistant ItemCards, and plain answer text.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Rendering Foundation",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Expand UI theme roles",
+          "depends_on": [],
+          "inputs": [
+            "Theme requirements from docs/specs/2026-06-14-pretty-session-ui/design.md",
+            "Current UiTheme in src/ui/theme.rs",
+            "Existing composer usage of accent, accent_bold, secondary, and primary_bold"
+          ],
+          "description": "Add semantic theme roles needed by pretty session rendering while preserving existing composer and status behavior. Add roles for user block background, accent, and text, answer text, item card prefix and body text, thinking and tool accents, badge tones, pre text, diff add/delete/context, muted, and subtle text. Update theme constructors for default, catppuccin, dracula, gruvbox, and solarized.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/theme.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "theme tests cover all configured themes and their new roles",
+              "existing theme tests still pass",
+              "unknown theme names still fall back to default"
+            ],
+            "acceptance": [
+              "Composer still receives compatible styles from UiTheme",
+              "Configured themes include default, catppuccin, dracula, gruvbox, and solarized"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Add semantic render block types in projection.rs",
+          "depends_on": [],
+          "inputs": [
+            "Projection-only data model from docs/specs/2026-06-14-pretty-session-ui/design.md",
+            "Existing agent types in src/agent/types.rs",
+            "UI glossary terms in src/ui/CONTEXT.md"
+          ],
+          "description": "Introduce projection-only render types for RenderBlock, UserBlock, ItemCard, AnswerBlock, ItemKind, BadgeRender, RenderedContentBlock, and RenderedPreLine directly in projection.rs. Keep these types UI-only and non-provider-facing. Include helper behavior for mapping ToolItemStatus to badge text and tone and mapping lowercase tool-name prefixes to ItemKind.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "tool-name mapping covers known and unknown names",
+              "status-to-badge mapping covers pending, running, completed, and failed tools"
+            ],
+            "acceptance": [
+              "Projection-only types do not require changes to src/agent/types.rs",
+              "ItemKind replaces EventKind in the UI rendering path"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Project Session into render blocks",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Current render_session_lines behavior in src/ui/realm/projection.rs",
+            "Existing stability semantics for finalized, interrupted, and streaming assistant turns",
+            "Existing UserTurn::text() and AssistantTurn::response_text() behavior"
+          ],
+          "description": "Add a pure block projection step that converts Session turns into semantic render blocks. User turns produce UserBlocks. ThinkingItems and ToolItems produce ItemCards. ResponseItems produce AnswerBlocks. Summary turns remain ignored for this slice. Preserve turn and item order.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "user turns produce full-width user block data",
+              "assistant response items produce answer blocks in item order",
+              "thinking items produce thinking item cards",
+              "tool items produce item cards with input and output content where available",
+              "summary turns are ignored",
+              "multiple assistant items retain original order"
+            ],
+            "acceptance": [
+              "Projection preserves original turn ordering",
+              "Projection preserves original assistant item ordering"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Styled Line Rendering",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Render blocks to styled lines",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T3"
+          ],
+          "inputs": [
+            "UiTheme roles from T1",
+            "Render block types from T2",
+            "Block projection from T3",
+            "Rendering rules from docs/specs/2026-06-14-pretty-session-ui/design.md",
+            "Existing terminal sanitization behavior in src/ui/realm/text.rs"
+          ],
+          "description": "Implement pure line rendering from render blocks to ratatui::text::Line<'static> inside projection.rs. User blocks render as full stream-width lines with subtle background styling and consistent indentation. Item cards render as prefix-and-indentation lines with badge text in the header when available. Answer blocks render as plain prose. Pre and diff content preserve line breaks and diff add/delete styling.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "user block lines are padded and styled to the provided stream width",
+              "multi-line user turns retain consistent indentation",
+              "item card headers contain kind, summary or input, and badge text",
+              "item card bodies are indented",
+              "answer blocks render as plain prose",
+              "pre blocks preserve line order",
+              "diff add and delete lines receive expected styles",
+              "rendered output strips or neutralizes terminal control characters"
+            ],
+            "acceptance": [
+              "Rendered session lines are suitable for both live stream rendering and native scrollback commit",
+              "Assistant item cards avoid large filled background boxes in v1"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Apply truncation rules",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Truncation rules from docs/specs/2026-06-14-pretty-session-ui/design.md",
+            "Tool and thinking body rendering from T4"
+          ],
+          "description": "Apply v1 truncation to thinking and tool item card bodies. Show at most five rendered body lines for thinking and tool items, followed by `... N lines hidden` when content is omitted. Do not truncate user blocks or answer blocks.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "thinking bodies longer than five lines render five lines plus hidden-line marker",
+              "tool bodies longer than five lines render five lines plus hidden-line marker",
+              "hidden-line count is accurate",
+              "five-line bodies do not show a hidden marker"
+            ],
+            "acceptance": [
+              "User blocks are not truncated",
+              "Answer blocks are not truncated"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Projection Integration",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Wire semantic rendering into session projection",
+          "depends_on": [
+            "T3",
+            "T4",
+            "T5"
+          ],
+          "inputs": [
+            "Existing RenderedSession and LineCommitPlan in src/ui/realm/projection.rs",
+            "Existing tests in src/ui/realm/projection.rs",
+            "Existing stability rules for streaming assistant partial lines"
+          ],
+          "description": "Update render_session_lines to use the new block projection and line renderer while preserving the RenderedSession { lines, stable_line_count } output shape. Adjust its interface to accept theme and stream width if needed by rendering. Preserve stable-prefix semantics: finalized and interrupted turns are stable, streaming assistant trailing partial output is not stable, and turns after an unstable streaming tail remain visible but uncommitted.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "existing commit-plan tests still pass after expected output updates",
+              "finalized user and assistant turns render as stable lines",
+              "streaming assistant trailing partial line remains unstable",
+              "pending user turns after a streaming tail remain visible but uncommitted"
+            ],
+            "acceptance": [
+              "Stable line count matches the actual rendered line count after styling and truncation",
+              "Native scrollback commit planning remains monotonic"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Pass theme and stream width from the model",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "Existing Model::replan_session",
+            "Existing Model::current_stream_height",
+            "Existing layout metrics and terminal size behavior in src/ui/realm/model.rs"
+          ],
+          "description": "Update the model to provide the projection renderer with the active theme and stream width. Use terminal width as the stream width for panel-less main rendering. Ensure replanning on snapshots, composer height changes, and stable flush uses the same rendered line shape so viewport and native scrollback match.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "snapshot handling updates the stream with styled rendered lines",
+              "flush_stable_uncommitted_lines uses the same projection parameters as live rendering",
+              "stable lines inserted into terminal history match lines previously sent to the stream"
+            ],
+            "acceptance": [
+              "Tests cover a non-default theme path where practical",
+              "No composer or status lines are inserted into native scrollback"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Keep StreamView as a styled text sink",
+          "depends_on": [
+            "T6",
+            "T7"
+          ],
+          "inputs": [
+            "Existing StreamView AttrValue::Text path",
+            "Existing StreamView sanitization behavior for AttrValue::String"
+          ],
+          "description": "Verify and, if needed, adjust StreamView so it remains a thin styled text sink. It should accept AttrValue::Text from the projection without converting it to plain strings, while keeping the legacy string path sanitized.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/stream.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "AttrValue::Text preserves styled line content",
+              "AttrValue::String remains sanitized"
+            ],
+            "acceptance": [
+              "StreamView::state() remains useful for tests without becoming the rendering source of truth",
+              "No new stream interactivity is introduced"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Main UI Chrome Verification",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Preserve panel-less main session layout",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "Main session shape from docs/specs/2026-06-14-pretty-session-ui/design.md",
+            "Existing layout in src/ui/realm/model.rs",
+            "Existing boxed composer in src/ui/realm/components/composer.rs",
+            "Existing plain status in src/ui/realm/components/status.rs"
+          ],
+          "description": "Ensure the normal main session view remains panel-less: stream section, boxed composer, plain status line. Do not add a full outer panel. Verify that layout tests reflect the panel-less structure and that stream height calculations still reserve only composer and status chrome.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/status.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "layout tests assert stream, composer, and status areas are separate vertical regions",
+              "composer remains bordered",
+              "status remains plain text"
+            ],
+            "acceptance": [
+              "No outer viewport panel is rendered or required",
+              "Stream section area is the only session-history rendering surface"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "End-to-End UI Projection Coverage",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Add representative pretty session projection tests",
+          "depends_on": [
+            "T6",
+            "T7",
+            "T8",
+            "T9"
+          ],
+          "inputs": [
+            "Mock session shape from the design discussion",
+            "Existing agent domain structs in src/agent/types.rs",
+            "Existing model fake terminal tests"
+          ],
+          "description": "Add representative tests that build a session containing a user turn, thinking item, tool item, edit-like tool item, and response item. Verify rendered session line text, style-relevant structure where feasible, truncation, and scrollback-matching behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "representative session renders user block, item cards, and plain answer in order",
+              "tool and thinking body truncation appears in representative output",
+              "hidden-line marker appears with correct count",
+              "terminal history receives the same stable rendered session lines as the stream"
+            ],
+            "acceptance": [
+              "Representative projection coverage matches the approved visual model",
+              "Existing agent loop tests remain unaffected"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Quality Gates And Notes",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Run quality gates and update implementation notes",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T8",
+            "T9",
+            "T10"
+          ],
+          "inputs": [
+            "Repository quality commands from README.md",
+            "Final implementation diff"
+          ],
+          "description": "Run the relevant Rust quality gates and update the spec implementation notes if implementation reveals small design clarifications. Do not expand scope to provider or tool event generation.",
+          "files": {
+            "create": [],
+            "modify": [
+              "docs/specs/2026-06-14-pretty-session-ui/design.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo test",
+              "cargo fmt --check"
+            ],
+            "acceptance": [
+              "Any spec note added reflects actual implementation behavior",
+              "No provider parsing, agent tool execution, density controls, or additional out-of-scope behavior is introduced"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

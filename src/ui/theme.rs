@@ -11,6 +11,60 @@ pub struct UiTheme {
     pub accent_bold: Style,
     pub secondary: Style,
     pub primary_bold: Style,
+    pub assistant_block: Style,
+    pub user_block: Style,
+    pub user_block_accent: Style,
+    pub user_block_text: Style,
+    pub answer_text: Style,
+    pub item_card_prefix: Style,
+    pub item_card_body: Style,
+    pub thinking_accent: Style,
+    pub shell_accent: Style,
+    pub search_accent: Style,
+    pub read_accent: Style,
+    pub edit_accent: Style,
+    pub web_accent: Style,
+    pub docs_accent: Style,
+    pub git_accent: Style,
+    pub permission_accent: Style,
+    pub error_accent: Style,
+    pub badge_ok: Style,
+    pub badge_warn: Style,
+    pub badge_bad: Style,
+    pub badge_info: Style,
+    pub badge_edit: Style,
+    pub pre_text: Style,
+    pub diff_add: Style,
+    pub diff_delete: Style,
+    pub diff_context: Style,
+    pub muted: Style,
+    pub subtle: Style,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ThemePalette {
+    accent: Color,
+    secondary: Color,
+    primary_text: Option<Color>,
+    body_text: Color,
+    user_block_bg: Color,
+    user_block_accent: Color,
+    item_prefix: Color,
+    thinking: Color,
+    shell: Color,
+    search: Color,
+    read: Color,
+    edit: Color,
+    web: Color,
+    docs: Color,
+    git: Color,
+    permission: Color,
+    error: Color,
+    success: Color,
+    warning: Color,
+    info: Color,
+    muted: Color,
+    subtle: Color,
 }
 
 impl Default for UiTheme {
@@ -23,6 +77,9 @@ impl Default for UiTheme {
 pub fn resolve(name: &str) -> UiTheme {
     match name {
         "catppuccin" => catppuccin_theme(),
+        "dracula" => dracula_theme(),
+        "gruvbox" => gruvbox_theme(),
+        "solarized" => solarized_theme(),
         _ => default_theme(),
     }
 }
@@ -37,12 +94,30 @@ pub fn parse_hex_color(value: &str) -> Result<Color, ParseColorError> {
 }
 
 pub fn default_theme() -> UiTheme {
-    UiTheme {
+    build_theme(ThemePalette {
         accent: Color::Cyan,
-        accent_bold: Style::default().fg(Color::Cyan).bold(),
-        secondary: Style::default().fg(Color::Gray),
-        primary_bold: Style::default().bold(),
-    }
+        secondary: Color::Gray,
+        primary_text: None,
+        body_text: Color::White,
+        user_block_bg: Color::Rgb(16, 36, 40),
+        user_block_accent: Color::Cyan,
+        item_prefix: Color::Cyan,
+        thinking: Color::Blue,
+        shell: Color::Green,
+        search: Color::LightCyan,
+        read: Color::LightBlue,
+        edit: Color::Yellow,
+        web: Color::LightBlue,
+        docs: Color::Magenta,
+        git: Color::Green,
+        permission: Color::Yellow,
+        error: Color::Red,
+        success: Color::Green,
+        warning: Color::Yellow,
+        info: Color::Cyan,
+        muted: Color::Gray,
+        subtle: Color::DarkGray,
+    })
 }
 
 pub fn catppuccin_theme() -> UiTheme {
@@ -51,11 +126,152 @@ pub fn catppuccin_theme() -> UiTheme {
     let overlay0 = Color::Rgb(108, 112, 134);
     let text = Color::Rgb(205, 214, 244);
 
-    UiTheme {
+    build_theme(ThemePalette {
         accent: lavender,
-        accent_bold: Style::default().fg(lavender).bold(),
-        secondary: Style::default().fg(overlay0),
-        primary_bold: Style::default().fg(text).bold(),
+        secondary: overlay0,
+        primary_text: Some(text),
+        body_text: text,
+        user_block_bg: Color::Rgb(49, 50, 68),
+        user_block_accent: Color::Rgb(137, 180, 250),
+        item_prefix: lavender,
+        thinking: Color::Rgb(180, 190, 254),
+        shell: Color::Rgb(166, 227, 161),
+        search: Color::Rgb(116, 199, 236),
+        read: Color::Rgb(137, 180, 250),
+        edit: Color::Rgb(250, 179, 135),
+        web: Color::Rgb(137, 220, 235),
+        docs: lavender,
+        git: Color::Rgb(166, 227, 161),
+        permission: Color::Rgb(249, 226, 175),
+        error: Color::Rgb(243, 139, 168),
+        success: Color::Rgb(166, 227, 161),
+        warning: Color::Rgb(249, 226, 175),
+        info: Color::Rgb(137, 180, 250),
+        muted: Color::Rgb(127, 132, 156),
+        subtle: overlay0,
+    })
+}
+
+pub fn dracula_theme() -> UiTheme {
+    build_theme(ThemePalette {
+        accent: Color::Rgb(189, 147, 249),
+        secondary: Color::Rgb(98, 114, 164),
+        primary_text: Some(Color::Rgb(248, 248, 242)),
+        body_text: Color::Rgb(248, 248, 242),
+        user_block_bg: Color::Rgb(40, 42, 54),
+        user_block_accent: Color::Rgb(139, 233, 253),
+        item_prefix: Color::Rgb(189, 147, 249),
+        thinking: Color::Rgb(255, 121, 198),
+        shell: Color::Rgb(80, 250, 123),
+        search: Color::Rgb(139, 233, 253),
+        read: Color::Rgb(255, 184, 108),
+        edit: Color::Rgb(255, 184, 108),
+        web: Color::Rgb(139, 233, 253),
+        docs: Color::Rgb(189, 147, 249),
+        git: Color::Rgb(80, 250, 123),
+        permission: Color::Rgb(241, 250, 140),
+        error: Color::Rgb(255, 85, 85),
+        success: Color::Rgb(80, 250, 123),
+        warning: Color::Rgb(255, 184, 108),
+        info: Color::Rgb(139, 233, 253),
+        muted: Color::Rgb(98, 114, 164),
+        subtle: Color::Rgb(68, 71, 90),
+    })
+}
+
+pub fn gruvbox_theme() -> UiTheme {
+    build_theme(ThemePalette {
+        accent: Color::Rgb(250, 189, 47),
+        secondary: Color::Rgb(146, 131, 116),
+        primary_text: Some(Color::Rgb(235, 219, 178)),
+        body_text: Color::Rgb(235, 219, 178),
+        user_block_bg: Color::Rgb(60, 56, 54),
+        user_block_accent: Color::Rgb(142, 192, 124),
+        item_prefix: Color::Rgb(250, 189, 47),
+        thinking: Color::Rgb(211, 134, 155),
+        shell: Color::Rgb(184, 187, 38),
+        search: Color::Rgb(142, 192, 124),
+        read: Color::Rgb(131, 165, 152),
+        edit: Color::Rgb(254, 128, 25),
+        web: Color::Rgb(131, 165, 152),
+        docs: Color::Rgb(211, 134, 155),
+        git: Color::Rgb(184, 187, 38),
+        permission: Color::Rgb(250, 189, 47),
+        error: Color::Rgb(251, 73, 52),
+        success: Color::Rgb(184, 187, 38),
+        warning: Color::Rgb(250, 189, 47),
+        info: Color::Rgb(131, 165, 152),
+        muted: Color::Rgb(168, 153, 132),
+        subtle: Color::Rgb(146, 131, 116),
+    })
+}
+
+pub fn solarized_theme() -> UiTheme {
+    build_theme(ThemePalette {
+        accent: Color::Rgb(38, 139, 210),
+        secondary: Color::Rgb(88, 110, 117),
+        primary_text: Some(Color::Rgb(238, 232, 213)),
+        body_text: Color::Rgb(238, 232, 213),
+        user_block_bg: Color::Rgb(7, 54, 66),
+        user_block_accent: Color::Rgb(42, 161, 152),
+        item_prefix: Color::Rgb(38, 139, 210),
+        thinking: Color::Rgb(108, 113, 196),
+        shell: Color::Rgb(133, 153, 0),
+        search: Color::Rgb(42, 161, 152),
+        read: Color::Rgb(38, 139, 210),
+        edit: Color::Rgb(203, 75, 22),
+        web: Color::Rgb(42, 161, 152),
+        docs: Color::Rgb(108, 113, 196),
+        git: Color::Rgb(133, 153, 0),
+        permission: Color::Rgb(181, 137, 0),
+        error: Color::Rgb(220, 50, 47),
+        success: Color::Rgb(133, 153, 0),
+        warning: Color::Rgb(181, 137, 0),
+        info: Color::Rgb(38, 139, 210),
+        muted: Color::Rgb(147, 161, 161),
+        subtle: Color::Rgb(88, 110, 117),
+    })
+}
+
+fn build_theme(palette: ThemePalette) -> UiTheme {
+    let primary_bold = match palette.primary_text {
+        Some(color) => Style::default().fg(color).bold(),
+        None => Style::default().bold(),
+    };
+
+    UiTheme {
+        accent: palette.accent,
+        accent_bold: Style::default().fg(palette.accent).bold(),
+        secondary: Style::default().fg(palette.secondary),
+        primary_bold,
+        assistant_block: Style::default().bg(palette.user_block_bg),
+        user_block: Style::default(),
+        user_block_accent: Style::default().fg(palette.user_block_accent).bold(),
+        user_block_text: Style::default().fg(palette.body_text),
+        answer_text: Style::default().fg(palette.body_text),
+        item_card_prefix: Style::default().fg(palette.item_prefix).bold(),
+        item_card_body: Style::default().fg(palette.body_text),
+        thinking_accent: Style::default().fg(palette.thinking).bold(),
+        shell_accent: Style::default().fg(palette.shell).bold(),
+        search_accent: Style::default().fg(palette.search).bold(),
+        read_accent: Style::default().fg(palette.read).bold(),
+        edit_accent: Style::default().fg(palette.edit).bold(),
+        web_accent: Style::default().fg(palette.web).bold(),
+        docs_accent: Style::default().fg(palette.docs).bold(),
+        git_accent: Style::default().fg(palette.git).bold(),
+        permission_accent: Style::default().fg(palette.permission).bold(),
+        error_accent: Style::default().fg(palette.error).bold(),
+        badge_ok: Style::default().fg(palette.success).bold(),
+        badge_warn: Style::default().fg(palette.warning).bold(),
+        badge_bad: Style::default().fg(palette.error).bold(),
+        badge_info: Style::default().fg(palette.info).bold(),
+        badge_edit: Style::default().fg(palette.edit).bold(),
+        pre_text: Style::default().fg(palette.body_text),
+        diff_add: Style::default().fg(palette.success),
+        diff_delete: Style::default().fg(palette.error),
+        diff_context: Style::default().fg(palette.subtle),
+        muted: Style::default().fg(palette.muted),
+        subtle: Style::default().fg(palette.subtle),
     }
 }
 
@@ -63,11 +279,43 @@ pub fn catppuccin_theme() -> UiTheme {
 mod tests {
     use super::*;
 
+    fn assert_pretty_session_roles(theme: &UiTheme) {
+        assert_ne!(theme.assistant_block, Style::default());
+        assert_eq!(theme.user_block, Style::default());
+        assert_ne!(theme.user_block_accent, Style::default());
+        assert_ne!(theme.user_block_text, Style::default());
+        assert_ne!(theme.answer_text, Style::default());
+        assert_ne!(theme.item_card_prefix, Style::default());
+        assert_ne!(theme.item_card_body, Style::default());
+        assert_ne!(theme.thinking_accent, Style::default());
+        assert_ne!(theme.shell_accent, Style::default());
+        assert_ne!(theme.search_accent, Style::default());
+        assert_ne!(theme.read_accent, Style::default());
+        assert_ne!(theme.edit_accent, Style::default());
+        assert_ne!(theme.web_accent, Style::default());
+        assert_ne!(theme.docs_accent, Style::default());
+        assert_ne!(theme.git_accent, Style::default());
+        assert_ne!(theme.permission_accent, Style::default());
+        assert_ne!(theme.error_accent, Style::default());
+        assert_ne!(theme.badge_ok, Style::default());
+        assert_ne!(theme.badge_warn, Style::default());
+        assert_ne!(theme.badge_bad, Style::default());
+        assert_ne!(theme.badge_info, Style::default());
+        assert_ne!(theme.badge_edit, Style::default());
+        assert_ne!(theme.pre_text, Style::default());
+        assert_ne!(theme.diff_add, Style::default());
+        assert_ne!(theme.diff_delete, Style::default());
+        assert_ne!(theme.diff_context, Style::default());
+        assert_ne!(theme.muted, Style::default());
+        assert_ne!(theme.subtle, Style::default());
+    }
+
     #[test]
     fn resolve_default_returns_valid_theme() {
         let theme = resolve("default");
         assert_eq!(theme.accent, Color::Cyan);
         assert_eq!(theme.secondary, Style::default().fg(Color::Gray));
+        assert_pretty_session_roles(&theme);
     }
 
     #[test]
@@ -78,6 +326,28 @@ mod tests {
             theme.secondary,
             Style::default().fg(Color::Rgb(108, 112, 134))
         );
+        assert_pretty_session_roles(&theme);
+    }
+
+    #[test]
+    fn resolve_dracula_has_expected_accent() {
+        let theme = resolve("dracula");
+        assert_eq!(theme.accent, Color::Rgb(189, 147, 249));
+        assert_pretty_session_roles(&theme);
+    }
+
+    #[test]
+    fn resolve_gruvbox_has_expected_accent() {
+        let theme = resolve("gruvbox");
+        assert_eq!(theme.accent, Color::Rgb(250, 189, 47));
+        assert_pretty_session_roles(&theme);
+    }
+
+    #[test]
+    fn resolve_solarized_has_expected_accent() {
+        let theme = resolve("solarized");
+        assert_eq!(theme.accent, Color::Rgb(38, 139, 210));
+        assert_pretty_session_roles(&theme);
     }
 
     #[test]
@@ -85,6 +355,7 @@ mod tests {
         let theme = resolve("unknown");
         assert_eq!(theme.accent, Color::Cyan);
         assert_eq!(theme.secondary, Style::default().fg(Color::Gray));
+        assert_pretty_session_roles(&theme);
     }
 
     #[test]
