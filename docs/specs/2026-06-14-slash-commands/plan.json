@@ -1,7 +1,7 @@
 {
   "feature": "slash-commands",
   "spec": "docs/specs/2026-06-14-slash-commands/design.md",
-  "goal": "Add built-in slash commands, picker overlays, and explicit Agent/UI command routing for help, new-session, model, and theme controls.",
+  "goal": "Add built-in slash commands, inline Status Area picker surfaces, and explicit Agent/UI command routing for help, new-session, model, and theme controls.",
   "phases": [
     {
       "id": "P1",
@@ -342,7 +342,7 @@
       "tasks": [
         {
           "id": "T10",
-          "name": "Render picker overlays with Ratatui List",
+          "name": "Render inline picker surfaces with Ratatui List",
           "depends_on": [
             "T2",
             "T6",
@@ -353,7 +353,7 @@
             "Layout areas and viewport constraints in src/ui/realm/model.rs",
             "Picker row data from T2, T6, and T9"
           ],
-          "description": "Render active picker overlays after Stream, Composer, and Status using Ratatui List and ListState patterns. Keep overlays out of Session Projection and Native Scrollback planning. Include row descriptions and current-selection markers where applicable.",
+          "description": "Render active picker surfaces in the Status Area after Stream and Composer using Ratatui List and ListState patterns. Keep picker state out of Session Projection and Native Scrollback planning. Include row descriptions and current-selection markers where applicable.",
           "files": {
             "create": [
               "src/ui/realm/slash/render.rs"
@@ -366,11 +366,11 @@
           "validation": {
             "tests": [
               "rendering with no picker preserves existing view behavior",
-              "rendering with picker uses overlay path without changing projection",
+              "rendering with picker replaces the Status Area without changing projection",
               "row formatting includes command names, descriptions, and current markers"
             ],
             "acceptance": [
-              "picker overlay is transient UI only",
+              "picker surface is transient UI only",
               "no committed-line cursor changes come from picker rendering"
             ]
           }
@@ -418,7 +418,7 @@
             "Completed implementation tasks T1 through T11",
             "Existing Rust test workflow"
           ],
-          "description": "Run focused and full verification for the slash-command feature, including unit tests, integration tests, and formatting or diff checks that the repo normally uses. Confirm that recognized command behavior, Agent command semantics, picker overlays, and glossary updates all align with the approved design.",
+          "description": "Run focused and full verification for the slash-command feature, including unit tests, integration tests, and formatting or diff checks that the repo normally uses. Confirm that recognized command behavior, Agent command semantics, inline picker surfaces, and glossary updates all align with the approved design.",
           "files": {
             "create": [],
             "modify": []

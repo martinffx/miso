@@ -669,11 +669,13 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
                     Box::pin(
                         stream::iter(vec![ProviderEvent::TextDelta("partial".to_string())])
                             .chain(futures::stream::pending()),
-                    ) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+                    )
+                        as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
                 } else {
                     Box::pin(stream::iter(vec![ProviderEvent::Done {
                         stop_reason: StopReason::EndTurn,
-                    }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+                    }]))
+                        as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
                 }
             }
         }
@@ -727,5 +729,8 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let _ = handle.await;
 
     let seen = seen_settings.lock().unwrap().clone();
-    assert_eq!(seen, vec!["gpt-before".to_string(), "gpt-after".to_string()]);
+    assert_eq!(
+        seen,
+        vec!["gpt-before".to_string(), "gpt-after".to_string()]
+    );
 }

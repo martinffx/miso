@@ -1,5 +1,5 @@
-use crate::ui::realm::slash::picker::PickerItem;
 use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
+use crate::ui::realm::slash::picker::PickerItem;
 
 pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {
     let mut models = match provider {
@@ -73,13 +73,20 @@ mod tests {
     #[test]
     fn current_model_is_included_when_missing_from_defaults() {
         let models = model_catalog(OPENAI_OAUTH_PROVIDER, "custom/model");
-        assert!(models.iter().any(|item| item.value == "custom/model" && item.current));
+        assert!(
+            models
+                .iter()
+                .any(|item| item.value == "custom/model" && item.current)
+        );
     }
 
     #[test]
     fn theme_catalog_contains_default_and_catppuccin() {
         let themes = theme_catalog("default");
-        let values = themes.iter().map(|item| item.value.as_str()).collect::<Vec<_>>();
+        let values = themes
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(values, vec!["default", "catppuccin"]);
     }
 

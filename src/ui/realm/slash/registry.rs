@@ -52,6 +52,7 @@ pub enum SlashCommandId {
     Theme,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlashCommandSource {
     Builtin,
@@ -88,11 +89,12 @@ pub fn commands() -> &'static [SlashCommand] {
 }
 
 pub fn lookup(name: &str) -> Option<&'static SlashCommand> {
-    commands().iter().find(|command| {
-        command.name == name || command.aliases.iter().any(|alias| *alias == name)
-    })
+    commands()
+        .iter()
+        .find(|command| command.name == name || command.aliases.contains(&name))
 }
 
+#[cfg(test)]
 pub fn filter(prefix: &str) -> Vec<&'static SlashCommand> {
     let prefix = prefix.trim_start_matches('/');
     if prefix.is_empty() {
@@ -131,7 +133,10 @@ mod tests {
 
     #[test]
     fn registry_contains_all_v1_builtins() {
-        let names = commands().iter().map(|command| command.name).collect::<Vec<_>>();
+        let names = commands()
+            .iter()
+            .map(|command| command.name)
+            .collect::<Vec<_>>();
         assert_eq!(names, vec!["help", "clear", "quit", "model", "theme"]);
     }
 
@@ -146,7 +151,10 @@ mod tests {
     fn unknown_slash_input_is_not_recognized_as_command() {
         assert!(matches!(
             recognize("/unknown"),
-            RecognizedSlash::Unknown(SlashInvocation { name: "unknown", args: "" })
+            RecognizedSlash::Unknown(SlashInvocation {
+                name: "unknown",
+                args: ""
+            })
         ));
     }
 

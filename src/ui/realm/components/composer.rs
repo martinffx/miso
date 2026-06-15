@@ -287,7 +287,9 @@ impl Composer {
                 code: Key::Char('p' | 'P'),
                 ..
             } if is_ctrl => Some(UiMsg::PickerMovePrevious),
-            KeyEvent { code: Key::Down, .. } => Some(UiMsg::PickerMoveNext),
+            KeyEvent {
+                code: Key::Down, ..
+            } => Some(UiMsg::PickerMoveNext),
             KeyEvent {
                 code: Key::Char('n' | 'N'),
                 ..
@@ -784,7 +786,10 @@ mod tests {
         let mut composer = Composer::new();
         composer.on(&key(Key::Char('a')));
 
-        assert_eq!(composer.on(&key(Key::Char('/'))), Some(UiMsg::ComposerChanged(1)));
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::ComposerChanged(1))
+        );
         assert_eq!(composer_text(&composer), "a/");
     }
 
@@ -817,7 +822,10 @@ mod tests {
         let mut composer = Composer::new();
         composer.on(&key(Key::Char('a')));
 
-        assert_eq!(composer.on(&key(Key::Char('?'))), Some(UiMsg::ComposerChanged(1)));
+        assert_eq!(
+            composer.on(&key(Key::Char('?'))),
+            Some(UiMsg::ComposerChanged(1))
+        );
         assert_eq!(composer_text(&composer), "a?");
     }
 
@@ -826,10 +834,16 @@ mod tests {
         let mut composer = Composer::new();
         let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
 
-        assert_eq!(composer.on(&key(Key::Char('m'))), Some(UiMsg::PickerAppend('m')));
+        assert_eq!(
+            composer.on(&key(Key::Char('m'))),
+            Some(UiMsg::PickerAppend('m'))
+        );
         assert_eq!(composer.on(&key(Key::Down)), Some(UiMsg::PickerMoveNext));
         assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::PickerMovePrevious));
-        assert_eq!(composer.on(&key(Key::Backspace)), Some(UiMsg::PickerBackspace));
+        assert_eq!(
+            composer.on(&key(Key::Backspace)),
+            Some(UiMsg::PickerBackspace)
+        );
         assert_eq!(composer.on(&key(Key::Enter)), Some(UiMsg::PickerSelect));
         assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::PickerClose));
         assert!(composer_text(&composer).is_empty());

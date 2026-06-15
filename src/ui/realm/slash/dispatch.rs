@@ -28,7 +28,10 @@ mod tests {
 
     #[test]
     fn help_dispatches_to_help_picker() {
-        assert_eq!(dispatch("/help"), Some(SlashOutcome::OpenPicker(PickerKind::Help)));
+        assert_eq!(
+            dispatch("/help"),
+            Some(SlashOutcome::OpenPicker(PickerKind::Help))
+        );
     }
 
     #[test]
@@ -43,8 +46,14 @@ mod tests {
 
     #[test]
     fn model_and_theme_dispatch_to_secondary_pickers() {
-        assert_eq!(dispatch("/model"), Some(SlashOutcome::OpenPicker(PickerKind::Models)));
-        assert_eq!(dispatch("/theme"), Some(SlashOutcome::OpenPicker(PickerKind::Themes)));
+        assert_eq!(
+            dispatch("/model"),
+            Some(SlashOutcome::OpenPicker(PickerKind::Models))
+        );
+        assert_eq!(
+            dispatch("/theme"),
+            Some(SlashOutcome::OpenPicker(PickerKind::Themes))
+        );
     }
 
     #[test]

@@ -124,14 +124,14 @@ The main draw closure currently renders only three visual regions:
 - `Composer`;
 - `Status`.
 
-This is important for the picker design: the slash menu and help menu can render as overlays in the existing draw closure after those base components render. They do not need to become `tui-realm` components and must not affect Session Projection or Native Scrollback.
+This is important for the picker design: picker surfaces can replace the `Status` area inside the existing draw closure after those base components render. They do not need to become `tui-realm` components and must not affect Session Projection or Native Scrollback.
 
 ### Reference Findings
 
 **Codex** provides the strongest Rust reference for Miso:
 - a tiny pure parser for `/name rest`;
 - a registry that separates command metadata from dispatch;
-- popup rendering backed by the same catalog used for execution;
+- bottom-aligned list rendering backed by the same catalog used for execution;
 - explicit command parsing rules and alias-aware dispatch.
 
 **OpenCode** provides the best future-facing catalog shape:
@@ -260,7 +260,7 @@ The `Model` remains the effectful edge for UI interaction.
 Responsibilities:
 - detect when `/` should open the command picker;
 - detect when `?` should open help;
-- render picker overlays;
+- render picker surfaces in the `Status` area;
 - route picker selections into typed outcomes;
 - send explicit `Agent Command`s when needed;
 - apply runtime theme changes locally.
@@ -382,19 +382,19 @@ enum Command {
 
 ### UI Rendering
 
-The picker should render as an overlay inside the existing draw closure after rendering:
+The picker should render as a transient replacement for the `Status` area inside the existing draw closure after rendering:
 
 - `Stream`;
 - `Composer`;
 - `Status`.
 
-Use Ratatui `List` and `ListState` directly in the overlay draw path. The overlay does not become a `tui-realm` component because:
+Use Ratatui `List` and `ListState` directly in the picker draw path. The picker does not become a `tui-realm` component because:
 
 - it is transient UI state, not part of Session Projection;
 - it should not affect Native Scrollback planning;
 - it needs direct control over selection rendering and highlighted rows.
 
-The overlay may use a bordered block and a list area sized relative to the current Viewport.
+The picker should replace the `Status` area below the `Composer`, growing to a capped multi-row list surface when active.
 
 ### Input Routing
 
@@ -568,7 +568,7 @@ Add tests for:
 
 ## Trade-Offs
 
-- Keeping the picker outside `tui-realm` components reduces framework complexity and keeps transient overlay state out of Session Projection, but it means a little more custom draw and key-routing logic in the `Model`.
+- Keeping the picker outside `tui-realm` components reduces framework complexity and keeps transient picker state out of Session Projection, but it means a little more custom draw and key-routing logic in the `Model`.
 - Using explicit `Agent Command` variants for `/clear` and `/model` is more work than encoding slash text as user messages, but it preserves the Agent/UI boundary and keeps session mutation typed.
 - Limiting `?` help to an empty Composer avoids hijacking ordinary typing, but makes help slightly less aggressive than a global shortcut.
 - Using a static v1 model list is simpler than remote discovery, but may need revision once provider-specific model catalogs exist.

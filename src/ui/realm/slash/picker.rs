@@ -95,11 +95,6 @@ impl PickerState {
             .collect()
     }
 
-    pub fn set_query(&mut self, query: impl Into<String>) {
-        self.query = query.into();
-        self.reset_selection();
-    }
-
     pub fn append_query(&mut self, ch: char) {
         self.query.push(ch);
         self.reset_selection();
@@ -134,11 +129,6 @@ impl PickerState {
         };
     }
 
-    pub fn reset(&mut self) {
-        self.query.clear();
-        self.selected = 0;
-    }
-
     pub fn selected_item(&self) -> Option<&PickerItem> {
         self.visible_items().get(self.selected).copied()
     }
@@ -166,7 +156,9 @@ mod tests {
     #[test]
     fn filtering_narrows_items_predictably() {
         let mut picker = PickerState::new(PickerKind::Commands, items());
-        picker.set_query("theme");
+        for ch in "theme".chars() {
+            picker.append_query(ch);
+        }
 
         let visible = picker.visible_items();
         assert_eq!(visible.len(), 1);
@@ -193,7 +185,11 @@ mod tests {
     #[test]
     fn current_item_marking_is_preserved() {
         let picker = PickerState::new(PickerKind::Themes, items());
-        let current = picker.visible_items().into_iter().find(|item| item.current).unwrap();
+        let current = picker
+            .visible_items()
+            .into_iter()
+            .find(|item| item.current)
+            .unwrap();
         assert_eq!(current.value, "theme");
     }
 
