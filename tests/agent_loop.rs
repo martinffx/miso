@@ -9,25 +9,69 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+#[derive(Clone, Default)]
+struct ProviderObservations {
+    logs: Arc<Mutex<Vec<Vec<Entry>>>>,
+    session_ids: Arc<Mutex<Vec<Uuid>>>,
+    settings: Arc<Mutex<Vec<CallSettings>>>,
+}
+
 /// Fake provider that emits scripted events.
 struct FakeProvider {
     events: Vec<ProviderEvent>,
+    observations: ProviderObservations,
+    hang_after_events: bool,
+}
+
+impl FakeProvider {
+    fn finite(events: Vec<ProviderEvent>) -> Self {
+        Self {
+            events,
+            observations: ProviderObservations::default(),
+            hang_after_events: false,
+        }
+    }
+
+    fn with_observations(events: Vec<ProviderEvent>, observations: ProviderObservations) -> Self {
+        Self {
+            events,
+            observations,
+            hang_after_events: false,
+        }
+    }
 }
 
 impl Provider for FakeProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
         &self,
-        _session_id: Uuid,
-        _log: &[Entry],
-        _settings: &CallSettings,
+        session_id: Uuid,
+        log: &[Entry],
+        settings: &CallSettings,
     ) -> impl std::future::Future<
         Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
     > + Send {
+        self.observations.logs.lock().unwrap().push(log.to_vec());
+        self.observations
+            .session_ids
+            .lock()
+            .unwrap()
+            .push(session_id);
+        self.observations
+            .settings
+            .lock()
+            .unwrap()
+            .push(settings.clone());
         let events = self.events.clone();
+        let hang_after_events = self.hang_after_events;
         async move {
-            Box::pin(stream::iter(events))
-                as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            if hang_after_events {
+                Box::pin(stream::iter(events).chain(futures::stream::pending()))
+                    as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            } else {
+                Box::pin(stream::iter(events))
+                    as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            }
         }
     }
 }
@@ -90,15 +134,13 @@ async fn plain_text_turn_completes() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
 
-    let provider = FakeProvider {
-        events: vec![
-            ProviderEvent::TextDelta("hello".to_string()),
-            ProviderEvent::TextDelta(" world".to_string()),
-            ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            },
-        ],
-    };
+    let provider = FakeProvider::finite(vec![
+        ProviderEvent::TextDelta("hello".to_string()),
+        ProviderEvent::TextDelta(" world".to_string()),
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]);
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -113,21 +155,21 @@ async fn plain_text_turn_completes() {
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
-            .log
+            .log()
             .get(1)
-            .is_some_and(|entry| entry.status == EntryStatus::Finalized)
+            .is_some_and(|entry| entry.status() == EntryStatus::Finalized)
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.log.len(), 2);
+    assert_eq!(session.log().len(), 2);
     assert_eq!(
-        session.log[1].content,
-        EntryContent::Text("hello world".to_string())
+        session.log()[1].content(),
+        &EntryContent::Text("hello world".to_string())
     );
-    assert_eq!(session.log[1].status, EntryStatus::Finalized);
+    assert_eq!(session.log()[1].status(), EntryStatus::Finalized);
 }
 
 #[tokio::test]
@@ -175,9 +217,9 @@ async fn cancel_mid_stream_keeps_partial() {
         .unwrap();
 
     wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.get(1).is_some_and(|entry| {
-            entry.status == EntryStatus::Streaming
-                && entry.content == EntryContent::Text("partial".to_string())
+        session.log().get(1).is_some_and(|entry| {
+            entry.status() == EntryStatus::Streaming
+                && entry.content() == &EntryContent::Text("partial".to_string())
         })
     })
     .await;
@@ -187,20 +229,20 @@ async fn cancel_mid_stream_keeps_partial() {
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
-            .log
+            .log()
             .get(1)
-            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+            .is_some_and(|entry| entry.status() == EntryStatus::Interrupted)
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.log.len(), 2);
-    assert_eq!(session.log[1].status, EntryStatus::Interrupted);
+    assert_eq!(session.log().len(), 2);
+    assert_eq!(session.log()[1].status(), EntryStatus::Interrupted);
     assert_eq!(
-        session.log[1].content,
-        EntryContent::Text("partial".to_string())
+        session.log()[1].content(),
+        &EntryContent::Text("partial".to_string())
     );
 }
 
@@ -208,15 +250,17 @@ async fn cancel_mid_stream_keeps_partial() {
 async fn enqueued_messages_folded_at_boundary() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
 
-    let provider = FakeProvider {
-        events: vec![
+    let provider = FakeProvider::with_observations(
+        vec![
             ProviderEvent::TextDelta("response".to_string()),
             ProviderEvent::Done {
                 stop_reason: StopReason::EndTurn,
             },
         ],
-    };
+        observations.clone(),
+    );
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -237,13 +281,24 @@ async fn enqueued_messages_folded_at_boundary() {
         .send(Command::Enqueue(UserMessage::new("second")))
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| session.log().len() == 4).await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
     // user("first"), assistant("response"), user("second"), assistant("response")
-    assert_eq!(session.log.len(), 4);
+    assert_eq!(session.log().len(), 4);
+
+    let logs = observations.logs.lock().unwrap().clone();
+    assert_eq!(logs.len(), 2);
+    assert_eq!(logs[0].len(), 2);
+    assert_eq!(logs[0][0].text(), Some("first"));
+    assert_eq!(logs[0][1].status(), EntryStatus::Streaming);
+    assert_eq!(logs[1].len(), 4);
+    assert_eq!(logs[1][0].text(), Some("first"));
+    assert_eq!(logs[1][1].text(), Some("response"));
+    assert_eq!(logs[1][2].text(), Some("second"));
+    assert_eq!(logs[1][3].status(), EntryStatus::Streaming);
 }
 
 #[tokio::test]
@@ -251,16 +306,14 @@ async fn error_mid_stream_sets_interrupted() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
 
-    let provider = FakeProvider {
-        events: vec![
-            ProviderEvent::TextDelta("partial".to_string()),
-            ProviderEvent::Error(ProviderError::Api {
-                message: "model error".to_string(),
-                status_code: Some(500),
-                error_code: None,
-            }),
-        ],
-    };
+    let provider = FakeProvider::finite(vec![
+        ProviderEvent::TextDelta("partial".to_string()),
+        ProviderEvent::Error(ProviderError::Api {
+            message: "model error".to_string(),
+            status_code: Some(500),
+            error_code: None,
+        }),
+    ]);
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -275,20 +328,20 @@ async fn error_mid_stream_sets_interrupted() {
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session
-            .log
+            .log()
             .get(1)
-            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+            .is_some_and(|entry| entry.status() == EntryStatus::Interrupted)
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.log.len(), 2);
-    assert_eq!(session.log[1].status, EntryStatus::Interrupted);
+    assert_eq!(session.log().len(), 2);
+    assert_eq!(session.log()[1].status(), EntryStatus::Interrupted);
     assert_eq!(
-        session.log[1].content,
-        EntryContent::Text("partial".to_string())
+        session.log()[1].content(),
+        &EntryContent::Text("partial".to_string())
     );
 }
 
@@ -297,7 +350,7 @@ async fn cancel_when_idle_is_no_op() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
 
-    let provider = FakeProvider { events: vec![] };
+    let provider = FakeProvider::finite(vec![]);
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -314,12 +367,12 @@ async fn cancel_when_idle_is_no_op() {
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| !session.log.is_empty()).await;
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| !session.log().is_empty()).await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert!(!session.log.is_empty());
+    assert!(!session.log().is_empty());
 }
 
 #[tokio::test]
@@ -368,7 +421,7 @@ async fn initial_settings_are_passed_to_provider() {
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log().len() == 2).await;
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -426,12 +479,12 @@ async fn same_agent_session_id_is_reused_across_turns() {
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("first")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log().len() == 2).await;
 
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("second")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log().len() == 4).await;
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -449,11 +502,9 @@ async fn new_session_resets_id_log_and_queue_while_preserving_settings() {
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         event_tx,
-        FakeProvider {
-            events: vec![ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            }],
-        },
+        FakeProvider::finite(vec![ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }]),
         CallSettings::with_model("gpt-before-clear"),
     ));
 
@@ -461,24 +512,24 @@ async fn new_session_resets_id_log_and_queue_while_preserving_settings() {
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
 
-    let populated = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
-    let old_id = populated.id;
-    let old_settings = populated.settings.clone();
+    let populated = wait_for_snapshot(&mut event_rx, 500, |session| session.log().len() == 2).await;
+    let old_id = populated.id();
+    let old_settings = populated.settings().clone();
 
     cmd_tx.send(Command::NewSession).unwrap();
 
     let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.is_empty() && session.queue.is_empty()
+        session.log().is_empty() && session.queue().is_empty()
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_ne!(cleared.id, old_id);
-    assert_eq!(cleared.settings, old_settings);
-    assert!(cleared.log.is_empty());
-    assert!(cleared.queue.is_empty());
+    assert_ne!(cleared.id(), old_id);
+    assert_eq!(cleared.settings(), &old_settings);
+    assert!(cleared.log().is_empty());
+    assert!(cleared.queue().is_empty());
 }
 
 #[tokio::test]
@@ -489,7 +540,7 @@ async fn set_model_updates_session_settings_model() {
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         event_tx,
-        FakeProvider { events: vec![] },
+        FakeProvider::finite(vec![]),
         CallSettings::with_model("gpt-before"),
     ));
 
@@ -498,14 +549,14 @@ async fn set_model_updates_session_settings_model() {
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.settings.model == "gpt-after"
+        session.settings().model == "gpt-after"
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.settings.model, "gpt-after");
+    assert_eq!(session.settings().model, "gpt-after");
 }
 
 #[tokio::test]
@@ -546,29 +597,84 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
         .unwrap();
 
     let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.get(1).is_some_and(|entry| {
-            entry.status == EntryStatus::Streaming
-                && entry.content == EntryContent::Text("partial".to_string())
+        session.log().get(1).is_some_and(|entry| {
+            entry.status() == EntryStatus::Streaming
+                && entry.content() == &EntryContent::Text("partial".to_string())
         })
     })
     .await;
 
-    let old_id = streaming.id;
-    let old_settings = streaming.settings.clone();
+    let old_id = streaming.id();
+    let old_settings = streaming.settings().clone();
 
     cmd_tx.send(Command::NewSession).unwrap();
 
     let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.is_empty() && session.queue.is_empty()
+        session.log().is_empty() && session.queue().is_empty()
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_ne!(cleared.id, old_id);
-    assert_eq!(cleared.settings, old_settings);
-    assert!(cleared.log.is_empty());
+    assert_ne!(cleared.id(), old_id);
+    assert_eq!(cleared.settings(), &old_settings);
+    assert!(cleared.log().is_empty());
+}
+
+#[tokio::test]
+async fn new_session_can_interrupt_provider_startup_before_stream_exists() {
+    struct BlockingStartupProvider;
+
+    impl Provider for BlockingStartupProvider {
+        #[allow(clippy::manual_async_fn)]
+        fn stream(
+            &self,
+            _session_id: Uuid,
+            _log: &[Entry],
+            _settings: &CallSettings,
+        ) -> impl std::future::Future<
+            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        > + Send {
+            async move {
+                futures::future::pending::<()>().await;
+                Box::pin(stream::iter(vec![ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            }
+        }
+    }
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        CallSettings::with_model("gpt-startup"),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+
+    let in_flight = wait_for_snapshot(&mut event_rx, 500, Session::is_in_flight).await;
+    let old_id = in_flight.id();
+
+    cmd_tx.send(Command::NewSession).unwrap();
+
+    let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.log().is_empty() && session.queue().is_empty()
+    })
+    .await;
+
+    drop(cmd_tx);
+    handle.abort();
+    let _ = handle.await;
+
+    assert_ne!(cleared.id(), old_id);
+    assert!(cleared.log().is_empty());
 }
 
 #[tokio::test]
@@ -634,9 +740,9 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         .unwrap();
 
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.get(1).is_some_and(|entry| {
-            entry.status == EntryStatus::Streaming
-                && entry.content == EntryContent::Text("partial".to_string())
+        session.log().get(1).is_some_and(|entry| {
+            entry.status() == EntryStatus::Streaming
+                && entry.content() == &EntryContent::Text("partial".to_string())
         })
     })
     .await;
@@ -647,16 +753,16 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     cmd_tx.send(Command::Cancel).unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
-            .log
+            .log()
             .get(1)
-            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+            .is_some_and(|entry| entry.status() == EntryStatus::Interrupted)
     })
     .await;
 
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("second")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log().len() == 4).await;
 
     drop(cmd_tx);
     let _ = handle.await;

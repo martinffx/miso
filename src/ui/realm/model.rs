@@ -16,7 +16,7 @@ use crate::ui::realm::slash::{
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{
-    AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg,
+    AgentCommandSink, Id, RealmApp, RenderProjection, SessionActivity, UiMsg,
 };
 use crate::ui::theme::UiTheme;
 use ratatui::layout::{Constraint, Direction, Layout};
@@ -54,6 +54,7 @@ struct LayoutAreas {
 pub struct StartupSelectionMetadata {
     pub provider_profile: String,
     pub current_model: String,
+    pub current_theme: String,
 }
 
 pub struct Model<T: MisoTerminal = RealmTerminal> {
@@ -63,7 +64,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     agent_events: Option<AgentEventSource>,
     latest_session: Option<Session>,
     projection: RenderProjection,
-    turn: TurnSummary,
+    activity: SessionActivity,
     status_tick: usize,
     cursor_tick: usize,
     cursor_visible: bool,
@@ -72,6 +73,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     quit: bool,
     redraw: bool,
     theme: UiTheme,
+    current_theme_name: String,
     selection_metadata: StartupSelectionMetadata,
     pending_model: Option<String>,
     picker: Option<PickerState>,
@@ -105,6 +107,12 @@ impl ModelOpts<RealmTerminal> {
 #[cfg(test)]
 impl<T> ModelOpts<T> {
     fn test(theme: UiTheme) -> Self {
+        let current_theme = if theme == crate::ui::theme::resolve("catppuccin") {
+            "catppuccin".to_string()
+        } else {
+            String::new()
+        };
+
         Self {
             command_sink: None,
             agent_events: None,
@@ -113,6 +121,7 @@ impl<T> ModelOpts<T> {
             selection_metadata: StartupSelectionMetadata {
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "openai/gpt-5.5".to_string(),
+                current_theme,
             },
         }
     }
@@ -159,7 +168,7 @@ impl<T: MisoTerminal> Model<T> {
             agent_events: opts.agent_events,
             latest_session: None,
             projection: RenderProjection::default(),
-            turn: TurnSummary::Idle,
+            activity: SessionActivity::Idle,
             status_tick: 0,
             cursor_tick: 0,
             cursor_visible: true,
@@ -168,6 +177,7 @@ impl<T: MisoTerminal> Model<T> {
             quit: false,
             redraw: true,
             theme: opts.theme,
+            current_theme_name: Self::normalize_theme_name(&opts.selection_metadata.current_theme),
             selection_metadata: opts.selection_metadata,
             pending_model: None,
             picker: None,
@@ -185,7 +195,7 @@ impl<T: MisoTerminal> Model<T> {
             agent_events: opts.agent_events,
             latest_session: None,
             projection: RenderProjection::default(),
-            turn: TurnSummary::Idle,
+            activity: SessionActivity::Idle,
             status_tick: 0,
             cursor_tick: 0,
             cursor_visible: true,
@@ -194,6 +204,7 @@ impl<T: MisoTerminal> Model<T> {
             quit: false,
             redraw: true,
             theme: opts.theme,
+            current_theme_name: Self::normalize_theme_name(&opts.selection_metadata.current_theme),
             selection_metadata: opts.selection_metadata,
             pending_model: None,
             picker: None,
@@ -250,29 +261,28 @@ impl<T: MisoTerminal> Model<T> {
     fn status_text(&self) -> String {
         const SPINNER: [&str; 4] = ["-", "\\", "|", "/"];
 
-        match &self.turn {
-            TurnSummary::Idle => String::new(),
-            TurnSummary::Streaming => {
+        match &self.activity {
+            SessionActivity::Idle => String::new(),
+            SessionActivity::Streaming => {
                 format!("{} streaming", SPINNER[self.status_tick % SPINNER.len()])
             }
-            TurnSummary::Interrupted => "interrupted".to_string(),
-            TurnSummary::Error(err) => {
+            SessionActivity::Interrupted => "interrupted".to_string(),
+            SessionActivity::Error(err) => {
                 format!("error: {}", SafeText::from_raw(err).as_str())
             }
         }
     }
 
-    fn turn_from_session(session: &Session) -> TurnSummary {
+    fn activity_from_session(session: &Session) -> SessionActivity {
         if session.is_in_flight() {
-            TurnSummary::Streaming
+            SessionActivity::Streaming
         } else if session
-            .log
-            .last()
-            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+            .last_entry()
+            .is_some_and(|entry| entry.status() == EntryStatus::Interrupted)
         {
-            TurnSummary::Interrupted
+            SessionActivity::Interrupted
         } else {
-            TurnSummary::Idle
+            SessionActivity::Idle
         }
     }
 
@@ -344,10 +354,24 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
+        let is_new_session = self
+            .latest_session
+            .as_ref()
+            .is_some_and(|latest| latest.id() != session.id());
+
+        if is_new_session {
+            self.projection = RenderProjection::default();
+            let _ = self.app.attr(
+                &Id::Stream,
+                Attribute::Content,
+                AttrValue::Text(Text::default()),
+            );
+        }
+
         if self
             .pending_model
             .as_deref()
-            .is_some_and(|model| model == session.settings.model)
+            .is_some_and(|model| model == session.settings().model)
         {
             self.pending_model = None;
         }
@@ -440,13 +464,13 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::Redraw => self.redraw = true,
             UiMsg::Interrupt => self.interrupt(),
             UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
-                self.turn = Self::turn_from_session(&session);
+                self.activity = Self::activity_from_session(&session);
                 self.apply_session_snapshot(session);
                 self.refresh_status();
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Error(err)) => {
-                self.turn = TurnSummary::Error(err.to_string());
+                self.activity = SessionActivity::Error(err.to_string());
                 self.refresh_status();
                 self.redraw = true;
             }
@@ -469,7 +493,7 @@ impl<T: MisoTerminal> Model<T> {
         self.last_interrupt = None;
         self.send_agent_command(Command::Enqueue(UserMessage::new(text)));
         self.clear_composer();
-        self.turn = TurnSummary::Streaming;
+        self.activity = SessionActivity::Streaming;
         self.refresh_status();
         self.redraw = true;
     }
@@ -620,6 +644,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn apply_theme(&mut self, theme_name: &str) {
         self.theme = crate::ui::theme::resolve(theme_name);
+        self.current_theme_name = Self::normalize_theme_name(theme_name);
         self.refresh_themed_components();
     }
 
@@ -630,15 +655,19 @@ impl<T: MisoTerminal> Model<T> {
 
         self.latest_session
             .as_ref()
-            .map(|session| session.settings.model.as_str())
+            .map(|session| session.settings().model.as_str())
             .unwrap_or(&self.selection_metadata.current_model)
     }
 
     fn current_theme_name(&self) -> &str {
-        if self.theme == crate::ui::theme::resolve("catppuccin") {
-            "catppuccin"
+        &self.current_theme_name
+    }
+
+    fn normalize_theme_name(theme_name: &str) -> String {
+        if theme_name == "catppuccin" {
+            "catppuccin".to_string()
         } else {
-            "default"
+            "default".to_string()
         }
     }
 
@@ -648,7 +677,7 @@ impl<T: MisoTerminal> Model<T> {
             self.cursor_visible = !self.cursor_visible;
             self.refresh_cursor_style();
         }
-        if matches!(self.turn, TurnSummary::Streaming) {
+        if matches!(self.activity, SessionActivity::Streaming) {
             self.status_tick = self.status_tick.wrapping_add(1);
         }
         self.refresh_status();
@@ -663,10 +692,10 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self) {
-        let was_streaming = matches!(self.turn, TurnSummary::Streaming);
+        let was_streaming = matches!(self.activity, SessionActivity::Streaming);
         if was_streaming {
             self.send_agent_command(Command::Cancel);
-            self.turn = TurnSummary::Interrupted;
+            self.activity = SessionActivity::Interrupted;
             self.last_interrupt = None;
         } else if !self.composer_text().is_empty() {
             self.clear_composer();
@@ -866,9 +895,7 @@ impl<T: MisoTerminal> Model<T> {
 mod tests {
     use super::*;
     use crate::agent::protocol::Command;
-    use crate::agent::types::{
-        CallSettings, Entry, EntryContent, EntryStatus, Role, Session, UserMessage,
-    };
+    use crate::agent::types::{CallSettings, Entry, EntryStatus, Role, Session, UserMessage};
     use crate::ui::realm::types::{Id, UiMsg};
     use ratatui::Frame;
     use ratatui::text::Line;
@@ -992,13 +1019,11 @@ mod tests {
         assert!(status_text(&model).contains("streaming"));
 
         let mut session = Session::default();
-        session
-            .log
-            .push(assistant_entry("done", EntryStatus::Finalized));
+        session.push_entry(assistant_entry("done", EntryStatus::Finalized));
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
         assert_eq!(status_text(&model), "");
 
-        model.turn = TurnSummary::Streaming;
+        model.activity = SessionActivity::Streaming;
         model.update(UiMsg::Interrupt);
         assert_eq!(status_text(&model), "interrupted");
 
@@ -1045,7 +1070,7 @@ mod tests {
     fn drain_agent_events_updates_model_from_session_snapshot() {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let mut session = Session::default();
-        session.log.push(Entry::new_assistant_streaming());
+        session.push_entry(Entry::new_assistant_streaming());
         tx.try_send(AgentEvent::SessionSnapshot(session.clone()))
             .unwrap();
         let mut model = Model::<RealmTerminal>::new_test(
@@ -1059,7 +1084,7 @@ mod tests {
 
         assert_eq!(drained, 1);
         assert_eq!(model.projection.live_text.as_str(), "");
-        assert_eq!(model.turn, TurnSummary::Streaming);
+        assert_eq!(model.activity, SessionActivity::Streaming);
         assert!(status_text(&model).contains("streaming"));
         assert!(model.redraw);
     }
@@ -1081,21 +1106,14 @@ mod tests {
     }
 
     fn assistant_entry(text: &str, status: EntryStatus) -> Entry {
-        Entry {
-            id: uuid::Uuid::new_v4(),
-            role: Role::Assistant,
-            content: EntryContent::Text(text.to_string()),
-            status,
-        }
+        Entry::new_text(Role::Assistant, text, status)
     }
 
     #[test]
     fn streaming_snapshot_updates_live_projection_without_committed_history() {
         let mut session = Session::default();
-        session.log.push(Entry::new_user("hello"));
-        session
-            .log
-            .push(assistant_entry("partial", EntryStatus::Streaming));
+        session.push_entry(Entry::new_user("hello"));
+        session.push_entry(assistant_entry("partial", EntryStatus::Streaming));
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
@@ -1113,7 +1131,7 @@ mod tests {
     #[test]
     fn streaming_snapshot_sanitizes_live_projection() {
         let mut session = Session::default();
-        session.log.push(assistant_entry(
+        session.push_entry(assistant_entry(
             "safe\u{1b}[31munsafe",
             EntryStatus::Streaming,
         ));
@@ -1129,10 +1147,8 @@ mod tests {
     #[test]
     fn finalized_assistant_snapshot_without_terminal_keeps_visible_projection() {
         let mut session = Session::default();
-        session.log.push(Entry::new_user("hello"));
-        session
-            .log
-            .push(assistant_entry("hi\nthere", EntryStatus::Finalized));
+        session.push_entry(Entry::new_user("hello"));
+        session.push_entry(assistant_entry("hi\nthere", EntryStatus::Finalized));
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
@@ -1147,9 +1163,7 @@ mod tests {
     fn finalized_snapshot_commits_history_through_terminal() {
         let terminal = FakeTerminal::default();
         let mut session = Session::default();
-        session
-            .log
-            .push(assistant_entry("hi\nthere", EntryStatus::Finalized));
+        session.push_entry(assistant_entry("hi\nthere", EntryStatus::Finalized));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -1164,15 +1178,52 @@ mod tests {
     }
 
     #[test]
+    fn new_session_snapshot_resets_stale_committed_cursor_state() {
+        let mut old_session = Session::default();
+        old_session.push_entry(assistant_entry("old", EntryStatus::Finalized));
+        let mut session = Session::default();
+        session.push_entry(assistant_entry("fresh", EntryStatus::Finalized));
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.apply_session_snapshot(old_session);
+        model.projection.committed_line_count = 5;
+        model.projection.live_text = SafeText::from_raw("stale");
+
+        model.apply_session_snapshot(session);
+
+        assert_eq!(model.projection.committed_line_count, 0);
+        assert_eq!(model.projection.live_text.as_str(), "fresh");
+    }
+
+    #[test]
+    fn empty_new_session_clears_previous_stream_content() {
+        let mut old_session = Session::default();
+        old_session.push_entry(assistant_entry("old", EntryStatus::Finalized));
+        let new_session = Session::default();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.apply_session_snapshot(old_session);
+        model.apply_session_snapshot(new_session);
+
+        assert_eq!(model.projection.live_text.as_str(), "");
+        assert_eq!(
+            model.app.state(&Id::Stream).unwrap().unwrap_single(),
+            tuirealm::state::StateValue::String(String::new())
+        );
+    }
+
+    #[test]
     fn finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails() {
         let terminal = FakeTerminal {
             fail_insert: true,
             ..FakeTerminal::default()
         };
         let mut session = Session::default();
-        session
-            .log
-            .push(assistant_entry("hi", EntryStatus::Finalized));
+        session.push_entry(assistant_entry("hi", EntryStatus::Finalized));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -1192,7 +1243,7 @@ mod tests {
             ..FakeTerminal::default()
         };
         let mut session = Session::default();
-        session.log.push(assistant_entry(
+        session.push_entry(assistant_entry(
             "one\ntwo\nthree\nfour\nfive",
             EntryStatus::Finalized,
         ));
@@ -1221,9 +1272,7 @@ mod tests {
             ..FakeTerminal::default()
         };
         let mut session = Session::default();
-        session
-            .log
-            .push(assistant_entry("stable\npartial", EntryStatus::Streaming));
+        session.push_entry(assistant_entry("stable\npartial", EntryStatus::Streaming));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -1244,9 +1293,7 @@ mod tests {
             ..FakeTerminal::default()
         };
         let mut session = Session::default();
-        session
-            .log
-            .push(assistant_entry("one\ntwo", EntryStatus::Finalized));
+        session.push_entry(assistant_entry("one\ntwo", EntryStatus::Finalized));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -1271,9 +1318,7 @@ mod tests {
             ..FakeTerminal::default()
         };
         let mut session = Session::default();
-        session
-            .log
-            .push(assistant_entry("stable\npartial", EntryStatus::Streaming));
+        session.push_entry(assistant_entry("stable\npartial", EntryStatus::Streaming));
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
@@ -1293,16 +1338,14 @@ mod tests {
     #[test]
     fn interrupted_session_snapshot_sets_interrupted_status() {
         let mut session = Session::default();
-        session
-            .log
-            .push(assistant_entry("partial", EntryStatus::Interrupted));
+        session.push_entry(assistant_entry("partial", EntryStatus::Interrupted));
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
 
-        assert_eq!(model.turn, TurnSummary::Interrupted);
+        assert_eq!(model.activity, SessionActivity::Interrupted);
         assert_eq!(status_text(&model), "interrupted");
     }
 
@@ -1320,7 +1363,7 @@ mod tests {
             rx.try_recv().unwrap(),
             Command::Enqueue(UserMessage::new("hello"))
         );
-        assert_eq!(model.turn, TurnSummary::Streaming);
+        assert_eq!(model.activity, SessionActivity::Streaming);
         assert!(model.redraw);
     }
 
@@ -1335,7 +1378,7 @@ mod tests {
         model.update(UiMsg::SubmitComposer("   \n".to_string()));
 
         assert!(rx.try_recv().is_err());
-        assert_eq!(model.turn, TurnSummary::Idle);
+        assert_eq!(model.activity, SessionActivity::Idle);
     }
 
     #[test]
@@ -1375,12 +1418,12 @@ mod tests {
             ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
         )
         .unwrap();
-        model.turn = TurnSummary::Streaming;
+        model.activity = SessionActivity::Streaming;
 
         model.update(UiMsg::Interrupt);
 
         assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
-        assert_eq!(model.turn, TurnSummary::Interrupted);
+        assert_eq!(model.activity, SessionActivity::Interrupted);
         assert!(model.redraw);
     }
 
@@ -1395,7 +1438,7 @@ mod tests {
         model.update(UiMsg::Interrupt);
 
         assert!(rx.try_recv().is_err());
-        assert_eq!(model.turn, TurnSummary::Idle);
+        assert_eq!(model.activity, SessionActivity::Idle);
         assert!(model.last_interrupt.is_some());
         assert!(!model.quit);
         assert!(model.redraw);
@@ -1429,7 +1472,7 @@ mod tests {
         let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
         let (event_tx, event_rx) = tokio::sync::mpsc::channel(4);
         let mut session = Session::default();
-        session.log.push(Entry::new_assistant_streaming());
+        session.push_entry(Entry::new_assistant_streaming());
         event_tx
             .try_send(AgentEvent::SessionSnapshot(session))
             .unwrap();
@@ -1447,7 +1490,7 @@ mod tests {
             Command::Enqueue(UserMessage::new("hello"))
         );
         assert_eq!(model.drain_agent_events(), 1);
-        assert_eq!(model.turn, TurnSummary::Streaming);
+        assert_eq!(model.activity, SessionActivity::Streaming);
     }
 
     #[test]
@@ -1747,9 +1790,7 @@ mod tests {
         )
         .unwrap();
         let mut session = Session::default();
-        session
-            .log
-            .push(assistant_entry("hello from stream", EntryStatus::Finalized));
+        session.push_entry(assistant_entry("hello from stream", EntryStatus::Finalized));
         model.apply_session_snapshot(session);
         let before_projection = model.projection.clone();
         model.update(UiMsg::OpenPicker(PickerKind::Commands));
@@ -1833,7 +1874,7 @@ mod tests {
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
         )
         .unwrap();
-        model.turn = TurnSummary::Streaming;
+        model.activity = SessionActivity::Streaming;
         model.update(UiMsg::OpenPicker(PickerKind::Commands));
 
         model.view().unwrap();
@@ -1861,6 +1902,7 @@ mod tests {
             selection_metadata: StartupSelectionMetadata {
                 provider_profile: crate::config::OPENROUTER_PROVIDER.to_string(),
                 current_model: "moonshotai/kimi-k2.6".to_string(),
+                current_theme: String::new(),
             },
         })
         .unwrap();
@@ -1885,6 +1927,7 @@ mod tests {
             selection_metadata: StartupSelectionMetadata {
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
+                current_theme: String::new(),
             },
         })
         .unwrap();
@@ -1950,9 +1993,7 @@ mod tests {
     #[test]
     fn picker_state_changes_do_not_affect_projection_state() {
         let mut session = Session::default();
-        session
-            .log
-            .push(assistant_entry("hello", EntryStatus::Finalized));
+        session.push_entry(assistant_entry("hello", EntryStatus::Finalized));
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
@@ -2122,6 +2163,7 @@ mod tests {
             selection_metadata: StartupSelectionMetadata {
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
+                current_theme: String::new(),
             },
         })
         .unwrap();
@@ -2169,7 +2211,7 @@ mod tests {
             .unwrap();
         assert_eq!(current_model.value, "custom/model");
 
-        model.theme = crate::ui::theme::resolve("catppuccin");
+        model.apply_theme("catppuccin");
         model.update(UiMsg::OpenPicker(PickerKind::Themes));
         let theme_picker = model.picker.as_ref().unwrap();
         let current_theme = theme_picker
@@ -2244,6 +2286,7 @@ mod tests {
             selection_metadata: StartupSelectionMetadata {
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
+                current_theme: String::new(),
             },
         })
         .unwrap();
@@ -2281,6 +2324,7 @@ mod tests {
             selection_metadata: StartupSelectionMetadata {
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
+                current_theme: String::new(),
             },
         })
         .unwrap();
@@ -2322,6 +2366,7 @@ mod tests {
             selection_metadata: StartupSelectionMetadata {
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
+                current_theme: String::new(),
             },
         })
         .unwrap();

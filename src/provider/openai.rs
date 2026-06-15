@@ -1,6 +1,4 @@
-use crate::agent::types::{
-    CallSettings, Effort, Entry, EntryContent, EntryStatus, Role, UserMessage,
-};
+use crate::agent::types::{CallSettings, Effort, Entry, EntryContent, EntryStatus, Role};
 use crate::auth::SecretValue;
 use crate::auth::openai_oauth;
 use crate::provider::trait_def::Provider;
@@ -436,27 +434,16 @@ enum ResponsesContentPart {
 
 fn build_request(
     log: &[Entry],
-    queue: &[UserMessage],
     settings: &CallSettings,
     backend: OpenAiBackend,
 ) -> ResponsesRequest {
     // Keep provider-specific request builders separate for now; once richer
     // content types or another provider need the same mapping, extract it.
-    let mut input: Vec<ResponsesInputMessage> = log
+    let input: Vec<ResponsesInputMessage> = log
         .iter()
-        .filter(|entry| entry.status != EntryStatus::Streaming)
+        .filter(|entry| entry.status() != EntryStatus::Streaming)
         .filter_map(entry_to_message)
         .collect();
-
-    for msg in queue {
-        input.push(ResponsesInputMessage {
-            kind: "message",
-            role: "user".to_string(),
-            content: vec![ResponsesContentPart::InputText {
-                text: msg.content.clone(),
-            }],
-        });
-    }
 
     let reasoning = settings.reasoning_effort.map(|effort| ResponsesReasoning {
         effort: match effort {
@@ -478,7 +465,12 @@ fn build_request(
 }
 
 fn entry_to_message(entry: &Entry) -> Option<ResponsesInputMessage> {
-    match (&entry.role, &entry.content) {
+    let text = entry.text()?;
+    if text.is_empty() {
+        return None;
+    }
+
+    match (entry.role(), entry.content()) {
         (Role::User, EntryContent::Text(text)) => Some(ResponsesInputMessage {
             kind: "message",
             role: "user".to_string(),
@@ -814,7 +806,7 @@ impl Provider for OpenAiProvider {
         settings: &CallSettings,
     ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
     {
-        let request = build_request(log, &[], settings, self.backend);
+        let request = build_request(log, settings, self.backend);
         let credentials = self.credentials.clone();
         let backend = self.backend;
         let auth_mode = self.auth_mode;
@@ -949,7 +941,7 @@ impl Provider for OpenAiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::{Entry, EntryContent, EntryStatus, Role};
+    use crate::agent::types::{Entry, EntryStatus, Role};
     use base64::Engine;
     use std::io;
 
@@ -1001,15 +993,10 @@ mod tests {
     fn provider_build_request_converts_entries() {
         let log = vec![
             Entry::new_user("hello"),
-            Entry {
-                id: uuid::Uuid::new_v4(),
-                role: Role::Assistant,
-                content: EntryContent::Text("hi".to_string()),
-                status: EntryStatus::Finalized,
-            },
+            Entry::new_text(Role::Assistant, "hi", EntryStatus::Finalized),
         ];
         let settings = CallSettings::default();
-        let request = build_request(&log, &[], &settings, OpenAiBackend::PublicApi);
+        let request = build_request(&log, &settings, OpenAiBackend::PublicApi);
 
         assert_eq!(request.input.len(), 2);
         assert_eq!(request.model, "gpt-4o-mini");
@@ -1035,7 +1022,7 @@ mod tests {
             model: "o3-mini".to_string(),
             reasoning_effort: Some(Effort::High),
         };
-        let request = build_request(&[], &[], &settings, OpenAiBackend::PublicApi);
+        let request = build_request(&[], &settings, OpenAiBackend::PublicApi);
 
         assert_eq!(
             request.reasoning,
@@ -1043,6 +1030,20 @@ mod tests {
                 effort: ResponsesReasoningEffort::High
             })
         );
+    }
+
+    #[test]
+    fn provider_build_request_skips_empty_assistant_entries() {
+        let log = vec![
+            Entry::new_user("hello"),
+            Entry::new_assistant_streaming(),
+            Entry::new_text(Role::Assistant, String::new(), EntryStatus::Interrupted),
+        ];
+
+        let request = build_request(&log, &CallSettings::default(), OpenAiBackend::PublicApi);
+
+        assert_eq!(request.input.len(), 1);
+        assert_eq!(request.input[0].role, "user");
     }
 
     #[test]
@@ -1115,7 +1116,6 @@ mod tests {
     fn openai_prefixed_models_are_normalized_only_for_openai() {
         let request = build_request(
             &[],
-            &[],
             &CallSettings {
                 model: "openai/gpt-5.5".to_string(),
                 reasoning_effort: None,
@@ -1129,7 +1129,6 @@ mod tests {
     #[test]
     fn non_prefixed_openai_models_pass_through_unchanged() {
         let request = build_request(
-            &[],
             &[],
             &CallSettings {
                 model: "gpt-5.5".to_string(),
@@ -1159,12 +1158,7 @@ mod tests {
 
     #[test]
     fn codex_requests_include_default_instructions() {
-        let request = build_request(
-            &[],
-            &[],
-            &CallSettings::default(),
-            OpenAiBackend::ChatGptCodex,
-        );
+        let request = build_request(&[], &CallSettings::default(), OpenAiBackend::ChatGptCodex);
 
         assert_eq!(
             request.instructions,
@@ -1174,7 +1168,7 @@ mod tests {
 
     #[test]
     fn public_api_requests_omit_default_instructions() {
-        let request = build_request(&[], &[], &CallSettings::default(), OpenAiBackend::PublicApi);
+        let request = build_request(&[], &CallSettings::default(), OpenAiBackend::PublicApi);
 
         assert_eq!(request.instructions, None);
     }

@@ -53,6 +53,14 @@ fn default_model() -> String {
     "openai/gpt-5.5".to_string()
 }
 
+pub fn models_for_provider(provider: &str) -> &'static [&'static str] {
+    match provider {
+        OPENAI_OAUTH_PROVIDER | OPENAI_API_KEY_PROVIDER => &["openai/gpt-5.5"],
+        OPENROUTER_PROVIDER => &["moonshotai/kimi-k2.6"],
+        _ => &[],
+    }
+}
+
 fn removed_config_key_error(key: &str) -> ConfigError {
     match key {
         "api_key" => ConfigError::Validation(
@@ -240,6 +248,23 @@ mod tests {
         assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
         assert_eq!(config.model, "openai/gpt-5.5");
         assert_eq!(config.reasoning_effort, None);
+    }
+
+    #[test]
+    fn provider_profiles_resolve_expected_model_catalogs() {
+        assert_eq!(
+            models_for_provider(OPENAI_OAUTH_PROVIDER),
+            &["openai/gpt-5.5"]
+        );
+        assert_eq!(
+            models_for_provider(OPENAI_API_KEY_PROVIDER),
+            &["openai/gpt-5.5"]
+        );
+        assert_eq!(
+            models_for_provider(OPENROUTER_PROVIDER),
+            &["moonshotai/kimi-k2.6"]
+        );
+        assert!(models_for_provider("unknown").is_empty());
     }
 
     #[test]

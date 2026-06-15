@@ -25,22 +25,22 @@ pub async fn agent_task<P: Provider>(
 
     loop {
         // If we should start a cycle, do so now
-        if active_stream.is_none() && !session.queue.is_empty() && !session.is_in_flight() {
+        if active_stream.is_none() && session.has_queued_messages() && !session.is_in_flight() {
             // Drain queue into log as finalized user entries
             session.drain_queue_into_log();
 
             // Create a new streaming assistant entry
             let assistant_entry = Entry::new_assistant_streaming();
-            session.log.push(assistant_entry);
+            session.push_entry(assistant_entry);
             if !send_snapshot(&event_tx, &session).await {
                 break;
             }
 
-            // Call the provider
-            let stream = provider
-                .stream(session.id, &session.log, &session.settings)
-                .await;
-            active_stream = Some(Box::pin(stream));
+            match wait_for_stream_start(&provider, &mut session, &mut command_rx, &event_tx).await {
+                StartupAction::Started(stream) => active_stream = Some(stream),
+                StartupAction::Aborted => {}
+                StartupAction::Shutdown => break,
+            }
             continue;
         }
 
@@ -72,7 +72,7 @@ pub async fn agent_task<P: Provider>(
                         // Drop the stream, mark in-flight as Interrupted
                         active_stream = None;
                         if let Some(entry) = session.in_flight_entry_mut() {
-                            entry.status = EntryStatus::Interrupted;
+                            entry.mark_status(EntryStatus::Interrupted);
                             if !send_snapshot(&event_tx, &session).await {
                                 break;
                             }
@@ -86,7 +86,7 @@ pub async fn agent_task<P: Provider>(
                         }
                     }
                     Some(Command::SetModel(model)) => {
-                        session.settings.model = model;
+                        session.set_model(model);
                         if !send_snapshot(&event_tx, &session).await {
                             break;
                         }
@@ -113,7 +113,7 @@ pub async fn agent_task<P: Provider>(
 }
 
 fn new_session_with_current_settings(session: &Session) -> Session {
-    Session::with_settings(session.settings.clone())
+    Session::with_settings(session.settings().clone())
 }
 
 /// Process a command when no stream is active.
@@ -137,8 +137,68 @@ async fn process_command(
             send_snapshot(event_tx, session).await
         }
         Command::SetModel(model) => {
-            session.settings.model = model;
+            session.set_model(model);
             send_snapshot(event_tx, session).await
+        }
+    }
+}
+
+enum StartupAction {
+    Started(Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>),
+    Aborted,
+    Shutdown,
+}
+
+async fn wait_for_stream_start<P: Provider>(
+    provider: &P,
+    session: &mut Session,
+    command_rx: &mut mpsc::UnboundedReceiver<Command>,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> StartupAction {
+    let startup_log = session.log().to_vec();
+    let startup_settings = session.settings().clone();
+    let startup = provider.stream(session.id(), &startup_log, &startup_settings);
+    tokio::pin!(startup);
+
+    loop {
+        tokio::select! {
+            biased;
+            cmd = command_rx.recv() => {
+                match cmd {
+                    Some(Command::Enqueue(msg)) => {
+                        session.enqueue(msg);
+                        if !send_snapshot(event_tx, session).await {
+                            return StartupAction::Shutdown;
+                        }
+                    }
+                    Some(Command::Cancel) => {
+                        if let Some(entry) = session.in_flight_entry_mut() {
+                            entry.mark_status(EntryStatus::Interrupted);
+                            if !send_snapshot(event_tx, session).await {
+                                return StartupAction::Shutdown;
+                            }
+                        }
+                        return StartupAction::Aborted;
+                    }
+                    Some(Command::NewSession) => {
+                        *session = new_session_with_current_settings(session);
+                        if !send_snapshot(event_tx, session).await {
+                            return StartupAction::Shutdown;
+                        }
+                        return StartupAction::Aborted;
+                    }
+                    Some(Command::SetModel(model)) => {
+                        session.set_model(model);
+                        if !send_snapshot(event_tx, session).await {
+                            return StartupAction::Shutdown;
+                        }
+                    }
+                    None => return StartupAction::Shutdown,
+                }
+            }
+            stream = &mut startup => {
+                return StartupAction::Started(stream);
+            }
         }
     }
 }
@@ -171,7 +231,7 @@ async fn handle_stream_event(
         }
         Some(ProviderEvent::Done { stop_reason }) => {
             if let Some(entry) = session.in_flight_entry_mut() {
-                entry.status = EntryStatus::Finalized;
+                entry.mark_status(EntryStatus::Finalized);
                 // TODO(#42): store stop_reason in entry for v2
                 let _ = stop_reason;
                 if !send_snapshot(event_tx, session).await {
@@ -182,7 +242,7 @@ async fn handle_stream_event(
         }
         Some(ProviderEvent::Error(err)) => {
             if let Some(entry) = session.in_flight_entry_mut() {
-                entry.status = EntryStatus::Interrupted;
+                entry.mark_status(EntryStatus::Interrupted);
                 if !send_snapshot(event_tx, session).await {
                     return StreamAction::Shutdown;
                 }
@@ -199,7 +259,7 @@ async fn handle_stream_event(
         None => {
             // Stream ended without Done — connection drop or abnormal termination
             if let Some(entry) = session.in_flight_entry_mut() {
-                entry.status = EntryStatus::Interrupted;
+                entry.mark_status(EntryStatus::Interrupted);
                 if !send_snapshot(event_tx, session).await {
                     return StreamAction::Shutdown;
                 }

@@ -20,21 +20,29 @@ pub(crate) struct LineCommitPlan {
 pub(crate) fn render_session_lines(session: &Session) -> RenderedSession {
     let mut rendered = RenderedSession::default();
 
-    for entry in &session.log {
-        let EntryContent::Text(text) = &entry.content;
+    for entry in session.log() {
+        let EntryContent::Text(text) = entry.content();
         let text = sanitize_terminal_text(text);
         if text.is_empty() {
             continue;
         }
 
-        match entry.status {
+        match entry.status() {
             EntryStatus::Finalized | EntryStatus::Interrupted => {
                 push_stable_lines(&mut rendered, &text);
             }
             EntryStatus::Streaming => {
-                push_streaming_lines(&mut rendered, entry.role, &text);
+                push_streaming_lines(&mut rendered, entry.role(), &text);
             }
         }
+    }
+
+    for message in session.queue() {
+        let text = sanitize_terminal_text(&message.content);
+        if text.is_empty() {
+            continue;
+        }
+        push_pending_lines(&mut rendered, &text);
     }
 
     rendered
@@ -96,18 +104,19 @@ fn push_streaming_lines(rendered: &mut RenderedSession, role: Role, text: &str) 
     rendered.stable_line_count += stable_prefix.min(rendered.lines.len() - start_len);
 }
 
+fn push_pending_lines(rendered: &mut RenderedSession, text: &str) {
+    for line in text.split('\n') {
+        rendered.lines.push(Line::from(line.to_string()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::{Entry, EntryContent};
+    use crate::agent::types::Entry;
 
     fn entry(role: Role, text: &str, status: EntryStatus) -> Entry {
-        Entry {
-            id: uuid::Uuid::new_v4(),
-            role,
-            content: EntryContent::Text(text.to_string()),
-            status,
-        }
+        Entry::new_text(role, text, status)
     }
 
     fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
@@ -117,12 +126,8 @@ mod tests {
     #[test]
     fn finalized_user_and_assistant_entries_render_as_stable_lines() {
         let mut session = Session::default();
-        session
-            .log
-            .push(entry(Role::User, "hello", EntryStatus::Finalized));
-        session
-            .log
-            .push(entry(Role::Assistant, "hi\nthere", EntryStatus::Finalized));
+        session.push_entry(entry(Role::User, "hello", EntryStatus::Finalized));
+        session.push_entry(entry(Role::Assistant, "hi\nthere", EntryStatus::Finalized));
 
         let rendered = render_session_lines(&session);
 
@@ -133,7 +138,7 @@ mod tests {
     #[test]
     fn streaming_assistant_trailing_partial_line_is_not_stable() {
         let mut session = Session::default();
-        session.log.push(entry(
+        session.push_entry(entry(
             Role::Assistant,
             "complete one\ncomplete two\npartial",
             EntryStatus::Streaming,
@@ -151,7 +156,7 @@ mod tests {
     #[test]
     fn rendered_lines_are_sanitized() {
         let mut session = Session::default();
-        session.log.push(entry(
+        session.push_entry(entry(
             Role::Assistant,
             "safe\u{1b}[31munsafe",
             EntryStatus::Finalized,
@@ -166,7 +171,7 @@ mod tests {
     #[test]
     fn commit_plan_keeps_newest_tail_visible_and_commits_stable_overflow() {
         let mut session = Session::default();
-        session.log.push(entry(
+        session.push_entry(entry(
             Role::Assistant,
             "one\ntwo\nthree\nfour",
             EntryStatus::Finalized,
@@ -183,9 +188,7 @@ mod tests {
     #[test]
     fn commit_plan_never_moves_cursor_backward() {
         let mut session = Session::default();
-        session
-            .log
-            .push(entry(Role::Assistant, "one\ntwo", EntryStatus::Finalized));
+        session.push_entry(entry(Role::Assistant, "one\ntwo", EntryStatus::Finalized));
         let rendered = render_session_lines(&session);
 
         let plan = plan_line_commit(&rendered, 2, 10);
@@ -226,13 +229,23 @@ mod tests {
     #[test]
     fn interrupted_assistant_entries_are_stable() {
         let mut session = Session::default();
-        session
-            .log
-            .push(entry(Role::Assistant, "cut off", EntryStatus::Interrupted));
+        session.push_entry(entry(Role::Assistant, "cut off", EntryStatus::Interrupted));
 
         let rendered = render_session_lines(&session);
 
         assert_eq!(line_texts(&rendered.lines), ["cut off"]);
         assert_eq!(rendered.stable_line_count, 1);
+    }
+
+    #[test]
+    fn queued_messages_render_as_unstable_tail_lines() {
+        let mut session = Session::default();
+        session.push_entry(entry(Role::Assistant, "partial", EntryStatus::Streaming));
+        session.enqueue(crate::agent::types::UserMessage::new("follow up"));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(line_texts(&rendered.lines), ["partial", "follow up"]);
+        assert_eq!(rendered.stable_line_count, 0);
     }
 }
