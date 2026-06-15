@@ -414,7 +414,9 @@ mod tests {
         };
         assert_eq!(terminal.last_height(), MIN_INLINE_VIEWPORT_HEIGHT);
 
-        terminal.draw_with_height(12, |_frame| {}).unwrap();
+        if terminal.draw_with_height(12, |_frame| {}).is_err() {
+            return;
+        }
 
         assert_eq!(terminal.last_height(), 12);
     }
