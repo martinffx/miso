@@ -97,9 +97,7 @@ pub async fn agent_task<P: Provider>(
                     }
                     Some(Command::Shutdown) => {
                         session.interrupt_assistant_turn();
-                        if let Err(err) = persist_required(&mut session_runtime, &session, &event_tx).await {
-                            return Err(err);
-                        }
+                        persist_required(&mut session_runtime, &session, &event_tx).await?;
                         if !send_snapshot(&event_tx, &session).await {
                             break;
                         }
@@ -108,9 +106,7 @@ pub async fn agent_task<P: Provider>(
                     Some(Command::SwitchSession(session_id)) => {
                         active_stream = None;
                         session.interrupt_assistant_turn();
-                        if let Err(err) = persist_required(&mut session_runtime, &session, &event_tx).await {
-                            return Err(err);
-                        }
+                        persist_required(&mut session_runtime, &session, &event_tx).await?;
                         match session_runtime.switch_to(session_id) {
                             Ok(next_session) => {
                                 session = next_session;
@@ -131,9 +127,7 @@ pub async fn agent_task<P: Provider>(
                     }
                     None => {
                         session.interrupt_assistant_turn();
-                        if let Err(err) = persist_required(&mut session_runtime, &session, &event_tx).await {
-                            return Err(err);
-                        }
+                        persist_required(&mut session_runtime, &session, &event_tx).await?;
                         let _ = send_snapshot(&event_tx, &session).await;
                         return Ok(());
                     }

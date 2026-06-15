@@ -535,7 +535,7 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
         assistant_turn_status(&persisted.session.turns()[1]),
         Some(TurnStatus::Interrupted)
     );
-    assert_eq!(assistant_turn_ended_at(&persisted.session.turns()[1]).flatten().is_some(), true);
+    assert!(assistant_turn_ended_at(&persisted.session.turns()[1]).flatten().is_some());
 }
 
 #[tokio::test]
@@ -987,7 +987,7 @@ async fn switching_sessions_while_streaming_persists_partial_output_before_loadi
         assistant_turn_status(&persisted.session.turns()[1]),
         Some(TurnStatus::Interrupted)
     );
-    assert_eq!(assistant_turn_ended_at(&persisted.session.turns()[1]).flatten().is_some(), true);
+    assert!(assistant_turn_ended_at(&persisted.session.turns()[1]).flatten().is_some());
 }
 
 #[tokio::test]
