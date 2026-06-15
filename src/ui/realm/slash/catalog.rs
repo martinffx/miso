@@ -1,12 +1,11 @@
-use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
+use crate::config::models_for_provider;
 use crate::ui::realm::slash::picker::PickerItem;
 
 pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {
-    let mut models = match provider {
-        OPENAI_OAUTH_PROVIDER | OPENAI_API_KEY_PROVIDER => vec!["openai/gpt-5.5".to_string()],
-        OPENROUTER_PROVIDER => vec!["moonshotai/kimi-k2.6".to_string()],
-        _ => Vec::new(),
-    };
+    let mut models = models_for_provider(provider)
+        .iter()
+        .map(|model| (*model).to_string())
+        .collect::<Vec<_>>();
 
     if !active_model.trim().is_empty() && !models.iter().any(|model| model == active_model) {
         models.push(active_model.to_string());
