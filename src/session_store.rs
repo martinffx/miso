@@ -32,6 +32,14 @@ impl SessionStore {
         Self::new(config_root, project)
     }
 
+    pub fn project_key(&self) -> &str {
+        self.project.key().as_str()
+    }
+
+    pub fn project_branch(&self) -> Option<&str> {
+        self.project.branch()
+    }
+
     pub fn session_path(&self, session_id: Uuid) -> PathBuf {
         self.project_dir().join(format!("{session_id}.json"))
     }

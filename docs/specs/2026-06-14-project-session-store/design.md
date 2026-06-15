@@ -1,6 +1,6 @@
 # Project Session Store
 
-Status: draft for review
+Status: approved for implementation
 
 ## Problem
 
@@ -258,6 +258,13 @@ Notes:
 - `miso -r <session_id>` and `miso --resume <session_id>` open the exact full-UUID session in the current project.
 - If `-r` does not find a match in the current project, Miso returns a project-scoped not-found error rather than searching other projects.
 
+### Runtime Session Ownership
+
+- `main` resolves the current `Project` and constructs the `Session Store`, but it does not own session lifecycle after startup.
+- The `Agent` owns the active `Session`, startup session selection, durable lifecycle persistence, and runtime session switching.
+- The `UI` remains a projection consumer and `Agent Command` sender only; it must not load or persist `Session Record` files directly.
+- Runtime session switching must cross the existing `Agent Command` seam so the current session can be interrupted and persisted before another session becomes active.
+
 ### Persistence Timing
 
 - Persist user-authored turns immediately when submitted.
@@ -267,6 +274,7 @@ Notes:
   - interrupted by explicit cancel;
   - interrupted during clean shutdown while still streaming.
 - On clean shutdown during streaming, mark the in-flight assistant turn interrupted, set `ended_at`, and persist the partial visible response text.
+- If the user switches sessions while streaming, Miso must treat that like an interruption boundary: interrupt the active assistant turn, persist the partial visible response text, then load the requested session.
 
 ### Permissions
 
