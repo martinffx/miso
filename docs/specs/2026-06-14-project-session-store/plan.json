@@ -193,12 +193,13 @@
             "Current app construction in src/app.rs",
             "Design rules for new, continue, and resume startup behavior"
           ],
-          "description": "During normal app startup, resolve the current Project, build the project-scoped SessionStore, and select startup mode as new session, latest session, or exact resumed session. Keep auth commands independent from project and session-store resolution. Ensure plain miso does not create a session file until the first user turn is submitted.",
+          "description": "During normal app startup, resolve the current Project and build the project-scoped SessionStore, but pass startup session mode into the Agent rather than loading sessions in main. Keep auth commands independent from project and session-store resolution. Ensure plain miso does not create a session file until the first user turn is submitted.",
           "files": {
             "create": [],
             "modify": [
               "src/main.rs",
-              "src/app.rs"
+              "src/app.rs",
+              "src/agent/loop_task.rs"
             ]
           },
           "validation": {
@@ -234,12 +235,15 @@
             "Current snapshot protocol in src/agent/protocol.rs",
             "Design requirement that resumed sessions emit an initial snapshot"
           ],
-          "description": "Allow the agent loop to start from either a fresh session or a loaded session. For loaded sessions, emit an initial SessionSnapshot so the UI renders resumed history before new input. Keep the Agent as the only owner of canonical session state.",
+          "description": "Allow the agent loop to start from an Agent-owned session runtime that can resolve new, continue, and resume startup modes. For loaded sessions, emit an initial SessionSnapshot so the UI renders resumed history before new input. Keep the Agent as the only owner of canonical session state and prepare the same seam for later runtime session switching.",
           "files": {
-            "create": [],
+            "create": [
+              "src/agent/session_runtime.rs"
+            ],
             "modify": [
               "src/app.rs",
               "src/agent/loop_task.rs",
+              "src/agent/protocol.rs",
               "tests/agent_loop.rs"
             ]
           },
@@ -267,12 +271,16 @@
             "Current enqueue, finalize, and interrupt flow in src/agent/loop_task.rs",
             "Session store interfaces from src/session_store.rs"
           ],
-          "description": "Wire SessionStore into the agent loop. Persist user turns immediately when submitted. Do not persist on every assistant text delta. Persist assistant turns when finalized or interrupted. Create a new session record after the first user turn for fresh sessions and update record updated_at only when persistence occurs.",
+          "description": "Wire the Agent session runtime into the agent loop. Persist user turns immediately when submitted. Do not persist on every assistant text delta. Persist assistant turns when finalized or interrupted. Create a new session record after the first user turn for fresh sessions, preserve loaded record metadata, and update record updated_at only when persistence occurs. Support switching sessions by command through the same runtime seam.",
           "files": {
-            "create": [],
+            "create": [
+              "src/agent/session_runtime.rs"
+            ],
             "modify": [
               "src/app.rs",
               "src/agent/loop_task.rs",
+              "src/agent/protocol.rs",
+              "src/main.rs",
               "tests/agent_loop.rs"
             ]
           },
@@ -282,11 +290,13 @@
               "user turn persists before provider completion",
               "streaming deltas do not write on every token",
               "finalized assistant turns persist",
-              "cancel and provider error persist interrupted partial assistant output"
+              "cancel and provider error persist interrupted partial assistant output",
+              "switching sessions loads a project-scoped record and emits a snapshot"
             ],
             "acceptance": [
               "Persistence timing matches the approved lifecycle rules",
-              "Session records capture truthful durable history without per-token writes"
+              "Session records capture truthful durable history without per-token writes",
+              "Session loading and switching are Agent-owned runtime capabilities rather than main-only startup logic"
             ]
           }
         },
@@ -301,7 +311,7 @@
             "Current interrupt handling in src/agent/loop_task.rs",
             "Design rule for persisting interrupted partial output on clean exit"
           ],
-          "description": "Replace unconditional agent abort behavior with a graceful shutdown path where the app can notify the agent to close an in-flight assistant turn as interrupted, set ended_at, persist the partial visible response text, and then stop. Preserve non-streaming shutdown behavior and avoid hanging exit on long provider work.",
+          "description": "Replace unconditional agent abort behavior with a graceful shutdown path where the app can notify the agent to close an in-flight assistant turn as interrupted, set ended_at, persist the partial visible response text, and then stop. Preserve non-streaming shutdown behavior, use the same interruption semantics as runtime session switching, and avoid hanging exit on long provider work.",
           "files": {
             "create": [],
             "modify": [
@@ -315,7 +325,8 @@
               "clean shutdown while idle exits normally",
               "clean shutdown while streaming persists interrupted partial output",
               "ended_at is set on interrupted shutdown turns",
-              "shutdown does not hang waiting for provider completion"
+              "shutdown does not hang waiting for provider completion",
+              "switching sessions while streaming persists interrupted partial output before loading the next session"
             ],
             "acceptance": [
               "Normal exit during streaming leaves truthful interrupted assistant history",

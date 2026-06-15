@@ -10,14 +10,25 @@ Miso is still under active development. The documented commands below are limite
 
 ```bash
 cargo run
+cargo run -- --continue
+cargo run -- --resume <session-id>
 cargo run -- auth openai
 cargo run -- auth openrouter
 cargo test
 ```
 
+Plain `cargo run` starts a new session. `cargo run -- --continue` opens the most recently updated session in the current project. `cargo run -- --resume <session-id>` opens one exact full-UUID session in the current project.
+
 ## Configuration
 
 Miso reads configuration from `$XDG_CONFIG_HOME/miso/miso.toml` when `XDG_CONFIG_HOME` is set. Otherwise it falls back to `~/.config/miso/miso.toml`.
+
+Session records are stored under the same config-home tree:
+
+- `$XDG_CONFIG_HOME/miso/sessions/{project-key}/{session-id}.json`
+- `~/.config/miso/sessions/{project-key}/{session-id}.json`
+
+Sessions are scoped by project, not by worktree path. Linked worktrees of the same repository share the same project session namespace.
 
 Example:
 
@@ -61,6 +72,8 @@ Available themes:
 ## Architecture
 
 At a high level, `MisoApp` coordinates the `UI` and the `Agent`. The `Agent` owns the active `Session`, and the `UI` renders a projection of that Session.
+
+The `Agent` also owns session loading, persistence, and switching. Session records capture branch metadata from session creation time when a branch can be resolved. Future provider calls for a resumed session use the current config, not stored model settings.
 
 ## Documentation Map
 

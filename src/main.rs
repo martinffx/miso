@@ -14,41 +14,18 @@ fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::
     std::io::Error::new(kind, err.to_string())
 }
 
-fn map_session_store_error(err: miso::session_store::SessionStoreError) -> std::io::Error {
-    match err {
-        miso::session_store::SessionStoreError::Io(err) => err,
-        miso::session_store::SessionStoreError::NotFound { .. } => {
-            startup_error(std::io::ErrorKind::NotFound, err)
-        }
-        miso::session_store::SessionStoreError::Parse(_)
-        | miso::session_store::SessionStoreError::Validation(_) => {
-            startup_error(std::io::ErrorKind::InvalidData, err)
-        }
-    }
-}
-
-fn resolve_startup_session(
+fn startup_session_mode(
     command: &miso::cli::Command,
-    store: &miso::session_store::SessionStore,
-) -> std::io::Result<Option<miso::agent::types::Session>> {
+) -> Option<miso::agent::session_runtime::StartupSessionMode> {
     match command {
-        miso::cli::Command::Run => Ok(None),
-        miso::cli::Command::Continue => store
-            .latest()
-            .map_err(map_session_store_error)?
-            .map(|record| record.session)
-            .ok_or_else(|| {
-                startup_error(
-                    std::io::ErrorKind::NotFound,
-                    "no stored session found for the current project",
-                )
-            })
-            .map(Some),
-        miso::cli::Command::Resume(session_id) => store
-            .read(*session_id)
-            .map(|record| Some(record.session))
-            .map_err(map_session_store_error),
-        miso::cli::Command::AuthOpenAi | miso::cli::Command::AuthOpenRouter => Ok(None),
+        miso::cli::Command::Run => Some(miso::agent::session_runtime::StartupSessionMode::New),
+        miso::cli::Command::Continue => {
+            Some(miso::agent::session_runtime::StartupSessionMode::Continue)
+        }
+        miso::cli::Command::Resume(session_id) => Some(
+            miso::agent::session_runtime::StartupSessionMode::Resume(*session_id),
+        ),
+        miso::cli::Command::AuthOpenAi | miso::cli::Command::AuthOpenRouter => None,
     }
 }
 
@@ -220,10 +197,26 @@ fn main() -> std::io::Result<()> {
             .to_path_buf(),
         project,
     );
-    let initial_session = resolve_startup_session(&command, &session_store).map_err(|e| {
-        tracing::error!(error = %e, command = ?command, "failed to resolve startup session");
-        e
-    })?;
+    let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
+    miso::agent::session_runtime::SessionRuntime::validate_startup(&session_store, startup_mode)
+        .map_err(|e| {
+            tracing::error!(error = %e, command = ?command, "failed to validate startup session");
+            match e {
+                miso::agent::session_runtime::SessionRuntimeError::Store(err) => match err {
+                    miso::session_store::SessionStoreError::Io(err) => err,
+                    miso::session_store::SessionStoreError::NotFound { .. } => {
+                        startup_error(std::io::ErrorKind::NotFound, err)
+                    }
+                    miso::session_store::SessionStoreError::Parse(_)
+                    | miso::session_store::SessionStoreError::Validation(_) => {
+                        startup_error(std::io::ErrorKind::InvalidData, err)
+                    }
+                },
+                miso::agent::session_runtime::SessionRuntimeError::NoStoredSessionForProject { .. } => {
+                    startup_error(std::io::ErrorKind::NotFound, e)
+                }
+            }
+        })?;
 
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
@@ -234,9 +227,15 @@ fn main() -> std::io::Result<()> {
         .map_err(|e| {
             tracing::error!(error = %e, "failed to resolve startup state");
             e
-        })?;
+    })?;
     runtime
-        .block_on(run_app(config, provider, initial_settings, initial_session))
+        .block_on(run_app(
+            config,
+            provider,
+            initial_settings,
+            session_store,
+            startup_mode,
+        ))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
             e
@@ -247,13 +246,20 @@ async fn run_app(
     config: miso::config::Config,
     provider: miso::provider::factory::ActiveProvider,
     initial_settings: miso::agent::types::CallSettings,
-    initial_session: Option<miso::agent::types::Session>,
+    session_store: miso::session_store::SessionStore,
+    startup_mode: miso::agent::session_runtime::StartupSessionMode,
 ) -> std::io::Result<()> {
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
 
     tracing::info!("creating app");
-    let app = miso::app::MisoApp::new(theme, provider, initial_settings, initial_session)?;
+    let app = miso::app::MisoApp::new(
+        theme,
+        provider,
+        initial_settings,
+        session_store,
+        startup_mode,
+    )?;
     tracing::info!("app created, running");
     app.run().await?;
     tracing::info!("app finished");
@@ -267,9 +273,6 @@ mod tests {
     use miso::agent::types::Effort;
     use miso::auth::{AuthRecord, AuthStore, SecretValue};
     use miso::config::Config;
-    use miso::project::Project;
-    use miso::session_store::{SessionRecord, SessionStore};
-    use chrono::{Duration, Utc};
     use std::error::Error;
 
     #[test]
@@ -415,73 +418,41 @@ mod tests {
         assert_eq!(err.to_string(), "system clock error");
     }
 
-    fn stored_record(updated_at: chrono::DateTime<Utc>) -> SessionRecord {
-        let created_at = updated_at - Duration::seconds(5);
-        let mut session = miso::agent::types::Session::default();
-        session.enqueue(miso::agent::types::UserMessage::new("stored"));
-
-        SessionRecord {
-            id: session.id(),
-            branch: Some("main".to_string()),
-            created_at,
-            updated_at,
-            session,
-        }
-    }
-
-    fn project() -> Project {
-        Project::from_cwd(std::path::Path::new("/tmp/projects/miso")).unwrap()
+    #[test]
+    fn run_command_maps_to_new_startup_mode() {
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::Run),
+            Some(miso::agent::session_runtime::StartupSessionMode::New)
+        );
     }
 
     #[test]
-    fn plain_startup_creates_no_session_record_before_first_user_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().to_path_buf(), project());
-
-        let selected = resolve_startup_session(&miso::cli::Command::Run, &store).unwrap();
-
-        assert_eq!(selected, None);
-        assert!(!dir.path().join("sessions").exists());
+    fn continue_command_maps_to_continue_startup_mode() {
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::Continue),
+            Some(miso::agent::session_runtime::StartupSessionMode::Continue)
+        );
     }
 
     #[test]
-    fn continue_loads_latest_session_for_current_project() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().to_path_buf(), project());
-        let older = stored_record(Utc::now());
-        let newer = stored_record(Utc::now() + Duration::seconds(10));
-        store.write(&older).unwrap();
-        store.write(&newer).unwrap();
+    fn resume_command_maps_to_resume_startup_mode() {
+        let session_id = uuid::Uuid::new_v4();
 
-        let selected = resolve_startup_session(&miso::cli::Command::Continue, &store)
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(selected.id(), newer.session.id());
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::Resume(session_id)),
+            Some(miso::agent::session_runtime::StartupSessionMode::Resume(session_id))
+        );
     }
 
     #[test]
-    fn resume_loads_exact_session_for_current_project() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().to_path_buf(), project());
-        let record = stored_record(Utc::now());
-        store.write(&record).unwrap();
-
-        let selected = resolve_startup_session(&miso::cli::Command::Resume(record.id), &store)
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(selected.id(), record.session.id());
-    }
-
-    #[test]
-    fn resume_not_found_is_project_scoped() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().to_path_buf(), project());
-
-        let err = resolve_startup_session(&miso::cli::Command::Resume(uuid::Uuid::new_v4()), &store)
-            .unwrap_err();
-
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    fn auth_commands_have_no_startup_mode() {
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::AuthOpenAi),
+            None
+        );
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::AuthOpenRouter),
+            None
+        );
     }
 }

@@ -1,5 +1,6 @@
 use crate::agent::types::{Session, UserMessage};
 use crate::provider::types::ProviderError;
+use uuid::Uuid;
 
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8,6 +9,10 @@ pub enum Command {
     Enqueue(UserMessage),
     /// Abort the in-flight model call.
     Cancel,
+    /// Gracefully stop the agent and persist any interrupted output.
+    Shutdown,
+    /// Load a different project-scoped session as the active session.
+    SwitchSession(Uuid),
     // Approve(ApprovalId, Decision) is stubbed for v2
 }
 
@@ -44,6 +49,8 @@ mod tests {
     fn command_variants_exist() {
         let _ = Command::Enqueue(UserMessage::new("hello"));
         let _ = Command::Cancel;
+        let _ = Command::Shutdown;
+        let _ = Command::SwitchSession(Uuid::nil());
     }
 
     #[test]
