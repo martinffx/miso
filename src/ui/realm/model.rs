@@ -472,7 +472,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn open_picker(&mut self, kind: PickerKind) {
         let items = match kind {
-            PickerKind::Commands | PickerKind::Help => commands()
+            PickerKind::Commands => commands()
                 .iter()
                 .map(|command| {
                     PickerItem::new(
@@ -482,6 +482,7 @@ impl<T: MisoTerminal> Model<T> {
                     )
                 })
                 .collect(),
+            PickerKind::Help => Vec::new(),
             PickerKind::Models => model_catalog(
                 &self.selection_metadata.provider_profile,
                 self.current_model_name(),
@@ -502,28 +503,36 @@ impl<T: MisoTerminal> Model<T> {
 
     fn picker_append(&mut self, ch: char) {
         if let Some(picker) = self.picker.as_mut() {
-            picker.append_query(ch);
+            if picker.kind() != PickerKind::Help {
+                picker.append_query(ch);
+            }
         }
         self.redraw = true;
     }
 
     fn picker_backspace(&mut self) {
         if let Some(picker) = self.picker.as_mut() {
-            picker.pop_query();
+            if picker.kind() != PickerKind::Help {
+                picker.pop_query();
+            }
         }
         self.redraw = true;
     }
 
     fn picker_move_next(&mut self) {
         if let Some(picker) = self.picker.as_mut() {
-            picker.select_next();
+            if picker.kind() != PickerKind::Help {
+                picker.select_next();
+            }
         }
         self.redraw = true;
     }
 
     fn picker_move_previous(&mut self) {
         if let Some(picker) = self.picker.as_mut() {
-            picker.select_previous();
+            if picker.kind() != PickerKind::Help {
+                picker.select_previous();
+            }
         }
         self.redraw = true;
     }
@@ -565,10 +574,8 @@ impl<T: MisoTerminal> Model<T> {
                 self.apply_theme(&item.value);
                 self.close_picker();
             }
-            (Some(PickerKind::Help), _)
-            | (Some(PickerKind::Models), None)
-            | (Some(PickerKind::Themes), None)
-            | (None, _) => {}
+            (Some(PickerKind::Help), _) => self.close_picker(),
+            (Some(PickerKind::Models), None) | (Some(PickerKind::Themes), None) | (None, _) => {}
         }
         self.redraw = true;
     }
@@ -807,9 +814,12 @@ impl<T: MisoTerminal> Model<T> {
             return STATUS_HEIGHT;
         };
 
-        let desired_height = u16::try_from(picker.visible_items().len().max(1))
-            .unwrap_or(u16::MAX)
-            .min(MAX_PICKER_STATUS_HEIGHT);
+        let desired_height = match picker.kind() {
+            PickerKind::Help => 4,
+            _ => u16::try_from(picker.visible_items().len().max(1))
+                .unwrap_or(u16::MAX)
+                .min(MAX_PICKER_STATUS_HEIGHT),
+        };
         let max_height = terminal_height
             .saturating_sub(MIN_STREAM_HEIGHT)
             .saturating_sub(MIN_COMPOSER_HEIGHT)
@@ -2084,6 +2094,62 @@ mod tests {
             model.picker.as_ref().map(PickerState::kind),
             Some(PickerKind::Themes)
         );
+    }
+
+    #[test]
+    fn command_picker_selection_transitions_to_read_only_help_picker() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Commands));
+        model.update(UiMsg::PickerSelect);
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(picker.kind(), PickerKind::Help);
+        assert_eq!(picker.selected(), 0);
+        assert_eq!(picker.query(), "");
+        assert!(picker.visible_items().is_empty());
+
+        model.update(UiMsg::PickerMoveNext);
+        model.update(UiMsg::PickerAppend('m'));
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(picker.kind(), PickerKind::Help);
+        assert_eq!(picker.selected(), 0);
+        assert_eq!(picker.query(), "");
+        assert!(picker.visible_items().is_empty());
+
+        model.update(UiMsg::PickerSelect);
+        assert!(model.picker.is_none());
+    }
+
+    #[test]
+    fn help_picker_renders_minimal_shortcuts_only() {
+        let terminal = TestBackendTerminal::new(80, 24);
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        model.update(UiMsg::OpenPicker(PickerKind::Help));
+
+        model.view().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        let rendered = terminal
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(rendered.contains("! for bash mode"));
+        assert!(rendered.contains("/ for commands"));
+        assert!(rendered.contains("@ for file paths"));
+        assert!(rendered.contains("? for help menu"));
+        assert!(!rendered.contains("/clear"));
+        assert!(!rendered.contains("/model"));
     }
 
     #[test]
