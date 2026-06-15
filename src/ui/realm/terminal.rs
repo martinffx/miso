@@ -368,8 +368,18 @@ impl Drop for RealmTerminal {
 mod tests {
     use super::*;
 
+    fn has_interactive_terminal() -> bool {
+        use std::io::IsTerminal;
+
+        io::stdin().is_terminal() && io::stdout().is_terminal()
+    }
+
     #[test]
     fn terminal_initializes_with_compact_height() {
+        if !has_interactive_terminal() {
+            return;
+        }
+
         let Ok(terminal) = RealmTerminal::new() else {
             return;
         };
@@ -378,6 +388,10 @@ mod tests {
 
     #[test]
     fn terminal_height_is_at_least_minimum() {
+        if !has_interactive_terminal() {
+            return;
+        }
+
         let Ok(terminal) = RealmTerminal::new() else {
             return;
         };
@@ -391,6 +405,10 @@ mod tests {
 
     #[test]
     fn draw_with_height_changes_last_height() {
+        if !has_interactive_terminal() {
+            return;
+        }
+
         let Ok(mut terminal) = RealmTerminal::new() else {
             return;
         };
@@ -403,6 +421,10 @@ mod tests {
 
     #[test]
     fn insert_history_accepts_non_empty_lines() {
+        if !has_interactive_terminal() {
+            return;
+        }
+
         let Ok(mut terminal) = RealmTerminal::new() else {
             return;
         };

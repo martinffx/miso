@@ -1,0 +1,436 @@
+{
+  "feature": "project-session-store",
+  "spec": "docs/specs/2026-06-14-project-session-store/design.md",
+  "goal": "Implement file-backed, project-scoped session storage with explicit continue and resume startup behavior while keeping the agent as the owner of canonical session state.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Session Domain",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Add durable timestamps and serialization to session domain",
+          "depends_on": [],
+          "inputs": [
+            "Session record shape and turn timestamp rules from design.md",
+            "Current session model in src/agent/types.rs",
+            "Agent glossary in src/agent/CONTEXT.md"
+          ],
+          "description": "Add serde support and durable timestamp fields to the canonical agent-owned session domain. Remove provider/model call settings from the durable Session shape. User and summary turns carry started_at and ended_at with user turns setting both to the same timestamp. Assistant turns carry started_at and nullable ended_at, with ended_at set when the turn finalizes or is interrupted.",
+          "files": {
+            "create": [],
+            "modify": [
+              "Cargo.toml",
+              "src/agent/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "user turns assign started_at and ended_at at enqueue time",
+              "assistant turns assign started_at at start and ended_at on finalize",
+              "assistant turns assign ended_at on interrupt",
+              "session serde round-trips with timestamps",
+              "Session no longer stores CallSettings"
+            ],
+            "acceptance": [
+              "The durable Session domain contains turns, ids, pending turn ids, and timestamps only",
+              "Timestamp semantics match design.md for user, assistant, and summary turns",
+              "The Session type can be serialized as part of a Session Record"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Move runtime call settings out of Session call sites",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Current provider call flow in src/agent/loop_task.rs",
+            "Current startup settings flow in src/main.rs and src/app.rs",
+            "Design decision that resumed sessions use current config"
+          ],
+          "description": "Keep CallSettings as runtime agent state passed to provider calls rather than durable session state. Update the agent loop, app wiring, and affected tests so provider calls still receive current config-derived settings after Session.settings is removed.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/app.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "provider calls still receive current runtime CallSettings",
+              "agent loop tests compile and pass without Session.settings",
+              "current provider prompt behavior remains unchanged"
+            ],
+            "acceptance": [
+              "Provider/model settings are no longer part of durable Session state",
+              "Runtime settings still reach Provider::stream for fresh and resumed sessions"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Project And Store Boundaries",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Implement Project and Project Key resolution",
+          "depends_on": [],
+          "inputs": [
+            "Project resolution rules from design.md",
+            "Current config-home path conventions in src/config.rs",
+            "Root glossary terms in CONTEXT.md"
+          ],
+          "description": "Add a project-resolution boundary that resolves git-backed projects from repository identity shared by linked worktrees and cwd fallback projects from the canonical current working directory. Derive Project Key as name plus hash, use the canonical git common-dir path as hash input inside git, use canonical cwd outside git, and capture creation-time branch as optional metadata.",
+          "files": {
+            "create": [
+              "src/project.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "src/lib.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "git-backed project keys are deterministic from git common-dir input",
+              "cwd fallback project keys are deterministic from canonical cwd input",
+              "project key format includes readable name plus hash",
+              "branch metadata is null when branch resolution fails"
+            ],
+            "acceptance": [
+              "Project resolution does not use worktree path as identity inside git",
+              "Project Key is path-safe and stable for the same project identity"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Implement file-backed Session Store",
+          "depends_on": [
+            "T1",
+            "T3"
+          ],
+          "inputs": [
+            "Session Record shape from design.md",
+            "Config-home storage decision from design.md",
+            "Existing file persistence patterns in src/config.rs and src/auth.rs"
+          ],
+          "description": "Add SessionRecord and SessionStore for config-home-backed storage under sessions/{project}/{session_id}.json. Support create and write, exact read by full session id, latest session lookup by record updated_at within one project, and project-scoped not-found errors. Use normal default file permissions and one JSON file per session.",
+          "files": {
+            "create": [
+              "src/session_store.rs"
+            ],
+            "modify": [
+              "src/lib.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "session store resolves paths under config home",
+              "session record JSON round-trips with metadata and session content",
+              "latest session lookup uses updated_at rather than filesystem mtime",
+              "resume lookup requires exact full UUID within one project",
+              "session store creates parent directories as needed"
+            ],
+            "acceptance": [
+              "Session records are stored one-per-file under the configured sessions tree",
+              "SessionStore supports new, continue, and resume lookups without cross-project scanning"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "CLI And Startup",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Add top-level continue and resume CLI flags",
+          "depends_on": [],
+          "inputs": [
+            "Approved CLI behavior from design.md",
+            "Current parser in src/cli.rs",
+            "Existing auth subcommand behavior"
+          ],
+          "description": "Extend CLI parsing so plain miso starts a new session, miso -c or --continue opens the latest project session, and miso -r <session_id> or --resume <session_id> opens an exact full UUID session. Preserve existing auth openai and auth openrouter subcommands and reject invalid flag combinations.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/cli.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "plain miso parses as new-session startup",
+              "continue parses for short and long flags",
+              "resume parses for short and long flags",
+              "invalid resume UUID values are rejected",
+              "auth subcommands still parse unchanged"
+            ],
+            "acceptance": [
+              "Continue and resume are top-level flags, not subcommands",
+              "CLI parsing distinguishes plain run, continue, resume, and auth flows"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Resolve startup session selection",
+          "depends_on": [
+            "T3",
+            "T4",
+            "T5"
+          ],
+          "inputs": [
+            "Current startup flow in src/main.rs",
+            "Current app construction in src/app.rs",
+            "Design rules for new, continue, and resume startup behavior"
+          ],
+          "description": "During normal app startup, resolve the current Project, build the project-scoped SessionStore, and select startup mode as new session, latest session, or exact resumed session. Keep auth commands independent from project and session-store resolution. Ensure plain miso does not create a session file until the first user turn is submitted.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "src/app.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "plain startup creates no session record before first user turn",
+              "continue loads latest session for current project",
+              "resume loads exact session for current project",
+              "resume not-found is project-scoped",
+              "auth commands still bypass project and session-store requirements"
+            ],
+            "acceptance": [
+              "Startup session selection matches the design for new, continue, and resume",
+              "Session store resolution does not change auth startup behavior"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Agent Runtime Persistence",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Start agent from an initial session mode",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T6"
+          ],
+          "inputs": [
+            "Current agent startup flow in src/app.rs and src/agent/loop_task.rs",
+            "Current snapshot protocol in src/agent/protocol.rs",
+            "Design requirement that resumed sessions emit an initial snapshot"
+          ],
+          "description": "Allow the agent loop to start from either a fresh session or a loaded session. For loaded sessions, emit an initial SessionSnapshot so the UI renders resumed history before new input. Keep the Agent as the only owner of canonical session state.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/app.rs",
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "resumed startup emits an initial session snapshot",
+              "fresh startup still works without loaded history",
+              "resumed session id is reused for subsequent provider calls"
+            ],
+            "acceptance": [
+              "UI receives resumed history through the normal agent snapshot channel",
+              "Agent loop can operate over either a fresh or loaded Session"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Persist lifecycle events at the required boundaries",
+          "depends_on": [
+            "T4",
+            "T7"
+          ],
+          "inputs": [
+            "Persistence timing rules from design.md",
+            "Current enqueue, finalize, and interrupt flow in src/agent/loop_task.rs",
+            "Session store interfaces from src/session_store.rs"
+          ],
+          "description": "Wire SessionStore into the agent loop. Persist user turns immediately when submitted. Do not persist on every assistant text delta. Persist assistant turns when finalized or interrupted. Create a new session record after the first user turn for fresh sessions and update record updated_at only when persistence occurs.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/app.rs",
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "first user turn creates a session record",
+              "user turn persists before provider completion",
+              "streaming deltas do not write on every token",
+              "finalized assistant turns persist",
+              "cancel and provider error persist interrupted partial assistant output"
+            ],
+            "acceptance": [
+              "Persistence timing matches the approved lifecycle rules",
+              "Session records capture truthful durable history without per-token writes"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Handle clean shutdown during streaming",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "Current shutdown behavior in src/app.rs",
+            "Current interrupt handling in src/agent/loop_task.rs",
+            "Design rule for persisting interrupted partial output on clean exit"
+          ],
+          "description": "Replace unconditional agent abort behavior with a graceful shutdown path where the app can notify the agent to close an in-flight assistant turn as interrupted, set ended_at, persist the partial visible response text, and then stop. Preserve non-streaming shutdown behavior and avoid hanging exit on long provider work.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/app.rs",
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "clean shutdown while idle exits normally",
+              "clean shutdown while streaming persists interrupted partial output",
+              "ended_at is set on interrupted shutdown turns",
+              "shutdown does not hang waiting for provider completion"
+            ],
+            "acceptance": [
+              "Normal exit during streaming leaves truthful interrupted assistant history",
+              "Shutdown behavior preserves current app lifecycle expectations"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "UI, Docs, And Integration",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Update UI and projection fixtures for timestamped sessions",
+          "depends_on": [
+            "T1",
+            "T7"
+          ],
+          "inputs": [
+            "Current UI projection and model tests",
+            "Timestamped session domain from src/agent/types.rs",
+            "Resume snapshot behavior from the agent loop"
+          ],
+          "description": "Update UI fixtures and assertions to construct timestamped turns and render resumed session snapshots through the existing projection path. Do not teach UI modules to access SessionStore directly.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "UI projection tests pass with timestamped session fixtures",
+              "resumed session snapshots render through the normal projection path",
+              "agent event coalescing still works with loaded sessions"
+            ],
+            "acceptance": [
+              "UI remains a projection consumer rather than a session-store owner",
+              "Timestamp additions do not change visible rendering semantics"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Update user-facing docs for session storage and CLI behavior",
+          "depends_on": [
+            "T5",
+            "T6"
+          ],
+          "inputs": [
+            "Approved glossary in CONTEXT.md",
+            "README.md current command documentation",
+            "Final startup behavior from design.md"
+          ],
+          "description": "Document miso -c, miso -r <session_id>, project-scoped storage, config-home path layout, creation-time branch metadata, and the rule that resumed sessions use current config for future provider calls. Keep docs user-facing and avoid internal implementation detail.",
+          "files": {
+            "create": [],
+            "modify": [
+              "README.md",
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "documentation review confirms command flags and storage path are accurate"
+            ],
+            "acceptance": [
+              "Docs mention explicit continue and resume behavior",
+              "Docs do not imply plain miso auto-continues old sessions"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Run end-to-end quality gates for project session storage",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T8",
+            "T9",
+            "T10",
+            "T11"
+          ],
+          "inputs": [
+            "Completed implementation across domain, store, CLI, agent, UI, and docs",
+            "Existing cargo test workflow from README.md"
+          ],
+          "description": "Run the project test suite and final integration checks for CLI parsing, startup session selection, session-store round-trips, agent persistence timing, resumed snapshots, and clean shutdown while streaming. Fix any gaps uncovered by the full-system pass.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "cargo test passes",
+              "targeted integration coverage exists for continue, resume, and persistence lifecycle",
+              "no regressions appear in auth or provider startup behavior"
+            ],
+            "acceptance": [
+              "The implementation is verified end-to-end against the approved design",
+              "All task-level validation criteria are satisfied before implementation handoff completes"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -108,6 +108,15 @@ async fn wait_for_snapshot(
     }
 }
 
+async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -> Session {
+    match tokio::time::timeout(tokio::time::Duration::from_millis(500), event_rx.recv()).await {
+        Ok(Some(AgentEvent::SessionSnapshot(session))) => session,
+        Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+        Ok(None) => panic!("Event channel closed before expected snapshot"),
+        Err(_) => panic!("Timed out waiting for expected snapshot"),
+    }
+}
+
 async fn wait_for_error_and_snapshot(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
     timeout_ms: u64,
@@ -178,6 +187,7 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
         event_tx,
         provider,
         CallSettings::default(),
+        None,
     ));
 
     cmd_tx
@@ -221,6 +231,7 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
         event_tx,
         provider,
         CallSettings::default(),
+        None,
     ));
 
     cmd_tx
@@ -275,6 +286,7 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
         event_tx,
         provider,
         CallSettings::default(),
+        None,
     ));
 
     cmd_tx
@@ -323,6 +335,7 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
         event_tx,
         provider,
         CallSettings::default(),
+        None,
     ));
 
     cmd_tx
@@ -397,6 +410,7 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
         event_tx,
         provider,
         CallSettings::default(),
+        None,
     ));
 
     cmd_tx
@@ -430,6 +444,7 @@ async fn cancel_when_idle_is_no_op() {
         event_tx,
         provider,
         CallSettings::default(),
+        None,
     ));
 
     cmd_tx.send(Command::Cancel).unwrap();
@@ -457,6 +472,7 @@ async fn initial_settings_are_passed_to_provider() {
         event_tx,
         provider,
         CallSettings::with_model("gpt-test-model"),
+        None,
     ));
 
     cmd_tx
@@ -487,6 +503,7 @@ async fn same_agent_session_id_is_reused_across_turns() {
         event_tx,
         provider,
         CallSettings::default(),
+        None,
     ));
 
     cmd_tx
@@ -506,4 +523,92 @@ async fn same_agent_session_id_is_reused_across_turns() {
     assert_eq!(session_ids.len(), 2);
     assert_eq!(session_ids[0], session_ids[1]);
     assert_ne!(session_ids[0], Uuid::nil());
+}
+
+#[tokio::test]
+async fn resumed_startup_emits_initial_session_snapshot() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
+    let mut session = Session::default();
+    session.enqueue(UserMessage::new("saved"));
+    session.start_assistant_turn();
+    session.append_response_text("history");
+    session.finalize_assistant_turn();
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        Some(session.clone()),
+    ));
+
+    let snapshot = next_snapshot(&mut event_rx).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(snapshot, session);
+}
+
+#[tokio::test]
+async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(vec![StreamScript::Finite(vec![])], observations.clone());
+    let mut session = Session::default();
+    session.enqueue(UserMessage::new("saved"));
+    let _ = session.take_pending_user_turns_for_call();
+    session.start_assistant_turn();
+    session.append_response_text("history");
+    session.finalize_assistant_turn();
+    let resumed_id = session.id();
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        Some(session),
+    ));
+
+    let _ = next_snapshot(&mut event_rx).await;
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("follow up")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let session_ids = observations.session_ids.lock().unwrap().clone();
+    assert_eq!(session_ids, vec![resumed_id]);
+}
+
+#[tokio::test]
+async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(vec![StreamScript::Finite(vec![])], observations.clone());
+    let mut session = Session::default();
+    session.enqueue(UserMessage::new("saved"));
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        Some(session),
+    ));
+
+    let _ = next_snapshot(&mut event_rx).await;
+    tokio::task::yield_now().await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(observations.session_ids.lock().unwrap().len(), 1);
 }

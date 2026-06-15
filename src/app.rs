@@ -4,7 +4,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::loop_task::agent_task;
 use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::CallSettings;
+use crate::agent::types::{CallSettings, Session};
 use crate::provider::factory::ActiveProvider;
 use crate::ui::realm::{AgentCommandSink, AgentEventReceiver, Model};
 use crate::ui::theme::UiTheme;
@@ -19,10 +19,11 @@ impl MisoApp {
         theme: UiTheme,
         provider: ActiveProvider,
         initial_settings: CallSettings,
+        initial_session: Option<Session>,
     ) -> io::Result<Self> {
         Ok(Self {
             ui: MisoUi { theme },
-            agent: MisoAgent::new(provider, initial_settings),
+            agent: MisoAgent::new(provider, initial_settings, initial_session),
         })
     }
 
@@ -70,13 +71,19 @@ impl MisoUi {
 pub struct MisoAgent {
     provider: ActiveProvider,
     initial_settings: CallSettings,
+    initial_session: Option<Session>,
 }
 
 impl MisoAgent {
-    pub fn new(provider: ActiveProvider, initial_settings: CallSettings) -> Self {
+    pub fn new(
+        provider: ActiveProvider,
+        initial_settings: CallSettings,
+        initial_session: Option<Session>,
+    ) -> Self {
         Self {
             provider,
             initial_settings,
+            initial_session,
         }
     }
 
@@ -90,6 +97,7 @@ impl MisoAgent {
             event_tx,
             self.provider,
             self.initial_settings,
+            self.initial_session,
         ))
     }
 }
@@ -110,7 +118,7 @@ mod tests {
             reasoning_effort: Some(crate::agent::types::Effort::High),
         };
 
-        let agent = MisoAgent::new(provider, settings);
+        let agent = MisoAgent::new(provider, settings, None);
 
         assert_eq!(agent.initial_settings.model, "o3-mini");
         assert_eq!(
