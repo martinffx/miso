@@ -32,6 +32,7 @@ pub struct UiTheme {
     pub badge_warn: Style,
     pub badge_bad: Style,
     pub badge_info: Style,
+    #[cfg(test)]
     pub badge_edit: Style,
     pub pre_text: Style,
     pub diff_add: Style,
@@ -47,7 +48,7 @@ struct ThemePalette {
     secondary: Color,
     primary_text: Option<Color>,
     body_text: Color,
-    user_block_bg: Color,
+    assistant_block_bg: Color,
     user_block_accent: Color,
     item_prefix: Color,
     thinking: Color,
@@ -99,7 +100,7 @@ pub fn default_theme() -> UiTheme {
         secondary: Color::Gray,
         primary_text: None,
         body_text: Color::White,
-        user_block_bg: Color::Rgb(16, 36, 40),
+        assistant_block_bg: Color::Rgb(16, 36, 40),
         user_block_accent: Color::Cyan,
         item_prefix: Color::Cyan,
         thinking: Color::Blue,
@@ -131,7 +132,7 @@ pub fn catppuccin_theme() -> UiTheme {
         secondary: overlay0,
         primary_text: Some(text),
         body_text: text,
-        user_block_bg: Color::Rgb(49, 50, 68),
+        assistant_block_bg: Color::Rgb(49, 50, 68),
         user_block_accent: Color::Rgb(137, 180, 250),
         item_prefix: lavender,
         thinking: Color::Rgb(180, 190, 254),
@@ -158,7 +159,7 @@ pub fn dracula_theme() -> UiTheme {
         secondary: Color::Rgb(98, 114, 164),
         primary_text: Some(Color::Rgb(248, 248, 242)),
         body_text: Color::Rgb(248, 248, 242),
-        user_block_bg: Color::Rgb(40, 42, 54),
+        assistant_block_bg: Color::Rgb(40, 42, 54),
         user_block_accent: Color::Rgb(139, 233, 253),
         item_prefix: Color::Rgb(189, 147, 249),
         thinking: Color::Rgb(255, 121, 198),
@@ -185,7 +186,7 @@ pub fn gruvbox_theme() -> UiTheme {
         secondary: Color::Rgb(146, 131, 116),
         primary_text: Some(Color::Rgb(235, 219, 178)),
         body_text: Color::Rgb(235, 219, 178),
-        user_block_bg: Color::Rgb(60, 56, 54),
+        assistant_block_bg: Color::Rgb(60, 56, 54),
         user_block_accent: Color::Rgb(142, 192, 124),
         item_prefix: Color::Rgb(250, 189, 47),
         thinking: Color::Rgb(211, 134, 155),
@@ -212,7 +213,7 @@ pub fn solarized_theme() -> UiTheme {
         secondary: Color::Rgb(88, 110, 117),
         primary_text: Some(Color::Rgb(238, 232, 213)),
         body_text: Color::Rgb(238, 232, 213),
-        user_block_bg: Color::Rgb(7, 54, 66),
+        assistant_block_bg: Color::Rgb(7, 54, 66),
         user_block_accent: Color::Rgb(42, 161, 152),
         item_prefix: Color::Rgb(38, 139, 210),
         thinking: Color::Rgb(108, 113, 196),
@@ -244,7 +245,7 @@ fn build_theme(palette: ThemePalette) -> UiTheme {
         accent_bold: Style::default().fg(palette.accent).bold(),
         secondary: Style::default().fg(palette.secondary),
         primary_bold,
-        assistant_block: Style::default().bg(palette.user_block_bg),
+        assistant_block: Style::default().bg(palette.assistant_block_bg),
         user_block: Style::default(),
         user_block_accent: Style::default().fg(palette.user_block_accent).bold(),
         user_block_text: Style::default().fg(palette.body_text),
@@ -265,6 +266,7 @@ fn build_theme(palette: ThemePalette) -> UiTheme {
         badge_warn: Style::default().fg(palette.warning).bold(),
         badge_bad: Style::default().fg(palette.error).bold(),
         badge_info: Style::default().fg(palette.info).bold(),
+        #[cfg(test)]
         badge_edit: Style::default().fg(palette.edit).bold(),
         pre_text: Style::default().fg(palette.body_text),
         diff_add: Style::default().fg(palette.success),
@@ -301,6 +303,7 @@ mod tests {
         assert_ne!(theme.badge_warn, Style::default());
         assert_ne!(theme.badge_bad, Style::default());
         assert_ne!(theme.badge_info, Style::default());
+        #[cfg(test)]
         assert_ne!(theme.badge_edit, Style::default());
         assert_ne!(theme.pre_text, Style::default());
         assert_ne!(theme.diff_add, Style::default());

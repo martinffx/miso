@@ -40,6 +40,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
 tuirealm = "4"
 tui-realm-textarea = "4"
+unicode-width = "0.2"
 
 [dev-dependencies]
 tempfile = "3.14"

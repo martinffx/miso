@@ -215,6 +215,7 @@ User blocks:
 
 Assistant answer blocks:
 - Render `ResponseItem` text as plain answer prose with spacing rather than boxed chrome.
+- Merge consecutive `ResponseItem`s inside one assistant turn into a single prose block while preserving boundaries around intervening thinking or tool items.
 - Apply the assistant turn's subtle background styling across the full stream width for answer prose lines.
 - Indent assistant answer prose by one leading space inside that background band.
 - Reserve one trailing column of wrap margin before assistant answer text wraps at the stream edge.
@@ -225,9 +226,11 @@ Assistant answer blocks:
 Item cards:
 - Render `ThinkingItem` as `ItemKind::Thinking`.
 - Render `ToolItem` as an item card derived from `ToolItem.name`.
+- Treat completed thinking items and completed or failed tool items as stable for native scrollback purposes; active thinking and pending or running tools remain unstable while the assistant turn streams.
 - Map lowercase tool-name prefixes to `Shell`, `Search`, `Read`, `Edit`, `Web`, `Docs`, `Git`, `Permission`, or `Error`.
 - Unknown tools fall back to `Unknown` styling.
 - Header uses an indented prefix layout, including kind or title, summary-like input, and badge text when available.
+- Tool-item header summaries use a bounded first-line preview rather than full multiline input.
 - Body includes input and output blocks where useful.
 - Apply the assistant turn's subtle background styling across the full stream width for item-card lines.
 - Indent assistant item headers by one leading space and item bodies by a shallow nested inset inside that background band to create a box-like modal feel without explicit borders.
@@ -241,9 +244,9 @@ Spacing:
 - Do not add leading or trailing top-level separator lines outside the rendered turns themselves.
 
 Truncation:
-- Tool item card bodies truncate after five rendered body lines.
-- Thinking item card bodies truncate after five rendered body lines.
-- Truncated bodies append a hidden-line marker in the form `... N lines hidden`.
+- Tool item card bodies truncate after five logical body lines.
+- Thinking item card bodies truncate after five logical body lines.
+- Truncated bodies append a hidden-line marker in the form `... N lines hidden`, where `N` counts hidden logical lines.
 - User blocks and final answer blocks do not truncate in v1.
 
 Preformatted and diff content:
@@ -252,7 +255,7 @@ Preformatted and diff content:
 
 ## Data Model
 
-No canonical agent data model change is required for v1.
+The UI now depends on lightweight lifecycle state for thinking items so scrollback stability can distinguish active reasoning from completed thoughts.
 
 The UI projection consumes existing agent types:
 
@@ -263,6 +266,7 @@ The UI projection consumes existing agent types:
 - `Item::Response`
 - `Item::Thinking`
 - `Item::Tool`
+- `ThinkingItemStatus`
 - `ToolItemStatus`
 
 The UI introduces projection-only types:
@@ -360,7 +364,11 @@ Known limitation:
 - User blocks now render with a `> ` prefix, foreground-only styling, no colored background fill, and a one-column right wrap margin.
 - Assistant item cards and answer prose now render as one-space inset content inside full-width assistant background bands, with one assistant-colored padding row above and below each assistant turn, one blank line between assistant items, one blank line between top-level turns, and a one-column right wrap margin for wrapped session text.
 - The viewport now reserves a single blank spacer row between the stream section and composer without changing scrollback-rendered session lines.
-- Assistant `ResponseItem`s render as separate `AnswerBlock`s in durable item order rather than being re-concatenated into a single prose block.
+- Consecutive assistant `ResponseItem`s now merge into a single `AnswerBlock`; intervening thinking or tool items still break prose blocks.
+- `ThinkingItem`s now carry lifecycle state so completed thoughts can commit to native scrollback while active thinking remains unstable.
+- Tool and thinking item headers normalize multiline input down to a bounded first-line preview.
+- Tool and thinking truncation now counts hidden logical lines while avoiding full rendering of discarded content.
+- Session wrapping and padding now use terminal display width rather than Unicode scalar count.
 
 ## Open Questions
 

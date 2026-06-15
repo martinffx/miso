@@ -1,10 +1,11 @@
 use crate::agent::types::{
-    ContentBlock, Item, Session, ToolItemStatus, Turn, TurnStatus, UserTurn,
+    ContentBlock, Item, Session, ThinkingItemStatus, ToolItemStatus, Turn, TurnStatus, UserTurn,
 };
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthChar;
 
 const SESSION_WRAP_RIGHT_MARGIN: usize = 1;
 
@@ -116,6 +117,18 @@ pub(crate) struct RenderedPreLine {
     pub(crate) kind: RenderedPreLineKind,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectedAssistantBlock {
+    block: RenderBlock,
+    stable_while_streaming: bool,
+    response_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct AssistantProjectionState {
+    empty_response_before: bool,
+}
+
 impl ItemKind {
     fn from_tool_name(name: &str) -> Self {
         let normalized = name.trim().to_ascii_lowercase();
@@ -191,40 +204,84 @@ fn project_turn_blocks(turn: &Turn) -> Vec<RenderBlock> {
                 vec![RenderBlock::UserBlock(UserBlock { text })]
             }
         }
-        Turn::Assistant(assistant) => assistant
-            .items
-            .iter()
-            .filter_map(project_assistant_item_block)
+        Turn::Assistant(assistant) => project_assistant_blocks(&assistant.items)
+            .into_iter()
+            .map(|projected| projected.block)
             .collect(),
         Turn::Summary(_) => Vec::new(),
     }
 }
 
-fn project_assistant_item_block(item: &Item) -> Option<RenderBlock> {
-    match item {
-        Item::Response(response) => {
-            if response.text.is_empty() {
-                return None;
+fn project_assistant_blocks(items: &[Item]) -> Vec<ProjectedAssistantBlock> {
+    let mut blocks = Vec::new();
+    let mut response_buffer = String::new();
+    let mut state = AssistantProjectionState::default();
+
+    for item in items {
+        match item {
+            Item::Response(response) => {
+                if response.text.is_empty() {
+                    state.empty_response_before = true;
+                } else {
+                    response_buffer.push_str(&response.text);
+                    state.empty_response_before = false;
+                }
             }
-            Some(RenderBlock::AnswerBlock(AnswerBlock {
-                blocks: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
-                    text: response.text.clone(),
-                })],
-            }))
+            Item::Thinking(_) | Item::Tool(_) => {
+                flush_response_buffer(&mut blocks, &mut response_buffer);
+                if let Some(block) = project_assistant_item_block(item, state) {
+                    blocks.push(block);
+                }
+            }
         }
+    }
+
+    flush_response_buffer(&mut blocks, &mut response_buffer);
+    blocks
+}
+
+fn flush_response_buffer(blocks: &mut Vec<ProjectedAssistantBlock>, response_buffer: &mut String) {
+    if response_buffer.is_empty() {
+        return;
+    }
+
+    let response_text = std::mem::take(response_buffer);
+
+    blocks.push(ProjectedAssistantBlock {
+        block: RenderBlock::AnswerBlock(AnswerBlock {
+            blocks: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
+                text: response_text.clone(),
+            })],
+        }),
+        stable_while_streaming: false,
+        response_text: Some(response_text),
+    });
+}
+
+fn project_assistant_item_block(
+    item: &Item,
+    state: AssistantProjectionState,
+) -> Option<ProjectedAssistantBlock> {
+    match item {
+        Item::Response(_) => None,
         Item::Thinking(thinking) => {
             if thinking.text.is_empty() {
                 return None;
             }
-            Some(RenderBlock::ItemCard(ItemCard {
-                kind: ItemKind::Thinking,
-                title: "thinking".to_string(),
-                summary: None,
-                badge: None,
-                body: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
-                    text: thinking.text.clone(),
-                })],
-            }))
+            Some(ProjectedAssistantBlock {
+                block: RenderBlock::ItemCard(ItemCard {
+                    kind: ItemKind::Thinking,
+                    title: "thinking".to_string(),
+                    summary: None,
+                    badge: None,
+                    body: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
+                        text: thinking.text.clone(),
+                    })],
+                }),
+                stable_while_streaming: !state.empty_response_before
+                    && thinking.status == ThinkingItemStatus::Completed,
+                response_text: None,
+            })
         }
         Item::Tool(tool) => {
             let kind = ItemKind::from_tool_name(&tool.name);
@@ -236,13 +293,21 @@ fn project_assistant_item_block(item: &Item) -> Option<RenderBlock> {
                 body.push(RenderedContentBlock::Pre(pre_block(output)));
             }
 
-            Some(RenderBlock::ItemCard(ItemCard {
-                kind,
-                title: tool_title(&tool.name, kind),
-                summary: (!tool.input.is_empty()).then(|| tool.input.clone()),
-                badge: Some(BadgeRender::from_status(tool.status)),
-                body,
-            }))
+            Some(ProjectedAssistantBlock {
+                block: RenderBlock::ItemCard(ItemCard {
+                    kind,
+                    title: tool_title(&tool.name, kind),
+                    summary: summarize_tool_input(&tool.input),
+                    badge: Some(BadgeRender::from_status(tool.status)),
+                    body,
+                }),
+                stable_while_streaming: !state.empty_response_before
+                    && matches!(
+                        tool.status,
+                        ToolItemStatus::Completed | ToolItemStatus::Failed
+                    ),
+                response_text: None,
+            })
         }
     }
 }
@@ -263,6 +328,16 @@ fn tool_title(name: &str, kind: ItemKind) -> String {
     }
 }
 
+fn summarize_tool_input(text: &str) -> Option<String> {
+    let sanitized = sanitize_terminal_text(text);
+    let first_line = sanitized
+        .split('\n')
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+
+    Some(truncate_to_display_width(first_line, 80))
+}
+
 fn pre_block(text: &str) -> PreBlock {
     PreBlock {
         lines: text
@@ -273,6 +348,24 @@ fn pre_block(text: &str) -> PreBlock {
             })
             .collect(),
     }
+}
+
+fn truncate_to_display_width(text: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+
+    let mut result = String::new();
+    let mut used_width = 0;
+    for ch in text.chars() {
+        let ch_width = char_display_width(ch);
+        if used_width > 0 && used_width + ch_width > max_width {
+            break;
+        }
+        result.push(ch);
+        used_width += ch_width;
+    }
+    result
 }
 
 impl RenderedPreLineKind {
@@ -310,14 +403,15 @@ pub(crate) fn render_blocks_to_lines(
 fn render_user_block(user: &UserBlock, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
     let width = usize::from(width);
     let indent = "> ";
-    let content_width = content_width(width, indent.chars().count());
+    let indent_width = display_width(indent);
+    let content_width = content_width(width, indent_width);
     let mut lines = Vec::new();
 
     for logical_line in split_and_wrap_lines(&user.text, content_width) {
         let padding = if width == 0 {
             String::new()
         } else {
-            let visible_width = indent.chars().count() + logical_line.chars().count();
+            let visible_width = indent_width + display_width(&logical_line);
             " ".repeat(width.saturating_sub(visible_width))
         };
         lines.push(
@@ -340,7 +434,7 @@ fn render_item_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<Rendere
     )];
 
     if let Some(summary) = &card.summary {
-        let summary = sanitize_terminal_text(summary);
+        let summary = summarize_tool_input(summary).unwrap_or_default();
         if !summary.is_empty() {
             header.push(Span::styled(format!(" {summary}"), theme.item_card_body));
         }
@@ -357,14 +451,9 @@ fn render_item_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<Rendere
     pad_line_to_width(&mut header_line, width, theme.item_card_body);
     lines.push(header_line);
 
-    let mut body_lines = Vec::new();
-    for block in &card.body {
-        body_lines.extend(render_content_block(block, theme, width, "  "));
-    }
+    let (mut body_lines, hidden_line_count) = render_item_card_body(card, theme, width);
 
-    if body_lines.len() > 5 {
-        let hidden_line_count = body_lines.len() - 5;
-        body_lines.truncate(5);
+    if hidden_line_count > 0 {
         body_lines.push(Line::from(Span::styled(
             format!("  ... {hidden_line_count} lines hidden"),
             theme.muted,
@@ -417,6 +506,26 @@ fn blank_line(style: Style, width: u16) -> RenderedLine {
     }
 }
 
+fn render_item_card_body(
+    card: &ItemCard,
+    theme: &UiTheme,
+    width: u16,
+) -> (Vec<RenderedLine>, usize) {
+    let mut lines = Vec::new();
+    let mut remaining_logical_lines = 5;
+    let mut hidden_logical_lines = 0;
+
+    for block in &card.body {
+        let (mut block_lines, used_logical_lines, total_logical_lines) =
+            render_content_block_limited(block, theme, width, "  ", remaining_logical_lines);
+        lines.append(&mut block_lines);
+        remaining_logical_lines = remaining_logical_lines.saturating_sub(used_logical_lines);
+        hidden_logical_lines += total_logical_lines.saturating_sub(used_logical_lines);
+    }
+
+    (lines, hidden_logical_lines)
+}
+
 fn prepend_blank_lines(
     mut lines: Vec<RenderedLine>,
     count: usize,
@@ -437,7 +546,7 @@ fn pad_line_to_width(line: &mut RenderedLine, width: u16, fill_style: Style) {
         return;
     }
 
-    let visible_width = line.to_string().chars().count();
+    let visible_width = line_display_width(line);
     let width = usize::from(width);
     if visible_width >= width {
         return;
@@ -487,27 +596,113 @@ fn render_content_block(
     }
 }
 
+fn render_content_block_limited(
+    block: &RenderedContentBlock,
+    theme: &UiTheme,
+    width: u16,
+    indent: &str,
+    remaining_logical_lines: usize,
+) -> (Vec<RenderedLine>, usize, usize) {
+    let available_width = content_width(usize::from(width), display_width(indent));
+
+    match block {
+        RenderedContentBlock::Paragraph(paragraph) => {
+            let sanitized = sanitize_terminal_text(&paragraph.text);
+            let logical_lines: Vec<&str> = sanitized.split('\n').collect();
+            let total_logical_lines = logical_lines.len();
+            let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
+            let mut lines = Vec::new();
+
+            for logical_line in logical_lines.iter().take(used_logical_lines) {
+                for wrapped in wrap_logical_line(logical_line, available_width) {
+                    lines.push(Line::from(Span::styled(
+                        format!("{indent}{wrapped}"),
+                        theme.item_card_body,
+                    )));
+                }
+            }
+
+            (lines, used_logical_lines, total_logical_lines)
+        }
+        RenderedContentBlock::Pre(pre) => {
+            let total_logical_lines = pre.lines.len();
+            let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
+            let mut lines = Vec::new();
+
+            for line in pre.lines.iter().take(used_logical_lines) {
+                let style = match line.kind {
+                    RenderedPreLineKind::Add => theme.diff_add,
+                    RenderedPreLineKind::Delete => theme.diff_delete,
+                    RenderedPreLineKind::Context => theme.pre_text,
+                };
+
+                for wrapped in wrap_logical_line(&line.text, available_width) {
+                    lines.push(Line::from(Span::styled(
+                        format!("{indent}{wrapped}"),
+                        style,
+                    )));
+                }
+            }
+
+            (lines, used_logical_lines, total_logical_lines)
+        }
+    }
+}
+
 fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let sanitized = sanitize_terminal_text(text);
     let mut lines = Vec::new();
 
     for logical_line in sanitized.split('\n') {
-        if logical_line.is_empty() {
-            lines.push(String::new());
-            continue;
-        }
-
-        let chars: Vec<char> = logical_line.chars().collect();
-        let mut start = 0;
-        while start < chars.len() {
-            let end = start.saturating_add(width).min(chars.len());
-            lines.push(chars[start..end].iter().collect());
-            start = end;
-        }
+        lines.extend(wrap_logical_line(logical_line, width));
     }
 
     lines
+}
+
+fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    if logical_line.is_empty() {
+        return vec![String::new()];
+    }
+
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut current_width = 0;
+
+    for ch in logical_line.chars() {
+        let ch_width = char_display_width(ch);
+        if current_width > 0 && current_width + ch_width > width {
+            lines.push(current);
+            current = String::new();
+            current_width = 0;
+        }
+
+        current.push(ch);
+        current_width += ch_width;
+    }
+
+    if !current.is_empty() {
+        lines.push(current);
+    }
+
+    lines
+}
+
+fn char_display_width(ch: char) -> usize {
+    UnicodeWidthChar::width(ch).unwrap_or(0)
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars().map(char_display_width).sum()
+}
+
+fn line_display_width(line: &RenderedLine) -> usize {
+    line.spans
+        .iter()
+        .map(|span| display_width(span.content.as_ref()))
+        .sum()
 }
 
 fn content_width(width: usize, indent_width: usize) -> usize {
@@ -587,15 +782,12 @@ pub(crate) fn render_session_lines_with_style(
             }
             Turn::Assistant(assistant) => {
                 let mut turn_started = false;
-                for item in &assistant.items {
-                    let Some(block) = project_assistant_item_block(item) else {
-                        if assistant.status == TurnStatus::Streaming
-                            && matches!(item, Item::Response(_))
-                        {
-                            stable_prefix_open = false;
-                        }
-                        continue;
-                    };
+                for projected in project_assistant_blocks(&assistant.items) {
+                    let ProjectedAssistantBlock {
+                        block,
+                        stable_while_streaming,
+                        response_text,
+                    } = projected;
 
                     let lines = render_blocks_to_lines(
                         &RenderedBlocks {
@@ -623,8 +815,8 @@ pub(crate) fn render_session_lines_with_style(
                     lines =
                         prepend_blank_lines(lines, turn_separator_count, Style::default(), width);
 
-                    match (assistant.status, item) {
-                        (TurnStatus::Finalized | TurnStatus::Interrupted, _) => {
+                    match assistant.status {
+                        TurnStatus::Finalized | TurnStatus::Interrupted => {
                             let stable_until = if stable_prefix_open {
                                 Some(rendered.lines.len() + lines.len())
                             } else {
@@ -632,50 +824,70 @@ pub(crate) fn render_session_lines_with_style(
                             };
                             push_rendered_lines(&mut rendered, lines, stable_until);
                         }
-                        (TurnStatus::Streaming, Item::Response(response)) => {
-                            if response.text.is_empty() {
-                                stable_prefix_open = false;
+                        TurnStatus::Streaming => {
+                            if let Some(response_text) = response_text {
+                                if response_text.is_empty() {
+                                    stable_prefix_open = false;
+                                    continue;
+                                }
+
+                                let stable_line_count = if stable_prefix_open {
+                                    turn_separator_count
+                                        + assistant_padding_count
+                                        + streaming_stable_response_line_count(
+                                            &response_text,
+                                            width,
+                                        )
+                                } else {
+                                    0
+                                };
+                                let line_count = lines.len();
+                                let stable_until = if stable_prefix_open {
+                                    Some(rendered.lines.len() + stable_line_count)
+                                } else {
+                                    None
+                                };
+                                push_rendered_lines(&mut rendered, lines, stable_until);
+
+                                if stable_line_count < line_count {
+                                    stable_prefix_open = false;
+                                }
+                                turn_started = true;
                                 continue;
                             }
 
-                            let stable_line_count = if stable_prefix_open {
-                                turn_separator_count
-                                    + assistant_padding_count
-                                    + streaming_stable_response_line_count(&response.text, width)
-                            } else {
-                                0
-                            };
-                            let line_count = lines.len();
-                            let stable_until = if stable_prefix_open {
-                                Some(rendered.lines.len() + stable_line_count)
-                            } else {
-                                None
-                            };
-                            push_rendered_lines(&mut rendered, lines, stable_until);
-
-                            if stable_line_count < line_count {
+                            if !stable_while_streaming {
                                 stable_prefix_open = false;
-                            }
-                        }
-                        (TurnStatus::Streaming, _) => {
-                            let stable_until = if stable_prefix_open {
-                                Some(rendered.lines.len() + lines.len())
+                                push_rendered_lines(&mut rendered, lines, None);
                             } else {
-                                None
-                            };
-                            push_rendered_lines(&mut rendered, lines, stable_until);
+                                let stable_until = if stable_prefix_open {
+                                    Some(rendered.lines.len() + lines.len())
+                                } else {
+                                    None
+                                };
+                                push_rendered_lines(&mut rendered, lines, stable_until);
+                            }
                         }
                     }
 
                     turn_started = true;
                 }
 
+                if assistant.status == TurnStatus::Streaming
+                    && assistant.items.iter().any(
+                        |item| matches!(item, Item::Response(response) if response.text.is_empty()),
+                    )
+                {
+                    stable_prefix_open = false;
+                }
+
                 if turn_started {
-                    let stable_until = if stable_prefix_open {
-                        Some(rendered.lines.len() + 1)
-                    } else {
-                        None
-                    };
+                    let stable_until =
+                        if stable_prefix_open && assistant.status != TurnStatus::Streaming {
+                            Some(rendered.lines.len() + 1)
+                        } else {
+                            None
+                        };
                     push_rendered_lines(
                         &mut rendered,
                         vec![blank_line(theme.assistant_block, width)],
@@ -702,7 +914,11 @@ fn streaming_stable_response_line_count(text: &str, width: u16) -> usize {
         .take(stable_logical_line_count)
         .collect::<Vec<_>>()
         .join("\n");
-    split_and_wrap_lines(&stable_prefix, content_width(usize::from(width), 0)).len()
+    split_and_wrap_lines(
+        &stable_prefix,
+        content_width(usize::from(width), display_width(" ")),
+    )
+    .len()
 }
 
 fn push_rendered_lines(
@@ -764,8 +980,8 @@ fn user_turn_text(user: &UserTurn) -> String {
 mod tests {
     use super::*;
     use crate::agent::types::{
-        AssistantTurn, Item, ResponseItem, SummaryTurn, ThinkingItem, ToolItem, ToolItemStatus,
-        TurnId,
+        AssistantTurn, Item, ResponseItem, SummaryTurn, ThinkingItem, ThinkingItemStatus, ToolItem,
+        ToolItemStatus, TurnId,
     };
     use crate::ui::theme::default_theme;
     use uuid::Uuid;
@@ -798,6 +1014,14 @@ mod tests {
         Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
             items,
+            status,
+        })
+    }
+
+    fn thinking_item(text: &str, status: ThinkingItemStatus) -> Item {
+        Item::Thinking(ThinkingItem {
+            id: Uuid::new_v4(),
+            text: text.to_string(),
             status,
         })
     }
@@ -1049,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn multiple_response_items_render_in_order_without_extra_separator() {
+    fn consecutive_response_items_merge_into_one_answer_block() {
         let mut session = Session::default();
         session
             .turns
@@ -1057,11 +1281,8 @@ mod tests {
 
         let rendered = render_session_lines(&session);
 
-        assert_eq!(
-            line_texts(&rendered.lines),
-            ["", " hello", "", "  world", ""]
-        );
-        assert_eq!(rendered.stable_line_count, 5);
+        assert_eq!(line_texts(&rendered.lines), ["", " hello world", ""]);
+        assert_eq!(rendered.stable_line_count, 3);
     }
 
     #[test]
@@ -1140,18 +1361,11 @@ mod tests {
 
         assert_eq!(
             projected.blocks,
-            vec![
-                RenderBlock::AnswerBlock(AnswerBlock {
-                    blocks: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
-                        text: "first".to_string(),
-                    })],
-                }),
-                RenderBlock::AnswerBlock(AnswerBlock {
-                    blocks: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
-                        text: "second".to_string(),
-                    })],
-                }),
-            ]
+            vec![RenderBlock::AnswerBlock(AnswerBlock {
+                blocks: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
+                    text: "firstsecond".to_string(),
+                })],
+            })]
         );
     }
 
@@ -1163,6 +1377,7 @@ mod tests {
             vec![Item::Thinking(ThinkingItem {
                 id: Uuid::new_v4(),
                 text: "inspect the scrollback model".to_string(),
+                status: ThinkingItemStatus::Completed,
             })],
         ));
 
@@ -1248,6 +1463,7 @@ mod tests {
                 Item::Thinking(ThinkingItem {
                     id: Uuid::new_v4(),
                     text: "first".to_string(),
+                    status: ThinkingItemStatus::Completed,
                 }),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
@@ -1342,6 +1558,104 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_session_text_uses_terminal_display_width() {
+        let lines = render_blocks_to_lines(
+            &RenderedBlocks {
+                blocks: vec![RenderBlock::UserBlock(UserBlock {
+                    text: "ab界cd".to_string(),
+                })],
+            },
+            &default_theme(),
+            8,
+        );
+
+        assert_eq!(line_texts(&lines), ["> ab界c ", "> d     "]);
+    }
+
+    #[test]
+    fn streaming_response_stable_count_matches_wrapped_answer_indent() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn(
+            TurnStatus::Streaming,
+            &["123456789\npartial"],
+        ));
+
+        let rendered = render_session_lines_with_style(&session, &default_theme(), 10);
+
+        assert_eq!(rendered.stable_line_count, 3);
+        assert_eq!(
+            line_texts(&rendered.lines),
+            [
+                "          ",
+                " 12345678 ",
+                " 9        ",
+                " partial  ",
+                "          "
+            ]
+        );
+    }
+
+    #[test]
+    fn streaming_running_tool_items_remain_unstable() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![Item::Tool(ToolItem {
+                id: Uuid::new_v4(),
+                name: "bash".to_string(),
+                status: ToolItemStatus::Running,
+                input: "ls".to_string(),
+                output: None,
+            })],
+        ));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(rendered.stable_line_count, 0);
+    }
+
+    #[test]
+    fn streaming_completed_thinking_items_remain_stable() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![thinking_item(
+                "done thinking",
+                ThinkingItemStatus::Completed,
+            )],
+        ));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(rendered.stable_line_count, 3);
+    }
+
+    #[test]
+    fn empty_streaming_response_placeholder_blocks_later_stable_cards() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![
+                Item::Response(ResponseItem {
+                    id: Uuid::new_v4(),
+                    text: String::new(),
+                }),
+                Item::Tool(ToolItem {
+                    id: Uuid::new_v4(),
+                    name: "bash".to_string(),
+                    status: ToolItemStatus::Completed,
+                    input: "ls".to_string(),
+                    output: None,
+                }),
+            ],
+        ));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(rendered.stable_line_count, 0);
+    }
+
+    #[test]
     fn item_card_headers_contain_kind_summary_and_badge_text() {
         let blocks = RenderedBlocks {
             blocks: vec![RenderBlock::ItemCard(ItemCard {
@@ -1389,6 +1703,32 @@ mod tests {
         assert_eq!(lines[0].to_string().chars().count(), 40);
         assert_eq!(lines[1].to_string().chars().count(), 40);
         assert_eq!(line_background(&lines[1]), theme.assistant_block.bg);
+    }
+
+    #[test]
+    fn multiline_tool_input_uses_first_line_header_preview() {
+        let blocks = RenderedBlocks {
+            blocks: vec![RenderBlock::ItemCard(ItemCard {
+                kind: ItemKind::Shell,
+                title: "shell".to_string(),
+                summary: Some("cargo test\n--all-features".to_string()),
+                badge: Some(BadgeRender::new("completed", BadgeTone::Ok)),
+                body: vec![RenderedContentBlock::Pre(PreBlock {
+                    lines: vec![RenderedPreLine {
+                        text: "cargo test".to_string(),
+                        kind: RenderedPreLineKind::Context,
+                    }],
+                })],
+            })],
+        };
+
+        let lines = render_blocks_to_lines(&blocks, &default_theme(), 40);
+
+        assert_eq!(
+            trimmed_line_texts(&lines)[0],
+            " > shell cargo test completed"
+        );
+        assert!(!line_texts(&lines)[0].contains('\n'));
     }
 
     #[test]
@@ -1640,6 +1980,7 @@ mod tests {
                 Item::Thinking(ThinkingItem {
                     id: Uuid::new_v4(),
                     text: "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix".to_string(),
+                    status: ThinkingItemStatus::Completed,
                 }),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),

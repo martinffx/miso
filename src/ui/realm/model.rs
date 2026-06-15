@@ -617,8 +617,8 @@ mod tests {
     use super::*;
     use crate::agent::protocol::Command;
     use crate::agent::types::{
-        AssistantTurn, ContentBlock, Item, ResponseItem, Session, ThinkingItem, ToolItem,
-        ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
+        AssistantTurn, ContentBlock, Item, ResponseItem, Session, ThinkingItem, ThinkingItemStatus,
+        ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
     };
     use crate::ui::realm::types::{Id, UiMsg};
     use ratatui::Frame;
@@ -1092,6 +1092,7 @@ mod tests {
                 Item::Thinking(ThinkingItem {
                     id: uuid::Uuid::new_v4(),
                     text: "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix".to_string(),
+                    status: ThinkingItemStatus::Completed,
                 }),
                 Item::Tool(ToolItem {
                     id: uuid::Uuid::new_v4(),

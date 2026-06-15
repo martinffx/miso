@@ -8,9 +8,9 @@ This is a draft for review. Do not implement from it until approved.
 
 ## Assumptions
 
-- Do not change the Agent domain model or provider event parsing.
+- Do not change provider event parsing in this slice.
 - Extend configured themes to `default`, `catppuccin`, `dracula`, `gruvbox`, and `solarized` in this implementation.
-- Use existing `ThinkingItem` and `ToolItem` structures when present in tests or future runtime data.
+- Add lightweight lifecycle state to `ThinkingItem` so the UI can distinguish active from completed thoughts.
 - Treat the current no-outer-panel layout as already structurally close; verify and preserve it rather than adding new chrome.
 
 ## Phase 1: Rendering Foundation
@@ -23,7 +23,7 @@ This is a draft for review. Do not implement from it until approved.
 - Existing composer usage of `accent`, `accent_bold`, `secondary`, and `primary_bold`
 
 **Description:**
-Add semantic theme roles needed by pretty session rendering while preserving existing composer and status behavior. Add roles for user block background, accent, and text, answer text, item card prefix and body text, thinking and tool accents, badge tones, pre text, diff add/delete/context, muted, and subtle text. Update theme constructors for `default`, `catppuccin`, `dracula`, `gruvbox`, and `solarized`.
+Add semantic theme roles needed by pretty session rendering while preserving existing composer and status behavior. Add roles for assistant band background, user block accent and text, answer text, item card prefix and body text, thinking and tool accents, badge tones, pre text, diff add/delete/context, muted, and subtle text. Update theme constructors for `default`, `catppuccin`, `dracula`, `gruvbox`, and `solarized`.
 
 **Files:**
 - Modify: `src/ui/theme.rs`
@@ -85,7 +85,7 @@ Add a pure block projection step that converts `Session` turns into semantic ren
 - Existing terminal sanitization behavior in `src/ui/realm/text.rs`
 
 **Description:**
-Implement pure line rendering from render blocks to `ratatui::text::Line<'static>` inside `projection.rs`. User blocks render as full stream-width lines with subtle background styling and consistent indentation. Item cards render as prefix-and-indentation lines with badge text in the header when available. Answer blocks render as plain prose. Pre and diff content preserve line breaks and diff add/delete styling.
+Implement pure line rendering from render blocks to `ratatui::text::Line<'static>` inside `projection.rs`. User blocks render as foreground-only `> `-prefixed lines with consistent indentation. Item cards render as prefix-and-indentation lines with badge text in the header when available. Answer blocks render as plain prose. Pre and diff content preserve line breaks and diff add/delete styling.
 
 **Files:**
 - Modify: `src/ui/realm/projection.rs`
@@ -107,7 +107,7 @@ Implement pure line rendering from render blocks to `ratatui::text::Line<'static
 - Tool and thinking body rendering from T4
 
 **Description:**
-Apply v1 truncation to thinking and tool item card bodies. Show at most five rendered body lines for thinking and tool items, followed by `... N lines hidden` when content is omitted. Do not truncate user blocks or answer blocks.
+Apply v1 truncation to thinking and tool item card bodies. Show at most five logical body lines for thinking and tool items, followed by `... N lines hidden` when content is omitted. Do not truncate user blocks or answer blocks.
 
 **Files:**
 - Modify: `src/ui/realm/projection.rs`
