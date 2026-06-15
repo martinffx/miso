@@ -193,6 +193,14 @@ impl Session {
         }
     }
 
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub fn settings(&self) -> &CallSettings {
+        &self.settings
+    }
+
     pub fn turns(&self) -> &[Turn] {
         &self.turns
     }

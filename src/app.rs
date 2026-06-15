@@ -28,7 +28,6 @@ impl MisoApp {
                 selection_metadata: StartupSelectionMetadata {
                     provider_profile: config.provider.clone(),
                     current_model: config.model.clone(),
-                    current_theme: config.theme.clone(),
                 },
             },
             agent: MisoAgent::new(provider, initial_settings),

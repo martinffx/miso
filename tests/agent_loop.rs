@@ -298,7 +298,10 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
         assistant_turn_text(&session.turns()[1]).as_deref(),
         Some("partial")
     );
-    assert_eq!(user_turn_text(&session.turns()[2]).as_deref(), Some("second"));
+    assert_eq!(
+        user_turn_text(&session.turns()[2]).as_deref(),
+        Some("second")
+    );
     let Turn::User(user) = &session.turns()[2] else {
         panic!("expected second turn to be a user turn");
     };
@@ -437,7 +440,8 @@ async fn cancel_when_idle_is_no_op() {
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| !session.turns().is_empty()).await;
+    let session =
+        wait_for_snapshot(&mut event_rx, 500, |session| !session.turns().is_empty()).await;
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -509,18 +513,19 @@ async fn same_agent_session_id_is_reused_across_turns() {
 }
 
 #[tokio::test]
-async fn new_session_resets_id_log_and_queue_while_preserving_settings() {
+async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         event_tx,
-        FakeProvider {
-            events: vec![ProviderEvent::Done {
+        ScriptedProvider::new(
+            vec![StreamScript::Finite(vec![ProviderEvent::Done {
                 stop_reason: StopReason::EndTurn,
-            }],
-        },
+            }])],
+            ProviderObservations::default(),
+        ),
         CallSettings::with_model("gpt-before-clear"),
     ));
 
@@ -528,24 +533,25 @@ async fn new_session_resets_id_log_and_queue_while_preserving_settings() {
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
 
-    let populated = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 2).await;
-    let old_id = populated.id;
-    let old_settings = populated.settings.clone();
+    let populated =
+        wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
+    let old_id = populated.id();
+    let old_settings = populated.settings().clone();
 
     cmd_tx.send(Command::NewSession).unwrap();
 
     let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.is_empty() && session.queue.is_empty()
+        session.turns().is_empty() && session.pending_user_turn_ids().is_empty()
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_ne!(cleared.id, old_id);
-    assert_eq!(cleared.settings, old_settings);
-    assert!(cleared.log.is_empty());
-    assert!(cleared.queue.is_empty());
+    assert_ne!(cleared.id(), old_id);
+    assert_eq!(cleared.settings(), &old_settings);
+    assert!(cleared.turns().is_empty());
+    assert!(cleared.pending_user_turn_ids().is_empty());
 }
 
 #[tokio::test]
@@ -556,7 +562,7 @@ async fn set_model_updates_session_settings_model() {
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         event_tx,
-        FakeProvider { events: vec![] },
+        ScriptedProvider::new(vec![], ProviderObservations::default()),
         CallSettings::with_model("gpt-before"),
     ));
 
@@ -565,14 +571,14 @@ async fn set_model_updates_session_settings_model() {
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.settings.model == "gpt-after"
+        session.settings().model == "gpt-after"
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(session.settings.model, "gpt-after");
+    assert_eq!(session.settings().model, "gpt-after");
 }
 
 #[tokio::test]
@@ -580,31 +586,15 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
 
-    struct HangingProvider;
-
-    impl Provider for HangingProvider {
-        #[allow(clippy::manual_async_fn)]
-        fn stream(
-            &self,
-            _session_id: Uuid,
-            _log: &[Entry],
-            _settings: &CallSettings,
-        ) -> impl std::future::Future<
-            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
-        > + Send {
-            async move {
-                Box::pin(
-                    stream::iter(vec![ProviderEvent::TextDelta("partial".to_string())])
-                        .chain(futures::stream::pending()),
-                ) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
-            }
-        }
-    }
-
     let handle = tokio::spawn(agent_task(
         cmd_rx,
         event_tx,
-        HangingProvider,
+        ScriptedProvider::new(
+            vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
+                "partial".to_string(),
+            )])],
+            ProviderObservations::default(),
+        ),
         CallSettings::with_model("gpt-streaming"),
     ));
 
@@ -613,29 +603,32 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
         .unwrap();
 
     let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.get(1).is_some_and(|entry| {
-            entry.status == EntryStatus::Streaming
-                && entry.content == EntryContent::Text("partial".to_string())
-        })
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+            && session
+                .turns()
+                .get(1)
+                .and_then(assistant_turn_text)
+                .as_deref()
+                == Some("partial")
     })
     .await;
 
-    let old_id = streaming.id;
-    let old_settings = streaming.settings.clone();
+    let old_id = streaming.id();
+    let old_settings = streaming.settings().clone();
 
     cmd_tx.send(Command::NewSession).unwrap();
 
     let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.is_empty() && session.queue.is_empty()
+        session.turns().is_empty() && session.pending_user_turn_ids().is_empty()
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_ne!(cleared.id, old_id);
-    assert_eq!(cleared.settings, old_settings);
-    assert!(cleared.log.is_empty());
+    assert_ne!(cleared.id(), old_id);
+    assert_eq!(cleared.settings(), &old_settings);
+    assert!(cleared.turns().is_empty());
 }
 
 #[tokio::test]
@@ -650,7 +643,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         fn stream(
             &self,
             _session_id: Uuid,
-            _log: &[Entry],
+            _prompt: &[PromptTurn],
             settings: &CallSettings,
         ) -> impl std::future::Future<
             Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
@@ -701,10 +694,13 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         .unwrap();
 
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.log.get(1).is_some_and(|entry| {
-            entry.status == EntryStatus::Streaming
-                && entry.content == EntryContent::Text("partial".to_string())
-        })
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+            && session
+                .turns()
+                .get(1)
+                .and_then(assistant_turn_text)
+                .as_deref()
+                == Some("partial")
     })
     .await;
 
@@ -713,17 +709,14 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         .unwrap();
     cmd_tx.send(Command::Cancel).unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session
-            .log
-            .get(1)
-            .is_some_and(|entry| entry.status == EntryStatus::Interrupted)
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
     })
     .await;
 
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("second")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.log.len() == 4).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
 
     drop(cmd_tx);
     let _ = handle.await;

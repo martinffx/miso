@@ -31,7 +31,7 @@ pub enum UiMsg {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum SessionActivity {
+pub enum TurnSummary {
     #[default]
     Idle,
     Streaming,

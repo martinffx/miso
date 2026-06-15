@@ -121,7 +121,6 @@ async fn process_command(
             session.enqueue(msg);
             send_snapshot(event_tx, session).await
         }
-<<<<<<< HEAD
         Command::Cancel => {
             // No-op when idle
             true

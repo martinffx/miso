@@ -873,8 +873,8 @@ mod tests {
     use super::*;
     use crate::agent::protocol::Command;
     use crate::agent::types::{
-        AssistantTurn, ContentBlock, Item, ResponseItem, Session, Turn, TurnStatus, UserMessage,
-        UserTurn,
+        AssistantTurn, CallSettings, ContentBlock, Item, ResponseItem, Session, Turn, TurnStatus,
+        UserMessage, UserTurn,
     };
     use crate::ui::realm::types::{Id, UiMsg};
     use ratatui::Frame;
@@ -1770,8 +1770,8 @@ mod tests {
         .unwrap();
         let mut session = Session::default();
         session
-            .log
-            .push(assistant_entry("hello from stream", EntryStatus::Finalized));
+            .turns
+            .push(assistant_turn("hello from stream", TurnStatus::Finalized));
         model.apply_session_snapshot(session);
         let before_projection = model.projection.clone();
         model.update(UiMsg::OpenPicker(PickerKind::Commands));
@@ -1973,8 +1973,8 @@ mod tests {
     fn picker_state_changes_do_not_affect_projection_state() {
         let mut session = Session::default();
         session
-            .log
-            .push(assistant_entry("hello", EntryStatus::Finalized));
+            .turns
+            .push(assistant_turn("hello", TurnStatus::Finalized));
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
