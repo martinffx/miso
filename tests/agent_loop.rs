@@ -298,7 +298,10 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
         assistant_turn_text(&session.turns()[1]).as_deref(),
         Some("partial")
     );
-    assert_eq!(user_turn_text(&session.turns()[2]).as_deref(), Some("second"));
+    assert_eq!(
+        user_turn_text(&session.turns()[2]).as_deref(),
+        Some("second")
+    );
     let Turn::User(user) = &session.turns()[2] else {
         panic!("expected second turn to be a user turn");
     };
@@ -437,7 +440,8 @@ async fn cancel_when_idle_is_no_op() {
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
 
-    let session = wait_for_snapshot(&mut event_rx, 500, |session| !session.turns().is_empty()).await;
+    let session =
+        wait_for_snapshot(&mut event_rx, 500, |session| !session.turns().is_empty()).await;
 
     drop(cmd_tx);
     let _ = handle.await;
