@@ -69,7 +69,8 @@ impl MisoUi {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
         tokio::task::spawn_blocking(move || {
-            let mut model = Model::new_with_io(command_sink, agent_events, theme, selection_metadata)?;
+            let mut model =
+                Model::new_with_io(command_sink, agent_events, theme, selection_metadata)?;
             model.run()
         })
         .await
@@ -133,7 +134,10 @@ mod tests {
             app.ui.selection_metadata.provider_profile,
             crate::config::OPENROUTER_PROVIDER
         );
-        assert_eq!(app.ui.selection_metadata.current_model, "moonshotai/kimi-k2.6");
+        assert_eq!(
+            app.ui.selection_metadata.current_model,
+            "moonshotai/kimi-k2.6"
+        );
     }
 
     #[test]

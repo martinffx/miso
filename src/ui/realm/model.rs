@@ -11,7 +11,7 @@ use crate::ui::realm::components::{
 use crate::ui::realm::projection::{plan_line_commit, render_session_lines};
 use crate::ui::realm::slash::{
     PickerItem, PickerKind, PickerState, SlashOutcome, commands, dispatch, model_catalog,
-    theme_catalog,
+    render_picker_inline, theme_catalog,
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
@@ -33,6 +33,7 @@ const MIN_STREAM_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
+const MAX_PICKER_STATUS_HEIGHT: u16 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LayoutMetrics {
@@ -407,7 +408,12 @@ impl<T: MisoTerminal> Model<T> {
         };
 
         let terminal_height = terminal.size().map(|(_, height)| height).unwrap_or(24);
-        Self::layout_metrics(self.composer_line_count(), terminal_height).stream_height
+        Self::layout_metrics(
+            self.composer_line_count(),
+            terminal_height,
+            self.picker.as_ref(),
+        )
+        .stream_height
     }
 
     fn rendered_lines_to_safe_text(rendered: &[ratatui::text::Line<'static>]) -> SafeText {
@@ -528,7 +534,11 @@ impl<T: MisoTerminal> Model<T> {
 
     fn picker_select(&mut self) {
         let kind = self.picker.as_ref().map(PickerState::kind);
-        let selected = self.picker.as_ref().and_then(|picker| picker.selected_item()).cloned();
+        let selected = self
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.selected_item())
+            .cloned();
 
         match (kind, selected) {
             (Some(PickerKind::Commands), Some(item)) => {
@@ -753,13 +763,15 @@ impl<T: MisoTerminal> Model<T> {
 
     pub fn view(&mut self) -> io::Result<()> {
         let composer_line_count = self.composer_line_count();
+        let picker = self.picker.clone();
+        let theme = self.theme.clone();
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
 
         let terminal_size = terminal.size().unwrap_or((24, 24));
         let terminal_height = terminal_size.1;
-        let metrics = Self::layout_metrics(composer_line_count, terminal_height);
+        let metrics = Self::layout_metrics(composer_line_count, terminal_height, picker.as_ref());
 
         let app = &mut self.app;
         terminal.draw_with_height(metrics.viewport_height, |frame| {
@@ -767,7 +779,11 @@ impl<T: MisoTerminal> Model<T> {
 
             app.view(&Id::Stream, frame, areas.stream);
             app.view(&Id::Composer, frame, areas.composer);
-            app.view(&Id::Status, frame, areas.status);
+            if let Some(picker) = picker.as_ref() {
+                render_picker_inline(frame, areas.status, picker, &theme);
+            } else {
+                app.view(&Id::Status, frame, areas.status);
+            }
         })?;
         self.redraw = false;
         Ok(())
@@ -777,12 +793,12 @@ impl<T: MisoTerminal> Model<T> {
         self.composer_line_count
     }
 
-    fn composer_height(line_count: usize, terminal_height: u16) -> u16 {
+    fn composer_height(line_count: usize, terminal_height: u16, status_height: u16) -> u16 {
         let preferred_height = u16::try_from(line_count)
             .unwrap_or(u16::MAX)
             .saturating_add(COMPOSER_BORDER_HEIGHT)
             .max(MIN_COMPOSER_HEIGHT);
-        let reserved_height = MIN_STREAM_HEIGHT + STATUS_HEIGHT;
+        let reserved_height = MIN_STREAM_HEIGHT + status_height;
         let max_height = terminal_height
             .saturating_sub(reserved_height)
             .max(MIN_COMPOSER_HEIGHT);
@@ -790,12 +806,33 @@ impl<T: MisoTerminal> Model<T> {
         preferred_height.min(max_height)
     }
 
-    fn layout_metrics(line_count: usize, terminal_height: u16) -> LayoutMetrics {
-        let composer_height = Self::composer_height(line_count, terminal_height);
-        let desired_height = MIN_STREAM_HEIGHT + STATUS_HEIGHT + composer_height;
+    fn picker_status_height(terminal_height: u16, picker: Option<&PickerState>) -> u16 {
+        let Some(picker) = picker else {
+            return STATUS_HEIGHT;
+        };
+
+        let desired_height = u16::try_from(picker.visible_items().len().max(1))
+            .unwrap_or(u16::MAX)
+            .min(MAX_PICKER_STATUS_HEIGHT);
+        let max_height = terminal_height
+            .saturating_sub(MIN_STREAM_HEIGHT)
+            .saturating_sub(MIN_COMPOSER_HEIGHT)
+            .max(STATUS_HEIGHT);
+
+        desired_height.min(max_height)
+    }
+
+    fn layout_metrics(
+        line_count: usize,
+        terminal_height: u16,
+        picker: Option<&PickerState>,
+    ) -> LayoutMetrics {
+        let status_height = Self::picker_status_height(terminal_height, picker);
+        let composer_height = Self::composer_height(line_count, terminal_height, status_height);
+        let desired_height = MIN_STREAM_HEIGHT + status_height + composer_height;
         let viewport_height = desired_height.min(terminal_height);
         let stream_height = viewport_height
-            .saturating_sub(STATUS_HEIGHT)
+            .saturating_sub(status_height)
             .saturating_sub(composer_height)
             .max(MIN_STREAM_HEIGHT.min(viewport_height));
 
@@ -803,7 +840,7 @@ impl<T: MisoTerminal> Model<T> {
             viewport_height,
             stream_height,
             composer_height,
-            status_height: STATUS_HEIGHT,
+            status_height,
         }
     }
 
@@ -1443,7 +1480,7 @@ mod tests {
                 .unwrap();
 
         assert_eq!(
-            Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24),
+            Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24, 1),
             3
         );
         let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
@@ -1462,24 +1499,24 @@ mod tests {
         model.process_realm_messages(msg.into_iter().collect());
 
         assert_eq!(
-            Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24),
+            Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24, 1),
             4
         );
     }
 
     #[test]
     fn composer_height_uses_available_layout_space() {
-        assert_eq!(Model::<RealmTerminal>::composer_height(30, 24), 22);
+        assert_eq!(Model::<RealmTerminal>::composer_height(30, 24, 1), 22);
     }
 
     #[test]
     fn composer_height_keeps_minimum_for_small_viewports() {
-        assert_eq!(Model::<RealmTerminal>::composer_height(30, 4), 3);
+        assert_eq!(Model::<RealmTerminal>::composer_height(30, 4, 1), 3);
     }
 
     #[test]
     fn layout_metrics_use_full_terminal_height_cap() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(30, 10);
+        let metrics = Model::<RealmTerminal>::layout_metrics(30, 10, None);
 
         assert_eq!(metrics.viewport_height, 10);
         assert_eq!(metrics.stream_height, 1);
@@ -1489,7 +1526,7 @@ mod tests {
 
     #[test]
     fn layout_areas_order_stream_composer_status() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(2, 10);
+        let metrics = Model::<RealmTerminal>::layout_metrics(2, 10, None);
         let areas = Model::<RealmTerminal>::layout_areas(
             ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
             metrics,
@@ -1703,6 +1740,118 @@ mod tests {
     }
 
     #[test]
+    fn rendering_with_picker_replaces_status_area_without_changing_projection() {
+        let terminal = TestBackendTerminal::new(80, 24);
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        let mut session = Session::default();
+        session
+            .log
+            .push(assistant_entry("hello from stream", EntryStatus::Finalized));
+        model.apply_session_snapshot(session);
+        let before_projection = model.projection.clone();
+        model.update(UiMsg::OpenPicker(PickerKind::Commands));
+
+        model.view().unwrap();
+
+        assert_eq!(model.projection, before_projection);
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.last_height, 9);
+        let buffer = &terminal.terminal.backend().buffer();
+        let rendered = buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(rendered.contains("/help"));
+        assert!(rendered.contains("/clear"));
+    }
+
+    #[test]
+    fn theme_picker_renders_inline_list_rows() {
+        let terminal = TestBackendTerminal::new(80, 24);
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        model.update(UiMsg::OpenPicker(PickerKind::Themes));
+
+        model.view().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.last_height, 6);
+        let rendered = terminal
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(rendered.contains("default"));
+        assert!(rendered.contains("catppuccin"));
+    }
+
+    #[test]
+    fn picker_view_grows_status_area_height() {
+        let terminal = TestBackendTerminal::new(80, 24);
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        model.update(UiMsg::OpenPicker(PickerKind::Commands));
+
+        model.view().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.last_height, 9);
+    }
+
+    #[test]
+    fn status_area_height_is_capped_and_clamped_by_terminal_space() {
+        let items = (0..20)
+            .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
+            .collect::<Vec<_>>();
+        let picker = PickerState::new(PickerKind::Commands, items);
+
+        assert_eq!(
+            Model::<RealmTerminal>::picker_status_height(24, Some(&picker)),
+            8
+        );
+        assert_eq!(
+            Model::<RealmTerminal>::picker_status_height(5, Some(&picker)),
+            1
+        );
+    }
+
+    #[test]
+    fn active_picker_hides_status_text_rendering() {
+        let terminal = TestBackendTerminal::new(80, 24);
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        model.turn = TurnSummary::Streaming;
+        model.update(UiMsg::OpenPicker(PickerKind::Commands));
+
+        model.view().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        let rendered = terminal
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(!rendered.contains("streaming"));
+        assert!(rendered.contains("/help"));
+    }
+
+    #[test]
     fn startup_selection_metadata_is_stored_in_ui_model_state() {
         let model = Model::<RealmTerminal>::new_test(ModelOpts {
             command_sink: None,
@@ -1720,7 +1869,10 @@ mod tests {
             model.selection_metadata.provider_profile,
             crate::config::OPENROUTER_PROVIDER
         );
-        assert_eq!(model.selection_metadata.current_model, "moonshotai/kimi-k2.6");
+        assert_eq!(
+            model.selection_metadata.current_model,
+            "moonshotai/kimi-k2.6"
+        );
     }
 
     #[test]
@@ -1751,38 +1903,41 @@ mod tests {
 
     #[test]
     fn opening_command_picker_updates_model_state_and_redraws() {
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
         model.redraw = false;
 
         model.update(UiMsg::OpenPicker(PickerKind::Commands));
 
-        assert_eq!(model.picker.as_ref().map(PickerState::kind), Some(PickerKind::Commands));
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Commands)
+        );
         assert!(model.redraw);
     }
 
     #[test]
     fn opening_help_picker_updates_model_state_and_redraws() {
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
         model.redraw = false;
 
         model.update(UiMsg::OpenPicker(PickerKind::Help));
 
-        assert_eq!(model.picker.as_ref().map(PickerState::kind), Some(PickerKind::Help));
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Help)
+        );
         assert!(model.redraw);
     }
 
     #[test]
     fn closing_picker_clears_picker_state_and_redraws() {
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
         model.update(UiMsg::OpenPicker(PickerKind::Commands));
         model.redraw = false;
 
@@ -1795,11 +1950,12 @@ mod tests {
     #[test]
     fn picker_state_changes_do_not_affect_projection_state() {
         let mut session = Session::default();
-        session.log.push(assistant_entry("hello", EntryStatus::Finalized));
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        session
+            .log
+            .push(assistant_entry("hello", EntryStatus::Finalized));
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
         model.apply_session_snapshot(session);
         let before_projection = model.projection.clone();
 
@@ -1820,7 +1976,10 @@ mod tests {
         model.update(UiMsg::SubmitComposer("/help".to_string()));
 
         assert!(rx.try_recv().is_err());
-        assert_eq!(model.picker.as_ref().map(PickerState::kind), Some(PickerKind::Help));
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Help)
+        );
     }
 
     #[test]
@@ -1862,24 +2021,28 @@ mod tests {
 
     #[test]
     fn model_and_theme_submissions_open_secondary_pickers() {
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.update(UiMsg::SubmitComposer("/model".to_string()));
-        assert_eq!(model.picker.as_ref().map(PickerState::kind), Some(PickerKind::Models));
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Models)
+        );
 
         model.update(UiMsg::SubmitComposer("/theme".to_string()));
-        assert_eq!(model.picker.as_ref().map(PickerState::kind), Some(PickerKind::Themes));
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Themes)
+        );
     }
 
     #[test]
     fn command_picker_selection_opens_model_picker_immediately() {
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.update(UiMsg::OpenPicker(PickerKind::Commands));
         for ch in ['m', 'o', 'd'] {
@@ -1887,15 +2050,17 @@ mod tests {
         }
         model.update(UiMsg::PickerSelect);
 
-        assert_eq!(model.picker.as_ref().map(PickerState::kind), Some(PickerKind::Models));
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Models)
+        );
     }
 
     #[test]
     fn command_picker_selection_opens_theme_picker_immediately() {
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.update(UiMsg::OpenPicker(PickerKind::Commands));
         for ch in ['t', 'h', 'e', 'm', 'e'] {
@@ -1903,7 +2068,10 @@ mod tests {
         }
         model.update(UiMsg::PickerSelect);
 
-        assert_eq!(model.picker.as_ref().map(PickerState::kind), Some(PickerKind::Themes));
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Themes)
+        );
     }
 
     #[test]
@@ -1971,10 +2139,9 @@ mod tests {
 
     #[test]
     fn theme_selection_changes_live_theme_state() {
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.update(UiMsg::OpenPicker(PickerKind::Themes));
         model.update(UiMsg::PickerMoveNext);
@@ -1986,10 +2153,9 @@ mod tests {
 
     #[test]
     fn current_selection_marker_appears_in_model_and_theme_row_data() {
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
         model.apply_session_snapshot(Session::with_settings(CallSettings::with_model(
             "custom/model",
         )));
@@ -2032,10 +2198,9 @@ mod tests {
 
     #[test]
     fn theme_selection_updates_live_component_styles() {
-        let mut model = Model::<RealmTerminal>::new_test(ModelOpts::test(
-            crate::ui::theme::default_theme(),
-        ))
-        .unwrap();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
 
         model.update(UiMsg::OpenPicker(PickerKind::Themes));
         model.update(UiMsg::PickerMoveNext);

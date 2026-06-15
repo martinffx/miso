@@ -1,0 +1,107 @@
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{List, ListItem, ListState};
+
+#[cfg(test)]
+use crate::ui::realm::slash::PickerKind;
+use crate::ui::realm::slash::{PickerItem, PickerState};
+use crate::ui::theme::UiTheme;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerRow {
+    pub primary: String,
+    pub secondary: String,
+}
+
+#[cfg(test)]
+pub fn picker_title(kind: PickerKind) -> &'static str {
+    match kind {
+        PickerKind::Commands => "Commands",
+        PickerKind::Help => "Help",
+        PickerKind::Models => "Models",
+        PickerKind::Themes => "Themes",
+    }
+}
+
+pub fn picker_rows(picker: &PickerState) -> Vec<PickerRow> {
+    picker.visible_items().into_iter().map(format_row).collect()
+}
+
+pub fn render_picker_inline(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    picker: &PickerState,
+    theme: &UiTheme,
+) {
+    let rows = picker_rows(picker);
+
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            ListItem::new(Line::from(vec![
+                Span::styled(row.primary, theme.primary_bold),
+                Span::styled(" - ", theme.secondary),
+                Span::styled(row.secondary, theme.secondary),
+            ]))
+        })
+        .collect::<Vec<_>>();
+
+    let mut state = ListState::default();
+    let selected = if items.is_empty() {
+        None
+    } else {
+        Some(picker.selected().min(items.len().saturating_sub(1)))
+    };
+    state.select(selected);
+
+    let list = List::new(items)
+        .highlight_style(theme.accent_bold.reversed())
+        .highlight_symbol("> ")
+        .style(Style::default());
+
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn format_row(item: &PickerItem) -> PickerRow {
+    PickerRow {
+        primary: item.label.clone(),
+        secondary: if item.current {
+            format!("{} [current]", item.description)
+        } else {
+            item.description.clone()
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_formatting_includes_command_names_descriptions_and_current_markers() {
+        let picker = PickerState::new(
+            PickerKind::Themes,
+            vec![
+                PickerItem::new("default", "default", "Default runtime theme"),
+                PickerItem::new("catppuccin", "catppuccin", "Catppuccin Mocha theme").current(true),
+            ],
+        );
+
+        let rows = picker_rows(&picker);
+
+        assert_eq!(rows[0].primary, "default");
+        assert_eq!(rows[0].secondary, "Default runtime theme");
+        assert!(rows[1].primary.contains("catppuccin"));
+        assert!(rows[1].secondary.contains("current"));
+    }
+
+    #[test]
+    fn picker_titles_match_picker_kinds() {
+        assert_eq!(picker_title(PickerKind::Commands), "Commands");
+        assert_eq!(picker_title(PickerKind::Help), "Help");
+        assert_eq!(picker_title(PickerKind::Models), "Models");
+        assert_eq!(picker_title(PickerKind::Themes), "Themes");
+    }
+}
