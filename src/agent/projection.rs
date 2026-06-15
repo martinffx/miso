@@ -43,15 +43,22 @@ pub fn prompt_turns_for_pending_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{DateTime, Utc};
     use crate::agent::types::{
         AssistantTurn, ContentBlock, Item, ResponseItem, Session, SummaryTurn, ThinkingItem,
         ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
     };
     use uuid::Uuid;
 
+    fn timestamp() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+    }
+
     fn user_turn(id: TurnId, text: &str) -> Turn {
         Turn::User(UserTurn {
             id,
+            started_at: timestamp(),
+            ended_at: timestamp(),
             content: vec![ContentBlock::Text {
                 text: text.to_string(),
             }],
@@ -68,6 +75,8 @@ mod tests {
     fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
         Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
+            started_at: timestamp(),
+            ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
             items,
             status,
         })
@@ -185,6 +194,8 @@ mod tests {
             turns: vec![
                 Turn::Summary(SummaryTurn {
                     id: Uuid::new_v4(),
+                    started_at: timestamp(),
+                    ended_at: timestamp(),
                     summary: "summary".to_string(),
                 }),
                 assistant_turn(

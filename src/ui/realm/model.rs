@@ -600,6 +600,7 @@ impl<T: MisoTerminal> Model<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{DateTime, Utc};
     use crate::agent::protocol::Command;
     use crate::agent::types::{
         AssistantTurn, ContentBlock, Item, ResponseItem, Session, Turn, TurnStatus, UserMessage,
@@ -821,6 +822,8 @@ mod tests {
     fn user_turn(text: &str) -> Turn {
         Turn::User(UserTurn {
             id: uuid::Uuid::new_v4(),
+            started_at: timestamp(),
+            ended_at: timestamp(),
             content: vec![ContentBlock::Text {
                 text: text.to_string(),
             }],
@@ -830,12 +833,18 @@ mod tests {
     fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
         Turn::Assistant(AssistantTurn {
             id: uuid::Uuid::new_v4(),
+            started_at: timestamp(),
+            ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
             items: vec![Item::Response(ResponseItem {
                 id: uuid::Uuid::new_v4(),
                 text: text.to_string(),
             })],
             status,
         })
+    }
+
+    fn timestamp() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_700_000_000, 0).unwrap()
     }
 
     #[test]

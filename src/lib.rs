@@ -3,5 +3,7 @@ pub mod app;
 pub mod auth;
 pub mod cli;
 pub mod config;
+pub mod project;
 pub mod provider;
+pub mod session_store;
 pub mod ui;

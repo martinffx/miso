@@ -19,13 +19,21 @@ pub async fn agent_task<P: Provider>(
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     initial_settings: CallSettings,
+    initial_session: Option<Session>,
 ) {
-    let mut session = Session::with_settings(initial_settings);
+    let mut session = initial_session.unwrap_or_default();
+    let mut allow_startup_call = !session.pending_user_turn_ids.is_empty();
+    let runtime_settings = initial_settings;
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
 
+    if !session.turns().is_empty() && !send_snapshot(&event_tx, &session).await {
+        return;
+    }
+
     loop {
-        if active_stream.is_none()
+        if allow_startup_call
+            && active_stream.is_none()
             && !session.pending_user_turn_ids.is_empty()
             && !session.is_in_flight()
         {
@@ -37,7 +45,7 @@ pub async fn agent_task<P: Provider>(
 
             let prompt = prompt_turns_for_pending_call(&session, &pending_turn_ids);
             let stream = provider
-                .stream(session.id, &prompt, &session.settings)
+                .stream(session.id, &prompt, &runtime_settings)
                 .await;
             active_stream = Some(Box::pin(stream));
             continue;
@@ -48,6 +56,9 @@ pub async fn agent_task<P: Provider>(
                 Some(cmd) => cmd,
                 None => break,
             };
+            if matches!(cmd, Command::Enqueue(_)) {
+                allow_startup_call = true;
+            }
             if !process_command(&mut session, cmd, &event_tx).await {
                 break;
             }
