@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::time::SystemTime;
 use uuid::Uuid;
 
 /// Unique identifier for a session turn.
@@ -64,6 +65,23 @@ pub struct ThinkingItem {
     pub(crate) id: ItemId,
     pub(crate) text: String,
     pub(crate) status: ThinkingItemStatus,
+    pub(crate) started_at: Option<SystemTime>,
+    pub(crate) ended_at: Option<SystemTime>,
+}
+
+impl ThinkingItem {
+    // Used by tests today; will be used by Agent event handling once providers
+    // emit normalized thinking-token events.
+    #[allow(dead_code)]
+    pub(crate) fn new(text: impl Into<String>, status: ThinkingItemStatus) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            text: text.into(),
+            status,
+            started_at: None,
+            ended_at: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

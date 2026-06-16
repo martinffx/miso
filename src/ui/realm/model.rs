@@ -212,12 +212,10 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn status_text(&self) -> String {
-        const SPINNER: [&str; 4] = ["-", "\\", "|", "/"];
-
         match &self.turn {
             TurnSummary::Idle => String::new(),
             TurnSummary::Streaming => {
-                format!("{} streaming", SPINNER[self.status_tick % SPINNER.len()])
+                crate::ui::realm::thinking_indicator::live_thinking_status(self.status_tick)
             }
             TurnSummary::Interrupted => "interrupted".to_string(),
             TurnSummary::Error(err) => {
@@ -781,7 +779,7 @@ mod tests {
                 .unwrap();
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
-        assert!(status_text(&model).contains("streaming"));
+        assert!(status_text(&model).contains("Thought"));
 
         let mut session = Session::default();
         session
@@ -812,7 +810,7 @@ mod tests {
         let second = status_text(&model);
 
         assert_ne!(first, second);
-        assert!(second.contains("streaming"));
+        assert!(second.contains("Thought"));
     }
 
     #[test]
@@ -854,7 +852,7 @@ mod tests {
         assert_eq!(drained, 1);
         assert_eq!(model.projection.live_text.as_str(), "");
         assert_eq!(model.turn, TurnSummary::Streaming);
-        assert!(status_text(&model).contains("streaming"));
+        assert!(status_text(&model).contains("Thought"));
         assert!(model.redraw);
     }
 
@@ -1089,11 +1087,10 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![
-                Item::Thinking(ThinkingItem {
-                    id: uuid::Uuid::new_v4(),
-                    text: "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix".to_string(),
-                    status: ThinkingItemStatus::Completed,
-                }),
+                Item::Thinking(ThinkingItem::new(
+                    "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix",
+                    ThinkingItemStatus::Completed,
+                )),
                 Item::Tool(ToolItem {
                     id: uuid::Uuid::new_v4(),
                     name: "bash".to_string(),

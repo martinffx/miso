@@ -268,15 +268,18 @@ fn project_assistant_item_block(
             if thinking.text.is_empty() {
                 return None;
             }
+            let title = crate::ui::realm::thinking_indicator::history_thinking_title(
+                &thinking.text,
+                thinking.started_at,
+                thinking.ended_at,
+            );
             Some(ProjectedAssistantBlock {
                 block: RenderBlock::ItemCard(ItemCard {
                     kind: ItemKind::Thinking,
-                    title: "thinking".to_string(),
+                    title,
                     summary: None,
                     badge: None,
-                    body: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
-                        text: thinking.text.clone(),
-                    })],
+                    body: Vec::new(),
                 }),
                 stable_while_streaming: !state.empty_response_before
                     && thinking.status == ThinkingItemStatus::Completed,
@@ -427,6 +430,10 @@ fn render_user_block(user: &UserBlock, theme: &UiTheme, width: u16) -> Vec<Rende
 }
 
 fn render_item_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
+    if card.kind == ItemKind::Thinking {
+        return render_thinking_card(card, theme, width);
+    }
+
     let mut lines = Vec::new();
     let mut header = vec![Span::styled(
         format!(" > {}", sanitize_terminal_text(&card.title)),
@@ -466,6 +473,20 @@ fn render_item_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<Rendere
     }
 
     lines.extend(body_lines);
+
+    lines
+}
+
+fn render_thinking_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
+    let content_width = content_width(usize::from(width), 0);
+    let mut lines = Vec::new();
+
+    for wrapped in split_and_wrap_lines(&card.title, content_width) {
+        let mut line =
+            Line::from(Span::styled(wrapped, theme.thinking_accent)).style(theme.assistant_block);
+        pad_line_to_width(&mut line, width, theme.thinking_accent);
+        lines.push(line);
+    }
 
     lines
 }
@@ -1019,11 +1040,7 @@ mod tests {
     }
 
     fn thinking_item(text: &str, status: ThinkingItemStatus) -> Item {
-        Item::Thinking(ThinkingItem {
-            id: Uuid::new_v4(),
-            text: text.to_string(),
-            status,
-        })
+        Item::Thinking(ThinkingItem::new(text, status))
     }
 
     fn summary_turn(text: &str) -> Turn {
@@ -1374,11 +1391,10 @@ mod tests {
         let mut session = Session::default();
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
-            vec![Item::Thinking(ThinkingItem {
-                id: Uuid::new_v4(),
-                text: "inspect the scrollback model".to_string(),
-                status: ThinkingItemStatus::Completed,
-            })],
+            vec![thinking_item(
+                "inspect the scrollback model",
+                ThinkingItemStatus::Completed,
+            )],
         ));
 
         let projected = project_session_blocks(&session);
@@ -1387,12 +1403,10 @@ mod tests {
             projected.blocks,
             vec![RenderBlock::ItemCard(ItemCard {
                 kind: ItemKind::Thinking,
-                title: "thinking".to_string(),
+                title: "+ Thought: inspect the scrollback model".to_string(),
                 summary: None,
                 badge: None,
-                body: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
-                    text: "inspect the scrollback model".to_string(),
-                })],
+                body: Vec::new(),
             })]
         );
     }
@@ -1460,11 +1474,7 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![
-                Item::Thinking(ThinkingItem {
-                    id: Uuid::new_v4(),
-                    text: "first".to_string(),
-                    status: ThinkingItemStatus::Completed,
-                }),
+                thinking_item("first", ThinkingItemStatus::Completed),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
                     name: "read_text_file".to_string(),
@@ -1627,7 +1637,7 @@ mod tests {
 
         let rendered = render_session_lines(&session);
 
-        assert_eq!(rendered.stable_line_count, 3);
+        assert_eq!(rendered.stable_line_count, 2);
     }
 
     #[test]
@@ -1831,16 +1841,14 @@ mod tests {
     }
 
     #[test]
-    fn thinking_bodies_longer_than_five_lines_render_hidden_line_marker() {
+    fn thinking_history_renders_plus_marker_and_title() {
         let blocks = RenderedBlocks {
             blocks: vec![RenderBlock::ItemCard(ItemCard {
                 kind: ItemKind::Thinking,
-                title: "thinking".to_string(),
+                title: "+ Thought: inspect the scrollback model".to_string(),
                 summary: None,
                 badge: None,
-                body: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
-                    text: "one\ntwo\nthree\nfour\nfive\nsix\nseven".to_string(),
-                })],
+                body: Vec::new(),
             })],
         };
 
@@ -1848,15 +1856,7 @@ mod tests {
 
         assert_eq!(
             trimmed_line_texts(&lines),
-            [
-                " > thinking",
-                "  one",
-                "  two",
-                "  three",
-                "  four",
-                "  five",
-                "  ... 2 lines hidden",
-            ]
+            ["+ Thought: inspect the scrollback model"]
         );
     }
 
@@ -1916,16 +1916,15 @@ mod tests {
     }
 
     #[test]
-    fn five_line_bodies_do_not_show_hidden_marker() {
+    fn thinking_history_wraps_long_title() {
         let blocks = RenderedBlocks {
             blocks: vec![RenderBlock::ItemCard(ItemCard {
                 kind: ItemKind::Thinking,
-                title: "thinking".to_string(),
+                title: "+ Thought: a very long thought summary that exceeds the line width"
+                    .to_string(),
                 summary: None,
                 badge: None,
-                body: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
-                    text: "one\ntwo\nthree\nfour\nfive".to_string(),
-                })],
+                body: Vec::new(),
             })],
         };
 
@@ -1934,12 +1933,8 @@ mod tests {
         assert_eq!(
             trimmed_line_texts(&lines),
             [
-                " > thinking",
-                "  one",
-                "  two",
-                "  three",
-                "  four",
-                "  five",
+                "+ Thought: a very long thought summary",
+                "that exceeds the line width",
             ]
         );
     }
@@ -1977,11 +1972,10 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![
-                Item::Thinking(ThinkingItem {
-                    id: Uuid::new_v4(),
-                    text: "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix".to_string(),
-                    status: ThinkingItemStatus::Completed,
-                }),
+                Item::Thinking(ThinkingItem::new(
+                    "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix",
+                    ThinkingItemStatus::Completed,
+                )),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
                     name: "bash".to_string(),
@@ -2010,8 +2004,13 @@ mod tests {
         assert!(texts[0].starts_with("> Fix the failing auth tests and explain what changed."));
         assert_eq!(texts[1], "");
         assert_eq!(texts[2], "");
-        assert_eq!(texts[3], " > thinking");
-        assert_eq!(texts[9], "  ... 2 lines hidden");
+        assert_eq!(texts[3], "+ Thought: inspect session guards");
+        assert_eq!(texts[4], "check middleware");
+        assert_eq!(texts[5], "trace optional auth");
+        assert_eq!(texts[6], "review route wiring");
+        assert_eq!(texts[7], "compare test expectations");
+        assert_eq!(texts[8], "confirm failure mode");
+        assert_eq!(texts[9], "plan fix");
         assert_eq!(texts[10], "");
         assert_eq!(texts[11], " > shell pnpm test auth failed");
         assert_eq!(texts[17], "  ... 2 lines hidden");

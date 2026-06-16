@@ -190,11 +190,10 @@ mod tests {
                 assistant_turn(
                     TurnStatus::Finalized,
                     vec![
-                        Item::Thinking(ThinkingItem {
-                            id: Uuid::new_v4(),
-                            text: "hidden".to_string(),
-                            status: crate::agent::types::ThinkingItemStatus::Completed,
-                        }),
+                        Item::Thinking(ThinkingItem::new(
+                            "hidden",
+                            crate::agent::types::ThinkingItemStatus::Completed,
+                        )),
                         Item::Tool(ToolItem {
                             id: Uuid::new_v4(),
                             name: "bash".to_string(),
