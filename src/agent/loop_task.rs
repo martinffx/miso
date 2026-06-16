@@ -1,6 +1,6 @@
 use crate::agent::projection::prompt_turns_for_pending_call;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
-use crate::agent::types::{CallSettings, Session};
+use crate::agent::types::{CallSettings, Session, TurnId};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 use futures::StreamExt;
@@ -35,11 +35,19 @@ pub async fn agent_task<P: Provider>(
                 break;
             }
 
-            let prompt = prompt_turns_for_pending_call(&session, &pending_turn_ids);
-            let stream = provider
-                .stream(session.id, &prompt, &session.settings)
-                .await;
-            active_stream = Some(Box::pin(stream));
+            match wait_for_stream_start(
+                &provider,
+                &mut session,
+                &pending_turn_ids,
+                &mut command_rx,
+                &event_tx,
+            )
+            .await
+            {
+                StartupAction::Started(stream) => active_stream = Some(stream),
+                StartupAction::Aborted => {}
+                StartupAction::Shutdown => break,
+            }
             continue;
         }
 
@@ -105,6 +113,65 @@ pub async fn agent_task<P: Provider>(
     }
 }
 
+enum StartupAction {
+    Started(Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>),
+    Aborted,
+    Shutdown,
+}
+
+async fn wait_for_stream_start<P: Provider>(
+    provider: &P,
+    session: &mut Session,
+    pending_turn_ids: &[TurnId],
+    command_rx: &mut mpsc::UnboundedReceiver<Command>,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> StartupAction {
+    let startup_prompt = prompt_turns_for_pending_call(session, pending_turn_ids);
+    let startup_settings = session.settings().clone();
+    let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
+    tokio::pin!(startup);
+
+    loop {
+        tokio::select! {
+            biased;
+            cmd = command_rx.recv() => {
+                match cmd {
+                    Some(Command::Enqueue(msg)) => {
+                        session.enqueue(msg);
+                        if !send_snapshot(event_tx, session).await {
+                            return StartupAction::Shutdown;
+                        }
+                    }
+                    Some(Command::Cancel) => {
+                        session.interrupt_assistant_turn();
+                        if !send_snapshot(event_tx, session).await {
+                            return StartupAction::Shutdown;
+                        }
+                        return StartupAction::Aborted;
+                    }
+                    Some(Command::NewSession) => {
+                        *session = new_session_with_current_settings(session);
+                        if !send_snapshot(event_tx, session).await {
+                            return StartupAction::Shutdown;
+                        }
+                        return StartupAction::Aborted;
+                    }
+                    Some(Command::SetModel(model)) => {
+                        session.settings.model = model;
+                        if !send_snapshot(event_tx, session).await {
+                            return StartupAction::Shutdown;
+                        }
+                    }
+                    None => return StartupAction::Shutdown,
+                }
+            }
+            stream = &mut startup => {
+                return StartupAction::Started(stream);
+            }
+        }
+    }
+}
+
 fn new_session_with_current_settings(session: &Session) -> Session {
     Session::with_settings(session.settings.clone())
 }
@@ -136,7 +203,6 @@ async fn process_command(
     }
 }
 
-/// What to do after handling a stream event.
 enum StreamAction {
     Continue,
     DropStream,

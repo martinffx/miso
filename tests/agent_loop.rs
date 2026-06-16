@@ -632,6 +632,60 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
 }
 
 #[tokio::test]
+async fn new_session_can_interrupt_provider_startup_before_stream_exists() {
+    struct BlockingStartupProvider;
+
+    impl Provider for BlockingStartupProvider {
+        #[allow(clippy::manual_async_fn)]
+        fn stream(
+            &self,
+            _session_id: Uuid,
+            _prompt: &[PromptTurn],
+            _settings: &CallSettings,
+        ) -> impl std::future::Future<
+            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        > + Send {
+            async move {
+                futures::future::pending::<()>().await;
+                Box::pin(stream::iter(vec![ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            }
+        }
+    }
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        CallSettings::with_model("gpt-startup"),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+
+    let in_flight = wait_for_snapshot(&mut event_rx, 500, Session::is_in_flight).await;
+    let old_id = in_flight.id();
+
+    cmd_tx.send(Command::NewSession).unwrap();
+
+    let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().is_empty() && session.pending_user_turn_ids().is_empty()
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_ne!(cleared.id(), old_id);
+    assert!(cleared.turns().is_empty());
+}
+
+#[tokio::test]
 async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     struct RecordingProvider {
         seen_settings: Arc<Mutex<Vec<String>>>,

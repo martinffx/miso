@@ -340,6 +340,20 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub(crate) fn apply_session_snapshot(&mut self, session: Session) {
+        let is_new_session = self
+            .latest_session
+            .as_ref()
+            .is_some_and(|latest| latest.id() != session.id());
+
+        if is_new_session {
+            self.projection = RenderProjection::default();
+            let _ = self.app.attr(
+                &Id::Stream,
+                Attribute::Content,
+                AttrValue::Text(Text::default()),
+            );
+        }
+
         if self
             .pending_model
             .as_deref()
@@ -502,37 +516,37 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_append(&mut self, ch: char) {
-        if let Some(picker) = self.picker.as_mut() {
-            if picker.kind() != PickerKind::Help {
-                picker.append_query(ch);
-            }
+        if let Some(picker) = self.picker.as_mut()
+            && picker.kind() != PickerKind::Help
+        {
+            picker.append_query(ch);
         }
         self.redraw = true;
     }
 
     fn picker_backspace(&mut self) {
-        if let Some(picker) = self.picker.as_mut() {
-            if picker.kind() != PickerKind::Help {
-                picker.pop_query();
-            }
+        if let Some(picker) = self.picker.as_mut()
+            && picker.kind() != PickerKind::Help
+        {
+            picker.pop_query();
         }
         self.redraw = true;
     }
 
     fn picker_move_next(&mut self) {
-        if let Some(picker) = self.picker.as_mut() {
-            if picker.kind() != PickerKind::Help {
-                picker.select_next();
-            }
+        if let Some(picker) = self.picker.as_mut()
+            && picker.kind() != PickerKind::Help
+        {
+            picker.select_next();
         }
         self.redraw = true;
     }
 
     fn picker_move_previous(&mut self) {
-        if let Some(picker) = self.picker.as_mut() {
-            if picker.kind() != PickerKind::Help {
-                picker.select_previous();
-            }
+        if let Some(picker) = self.picker.as_mut()
+            && picker.kind() != PickerKind::Help
+        {
+            picker.select_previous();
         }
         self.redraw = true;
     }
@@ -1181,6 +1195,48 @@ mod tests {
         assert_eq!(terminal.inserted.len(), 1);
         assert_eq!(terminal.inserted[0].len(), 2);
         assert_eq!(model.projection.committed_line_count, 2);
+    }
+
+    #[test]
+    fn new_session_snapshot_resets_stale_committed_cursor_state() {
+        let mut old_session = Session::default();
+        old_session
+            .turns
+            .push(assistant_turn("old", TurnStatus::Finalized));
+        let mut session = Session::default();
+        session
+            .turns
+            .push(assistant_turn("fresh", TurnStatus::Finalized));
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.apply_session_snapshot(old_session);
+        model.projection.committed_line_count = 5;
+        model.projection.live_text = SafeText::from_raw("stale");
+
+        model.apply_session_snapshot(session);
+
+        assert_eq!(model.projection.committed_line_count, 0);
+        assert_eq!(model.projection.live_text.as_str(), "fresh");
+    }
+
+    #[test]
+    fn empty_new_session_clears_previous_stream_content() {
+        let mut old_session = Session::default();
+        old_session
+            .turns
+            .push(assistant_turn("old", TurnStatus::Finalized));
+        let new_session = Session::default();
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.apply_session_snapshot(old_session);
+        model.apply_session_snapshot(new_session);
+
+        assert_eq!(model.projection.committed_line_count, 0);
+        assert_eq!(model.projection.live_text.as_str(), "");
     }
 
     #[test]
