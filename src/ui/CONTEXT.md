@@ -40,6 +40,14 @@ _Avoid_: Event card, tool output.
 The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
+**Activity Row**:
+The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`.
+_Avoid_: Thought content, status metadata.
+
+**Status Row**:
+The plain one-line viewport footer used for metadata and exceptional state such as interruption or error.
+_Avoid_: Generic loading indicator, durable thought content.
+
 **Stream Section**:
 The region of the Viewport that shows the visible tail of the Session Projection.
 _Avoid_: Transcript, history pane.

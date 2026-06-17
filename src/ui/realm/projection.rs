@@ -187,14 +187,14 @@ pub(crate) fn project_session_blocks(session: &Session) -> RenderedBlocks {
     let mut blocks = Vec::new();
 
     for turn in &session.turns {
-        blocks.extend(project_turn_blocks(turn));
+        blocks.extend(project_turn_blocks(turn, 0));
     }
 
     RenderedBlocks { blocks }
 }
 
 #[cfg(test)]
-fn project_turn_blocks(turn: &Turn) -> Vec<RenderBlock> {
+fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
     match turn {
         Turn::User(user) => {
             let text = user_turn_text(user);
@@ -204,7 +204,7 @@ fn project_turn_blocks(turn: &Turn) -> Vec<RenderBlock> {
                 vec![RenderBlock::UserBlock(UserBlock { text })]
             }
         }
-        Turn::Assistant(assistant) => project_assistant_blocks(&assistant.items)
+        Turn::Assistant(assistant) => project_assistant_blocks(&assistant.items, thinking_tick)
             .into_iter()
             .map(|projected| projected.block)
             .collect(),
@@ -212,7 +212,7 @@ fn project_turn_blocks(turn: &Turn) -> Vec<RenderBlock> {
     }
 }
 
-fn project_assistant_blocks(items: &[Item]) -> Vec<ProjectedAssistantBlock> {
+fn project_assistant_blocks(items: &[Item], thinking_tick: usize) -> Vec<ProjectedAssistantBlock> {
     let mut blocks = Vec::new();
     let mut response_buffer = String::new();
     let mut state = AssistantProjectionState::default();
@@ -229,7 +229,7 @@ fn project_assistant_blocks(items: &[Item]) -> Vec<ProjectedAssistantBlock> {
             }
             Item::Thinking(_) | Item::Tool(_) => {
                 flush_response_buffer(&mut blocks, &mut response_buffer);
-                if let Some(block) = project_assistant_item_block(item, state) {
+                if let Some(block) = project_assistant_item_block(item, state, thinking_tick) {
                     blocks.push(block);
                 }
             }
@@ -261,6 +261,7 @@ fn flush_response_buffer(blocks: &mut Vec<ProjectedAssistantBlock>, response_buf
 fn project_assistant_item_block(
     item: &Item,
     state: AssistantProjectionState,
+    thinking_tick: usize,
 ) -> Option<ProjectedAssistantBlock> {
     match item {
         Item::Response(_) => None,
@@ -268,11 +269,21 @@ fn project_assistant_item_block(
             if thinking.text.is_empty() {
                 return None;
             }
-            let title = crate::ui::realm::thinking_indicator::history_thinking_title(
-                &thinking.text,
-                thinking.started_at,
-                thinking.ended_at,
-            );
+            let title = match thinking.status {
+                ThinkingItemStatus::Running => {
+                    crate::ui::realm::thinking_indicator::running_thinking_title(
+                        &thinking.text,
+                        thinking_tick,
+                    )
+                }
+                ThinkingItemStatus::Completed => {
+                    crate::ui::realm::thinking_indicator::completed_thinking_title(
+                        &thinking.text,
+                        thinking.started_at,
+                        thinking.ended_at,
+                    )
+                }
+            };
             Some(ProjectedAssistantBlock {
                 block: RenderBlock::ItemCard(ItemCard {
                     kind: ItemKind::Thinking,
@@ -435,41 +446,42 @@ fn render_item_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<Rendere
     }
 
     let mut lines = Vec::new();
-    let mut header = vec![Span::styled(
-        format!(" > {}", sanitize_terminal_text(&card.title)),
+    let summary = card
+        .summary
+        .as_deref()
+        .and_then(summarize_tool_input)
+        .unwrap_or_default();
+    let marker_style = card
+        .badge
+        .as_ref()
+        .map(|badge| badge_style(badge.tone, theme))
+        .unwrap_or(theme.item_card_prefix);
+    let mut header = vec![Span::styled("⏺", marker_style), Span::raw(" ")];
+    header.push(Span::styled(
+        sanitize_terminal_text(&card.title),
         item_kind_style(card.kind, theme),
-    )];
-
-    if let Some(summary) = &card.summary {
-        let summary = summarize_tool_input(summary).unwrap_or_default();
-        if !summary.is_empty() {
-            header.push(Span::styled(format!(" {summary}"), theme.item_card_body));
-        }
+    ));
+    if !summary.is_empty() {
+        header.push(Span::styled("(", theme.item_card_body));
+        header.push(Span::styled(summary, theme.item_card_body));
+        header.push(Span::styled(")", theme.item_card_body));
     }
 
-    if let Some(badge) = &card.badge {
-        header.push(Span::styled(
-            format!(" {}", sanitize_terminal_text(&badge.text)),
-            badge_style(badge.tone, theme),
-        ));
-    }
-
-    let mut header_line = Line::from(header).style(theme.assistant_block);
-    pad_line_to_width(&mut header_line, width, theme.item_card_body);
+    let mut header_line = Line::from(header);
+    pad_line_to_width(&mut header_line, width, Style::default());
     lines.push(header_line);
 
     let (mut body_lines, hidden_line_count) = render_item_card_body(card, theme, width);
 
     if hidden_line_count > 0 {
         body_lines.push(Line::from(Span::styled(
-            format!("  ... {hidden_line_count} lines hidden"),
+            format!("    ... {hidden_line_count} lines hidden"),
             theme.muted,
         )));
     }
 
     for line in &mut body_lines {
-        line.style = theme.assistant_block;
-        pad_line_to_width(line, width, theme.item_card_body);
+        pad_line_to_width(line, width, Style::default());
     }
 
     lines.extend(body_lines);
@@ -482,8 +494,7 @@ fn render_thinking_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<Ren
     let mut lines = Vec::new();
 
     for wrapped in split_and_wrap_lines(&card.title, content_width) {
-        let mut line =
-            Line::from(Span::styled(wrapped, theme.thinking_accent)).style(theme.assistant_block);
+        let mut line = Line::from(Span::styled(wrapped, theme.thinking_accent));
         pad_line_to_width(&mut line, width, theme.thinking_accent);
         lines.push(line);
     }
@@ -495,15 +506,18 @@ fn render_answer_block(answer: &AnswerBlock, theme: &UiTheme, width: u16) -> Vec
     let mut lines = Vec::new();
 
     for block in &answer.blocks {
-        lines.extend(render_content_block(block, theme, width, " "));
+        lines.extend(render_content_block(block, theme, width, "⏺ ", "  "));
     }
 
     for line in &mut lines {
-        line.style = theme.assistant_block;
-        for span in &mut line.spans {
-            span.style = theme.answer_text;
+        if line.spans.len() > 1 {
+            for span in line.spans.iter_mut().skip(1) {
+                if span.style == Style::default() {
+                    span.style = theme.answer_text;
+                }
+            }
         }
-        pad_line_to_width(line, width, theme.answer_text);
+        pad_line_to_width(line, width, Style::default());
     }
 
     lines
@@ -538,7 +552,14 @@ fn render_item_card_body(
 
     for block in &card.body {
         let (mut block_lines, used_logical_lines, total_logical_lines) =
-            render_content_block_limited(block, theme, width, "  ", remaining_logical_lines);
+            render_content_block_limited(
+                block,
+                theme,
+                width,
+                if lines.is_empty() { "  - " } else { "    " },
+                "    ",
+                remaining_logical_lines,
+            );
         lines.append(&mut block_lines);
         remaining_logical_lines = remaining_logical_lines.saturating_sub(used_logical_lines);
         hidden_logical_lines += total_logical_lines.saturating_sub(used_logical_lines);
@@ -581,39 +602,28 @@ fn render_content_block(
     block: &RenderedContentBlock,
     theme: &UiTheme,
     width: u16,
-    indent: &str,
+    first_prefix: &str,
+    continuation_prefix: &str,
 ) -> Vec<RenderedLine> {
-    let available_width = content_width(usize::from(width), indent.chars().count());
-
     match block {
-        RenderedContentBlock::Paragraph(paragraph) => {
-            split_and_wrap_lines(&paragraph.text, available_width)
-                .into_iter()
-                .map(|line| {
-                    Line::from(Span::styled(
-                        format!("{indent}{line}"),
-                        theme.item_card_body,
-                    ))
-                })
-                .collect()
+        RenderedContentBlock::Paragraph(paragraph) => render_hanging_text_block(
+            &sanitize_terminal_text(&paragraph.text),
+            theme.item_card_body,
+            width,
+            first_prefix,
+            continuation_prefix,
+        ),
+        RenderedContentBlock::Pre(pre) => {
+            render_hanging_pre_block(
+                pre,
+                theme,
+                width,
+                first_prefix,
+                continuation_prefix,
+                pre.lines.len(),
+            )
+            .0
         }
-        RenderedContentBlock::Pre(pre) => pre
-            .lines
-            .iter()
-            .flat_map(|line| {
-                let style = match line.kind {
-                    RenderedPreLineKind::Add => theme.diff_add,
-                    RenderedPreLineKind::Delete => theme.diff_delete,
-                    RenderedPreLineKind::Context => theme.pre_text,
-                };
-
-                split_and_wrap_lines(&line.text, available_width)
-                    .into_iter()
-                    .map(move |wrapped| {
-                        Line::from(Span::styled(format!("{indent}{wrapped}"), style))
-                    })
-            })
-            .collect(),
     }
 }
 
@@ -621,53 +631,114 @@ fn render_content_block_limited(
     block: &RenderedContentBlock,
     theme: &UiTheme,
     width: u16,
-    indent: &str,
+    first_prefix: &str,
+    continuation_prefix: &str,
     remaining_logical_lines: usize,
 ) -> (Vec<RenderedLine>, usize, usize) {
-    let available_width = content_width(usize::from(width), display_width(indent));
-
     match block {
         RenderedContentBlock::Paragraph(paragraph) => {
             let sanitized = sanitize_terminal_text(&paragraph.text);
             let logical_lines: Vec<&str> = sanitized.split('\n').collect();
             let total_logical_lines = logical_lines.len();
             let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
-            let mut lines = Vec::new();
-
-            for logical_line in logical_lines.iter().take(used_logical_lines) {
-                for wrapped in wrap_logical_line(logical_line, available_width) {
-                    lines.push(Line::from(Span::styled(
-                        format!("{indent}{wrapped}"),
-                        theme.item_card_body,
-                    )));
-                }
-            }
+            let limited_text = logical_lines
+                .iter()
+                .take(used_logical_lines)
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n");
+            let lines = render_hanging_text_block(
+                &limited_text,
+                theme.item_card_body,
+                width,
+                first_prefix,
+                continuation_prefix,
+            );
 
             (lines, used_logical_lines, total_logical_lines)
         }
-        RenderedContentBlock::Pre(pre) => {
-            let total_logical_lines = pre.lines.len();
-            let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
-            let mut lines = Vec::new();
+        RenderedContentBlock::Pre(pre) => render_hanging_pre_block(
+            pre,
+            theme,
+            width,
+            first_prefix,
+            continuation_prefix,
+            remaining_logical_lines,
+        ),
+    }
+}
 
-            for line in pre.lines.iter().take(used_logical_lines) {
-                let style = match line.kind {
-                    RenderedPreLineKind::Add => theme.diff_add,
-                    RenderedPreLineKind::Delete => theme.diff_delete,
-                    RenderedPreLineKind::Context => theme.pre_text,
-                };
+fn render_hanging_text_block(
+    text: &str,
+    style: Style,
+    width: u16,
+    first_prefix: &str,
+    continuation_prefix: &str,
+) -> Vec<RenderedLine> {
+    let available_width = content_width(usize::from(width), display_width(first_prefix));
+    let mut lines = Vec::new();
+    let mut first_visual_line = true;
 
-                for wrapped in wrap_logical_line(&line.text, available_width) {
-                    lines.push(Line::from(Span::styled(
-                        format!("{indent}{wrapped}"),
-                        style,
-                    )));
-                }
-            }
+    for logical_line in text.split('\n') {
+        if logical_line.is_empty() {
+            lines.push(Line::default());
+            first_visual_line = false;
+            continue;
+        }
 
-            (lines, used_logical_lines, total_logical_lines)
+        for wrapped in wrap_logical_line(logical_line, available_width) {
+            let prefix = if first_visual_line {
+                first_prefix
+            } else {
+                continuation_prefix
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{prefix}{wrapped}"),
+                style,
+            )));
+            first_visual_line = false;
         }
     }
+
+    lines
+}
+
+fn render_hanging_pre_block(
+    pre: &PreBlock,
+    theme: &UiTheme,
+    width: u16,
+    first_prefix: &str,
+    continuation_prefix: &str,
+    remaining_logical_lines: usize,
+) -> (Vec<RenderedLine>, usize, usize) {
+    let total_logical_lines = pre.lines.len();
+    let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
+    let available_width = content_width(usize::from(width), display_width(first_prefix));
+    let mut lines = Vec::new();
+    let mut first_visual_line = true;
+
+    for line in pre.lines.iter().take(used_logical_lines) {
+        let style = match line.kind {
+            RenderedPreLineKind::Add => theme.diff_add,
+            RenderedPreLineKind::Delete => theme.diff_delete,
+            RenderedPreLineKind::Context => theme.pre_text,
+        };
+
+        for wrapped in wrap_logical_line(&line.text, available_width) {
+            let prefix = if first_visual_line {
+                first_prefix
+            } else {
+                continuation_prefix
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{prefix}{wrapped}"),
+                style,
+            )));
+            first_visual_line = false;
+        }
+    }
+
+    (lines, used_logical_lines, total_logical_lines)
 }
 
 fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
@@ -769,10 +840,20 @@ pub(crate) fn render_session_lines(session: &Session) -> RenderedSession {
     render_session_lines_with_style(session, &crate::ui::theme::default_theme(), 0)
 }
 
+#[cfg(test)]
 pub(crate) fn render_session_lines_with_style(
     session: &Session,
     theme: &UiTheme,
     width: u16,
+) -> RenderedSession {
+    render_session_lines_with_style_and_tick(session, theme, width, 0)
+}
+
+pub(crate) fn render_session_lines_with_style_and_tick(
+    session: &Session,
+    theme: &UiTheme,
+    width: u16,
+    thinking_tick: usize,
 ) -> RenderedSession {
     let mut rendered = RenderedSession::default();
     let mut stable_prefix_open = true;
@@ -803,7 +884,7 @@ pub(crate) fn render_session_lines_with_style(
             }
             Turn::Assistant(assistant) => {
                 let mut turn_started = false;
-                for projected in project_assistant_blocks(&assistant.items) {
+                for projected in project_assistant_blocks(&assistant.items, thinking_tick) {
                     let ProjectedAssistantBlock {
                         block,
                         stable_while_streaming,
@@ -821,20 +902,13 @@ pub(crate) fn render_session_lines_with_style(
                         continue;
                     }
 
-                    let turn_separator_count = if !turn_started && !rendered.lines.is_empty() {
+                    let block_separator_count = if turn_started || !rendered.lines.is_empty() {
                         1
                     } else {
                         0
                     };
-                    let assistant_padding_count = 1;
-                    let mut lines = prepend_blank_lines(
-                        lines,
-                        assistant_padding_count,
-                        theme.assistant_block,
-                        width,
-                    );
-                    lines =
-                        prepend_blank_lines(lines, turn_separator_count, Style::default(), width);
+                    let lines =
+                        prepend_blank_lines(lines, block_separator_count, Style::default(), width);
 
                     match assistant.status {
                         TurnStatus::Finalized | TurnStatus::Interrupted => {
@@ -853,8 +927,7 @@ pub(crate) fn render_session_lines_with_style(
                                 }
 
                                 let stable_line_count = if stable_prefix_open {
-                                    turn_separator_count
-                                        + assistant_padding_count
+                                    block_separator_count
                                         + streaming_stable_response_line_count(
                                             &response_text,
                                             width,
@@ -900,20 +973,6 @@ pub(crate) fn render_session_lines_with_style(
                     )
                 {
                     stable_prefix_open = false;
-                }
-
-                if turn_started {
-                    let stable_until =
-                        if stable_prefix_open && assistant.status != TurnStatus::Streaming {
-                            Some(rendered.lines.len() + 1)
-                        } else {
-                            None
-                        };
-                    push_rendered_lines(
-                        &mut rendered,
-                        vec![blank_line(theme.assistant_block, width)],
-                        stable_until,
-                    );
                 }
             }
             Turn::Summary(_) => {}
@@ -1084,9 +1143,9 @@ mod tests {
 
         assert_eq!(
             line_texts(&rendered.lines),
-            ["> hello", "", "", " hi", " there", ""]
+            ["> hello", "", "⏺ hi", "  there"]
         );
-        assert_eq!(rendered.stable_line_count, 6);
+        assert_eq!(rendered.stable_line_count, 4);
     }
 
     #[test]
@@ -1101,9 +1160,9 @@ mod tests {
 
         assert_eq!(
             line_texts(&rendered.lines),
-            ["", " complete one", " complete two", " partial", ""]
+            ["⏺ complete one", "  complete two", "  partial"]
         );
-        assert_eq!(rendered.stable_line_count, 3);
+        assert_eq!(rendered.stable_line_count, 2);
     }
 
     #[test]
@@ -1116,8 +1175,8 @@ mod tests {
 
         let rendered = render_session_lines(&session);
 
-        assert_eq!(line_texts(&rendered.lines), ["", " safeunsafe", ""]);
-        assert_eq!(rendered.stable_line_count, 3);
+        assert_eq!(line_texts(&rendered.lines), ["⏺ safeunsafe"]);
+        assert_eq!(rendered.stable_line_count, 1);
     }
 
     #[test]
@@ -1131,12 +1190,9 @@ mod tests {
 
         let plan = plan_line_commit(&rendered, 0, 2);
 
-        assert_eq!(
-            line_texts(&plan.newly_committed),
-            ["", " one", " two", " three"]
-        );
-        assert_eq!(plan.next_committed_line_count, 4);
-        assert_eq!(line_texts(&plan.visible_tail), [" four", ""]);
+        assert_eq!(line_texts(&plan.newly_committed), ["⏺ one", "  two"]);
+        assert_eq!(plan.next_committed_line_count, 2);
+        assert_eq!(line_texts(&plan.visible_tail), ["  three", "  four"]);
     }
 
     #[test]
@@ -1191,8 +1247,8 @@ mod tests {
 
         let rendered = render_session_lines(&session);
 
-        assert_eq!(line_texts(&rendered.lines), ["", " cut off", ""]);
-        assert_eq!(rendered.stable_line_count, 3);
+        assert_eq!(line_texts(&rendered.lines), ["⏺ cut off"]);
+        assert_eq!(rendered.stable_line_count, 1);
     }
 
     #[test]
@@ -1208,18 +1264,9 @@ mod tests {
 
         assert_eq!(
             line_texts(&rendered.lines),
-            [
-                "> first",
-                "",
-                "",
-                " stable",
-                " partial",
-                "",
-                "",
-                "> follow up"
-            ]
+            ["> first", "", "⏺ stable", "  partial", "", "> follow up"]
         );
-        assert_eq!(rendered.stable_line_count, 4);
+        assert_eq!(rendered.stable_line_count, 3);
     }
 
     #[test]
@@ -1253,16 +1300,7 @@ mod tests {
         let rendered = render_session_lines(&session);
         assert_eq!(
             line_texts(&rendered.lines),
-            [
-                "> first",
-                "",
-                "",
-                " stable",
-                " partial",
-                "",
-                "",
-                "> follow up"
-            ]
+            ["> first", "", "⏺ stable", "  partial", "", "> follow up"]
         );
 
         let Turn::Assistant(assistant) = &mut session.turns[1] else {
@@ -1279,12 +1317,10 @@ mod tests {
             [
                 "> first",
                 "",
+                "⏺ stable",
+                "  partial more",
                 "",
-                " stable",
-                " partial more",
-                "",
-                "",
-                "> follow up",
+                "> follow up"
             ]
         );
     }
@@ -1298,8 +1334,8 @@ mod tests {
 
         let rendered = render_session_lines(&session);
 
-        assert_eq!(line_texts(&rendered.lines), ["", " hello world", ""]);
-        assert_eq!(rendered.stable_line_count, 3);
+        assert_eq!(line_texts(&rendered.lines), ["⏺ hello world"]);
+        assert_eq!(rendered.stable_line_count, 1);
     }
 
     #[test]
@@ -1404,6 +1440,31 @@ mod tests {
             vec![RenderBlock::ItemCard(ItemCard {
                 kind: ItemKind::Thinking,
                 title: "+ Thought: inspect the scrollback model".to_string(),
+                summary: None,
+                badge: None,
+                body: Vec::new(),
+            })]
+        );
+    }
+
+    #[test]
+    fn running_thinking_items_use_spinner_prefix() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![thinking_item(
+                "inspect the live turn",
+                ThinkingItemStatus::Running,
+            )],
+        ));
+
+        let projected = project_session_blocks(&session);
+
+        assert_eq!(
+            projected.blocks,
+            vec![RenderBlock::ItemCard(ItemCard {
+                kind: ItemKind::Thinking,
+                title: "⠋ Thought: inspect the live turn".to_string(),
                 summary: None,
                 badge: None,
                 body: Vec::new(),
@@ -1564,7 +1625,7 @@ mod tests {
             &theme,
             10,
         );
-        assert_eq!(line_texts(&answer_lines), [" 12345678 ", " 9        "]);
+        assert_eq!(line_texts(&answer_lines), ["⏺ 1234567 ", "  89      "]);
     }
 
     #[test]
@@ -1592,16 +1653,10 @@ mod tests {
 
         let rendered = render_session_lines_with_style(&session, &default_theme(), 10);
 
-        assert_eq!(rendered.stable_line_count, 3);
+        assert_eq!(rendered.stable_line_count, 2);
         assert_eq!(
             line_texts(&rendered.lines),
-            [
-                "          ",
-                " 12345678 ",
-                " 9        ",
-                " partial  ",
-                "          "
-            ]
+            ["⏺ 1234567 ", "  89      ", "  partial "]
         );
     }
 
@@ -1637,7 +1692,23 @@ mod tests {
 
         let rendered = render_session_lines(&session);
 
-        assert_eq!(rendered.stable_line_count, 2);
+        assert_eq!(rendered.stable_line_count, 1);
+    }
+
+    #[test]
+    fn streaming_running_thinking_items_remain_unstable() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![thinking_item(
+                "inspect the live turn",
+                ThinkingItemStatus::Running,
+            )],
+        ));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(rendered.stable_line_count, 0);
     }
 
     #[test]
@@ -1680,13 +1751,10 @@ mod tests {
 
         let lines = render_blocks_to_lines(&blocks, &theme, 40);
 
-        assert_eq!(
-            trimmed_line_texts(&lines),
-            [" > shell cargo test completed"]
-        );
+        assert_eq!(trimmed_line_texts(&lines), ["⏺ shell(cargo test)"]);
         assert_eq!(lines[0].to_string().chars().count(), 40);
-        assert_eq!(line_background(&lines[0]), theme.assistant_block.bg);
-        assert_eq!(first_span_style(&lines[0]), theme.shell_accent);
+        assert_eq!(line_background(&lines[0]), None);
+        assert_eq!(first_span_style(&lines[0]), theme.badge_ok);
     }
 
     #[test]
@@ -1708,11 +1776,11 @@ mod tests {
 
         assert_eq!(
             trimmed_line_texts(&lines),
-            [" > read src/ui/theme.rs", "  line one", "  line two"]
+            ["⏺ read(src/ui/theme.rs)", "  - line one", "    line two"]
         );
         assert_eq!(lines[0].to_string().chars().count(), 40);
         assert_eq!(lines[1].to_string().chars().count(), 40);
-        assert_eq!(line_background(&lines[1]), theme.assistant_block.bg);
+        assert_eq!(line_background(&lines[1]), None);
     }
 
     #[test]
@@ -1734,10 +1802,7 @@ mod tests {
 
         let lines = render_blocks_to_lines(&blocks, &default_theme(), 40);
 
-        assert_eq!(
-            trimmed_line_texts(&lines)[0],
-            " > shell cargo test completed"
-        );
+        assert_eq!(trimmed_line_texts(&lines)[0], "⏺ shell(cargo test)");
         assert!(!line_texts(&lines)[0].contains('\n'));
     }
 
@@ -1754,10 +1819,9 @@ mod tests {
 
         let lines = render_blocks_to_lines(&blocks, &theme, 20);
 
-        assert_eq!(trimmed_line_texts(&lines), [" done", " next"]);
+        assert_eq!(trimmed_line_texts(&lines), ["⏺ done", "  next"]);
         assert_eq!(lines[0].to_string().chars().count(), 20);
-        assert_eq!(line_background(&lines[0]), theme.assistant_block.bg);
-        assert_eq!(first_span_style(&lines[0]), theme.answer_text);
+        assert_eq!(line_background(&lines[0]), None);
     }
 
     #[test]
@@ -1787,7 +1851,7 @@ mod tests {
 
         assert_eq!(
             trimmed_line_texts(&lines),
-            [" > read", "  first", "  second"]
+            ["⏺ read", "  - first", "    second"]
         );
     }
 
@@ -1837,7 +1901,7 @@ mod tests {
 
         let lines = render_blocks_to_lines(&blocks, &default_theme(), 20);
 
-        assert_eq!(trimmed_line_texts(&lines), [" safeunsafe"]);
+        assert_eq!(trimmed_line_texts(&lines), ["⏺ safeunsafe"]);
     }
 
     #[test]
@@ -1904,13 +1968,13 @@ mod tests {
         assert_eq!(
             trimmed_line_texts(&lines),
             [
-                " > shell cargo test completed",
-                "  one",
-                "  two",
-                "  three",
-                "  four",
-                "  five",
-                "  ... 1 lines hidden",
+                "⏺ shell(cargo test)",
+                "  - one",
+                "    two",
+                "    three",
+                "    four",
+                "    five",
+                "    ... 1 lines hidden",
             ]
         );
     }
@@ -1958,7 +2022,7 @@ mod tests {
         let texts = trimmed_line_texts(&lines);
 
         assert!(texts.iter().any(|line| line.starts_with("> six")));
-        assert!(texts.iter().any(|line| line.starts_with(" zeta")));
+        assert!(texts.iter().any(|line| line.starts_with("  zeta")));
         assert!(!texts.iter().any(|line| line.contains("lines hidden")));
     }
 
@@ -2003,31 +2067,29 @@ mod tests {
 
         assert!(texts[0].starts_with("> Fix the failing auth tests and explain what changed."));
         assert_eq!(texts[1], "");
-        assert_eq!(texts[2], "");
-        assert_eq!(texts[3], "+ Thought: inspect session guards");
-        assert_eq!(texts[4], "check middleware");
-        assert_eq!(texts[5], "trace optional auth");
-        assert_eq!(texts[6], "review route wiring");
-        assert_eq!(texts[7], "compare test expectations");
-        assert_eq!(texts[8], "confirm failure mode");
-        assert_eq!(texts[9], "plan fix");
-        assert_eq!(texts[10], "");
-        assert_eq!(texts[11], " > shell pnpm test auth failed");
-        assert_eq!(texts[17], "  ... 2 lines hidden");
-        assert_eq!(texts[18], "");
-        assert_eq!(texts[19], " > edit session guard completed");
-        assert_eq!(texts[20], "  session guard");
-        assert_eq!(texts[21], "  - reject before optional auth");
-        assert_eq!(texts[22], "  + allow optional auth routes");
-        assert_eq!(texts[24], "");
-        assert!(texts[25].starts_with(" Fixed. Optional-session routes no longer reject requests"));
-        assert!(texts[26].ends_with("checking auth."));
-        assert_eq!(texts[27], "");
-        assert_eq!(
-            line_background(&rendered.lines[21]),
-            theme.assistant_block.bg
+        assert_eq!(texts[2], "+ Thought: inspect session guards");
+        assert_eq!(texts[3], "check middleware");
+        assert_eq!(texts[4], "trace optional auth");
+        assert_eq!(texts[5], "review route wiring");
+        assert_eq!(texts[6], "compare test expectations");
+        assert_eq!(texts[7], "confirm failure mode");
+        assert_eq!(texts[8], "plan fix");
+        assert_eq!(texts[9], "");
+        assert_eq!(texts[10], "⏺ shell(pnpm test auth)");
+        assert_eq!(texts[11], "  - pnpm test auth");
+        assert_eq!(texts[16], "    ... 2 lines hidden");
+        assert_eq!(texts[17], "");
+        assert_eq!(texts[18], "⏺ edit(session guard)");
+        assert_eq!(texts[19], "  - session guard");
+        assert_eq!(texts[20], "    - reject before optional auth");
+        assert_eq!(texts[21], "    + allow optional auth routes");
+        assert_eq!(texts[23], "");
+        assert!(
+            texts[24].starts_with("⏺ Fixed. Optional-session routes no longer reject requests")
         );
-        assert_eq!(first_span_style(&rendered.lines[21]), theme.diff_delete);
-        assert_eq!(first_span_style(&rendered.lines[22]), theme.diff_add);
+        assert!(texts[25].ends_with("checking auth."));
+        assert_eq!(line_background(&rendered.lines[20]), None);
+        assert_eq!(first_span_style(&rendered.lines[20]), theme.diff_delete);
+        assert_eq!(first_span_style(&rendered.lines[21]), theme.diff_add);
     }
 }

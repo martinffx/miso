@@ -8,5 +8,5 @@ mod thinking_indicator;
 mod types;
 
 pub use agent_events::AgentEventReceiver;
-pub use model::Model;
+pub use model::{Model, StartupSelectionMetadata};
 pub use types::AgentCommandSink;

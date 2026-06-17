@@ -197,7 +197,7 @@ async fn run_app(
     let theme = miso::ui::theme::resolve(&config.theme);
 
     tracing::info!("creating app");
-    let app = miso::app::MisoApp::new(theme, provider, initial_settings)?;
+    let app = miso::app::MisoApp::new(theme, provider, initial_settings, &config)?;
     tracing::info!("app created, running");
     app.run().await?;
     tracing::info!("app finished");

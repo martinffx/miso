@@ -5,6 +5,7 @@ use tuirealm::application::Application;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Id {
+    Activity,
     Composer,
     Stream,
     Status,
@@ -48,8 +49,14 @@ mod tests {
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
-        let ids = [Id::Composer, Id::Stream, Id::Status, Id::GlobalEvents];
-        assert_eq!(ids.len(), 4);
+        let ids = [
+            Id::Activity,
+            Id::Composer,
+            Id::Stream,
+            Id::Status,
+            Id::GlobalEvents,
+        ];
+        assert_eq!(ids.len(), 5);
     }
 
     #[test]

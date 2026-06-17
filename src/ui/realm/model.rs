@@ -7,7 +7,7 @@ use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, Composer, GlobalEvents, StatusLine, StreamView,
 };
-use crate::ui::realm::projection::{plan_line_commit, render_session_lines_with_style};
+use crate::ui::realm::projection::{plan_line_commit, render_session_lines_with_style_and_tick};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{
@@ -26,6 +26,7 @@ use tuirealm::subscription::{EventClause, Sub, SubClause};
 
 const MIN_STREAM_HEIGHT: u16 = 1;
 const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
+const ACTIVITY_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
@@ -35,6 +36,7 @@ struct LayoutMetrics {
     viewport_height: u16,
     stream_height: u16,
     stream_composer_gap_height: u16,
+    activity_height: u16,
     composer_height: u16,
     status_height: u16,
 }
@@ -42,8 +44,28 @@ struct LayoutMetrics {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LayoutAreas {
     stream: ratatui::layout::Rect,
+    activity: ratatui::layout::Rect,
     composer: ratatui::layout::Rect,
     status: ratatui::layout::Rect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupSelectionMetadata {
+    pub provider_profile: String,
+    pub current_model: String,
+    pub current_theme: String,
+    pub current_working_directory: String,
+}
+
+impl Default for StartupSelectionMetadata {
+    fn default() -> Self {
+        Self {
+            provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+            current_model: "openai/gpt-5.5".to_string(),
+            current_theme: "default".to_string(),
+            current_working_directory: ".".to_string(),
+        }
+    }
 }
 
 pub struct Model<T: MisoTerminal = RealmTerminal> {
@@ -62,6 +84,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     quit: bool,
     redraw: bool,
     theme: UiTheme,
+    startup_metadata: StartupSelectionMetadata,
+    startup_banner_inserted: bool,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -69,6 +93,7 @@ struct ModelOpts<T = RealmTerminal> {
     agent_events: Option<AgentEventSource>,
     terminal: Option<T>,
     theme: UiTheme,
+    startup_metadata: StartupSelectionMetadata,
 }
 
 impl ModelOpts<RealmTerminal> {
@@ -76,12 +101,14 @@ impl ModelOpts<RealmTerminal> {
         command_sink: AgentCommandSink,
         agent_events: AgentEventReceiver,
         theme: UiTheme,
+        startup_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
         Ok(Self {
             command_sink: Some(command_sink),
             agent_events: Some(AgentEventSource::new(agent_events)),
             terminal: Some(RealmTerminal::new()?),
             theme,
+            startup_metadata,
         })
     }
 }
@@ -94,6 +121,7 @@ impl<T> ModelOpts<T> {
             agent_events: None,
             terminal: None,
             theme,
+            startup_metadata: StartupSelectionMetadata::default(),
         }
     }
 
@@ -118,8 +146,14 @@ impl Model<RealmTerminal> {
         command_sink: AgentCommandSink,
         agent_events: AgentEventReceiver,
         theme: UiTheme,
+        startup_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
-        Self::new(ModelOpts::runtime(command_sink, agent_events, theme)?)
+        Self::new(ModelOpts::runtime(
+            command_sink,
+            agent_events,
+            theme,
+            startup_metadata,
+        )?)
     }
 }
 
@@ -142,6 +176,8 @@ impl<T: MisoTerminal> Model<T> {
             quit: false,
             redraw: true,
             theme: opts.theme,
+            startup_metadata: opts.startup_metadata,
+            startup_banner_inserted: false,
         })
     }
 
@@ -163,6 +199,8 @@ impl<T: MisoTerminal> Model<T> {
             quit: false,
             redraw: true,
             theme: opts.theme,
+            startup_metadata: opts.startup_metadata,
+            startup_banner_inserted: false,
         })
     }
 
@@ -182,6 +220,7 @@ impl<T: MisoTerminal> Model<T> {
         let mut app: RealmApp = Application::init(listener_cfg);
         app.mount(Id::Composer, Box::new(composer), Vec::new())?;
         app.mount(Id::Stream, Box::new(StreamView::new()), Vec::new())?;
+        app.mount(Id::Activity, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(Id::Status, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(
             Id::GlobalEvents,
@@ -211,12 +250,18 @@ impl<T: MisoTerminal> Model<T> {
         PollStrategy::Once(Duration::from_millis(16))
     }
 
+    fn activity_text(&self) -> String {
+        match &self.turn {
+            TurnSummary::Streaming => {
+                crate::ui::realm::thinking_indicator::live_activity_status(self.status_tick)
+            }
+            TurnSummary::Idle | TurnSummary::Interrupted | TurnSummary::Error(_) => String::new(),
+        }
+    }
+
     fn status_text(&self) -> String {
         match &self.turn {
-            TurnSummary::Idle => String::new(),
-            TurnSummary::Streaming => {
-                crate::ui::realm::thinking_indicator::live_thinking_status(self.status_tick)
-            }
+            TurnSummary::Idle | TurnSummary::Streaming => String::new(),
             TurnSummary::Interrupted => "interrupted".to_string(),
             TurnSummary::Error(err) => {
                 format!("error: {}", SafeText::from_raw(err).as_str())
@@ -232,6 +277,14 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             TurnSummary::Idle
         }
+    }
+
+    fn refresh_activity(&mut self) {
+        let _ = self.app.attr(
+            &Id::Activity,
+            Attribute::Content,
+            AttrValue::String(self.activity_text()),
+        );
     }
 
     fn refresh_status(&mut self) {
@@ -311,8 +364,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn replan_session(&mut self, session: &Session) {
-        let rendered =
-            render_session_lines_with_style(session, &self.theme, self.current_stream_width());
+        let rendered = render_session_lines_with_style_and_tick(
+            session,
+            &self.theme,
+            self.current_stream_width(),
+            self.status_tick,
+        );
         let stream_height = self.current_stream_height();
         let plan = plan_line_commit(
             &rendered,
@@ -358,7 +415,12 @@ impl<T: MisoTerminal> Model<T> {
         };
 
         let terminal_height = terminal.size().map(|(_, height)| height).unwrap_or(24);
-        Self::layout_metrics(self.composer_line_count(), terminal_height).stream_height
+        Self::layout_metrics(
+            self.composer_line_count(),
+            terminal_height,
+            self.activity_visible(),
+        )
+        .stream_height
     }
 
     fn current_stream_width(&self) -> u16 {
@@ -387,11 +449,13 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
                 self.turn = Self::turn_from_session(&session);
                 self.apply_session_snapshot(session);
+                self.refresh_activity();
                 self.refresh_status();
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Error(err)) => {
                 self.turn = TurnSummary::Error(err.to_string());
+                self.refresh_activity();
                 self.refresh_status();
                 self.redraw = true;
             }
@@ -408,6 +472,7 @@ impl<T: MisoTerminal> Model<T> {
         self.send_agent_command(Command::Enqueue(UserMessage::new(text)));
         self.clear_composer();
         self.turn = TurnSummary::Streaming;
+        self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
     }
@@ -420,7 +485,9 @@ impl<T: MisoTerminal> Model<T> {
         }
         if matches!(self.turn, TurnSummary::Streaming) {
             self.status_tick = self.status_tick.wrapping_add(1);
+            self.replan_latest_session();
         }
+        self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
     }
@@ -453,6 +520,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.last_interrupt = Some(now);
             }
         }
+        self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
     }
@@ -479,6 +547,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn run_loop(&mut self) -> io::Result<()> {
+        self.insert_startup_banner_once();
         self.view()?;
 
         while !self.quit {
@@ -497,6 +566,60 @@ impl<T: MisoTerminal> Model<T> {
         Ok(())
     }
 
+    fn insert_startup_banner_once(&mut self) {
+        if self.startup_banner_inserted {
+            return;
+        }
+
+        let Some(terminal) = self.terminal.as_mut() else {
+            self.startup_banner_inserted = true;
+            return;
+        };
+
+        let lines = Self::startup_banner_lines(&self.startup_metadata);
+        if let Err(err) = terminal.insert_history(lines) {
+            tracing::warn!(error = %err, "failed to insert startup banner into terminal history");
+        }
+
+        self.startup_banner_inserted = true;
+    }
+
+    fn startup_banner_lines(
+        metadata: &StartupSelectionMetadata,
+    ) -> Vec<ratatui::text::Line<'static>> {
+        const BANNER_ART: [&str; 6] = [
+            "███╗   ███╗██╗███████╗ ██████╗",
+            "████╗ ████║██║██╔════╝██╔═══██╗",
+            "██╔████╔██║██║███████╗██║   ██║",
+            "██║╚██╔╝██║██║╚════██║██║   ██║",
+            "██║ ╚═╝ ██║██║███████║╚██████╔╝",
+            "╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝",
+        ];
+        let details = [
+            format!("version: {}", env!("CARGO_PKG_VERSION")),
+            format!("provider: {}", metadata.provider_profile),
+            format!("model: {}", metadata.current_model),
+            format!("cwd: {}", metadata.current_working_directory),
+            format!("theme: {}", metadata.current_theme),
+            String::new(),
+        ];
+
+        let mut lines = BANNER_ART
+            .into_iter()
+            .zip(details)
+            .map(|(art, detail)| {
+                let text = if detail.is_empty() {
+                    format!("{art:<31}  │")
+                } else {
+                    format!("{art:<31}  │  {detail}")
+                };
+                ratatui::text::Line::from(text)
+            })
+            .collect::<Vec<_>>();
+        lines.push(ratatui::text::Line::default());
+        lines
+    }
+
     fn restore_terminal(&mut self) -> io::Result<()> {
         self.flush_stable_uncommitted_lines();
         if let Some(terminal) = self.terminal.as_mut() {
@@ -511,8 +634,12 @@ impl<T: MisoTerminal> Model<T> {
             return;
         };
 
-        let rendered =
-            render_session_lines_with_style(session, &self.theme, self.current_stream_width());
+        let rendered = render_session_lines_with_style_and_tick(
+            session,
+            &self.theme,
+            self.current_stream_width(),
+            self.status_tick,
+        );
         let flush_until = rendered.stable_line_count.min(rendered.lines.len());
         let committed = self.projection.committed_line_count.min(flush_until);
         if committed >= flush_until {
@@ -534,19 +661,21 @@ impl<T: MisoTerminal> Model<T> {
 
     pub fn view(&mut self) -> io::Result<()> {
         let composer_line_count = self.composer_line_count();
+        let activity_visible = self.activity_visible();
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
 
         let terminal_size = terminal.size().unwrap_or((24, 24));
         let terminal_height = terminal_size.1;
-        let metrics = Self::layout_metrics(composer_line_count, terminal_height);
+        let metrics = Self::layout_metrics(composer_line_count, terminal_height, activity_visible);
 
         let app = &mut self.app;
         terminal.draw_with_height(metrics.viewport_height, |frame| {
             let areas = Self::layout_areas(frame.area(), metrics);
 
             app.view(&Id::Stream, frame, areas.stream);
+            app.view(&Id::Activity, frame, areas.activity);
             app.view(&Id::Composer, frame, areas.composer);
             app.view(&Id::Status, frame, areas.status);
         })?;
@@ -558,12 +687,19 @@ impl<T: MisoTerminal> Model<T> {
         self.composer_line_count
     }
 
-    fn composer_height(line_count: usize, terminal_height: u16) -> u16 {
+    fn activity_visible(&self) -> bool {
+        matches!(self.turn, TurnSummary::Streaming)
+    }
+
+    fn composer_height(line_count: usize, terminal_height: u16, activity_visible: bool) -> u16 {
         let preferred_height = u16::try_from(line_count)
             .unwrap_or(u16::MAX)
             .saturating_add(COMPOSER_BORDER_HEIGHT)
             .max(MIN_COMPOSER_HEIGHT);
-        let reserved_height = MIN_STREAM_HEIGHT + STREAM_COMPOSER_GAP_HEIGHT + STATUS_HEIGHT;
+        let reserved_height = MIN_STREAM_HEIGHT
+            + STREAM_COMPOSER_GAP_HEIGHT
+            + STATUS_HEIGHT
+            + if activity_visible { ACTIVITY_HEIGHT } else { 0 };
         let max_height = terminal_height
             .saturating_sub(reserved_height)
             .max(MIN_COMPOSER_HEIGHT);
@@ -571,14 +707,23 @@ impl<T: MisoTerminal> Model<T> {
         preferred_height.min(max_height)
     }
 
-    fn layout_metrics(line_count: usize, terminal_height: u16) -> LayoutMetrics {
-        let composer_height = Self::composer_height(line_count, terminal_height);
-        let desired_height =
-            MIN_STREAM_HEIGHT + STREAM_COMPOSER_GAP_HEIGHT + STATUS_HEIGHT + composer_height;
+    fn layout_metrics(
+        line_count: usize,
+        terminal_height: u16,
+        activity_visible: bool,
+    ) -> LayoutMetrics {
+        let activity_height = if activity_visible { ACTIVITY_HEIGHT } else { 0 };
+        let composer_height = Self::composer_height(line_count, terminal_height, activity_visible);
+        let desired_height = MIN_STREAM_HEIGHT
+            + STREAM_COMPOSER_GAP_HEIGHT
+            + activity_height
+            + STATUS_HEIGHT
+            + composer_height;
         let viewport_height = desired_height.min(terminal_height);
         let stream_height = viewport_height
             .saturating_sub(STATUS_HEIGHT)
             .saturating_sub(STREAM_COMPOSER_GAP_HEIGHT)
+            .saturating_sub(activity_height)
             .saturating_sub(composer_height)
             .max(MIN_STREAM_HEIGHT.min(viewport_height));
 
@@ -586,6 +731,7 @@ impl<T: MisoTerminal> Model<T> {
             viewport_height,
             stream_height,
             stream_composer_gap_height: STREAM_COMPOSER_GAP_HEIGHT,
+            activity_height,
             composer_height,
             status_height: STATUS_HEIGHT,
         }
@@ -597,6 +743,7 @@ impl<T: MisoTerminal> Model<T> {
             .constraints([
                 Constraint::Length(metrics.stream_height),
                 Constraint::Length(metrics.stream_composer_gap_height),
+                Constraint::Length(metrics.activity_height),
                 Constraint::Length(metrics.composer_height),
                 Constraint::Length(metrics.status_height),
             ])
@@ -604,8 +751,9 @@ impl<T: MisoTerminal> Model<T> {
 
         LayoutAreas {
             stream: chunks[0],
-            composer: chunks[2],
-            status: chunks[3],
+            activity: chunks[2],
+            composer: chunks[3],
+            status: chunks[4],
         }
     }
 }
@@ -618,6 +766,7 @@ mod tests {
         AssistantTurn, ContentBlock, Item, ResponseItem, Session, ThinkingItem, ThinkingItemStatus,
         ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
     };
+    use crate::ui::realm::projection::render_session_lines_with_style;
     use crate::ui::realm::types::{Id, UiMsg};
     use ratatui::Frame;
     use ratatui::text::Line;
@@ -690,6 +839,15 @@ mod tests {
             .unwrap_string()
     }
 
+    fn activity_text(model: &Model) -> String {
+        model
+            .app
+            .state(&Id::Activity)
+            .unwrap()
+            .unwrap_single()
+            .unwrap_string()
+    }
+
     fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
         lines.iter().map(ToString::to_string).collect()
     }
@@ -722,6 +880,7 @@ mod tests {
     fn validation_app_mounts_initial_components() {
         let app = Model::<RealmTerminal>::validation_app().unwrap();
 
+        assert!(app.mounted(&Id::Activity));
         assert!(app.mounted(&Id::Composer));
         assert!(app.mounted(&Id::Stream));
         assert!(app.mounted(&Id::Status));
@@ -755,6 +914,30 @@ mod tests {
     }
 
     #[test]
+    fn startup_banner_is_inserted_once_before_first_view() {
+        let terminal = FakeTerminal {
+            last_height: 24,
+            ..FakeTerminal::default()
+        };
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        model.insert_startup_banner_once();
+        model.insert_startup_banner_once();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.inserted.len(), 1);
+        let inserted = line_texts(&terminal.inserted[0]);
+        assert!(inserted[0].contains("version: 0.1.0"));
+        assert!(inserted[1].contains("provider: openai_oauth"));
+        assert!(inserted[3].contains("cwd: ."));
+        assert!(inserted[4].contains("theme: default"));
+        assert_eq!(inserted.last().cloned(), Some(String::new()));
+    }
+
+    #[test]
     fn update_handles_tick_redraw_and_quit() {
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -779,7 +962,8 @@ mod tests {
                 .unwrap();
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
-        assert!(status_text(&model).contains("Thought"));
+        assert_eq!(activity_text(&model), "⠋ working...");
+        assert_eq!(status_text(&model), "");
 
         let mut session = Session::default();
         session
@@ -790,6 +974,7 @@ mod tests {
 
         model.turn = TurnSummary::Streaming;
         model.update(UiMsg::Interrupt);
+        assert_eq!(activity_text(&model), "");
         assert_eq!(status_text(&model), "interrupted");
 
         model.update(UiMsg::Agent(AgentEvent::Error(
@@ -799,18 +984,19 @@ mod tests {
     }
 
     #[test]
-    fn spinner_advances_on_tick_while_streaming() {
+    fn activity_text_spins_while_streaming() {
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
         model.update(UiMsg::SubmitComposer("hello".to_string()));
-        let first = status_text(&model);
+        let first = activity_text(&model);
 
         model.update(UiMsg::Tick);
-        let second = status_text(&model);
+        let second = activity_text(&model);
 
-        assert_ne!(first, second);
-        assert!(second.contains("Thought"));
+        assert_eq!(first, "⠋ working...");
+        assert_eq!(second, "⠙ working...");
+        assert_eq!(status_text(&model), "");
     }
 
     #[test]
@@ -852,7 +1038,8 @@ mod tests {
         assert_eq!(drained, 1);
         assert_eq!(model.projection.live_text.as_str(), "");
         assert_eq!(model.turn, TurnSummary::Streaming);
-        assert!(status_text(&model).contains("Thought"));
+        assert_eq!(activity_text(&model), "⠋ working...");
+        assert_eq!(status_text(&model), "");
         assert!(model.redraw);
     }
 
@@ -916,7 +1103,7 @@ mod tests {
         assert_eq!(model.projection.committed_line_count, 0);
         assert_eq!(
             normalize_rendered_text(model.projection.live_text.as_str()),
-            "> hello\n\n\n partial\n"
+            "> hello\n\n⏺ partial"
         );
         assert_eq!(
             normalize_rendered_text(
@@ -927,7 +1114,7 @@ mod tests {
                     .unwrap_single()
                     .unwrap_string()
             ),
-            "> hello\n\n\n partial\n"
+            "> hello\n\n⏺ partial"
         );
     }
 
@@ -946,7 +1133,7 @@ mod tests {
 
         assert_eq!(
             normalize_rendered_text(model.projection.live_text.as_str()),
-            "\n safeunsafe\n"
+            "⏺ safeunsafe"
         );
     }
 
@@ -966,7 +1153,7 @@ mod tests {
         assert_eq!(model.projection.committed_line_count, 0);
         assert_eq!(
             normalize_rendered_text(model.projection.live_text.as_str()),
-            "> hello\n\n\n hi\n there\n"
+            "> hello\n\n⏺ hi\n  there"
         );
     }
 
@@ -986,8 +1173,8 @@ mod tests {
 
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
-        assert_eq!(terminal.inserted[0].len(), 4);
-        assert_eq!(model.projection.committed_line_count, 4);
+        assert_eq!(terminal.inserted[0].len(), 2);
+        assert_eq!(model.projection.committed_line_count, 2);
     }
 
     #[test]
@@ -1010,7 +1197,7 @@ mod tests {
         assert_eq!(model.projection.committed_line_count, 0);
         assert_eq!(
             normalize_rendered_text(model.projection.live_text.as_str()),
-            "\n hi\n"
+            "⏺ hi"
         );
     }
 
@@ -1150,10 +1337,10 @@ mod tests {
 
         model.update(UiMsg::ComposerChanged(4));
 
-        assert_eq!(model.projection.committed_line_count, 6);
+        assert_eq!(model.projection.committed_line_count, 4);
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
-        assert_eq!(terminal.inserted[0].len(), 6);
+        assert_eq!(terminal.inserted[0].len(), 4);
     }
 
     #[test]
@@ -1174,10 +1361,10 @@ mod tests {
         model.apply_session_snapshot(session);
         model.update(UiMsg::ComposerChanged(3));
 
-        assert_eq!(model.projection.committed_line_count, 2);
+        assert_eq!(model.projection.committed_line_count, 1);
         assert_eq!(
             normalize_rendered_text(model.projection.live_text.as_str()),
-            " partial\n"
+            "  partial"
         );
     }
 
@@ -1204,7 +1391,7 @@ mod tests {
 
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
-        assert_eq!(terminal.inserted[0].len(), 4);
+        assert_eq!(terminal.inserted[0].len(), 2);
         assert!(terminal.restored);
     }
 
@@ -1231,13 +1418,13 @@ mod tests {
 
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
-        assert_eq!(terminal.inserted[0].len(), 2);
+        assert_eq!(terminal.inserted[0].len(), 1);
         assert_eq!(
             terminal.inserted[0]
                 .iter()
                 .map(|line| line.to_string().trim_end().to_string())
                 .collect::<Vec<_>>(),
-            vec!["".to_string(), " stable".to_string()]
+            vec!["⏺ stable".to_string()]
         );
     }
 
@@ -1421,8 +1608,10 @@ mod tests {
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
 
+        model.refresh_activity();
         model.refresh_status();
 
+        assert_eq!(activity_text(&model), "");
         assert_eq!(status_text(&model), "");
     }
 
@@ -1433,7 +1622,7 @@ mod tests {
                 .unwrap();
 
         assert_eq!(
-            Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24),
+            Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24, false),
             3
         );
         let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
@@ -1452,44 +1641,61 @@ mod tests {
         model.process_realm_messages(msg.into_iter().collect());
 
         assert_eq!(
-            Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24),
+            Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24, false),
             4
         );
     }
 
     #[test]
     fn composer_height_uses_available_layout_space() {
-        assert_eq!(Model::<RealmTerminal>::composer_height(30, 24), 21);
+        assert_eq!(Model::<RealmTerminal>::composer_height(30, 24, false), 21);
     }
 
     #[test]
     fn composer_height_keeps_minimum_for_small_viewports() {
-        assert_eq!(Model::<RealmTerminal>::composer_height(30, 4), 3);
+        assert_eq!(Model::<RealmTerminal>::composer_height(30, 4, false), 3);
     }
 
     #[test]
     fn layout_metrics_use_full_terminal_height_cap() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(30, 10);
+        let metrics = Model::<RealmTerminal>::layout_metrics(30, 10, false);
 
         assert_eq!(metrics.viewport_height, 10);
         assert_eq!(metrics.stream_height, 1);
         assert_eq!(metrics.stream_composer_gap_height, 1);
+        assert_eq!(metrics.activity_height, 0);
         assert_eq!(metrics.status_height, 1);
         assert_eq!(metrics.composer_height, 7);
     }
 
     #[test]
     fn layout_areas_order_stream_composer_status() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(2, 10);
+        let metrics = Model::<RealmTerminal>::layout_metrics(2, 10, false);
         let areas = Model::<RealmTerminal>::layout_areas(
             ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
             metrics,
         );
 
         assert_eq!(areas.stream.y, 0);
+        assert_eq!(areas.activity.height, 0);
         assert_eq!(areas.composer.y, areas.stream.bottom() + 1);
         assert_eq!(areas.status.y, areas.composer.bottom());
         assert_eq!(areas.status.bottom(), metrics.viewport_height);
+    }
+
+    #[test]
+    fn layout_areas_insert_activity_row_while_streaming() {
+        let metrics = Model::<RealmTerminal>::layout_metrics(2, 10, true);
+        let areas = Model::<RealmTerminal>::layout_areas(
+            ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
+            metrics,
+        );
+
+        assert_eq!(areas.stream.y, 0);
+        assert_eq!(areas.activity.height, 1);
+        assert_eq!(areas.activity.y, areas.stream.bottom() + 1);
+        assert_eq!(areas.composer.y, areas.activity.bottom());
+        assert_eq!(areas.status.y, areas.composer.bottom());
     }
 
     #[test]
@@ -1576,7 +1782,7 @@ mod tests {
         model.view().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
-        // Height = 1 (stream) + 1 (gap) + 1 (status) + 3 (composer minimum) = 6
+        // Height = 1 (stream) + 1 (gap) + 3 (composer minimum) + 1 (status) = 6
         assert_eq!(terminal.last_height, 6);
     }
 
@@ -1609,7 +1815,7 @@ mod tests {
         model.view().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
-        // Height = 1 (stream) + 1 (gap) + 1 (status) + 6 (composer: 4 lines + border) = 9
+        // Height = 1 (stream) + 1 (gap) + 6 (composer: 4 lines + separators) + 1 (status) = 9
         assert_eq!(terminal.last_height, 9);
     }
 
@@ -1667,6 +1873,25 @@ mod tests {
     }
 
     #[test]
+    fn run_loop_inserts_startup_banner_before_rendering() {
+        let terminal = FakeTerminal {
+            last_height: 24,
+            ..FakeTerminal::default()
+        };
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        model.quit = true;
+
+        model.run_loop().unwrap();
+
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.inserted.len(), 1);
+        assert!(line_texts(&terminal.inserted[0])[0].contains("version: 0.1.0"));
+    }
+
+    #[test]
     fn render_includes_stream_status_and_composer_areas() {
         let terminal = TestBackendTerminal::new(80, 24);
         let mut model = Model::new_test(
@@ -1681,20 +1906,27 @@ mod tests {
         let buffer = &terminal.terminal.backend().buffer();
         let area = buffer.area();
 
-        // Verify layout: stream at top, then one blank spacer row, then composer,
-        // then plain status.
+        // Verify layout: stream at top, then one blank spacer row, then streaming
+        // activity, then separator Composer, then plain status.
         assert_eq!(area.width, 80);
         assert_eq!(area.height, 24);
 
         let spacer_row = buffer_row_string(buffer, 1);
-        let composer_top_border_row = buffer_row_string(buffer, 2);
+        let activity_row = buffer_row_string(buffer, 2);
+        let composer_top_separator_row = buffer_row_string(buffer, 3);
 
         assert!(spacer_row.trim().is_empty(), "spacer row should be blank");
-        assert!(composer_top_border_row.contains('┌') || composer_top_border_row.contains('╭'));
+        assert!(activity_row.contains("working..."));
+        assert!(
+            composer_top_separator_row
+                .trim()
+                .chars()
+                .all(|ch| ch == '─')
+        );
     }
 
     #[test]
-    fn main_view_stays_panel_less_with_boxed_composer_and_plain_status() {
+    fn main_view_stays_panel_less_with_separator_composer_and_plain_status() {
         let terminal = TestBackendTerminal::new(80, 24);
         let mut model = Model::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
@@ -1708,14 +1940,18 @@ mod tests {
 
         let stream_row = buffer_row_string(buffer, 0);
         let spacer_row = buffer_row_string(buffer, 1);
-        let composer_top_border_row = buffer_row_string(buffer, 2);
+        let composer_top_separator_row = buffer_row_string(buffer, 2);
         let status_row = buffer_row_string(buffer, 5);
 
         assert!(!stream_row.contains('┌'));
         assert!(!stream_row.contains('│'));
         assert!(spacer_row.trim().is_empty());
-        assert!(composer_top_border_row.contains('┌') || composer_top_border_row.contains('╭'));
-        assert!(composer_top_border_row.contains('┐') || composer_top_border_row.contains('╮'));
+        assert!(
+            composer_top_separator_row
+                .trim()
+                .chars()
+                .all(|ch| ch == '─')
+        );
         assert!(!status_row.contains('┌'));
         assert!(!status_row.contains('│'));
         assert!(!status_row.contains('─'));
