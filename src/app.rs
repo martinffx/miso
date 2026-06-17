@@ -116,9 +116,7 @@ impl MisoAgent {
         let (session_runtime, mut initial_session) =
             SessionRuntime::start(session_store, startup_mode)
                 .map_err(map_session_runtime_error)?;
-        if matches!(startup_mode, StartupSessionMode::New) {
-            initial_session = Session::with_settings(initial_settings.clone());
-        }
+        initial_session.replace_settings(initial_settings.clone());
         Ok(Self {
             provider,
             initial_settings,

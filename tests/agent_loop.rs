@@ -126,12 +126,9 @@ fn start_runtime_with_settings(
     mode: StartupSessionMode,
     settings: CallSettings,
 ) -> (SessionRuntime, Session) {
-    let (runtime, session) = start_runtime(store, mode);
-    if matches!(mode, StartupSessionMode::New) {
-        (runtime, Session::with_settings(settings))
-    } else {
-        (runtime, session)
-    }
+    let (runtime, mut session) = start_runtime(store, mode);
+    session.replace_settings(settings);
+    (runtime, session)
 }
 
 async fn wait_for_snapshot(
@@ -940,7 +937,7 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -958,17 +955,63 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     cmd_tx.send(Command::Cancel).unwrap();
 
     let cancelled = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().len() == 1 && !session.is_in_flight()
+        session.turns().len() == 1
+            && !session.is_in_flight()
+            && session.pending_user_turn_ids().is_empty()
     })
     .await;
 
     drop(cmd_tx);
     let _ = handle.await;
 
+    let persisted = store.read(cancelled.id()).unwrap();
+
     assert_eq!(queued.id(), cancelled.id());
     assert_eq!(
         user_turn_text(&cancelled.turns()[0]).as_deref(),
         Some("hello")
+    );
+    assert!(cancelled.pending_user_turn_ids().is_empty());
+    assert!(persisted.session.pending_user_turn_ids().is_empty());
+}
+
+#[tokio::test]
+async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(vec![StreamScript::Finite(vec![])], observations.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let mut session = finalized_session("saved", "history");
+    session.replace_settings(CallSettings::with_model("stale/model"));
+    let record = stored_record(session, Utc::now());
+    store.write(&record).unwrap();
+    let settings = CallSettings::with_model("current/model");
+    let (runtime, session) = start_runtime_with_settings(
+        store,
+        StartupSessionMode::Resume(record.id),
+        settings.clone(),
+    );
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    let snapshot = next_snapshot(&mut event_rx).await;
+    assert_eq!(snapshot.settings().model, "current/model");
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("follow up")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        observations.settings.lock().unwrap()[0].model,
+        "current/model"
     );
 }
 
@@ -1023,7 +1066,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -1041,7 +1084,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         .send(Command::Enqueue(UserMessage::new("first")))
         .unwrap();
 
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+    let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
             && session
                 .turns()
@@ -1051,10 +1094,13 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
                 == Some("partial")
     })
     .await;
+    let initial_record = store.read(streaming.id()).unwrap();
 
     cmd_tx
         .send(Command::SetModel("gpt-after".to_string()))
         .unwrap();
+    tokio::task::yield_now().await;
+    let after_set_model = store.read(streaming.id()).unwrap();
     cmd_tx.send(Command::Cancel).unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
@@ -1070,6 +1116,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let _ = handle.await;
 
     let seen = seen_settings.lock().unwrap().clone();
+    assert_eq!(after_set_model.updated_at, initial_record.updated_at);
     assert_eq!(
         seen,
         vec!["gpt-before".to_string(), "gpt-after".to_string()]

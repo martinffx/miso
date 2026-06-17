@@ -151,7 +151,7 @@ pub struct Composer {
     theme: UiTheme,
     line_count: usize,
     picker_active: bool,
-    start_position_hint: bool,
+    cursor_column_hint: Option<usize>,
 }
 
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
@@ -176,7 +176,7 @@ impl Composer {
             theme,
             line_count: 1,
             picker_active: false,
-            start_position_hint: true,
+            cursor_column_hint: Some(0),
         }
     }
 
@@ -218,7 +218,7 @@ impl Composer {
     pub fn clear(&mut self) {
         self.component = Self::textarea(self.theme.clone());
         self.line_count = 1;
-        self.start_position_hint = true;
+        self.cursor_column_hint = Some(0);
     }
 
     fn apply_theme(&mut self, theme: UiTheme) {
@@ -244,7 +244,63 @@ impl Composer {
     }
 
     fn is_at_start_position(&self) -> bool {
-        self.start_position_hint && !self.current_text().contains('\n')
+        matches!(self.cursor_column_hint, Some(0)) && !self.current_text().contains('\n')
+    }
+
+    fn update_cursor_hint_after_paste(&mut self, previous_text: &str, inserted_text: &str) {
+        let current_text = self.current_text();
+        if previous_text.contains('\n')
+            || current_text.contains('\n')
+            || inserted_text.contains('\n')
+        {
+            self.cursor_column_hint = None;
+            return;
+        }
+
+        self.cursor_column_hint = self.cursor_column_hint.map(|cursor| {
+            cursor
+                .saturating_add(inserted_text.chars().count())
+                .min(current_text.chars().count())
+        });
+    }
+
+    fn update_cursor_hint(&mut self, action: &ComposerAction, previous_text: &str) {
+        let current_text = self.current_text();
+        if previous_text.contains('\n') || current_text.contains('\n') {
+            self.cursor_column_hint = None;
+            return;
+        }
+
+        let current_len = current_text.chars().count();
+        self.cursor_column_hint = match action {
+            ComposerAction::GoTo(Position::Begin) => Some(0),
+            ComposerAction::GoTo(Position::End) => Some(current_len),
+            ComposerAction::GoTo(Position::At(_)) => None,
+            ComposerAction::Type(_) => self
+                .cursor_column_hint
+                .map(|cursor| cursor.saturating_add(1).min(current_len)),
+            ComposerAction::Move(Direction::Left) => self
+                .cursor_column_hint
+                .map(|cursor| cursor.saturating_sub(1)),
+            ComposerAction::Move(Direction::Right) => self
+                .cursor_column_hint
+                .map(|cursor| cursor.saturating_add(1).min(current_len)),
+            ComposerAction::Delete => self
+                .cursor_column_hint
+                .map(|cursor| cursor.saturating_sub(1).min(current_len)),
+            ComposerAction::Cancel | ComposerAction::DelLineByEnd => self
+                .cursor_column_hint
+                .map(|cursor| cursor.min(current_len)),
+            ComposerAction::DelLineByHead => Some(0),
+            ComposerAction::Move(Direction::Up)
+            | ComposerAction::Move(Direction::Down)
+            | ComposerAction::Newline
+            | ComposerAction::DelWord
+            | ComposerAction::DelNextWord
+            | ComposerAction::MoveWordBack
+            | ComposerAction::MoveWordForward => None,
+            ComposerAction::Submit | ComposerAction::Interrupt => self.cursor_column_hint,
+        };
     }
 
     fn line_count(&self) -> usize {
@@ -278,6 +334,10 @@ impl Composer {
         let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
         match key {
+            KeyEvent {
+                code: Key::Char('c' | 'C'),
+                ..
+            } if is_ctrl => Some(UiMsg::PickerClose),
             KeyEvent {
                 code: Key::Enter, ..
             } => Some(UiMsg::PickerSelect),
@@ -357,7 +417,9 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
     fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
         if let Event::Paste(text) = ev {
             let sanitized = sanitize_terminal_text(text);
+            let previous_text = self.current_text();
             self.component.paste(&sanitized);
+            self.update_cursor_hint_after_paste(&previous_text, &sanitized);
             self.line_count =
                 Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
             return Some(UiMsg::ComposerChanged(self.line_count()));
@@ -383,6 +445,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         }
 
         let action = key_to_action(key)?;
+        let previous_text = self.current_text();
 
         let result = match action {
             ComposerAction::Submit => return self.submit(),
@@ -405,7 +468,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             }
         };
 
-        self.start_position_hint = matches!(action, ComposerAction::GoTo(Position::Begin));
+        self.update_cursor_hint(&action, &previous_text);
 
         self.changed_msg(result)
     }
@@ -807,6 +870,35 @@ mod tests {
     }
 
     #[test]
+    fn typing_slash_after_left_arrow_to_column_zero_opens_command_picker() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+        composer.on(&key(Key::Left));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert_eq!(composer_text(&composer), "a");
+    }
+
+    #[test]
+    fn typing_slash_after_home_then_delete_still_opens_command_picker() {
+        let mut composer = Composer::new();
+        for ch in "ab".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        composer.on(&key(Key::Home));
+        composer.on(&key(Key::Delete));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert_eq!(composer_text(&composer), "b");
+    }
+
+    #[test]
     fn typing_question_mark_from_empty_opens_help() {
         let mut composer = Composer::new();
 
@@ -850,7 +942,18 @@ mod tests {
     }
 
     #[test]
-    fn theme_change_preserves_start_position_hint_and_cursor() {
+    fn active_picker_treats_ctrl_c_as_close_only() {
+        let mut composer = Composer::new();
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+
+        assert_eq!(
+            composer.on(&ctrl_key(Key::Char('c'))),
+            Some(UiMsg::PickerClose)
+        );
+    }
+
+    #[test]
+    fn theme_change_preserves_slash_picker_start_detection() {
         let mut composer = Composer::new();
         composer.on(&key(Key::Char('a')));
         composer.on(&ctrl_key(Key::Char('a')));

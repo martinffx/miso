@@ -15,6 +15,7 @@ pub struct Session {
     pub(crate) id: Uuid,
     pub(crate) turns: Vec<Turn>,
     pub(crate) pending_user_turn_ids: Vec<TurnId>,
+    #[serde(skip, default)]
     pub(crate) settings: CallSettings,
 }
 
@@ -226,6 +227,10 @@ impl Session {
         &self.settings
     }
 
+    pub fn replace_settings(&mut self, settings: CallSettings) {
+        self.settings = settings;
+    }
+
     pub fn set_model(&mut self, model: String) {
         self.settings.model = model;
     }
@@ -432,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn session_serde_round_trips_with_timestamps_and_settings() {
+    fn session_serde_omits_runtime_settings() {
         let base = Utc::now();
         let session = Session {
             id: Uuid::new_v4(),
@@ -460,7 +465,28 @@ mod tests {
         let json = serde_json::to_string(&session).unwrap();
         let round_trip: Session = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(round_trip, session);
+        assert!(!json.contains("settings"));
+        assert_eq!(round_trip.id(), session.id());
+        assert_eq!(round_trip.turns(), session.turns());
+        assert_eq!(
+            round_trip.pending_user_turn_ids(),
+            session.pending_user_turn_ids()
+        );
+        assert_eq!(round_trip.settings(), &CallSettings::default());
+    }
+
+    #[test]
+    fn session_serde_accepts_records_without_runtime_settings() {
+        let json = serde_json::json!({
+            "id": Uuid::nil(),
+            "turns": [],
+            "pending_user_turn_ids": []
+        });
+
+        let session: Session = serde_json::from_value(json).unwrap();
+
+        assert_eq!(session.id(), Uuid::nil());
+        assert_eq!(session.settings(), &CallSettings::default());
     }
 
     #[test]

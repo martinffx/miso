@@ -50,14 +50,14 @@ _Avoid_: Session history, prompt text.
 
 **Command Registry**:
 The shared catalog of slash-command names, aliases, and descriptions used by the UI command surfaces.
-_Avoid_: Separate command lists, duplicated help text.
+_Avoid_: Divergent command picker and dispatcher definitions.
 
 **Command Picker**:
 The transient Status Area replacement that lists available Slash Commands for selection from the UI.
 _Avoid_: Persistent menu, transcript view.
 
 **Help Menu**:
-The transient Status Area replacement that presents in-place command help inside the UI.
+The transient Status Area replacement that presents in-place shortcut and command help inside the UI. `?` and `/help` intentionally open the same informational help surface.
 _Avoid_: External documentation, session output.
 
 **Model Picker**:

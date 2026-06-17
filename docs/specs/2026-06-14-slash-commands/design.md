@@ -76,7 +76,8 @@ Slash commands should provide a discoverable command surface in the terminal UI.
 - The Composer should stay input-focused and side-effect-free.
 - The `Model` remains the place where UI messages become side effects.
 - Native scrollback and viewport behavior must remain unchanged.
-- The command list, help menu, and dispatcher must share one registry to avoid drift.
+- The command list and dispatcher must share one registry to avoid drift.
+- The help menu is an informational surface intentionally shared by `?` and `/help`; it does not need to enumerate the registry.
 - Only exact registry matches are treated as slash commands; unknown slash input falls through as ordinary user text.
 - `?` help activation applies only when the Composer is empty in v1, so ordinary text entry is preserved.
 
@@ -239,7 +240,7 @@ src/ui/realm/slash/
 
 `registry.rs`:
 - define built-in command metadata;
-- expose one list for command picker and help menu;
+- expose one list for command picker and dispatcher;
 - provide exact lookup, alias resolution, and prefix filtering;
 - leave room for future skill and custom command sources.
 
@@ -432,7 +433,7 @@ Selecting a command can either:
 
 Typing `?` with an empty Composer opens help. Selecting or submitting `/help` opens the same help menu.
 
-The help menu is backed by the same registry but can show fuller descriptions and key hints. It is read-only in v1.
+The help menu is an informational shortcut surface. `?` and `/help` are two entry points to the same read-only help content in v1.
 
 ### Model Picker
 

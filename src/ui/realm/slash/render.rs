@@ -6,6 +6,7 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::slash::{PickerItem, PickerState};
+use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,11 +80,11 @@ pub fn render_picker_inline(
 
 fn format_row(item: &PickerItem) -> PickerRow {
     PickerRow {
-        primary: item.label.clone(),
+        primary: sanitize_terminal_text(&item.label),
         secondary: if item.current {
-            format!("{} [current]", item.description)
+            format!("{} [current]", sanitize_terminal_text(&item.description))
         } else {
-            item.description.clone()
+            sanitize_terminal_text(&item.description)
         },
     }
 }
@@ -116,5 +117,22 @@ mod tests {
         assert_eq!(picker_title(PickerKind::Help), "Help");
         assert_eq!(picker_title(PickerKind::Models), "Models");
         assert_eq!(picker_title(PickerKind::Themes), "Themes");
+    }
+
+    #[test]
+    fn row_formatting_sanitizes_terminal_escape_sequences() {
+        let picker = PickerState::new(
+            PickerKind::Models,
+            vec![PickerItem::new(
+                "model",
+                "bad\u{1b}[31mname",
+                "desc\u{1b}]52;c;AAAA\u{7}",
+            )],
+        );
+
+        let rows = picker_rows(&picker);
+
+        assert_eq!(rows[0].primary, "badname");
+        assert_eq!(rows[0].secondary, "desc");
     }
 }

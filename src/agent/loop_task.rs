@@ -19,11 +19,13 @@ pub async fn agent_task<P: Provider>(
     mut command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
-    _initial_settings: CallSettings,
+    initial_settings: CallSettings,
     initial_session: Session,
     mut session_runtime: SessionRuntime,
 ) -> Result<(), AgentError> {
     let mut session = initial_session;
+    let mut runtime_settings = initial_settings;
+    session.replace_settings(runtime_settings.clone());
     let mut allow_startup_call = !session.pending_user_turn_ids().is_empty();
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
@@ -44,6 +46,7 @@ pub async fn agent_task<P: Provider>(
                 &mut session_runtime,
                 &mut command_rx,
                 &event_tx,
+                &mut runtime_settings,
                 &mut allow_startup_call,
             )
             .await?
@@ -78,6 +81,7 @@ pub async fn agent_task<P: Provider>(
                 &mut session_runtime,
                 cmd,
                 &event_tx,
+                &mut runtime_settings,
                 &mut allow_startup_call,
             )
             .await?
@@ -97,6 +101,7 @@ pub async fn agent_task<P: Provider>(
                     &mut session_runtime,
                     cmd,
                     &event_tx,
+                    &mut runtime_settings,
                     &mut allow_startup_call,
                 ).await? {
                     StreamCommandAction::Continue => {}
@@ -129,12 +134,13 @@ async fn wait_for_stream_start<P: Provider>(
     session_runtime: &mut SessionRuntime,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
     event_tx: &mpsc::Sender<AgentEvent>,
+    runtime_settings: &mut CallSettings,
     allow_startup_call: &mut bool,
 ) -> Result<StartupAction, AgentError> {
     loop {
         let pending_turn_ids = session.pending_user_turn_ids().to_vec();
         let startup_prompt = prompt_turns_for_pending_call(session, &pending_turn_ids);
-        let startup_settings = session.settings().clone();
+        let startup_settings = runtime_settings.clone();
         let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
         tokio::pin!(startup);
 
@@ -150,7 +156,9 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::Cancel) => {
+                        let _ = session.take_pending_user_turns_for_call();
                         *allow_startup_call = false;
+                        persist_boundary(session_runtime, session, event_tx).await;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
                         }
@@ -164,7 +172,7 @@ async fn wait_for_stream_start<P: Provider>(
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
-                        *session = session_runtime.begin_new_session(session.settings().clone());
+                        *session = session_runtime.begin_new_session(runtime_settings.clone());
                         *allow_startup_call = false;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
@@ -172,8 +180,8 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Aborted);
                     }
                     Some(Command::SetModel(model)) => {
+                        runtime_settings.model = model.clone();
                         session.set_model(model);
-                        persist_boundary(session_runtime, session, event_tx).await;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
                         }
@@ -201,13 +209,16 @@ async fn process_idle_command(
     session_runtime: &mut SessionRuntime,
     cmd: Command,
     event_tx: &mpsc::Sender<AgentEvent>,
+    runtime_settings: &mut CallSettings,
     allow_startup_call: &mut bool,
 ) -> Result<IdleAction, AgentError> {
     match cmd {
         Command::Enqueue(msg) => {
             session.enqueue(msg);
             persist_boundary(session_runtime, session, event_tx).await;
-            let _ = send_snapshot(event_tx, session).await;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
             Ok(IdleAction::Continue)
         }
         Command::Cancel => Ok(IdleAction::Continue),
@@ -219,15 +230,19 @@ async fn process_idle_command(
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
             }
-            *session = session_runtime.begin_new_session(session.settings().clone());
+            *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
-            let _ = send_snapshot(event_tx, session).await;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
             Ok(IdleAction::Continue)
         }
         Command::SetModel(model) => {
+            runtime_settings.model = model.clone();
             session.set_model(model);
-            persist_boundary(session_runtime, session, event_tx).await;
-            let _ = send_snapshot(event_tx, session).await;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
             Ok(IdleAction::Continue)
         }
     }
@@ -244,6 +259,7 @@ async fn process_stream_command(
     session_runtime: &mut SessionRuntime,
     cmd: Option<Command>,
     event_tx: &mpsc::Sender<AgentEvent>,
+    runtime_settings: &mut CallSettings,
     allow_startup_call: &mut bool,
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
@@ -272,7 +288,7 @@ async fn process_stream_command(
         Some(Command::NewSession) => {
             session.interrupt_assistant_turn();
             persist_required(session_runtime, session, event_tx).await?;
-            *session = session_runtime.begin_new_session(session.settings().clone());
+            *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown);
@@ -280,8 +296,8 @@ async fn process_stream_command(
             Ok(StreamCommandAction::DropStream)
         }
         Some(Command::SetModel(model)) => {
+            runtime_settings.model = model.clone();
             session.set_model(model);
-            persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown);
             }
