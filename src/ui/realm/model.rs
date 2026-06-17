@@ -616,6 +616,7 @@ impl<T: MisoTerminal> Model<T> {
                 ratatui::text::Line::from(text)
             })
             .collect::<Vec<_>>();
+        lines.insert(0, ratatui::text::Line::default());
         lines.push(ratatui::text::Line::default());
         lines
     }
@@ -930,10 +931,11 @@ mod tests {
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
         let inserted = line_texts(&terminal.inserted[0]);
-        assert!(inserted[0].contains("version: 0.1.0"));
-        assert!(inserted[1].contains("provider: openai_oauth"));
-        assert!(inserted[3].contains("cwd: ."));
-        assert!(inserted[4].contains("theme: default"));
+        assert_eq!(inserted[0], "");
+        assert!(inserted[1].contains("version: 0.1.0"));
+        assert!(inserted[2].contains("provider: openai_oauth"));
+        assert!(inserted[4].contains("cwd: ."));
+        assert!(inserted[5].contains("theme: default"));
         assert_eq!(inserted.last().cloned(), Some(String::new()));
     }
 
@@ -1888,7 +1890,9 @@ mod tests {
 
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
-        assert!(line_texts(&terminal.inserted[0])[0].contains("version: 0.1.0"));
+        let inserted = line_texts(&terminal.inserted[0]);
+        assert_eq!(inserted[0], "");
+        assert!(inserted[1].contains("version: 0.1.0"));
     }
 
     #[test]
