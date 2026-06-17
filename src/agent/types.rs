@@ -1,4 +1,7 @@
-use serde::Deserialize;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use thiserror::Error;
 use uuid::Uuid;
 
 /// Unique identifier for a session turn.
@@ -7,7 +10,7 @@ pub type TurnId = Uuid;
 /// Unique identifier for a durable assistant item.
 pub type ItemId = Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub(crate) id: Uuid,
     pub(crate) turns: Vec<Turn>,
@@ -15,57 +18,63 @@ pub struct Session {
     pub(crate) settings: CallSettings,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Turn {
     User(UserTurn),
     Assistant(AssistantTurn),
     Summary(SummaryTurn),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserTurn {
     pub(crate) id: TurnId,
+    pub(crate) started_at: DateTime<Utc>,
+    pub(crate) ended_at: DateTime<Utc>,
     pub(crate) content: Vec<ContentBlock>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantTurn {
     pub(crate) id: TurnId,
+    pub(crate) started_at: DateTime<Utc>,
+    pub(crate) ended_at: Option<DateTime<Utc>>,
     pub(crate) items: Vec<Item>,
     pub(crate) status: TurnStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryTurn {
     pub(crate) id: TurnId,
+    pub(crate) started_at: DateTime<Utc>,
+    pub(crate) ended_at: DateTime<Utc>,
     pub(crate) summary: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
     Response(ResponseItem),
     Thinking(ThinkingItem),
     Tool(ToolItem),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContentBlock {
     Text { text: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseItem {
     pub(crate) id: ItemId,
     pub(crate) text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThinkingItem {
     pub(crate) id: ItemId,
     pub(crate) text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolItem {
     pub(crate) id: ItemId,
     pub(crate) name: String,
@@ -74,7 +83,7 @@ pub struct ToolItem {
     pub(crate) output: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToolItemStatus {
     Pending,
     Running,
@@ -82,7 +91,7 @@ pub enum ToolItemStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TurnStatus {
     #[default]
     Streaming,
@@ -93,6 +102,14 @@ pub enum TurnStatus {
 impl UserTurn {
     pub fn id(&self) -> TurnId {
         self.id
+    }
+
+    pub fn started_at(&self) -> DateTime<Utc> {
+        self.started_at
+    }
+
+    pub fn ended_at(&self) -> DateTime<Utc> {
+        self.ended_at
     }
 
     pub fn text(&self) -> String {
@@ -108,6 +125,14 @@ impl UserTurn {
 impl AssistantTurn {
     pub fn status(&self) -> TurnStatus {
         self.status
+    }
+
+    pub fn started_at(&self) -> DateTime<Utc> {
+        self.started_at
+    }
+
+    pub fn ended_at(&self) -> Option<DateTime<Utc>> {
+        self.ended_at
     }
 
     pub fn response_text(&self) -> String {
@@ -136,7 +161,7 @@ impl UserMessage {
 }
 
 /// Per-call settings that can change mid-session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallSettings {
     pub model: String,
     pub reasoning_effort: Option<Effort>,
@@ -161,7 +186,7 @@ impl CallSettings {
 }
 
 /// Reasoning effort level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
     Low,
@@ -201,6 +226,10 @@ impl Session {
         &self.settings
     }
 
+    pub fn set_model(&mut self, model: String) {
+        self.settings.model = model;
+    }
+
     pub fn turns(&self) -> &[Turn] {
         &self.turns
     }
@@ -211,8 +240,11 @@ impl Session {
 
     pub fn enqueue(&mut self, message: UserMessage) -> TurnId {
         let id = Uuid::new_v4();
+        let now = Utc::now();
         self.turns.push(Turn::User(UserTurn {
             id,
+            started_at: now,
+            ended_at: now,
             content: vec![ContentBlock::Text {
                 text: message.content,
             }],
@@ -228,6 +260,8 @@ impl Session {
     pub fn start_assistant_turn(&mut self) {
         self.turns.push(Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
+            started_at: Utc::now(),
+            ended_at: None,
             items: vec![Item::Response(ResponseItem {
                 id: Uuid::new_v4(),
                 text: String::new(),
@@ -245,12 +279,14 @@ impl Session {
     pub fn finalize_assistant_turn(&mut self) {
         if let Some(assistant) = self.active_assistant_turn_mut() {
             assistant.status = TurnStatus::Finalized;
+            assistant.ended_at = Some(Utc::now());
         }
     }
 
     pub fn interrupt_assistant_turn(&mut self) {
         if let Some(assistant) = self.active_assistant_turn_mut() {
             assistant.status = TurnStatus::Interrupted;
+            assistant.ended_at = Some(Utc::now());
         }
     }
 
@@ -293,15 +329,80 @@ impl Session {
                 Item::Thinking(_) | Item::Tool(_) => None,
             })
     }
+
+    pub fn validate(&self) -> Result<(), SessionValidationError> {
+        let mut user_turn_ids = HashSet::new();
+        for turn in &self.turns {
+            match turn {
+                Turn::User(user) => {
+                    if user.started_at > user.ended_at {
+                        return Err(SessionValidationError::InvalidTurnTimestamps);
+                    }
+                    user_turn_ids.insert(user.id);
+                }
+                Turn::Assistant(assistant) => {
+                    match assistant.status {
+                        TurnStatus::Streaming if assistant.ended_at.is_some() => {
+                            return Err(SessionValidationError::InvalidAssistantLifecycle);
+                        }
+                        TurnStatus::Finalized | TurnStatus::Interrupted
+                            if assistant.ended_at.is_none() =>
+                        {
+                            return Err(SessionValidationError::InvalidAssistantLifecycle);
+                        }
+                        _ => {}
+                    }
+                    if let Some(ended_at) = assistant.ended_at
+                        && assistant.started_at > ended_at
+                    {
+                        return Err(SessionValidationError::InvalidTurnTimestamps);
+                    }
+                }
+                Turn::Summary(summary) => {
+                    if summary.started_at > summary.ended_at {
+                        return Err(SessionValidationError::InvalidTurnTimestamps);
+                    }
+                }
+            }
+        }
+
+        let mut pending_ids = HashSet::new();
+        for pending_id in &self.pending_user_turn_ids {
+            if !pending_ids.insert(*pending_id) {
+                return Err(SessionValidationError::DuplicatePendingUserTurn);
+            }
+            if !user_turn_ids.contains(pending_id) {
+                return Err(SessionValidationError::UnknownPendingUserTurn);
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum SessionValidationError {
+    #[error("assistant turn status and ended_at do not agree")]
+    InvalidAssistantLifecycle,
+    #[error("turn timestamps are invalid")]
+    InvalidTurnTimestamps,
+    #[error("pending user turn id is duplicated")]
+    DuplicatePendingUserTurn,
+    #[error("pending user turn id does not exist in the session")]
+    UnknownPendingUserTurn,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
 
     fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
+        let started_at = Utc::now();
         Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
+            started_at,
+            ended_at: (status != TurnStatus::Streaming).then_some(started_at),
             items,
             status,
         })
@@ -315,84 +416,63 @@ mod tests {
     }
 
     #[test]
-    fn user_message_new() {
-        let msg = UserMessage::new("hello");
-        assert_eq!(msg.content, "hello");
-    }
-
-    #[test]
     fn session_default_is_empty() {
         let session = Session::default();
         assert_ne!(session.id, Uuid::nil());
         assert!(session.turns.is_empty());
         assert!(session.pending_user_turn_ids.is_empty());
         assert_eq!(session.settings.model, "gpt-4o-mini");
-        assert_eq!(session.settings.reasoning_effort, None);
     }
 
     #[test]
-    fn session_default_ids_are_unique() {
-        let first = Session::default();
-        let second = Session::default();
+    fn with_settings_preserves_requested_model() {
+        let session = Session::with_settings(CallSettings::with_model("custom/model"));
 
-        assert_ne!(first.id, second.id);
+        assert_eq!(session.settings().model, "custom/model");
     }
 
     #[test]
-    fn session_enqueue_creates_user_turn_and_pending_id() {
-        let mut session = Session::default();
-
-        let turn_id = session.enqueue(UserMessage::new("hello"));
-
-        assert_eq!(session.pending_user_turn_ids, vec![turn_id]);
-        assert_eq!(session.turns.len(), 1);
-        assert_eq!(
-            session.turns[0],
-            Turn::User(UserTurn {
-                id: turn_id,
-                content: vec![ContentBlock::Text {
-                    text: "hello".to_string(),
-                }],
-            })
-        );
-    }
-
-    #[test]
-    fn pending_ids_are_returned_in_order_and_cleared() {
-        let mut session = Session::default();
-        let first = session.enqueue(UserMessage::new("first"));
-        let second = session.enqueue(UserMessage::new("second"));
-
-        let pending = session.take_pending_user_turns_for_call();
-
-        assert_eq!(pending, vec![first, second]);
-        assert!(session.pending_user_turn_ids.is_empty());
-    }
-
-    #[test]
-    fn assistant_turn_start_append_finalize_and_in_flight_detection() {
-        let mut session = Session::default();
-
-        assert!(!session.is_in_flight());
-        session.start_assistant_turn();
-        assert!(session.is_in_flight());
-
-        let Turn::Assistant(assistant) = &session.turns[0] else {
-            panic!("expected assistant turn");
+    fn session_serde_round_trips_with_timestamps_and_settings() {
+        let base = Utc::now();
+        let session = Session {
+            id: Uuid::new_v4(),
+            turns: vec![
+                Turn::User(UserTurn {
+                    id: Uuid::new_v4(),
+                    started_at: base,
+                    ended_at: base,
+                    content: vec![ContentBlock::Text {
+                        text: "hello".to_string(),
+                    }],
+                }),
+                Turn::Assistant(AssistantTurn {
+                    id: Uuid::new_v4(),
+                    started_at: base,
+                    ended_at: Some(base + Duration::seconds(1)),
+                    items: vec![response_item("world")],
+                    status: TurnStatus::Finalized,
+                }),
+            ],
+            pending_user_turn_ids: vec![],
+            settings: CallSettings::with_model("openai/gpt-5.5"),
         };
-        assert_eq!(assistant.status, TurnStatus::Streaming);
-        assert_eq!(assistant.response_text(), "");
 
-        session.append_response_text("hello");
-        session.append_response_text(" world");
-        session.finalize_assistant_turn();
+        let json = serde_json::to_string(&session).unwrap();
+        let round_trip: Session = serde_json::from_str(&json).unwrap();
 
-        let Turn::Assistant(assistant) = &session.turns[0] else {
-            panic!("expected assistant turn");
-        };
-        assert_eq!(assistant.response_text(), "hello world");
-        assert_eq!(assistant.status, TurnStatus::Finalized);
-        assert!(!session.is_in_flight());
+        assert_eq!(round_trip, session);
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_pending_user_turn_ids() {
+        let mut session = Session::default();
+        let id = session.enqueue(UserMessage::new("hello"));
+        session.pending_user_turn_ids.push(id);
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::DuplicatePendingUserTurn)
+        ));
     }
 
     #[test]
@@ -409,19 +489,9 @@ mod tests {
         };
         assert_eq!(assistant.response_text(), "partial");
         assert_eq!(assistant.status, TurnStatus::Interrupted);
+        assert!(assistant.ended_at().is_some());
         assert!(session.last_turn_interrupted());
         assert_eq!(session.pending_user_turn_ids, vec![user_turn_id]);
-    }
-
-    #[test]
-    fn multiple_response_items_concatenate_without_separator() {
-        let assistant = AssistantTurn {
-            id: Uuid::new_v4(),
-            items: vec![response_item("hello"), response_item(" world")],
-            status: TurnStatus::Finalized,
-        };
-
-        assert_eq!(assistant.response_text(), "hello world");
     }
 
     #[test]

@@ -40,6 +40,14 @@ mod tests {
     }
 
     #[test]
+    fn empty_slash_dispatches_to_commands_picker() {
+        assert_eq!(
+            dispatch("/"),
+            Some(SlashOutcome::OpenPicker(PickerKind::Commands))
+        );
+    }
+
+    #[test]
     fn quit_alias_dispatches_to_quit() {
         assert_eq!(dispatch("/exit"), Some(SlashOutcome::Quit));
     }

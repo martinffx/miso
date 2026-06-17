@@ -8,6 +8,8 @@ pub enum Command {
     Enqueue(UserMessage),
     /// Abort the in-flight model call.
     Cancel,
+    /// Persist state and shut the agent down gracefully.
+    Shutdown,
     /// Replace the current session with a fresh empty one.
     NewSession,
     /// Update the active session model for future provider calls.
@@ -48,6 +50,7 @@ mod tests {
     fn command_variants_exist() {
         let _ = Command::Enqueue(UserMessage::new("hello"));
         let _ = Command::Cancel;
+        let _ = Command::Shutdown;
         let _ = Command::NewSession;
         let _ = Command::SetModel("gpt-test".to_string());
     }

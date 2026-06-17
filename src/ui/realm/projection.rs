@@ -141,11 +141,18 @@ fn push_streaming_lines(
 mod tests {
     use super::*;
     use crate::agent::types::{AssistantTurn, Item, ResponseItem, TurnId};
+    use chrono::{DateTime, Utc};
     use uuid::Uuid;
+
+    fn timestamp() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+    }
 
     fn user_turn(id: TurnId, text: &str) -> Turn {
         Turn::User(UserTurn {
             id,
+            started_at: timestamp(),
+            ended_at: timestamp(),
             content: vec![ContentBlock::Text {
                 text: text.to_string(),
             }],
@@ -155,6 +162,8 @@ mod tests {
     fn assistant_turn(status: TurnStatus, chunks: &[&str]) -> Turn {
         Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
+            started_at: timestamp(),
+            ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
             items: chunks
                 .iter()
                 .map(|text| {

@@ -1,10 +1,13 @@
-use clap::{Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand};
 use std::ffi::OsString;
 use std::path::Path;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Run,
+    Continue,
+    Resume(Uuid),
     AuthOpenAi,
     AuthOpenRouter,
 }
@@ -17,9 +20,51 @@ pub enum CommandAction {
 
 #[derive(Debug, Parser)]
 #[command(name = "miso")]
+#[command(args_conflicts_with_subcommands = true)]
+#[command(group(
+    ArgGroup::new("startup_mode")
+        .args(["continue_session", "resume_session"])
+        .multiple(false)
+))]
 struct Cli {
+    #[arg(short = 'c', long = "continue")]
+    continue_session: bool,
+    #[arg(
+        short = 'r',
+        long = "resume",
+        value_name = "SESSION_ID",
+        value_parser = parse_resume_session_id
+    )]
+    resume_session: Option<Uuid>,
     #[command(subcommand)]
     command: Option<Commands>,
+}
+
+fn parse_resume_session_id(value: &str) -> Result<Uuid, String> {
+    let session_id = Uuid::parse_str(value).map_err(|err| err.to_string())?;
+    if !is_full_hyphenated_uuid(value) {
+        return Err("session id must be a full canonical UUID".to_string());
+    }
+    Ok(session_id)
+}
+
+fn is_full_hyphenated_uuid(value: &str) -> bool {
+    if value.len() != 36 {
+        return false;
+    }
+
+    for (index, ch) in value.chars().enumerate() {
+        let should_be_hyphen = matches!(index, 8 | 13 | 18 | 23);
+        if should_be_hyphen {
+            if ch != '-' {
+                return false;
+            }
+        } else if !ch.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+
+    true
 }
 
 #[derive(Debug, Subcommand)]
@@ -43,6 +88,8 @@ where
 {
     let cli = Cli::try_parse_from(args)?;
     Ok(match cli.command {
+        None if let Some(session_id) = cli.resume_session => Command::Resume(session_id),
+        None if cli.continue_session => Command::Continue,
         None => Command::Run,
         Some(Commands::Auth {
             command: AuthCommands::Openai,
@@ -88,11 +135,70 @@ pub fn prompt_for_openrouter_api_key() -> Result<String, crate::auth::AuthError>
 mod tests {
     use super::*;
     use crate::auth::SecretValue;
+    use uuid::Uuid;
 
     #[test]
     fn no_subcommand_runs_normal_startup() {
         let command = parse_from(["miso"]).unwrap();
         assert_eq!(command, Command::Run);
+    }
+
+    #[test]
+    fn continue_flag_parses_for_short_form() {
+        let command = parse_from(["miso", "-c"]).unwrap();
+        assert_eq!(command, Command::Continue);
+    }
+
+    #[test]
+    fn continue_flag_parses_for_long_form() {
+        let command = parse_from(["miso", "--continue"]).unwrap();
+        assert_eq!(command, Command::Continue);
+    }
+
+    #[test]
+    fn resume_flag_parses_for_short_form() {
+        let session_id = Uuid::new_v4();
+        let command = parse_from(["miso", "-r", &session_id.to_string()]).unwrap();
+        assert_eq!(command, Command::Resume(session_id));
+    }
+
+    #[test]
+    fn resume_flag_parses_for_long_form() {
+        let session_id = Uuid::new_v4();
+        let command = parse_from(["miso", "--resume", &session_id.to_string()]).unwrap();
+        assert_eq!(command, Command::Resume(session_id));
+    }
+
+    #[test]
+    fn invalid_resume_uuid_is_rejected() {
+        let err = parse_from(["miso", "--resume", "not-a-uuid"]).unwrap_err();
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn non_canonical_resume_uuid_is_rejected() {
+        let err = parse_from(["miso", "--resume", "123e4567e89b12d3a456426614174000"]).unwrap_err();
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn uppercase_full_resume_uuid_is_accepted() {
+        let command =
+            parse_from(["miso", "--resume", "123E4567-E89B-12D3-A456-426614174000"]).unwrap();
+
+        assert_eq!(
+            command,
+            Command::Resume(Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap())
+        );
+    }
+
+    #[test]
+    fn continue_and_resume_flags_conflict() {
+        let err = parse_from(["miso", "-c", "-r", &Uuid::new_v4().to_string()]).unwrap_err();
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]

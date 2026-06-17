@@ -318,6 +318,14 @@ impl<T: MisoTerminal> Model<T> {
         false
     }
 
+    fn send_agent_command_or_quit(&mut self, command: Command) -> bool {
+        let sent = self.send_agent_command(command);
+        if !sent && self.command_sink.is_some() {
+            self.quit = true;
+        }
+        sent
+    }
+
     pub fn drain_agent_events(&mut self) -> usize {
         let drain = self
             .agent_events
@@ -477,7 +485,12 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         self.last_interrupt = None;
-        self.send_agent_command(Command::Enqueue(UserMessage::new(text)));
+        if self.command_sink.is_some()
+            && !self.send_agent_command_or_quit(Command::Enqueue(UserMessage::new(text)))
+        {
+            self.redraw = true;
+            return;
+        }
         self.clear_composer();
         self.turn = TurnSummary::Streaming;
         self.refresh_status();
@@ -580,7 +593,7 @@ impl<T: MisoTerminal> Model<T> {
             (Some(PickerKind::Models), Some(item)) => {
                 self.close_picker();
                 let model = item.value;
-                if self.send_agent_command(Command::SetModel(model.clone())) {
+                if self.send_agent_command_or_quit(Command::SetModel(model.clone())) {
                     self.pending_model = Some(model);
                 }
             }
@@ -598,7 +611,7 @@ impl<T: MisoTerminal> Model<T> {
         match outcome {
             SlashOutcome::OpenPicker(kind) => self.open_picker(kind),
             SlashOutcome::NewSession => {
-                let _ = self.send_agent_command(Command::NewSession);
+                let _ = self.send_agent_command_or_quit(Command::NewSession);
             }
             SlashOutcome::Quit => self.quit = true,
         }
@@ -682,7 +695,10 @@ impl<T: MisoTerminal> Model<T> {
     fn interrupt(&mut self) {
         let was_streaming = matches!(self.turn, TurnSummary::Streaming);
         if was_streaming {
-            self.send_agent_command(Command::Cancel);
+            if self.command_sink.is_some() && !self.send_agent_command_or_quit(Command::Cancel) {
+                self.redraw = true;
+                return;
+            }
             self.turn = TurnSummary::Interrupted;
             self.last_interrupt = None;
         } else if !self.composer_text().is_empty() {
@@ -891,6 +907,7 @@ mod tests {
         UserMessage, UserTurn,
     };
     use crate::ui::realm::types::{Id, UiMsg};
+    use chrono::{DateTime, Utc};
     use ratatui::Frame;
     use ratatui::text::Line;
 
@@ -1106,6 +1123,8 @@ mod tests {
     fn user_turn(text: &str) -> Turn {
         Turn::User(UserTurn {
             id: uuid::Uuid::new_v4(),
+            started_at: timestamp(),
+            ended_at: timestamp(),
             content: vec![ContentBlock::Text {
                 text: text.to_string(),
             }],
@@ -1115,12 +1134,18 @@ mod tests {
     fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
         Turn::Assistant(AssistantTurn {
             id: uuid::Uuid::new_v4(),
+            started_at: timestamp(),
+            ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
             items: vec![Item::Response(ResponseItem {
                 id: uuid::Uuid::new_v4(),
                 text: text.to_string(),
             })],
             status,
         })
+    }
+
+    fn timestamp() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_700_000_000, 0).unwrap()
     }
 
     #[test]
@@ -1398,6 +1423,20 @@ mod tests {
         );
         assert_eq!(model.turn, TurnSummary::Streaming);
         assert!(model.redraw);
+    }
+
+    #[test]
+    fn submit_composer_quits_when_agent_channel_is_closed() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+
+        model.update(UiMsg::SubmitComposer("hello".to_string()));
+
+        assert!(model.quit);
     }
 
     #[test]

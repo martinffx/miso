@@ -30,7 +30,7 @@ Slash commands should provide a discoverable command surface in the terminal UI.
 - Persisting selected Model or Theme to config.
 - Model discovery from remote APIs.
 - Rich modal systems beyond list-style menus.
-- Session persistence beyond the in-memory Session currently owned by the Agent.
+- Changes to the existing project-scoped Session persistence design beyond invoking the current Agent/runtime persistence boundaries.
 
 ## User Stories
 
