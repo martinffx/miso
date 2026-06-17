@@ -421,6 +421,13 @@ mod tests {
     }
 
     #[test]
+    fn user_message_new() {
+        let msg = UserMessage::new("hello");
+
+        assert_eq!(msg.content, "hello");
+    }
+
+    #[test]
     fn session_default_is_empty() {
         let session = Session::default();
         assert_ne!(session.id, Uuid::nil());
@@ -430,10 +437,33 @@ mod tests {
     }
 
     #[test]
+    fn session_default_ids_are_unique() {
+        let first = Session::default();
+        let second = Session::default();
+
+        assert_ne!(first.id, second.id);
+    }
+
+    #[test]
     fn with_settings_preserves_requested_model() {
         let session = Session::with_settings(CallSettings::with_model("custom/model"));
 
         assert_eq!(session.settings().model, "custom/model");
+    }
+
+    #[test]
+    fn session_enqueue_creates_user_turn_and_pending_id() {
+        let mut session = Session::default();
+
+        let turn_id = session.enqueue(UserMessage::new("hello"));
+
+        assert_eq!(session.pending_user_turn_ids, vec![turn_id]);
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(user_turn_text(&session.turns[0]).as_deref(), Some("hello"));
+        let Turn::User(user) = &session.turns[0] else {
+            panic!("expected user turn");
+        };
+        assert_eq!(user.started_at(), user.ended_at());
     }
 
     #[test]
@@ -490,6 +520,18 @@ mod tests {
     }
 
     #[test]
+    fn pending_ids_are_returned_in_order_and_cleared() {
+        let mut session = Session::default();
+        let first = session.enqueue(UserMessage::new("first"));
+        let second = session.enqueue(UserMessage::new("second"));
+
+        let pending = session.take_pending_user_turns_for_call();
+
+        assert_eq!(pending, vec![first, second]);
+        assert!(session.pending_user_turn_ids.is_empty());
+    }
+
+    #[test]
     fn validate_rejects_duplicate_pending_user_turn_ids() {
         let mut session = Session::default();
         let id = session.enqueue(UserMessage::new("hello"));
@@ -499,6 +541,34 @@ mod tests {
             session.validate(),
             Err(SessionValidationError::DuplicatePendingUserTurn)
         ));
+    }
+
+    #[test]
+    fn assistant_turn_start_append_finalize_and_in_flight_detection() {
+        let mut session = Session::default();
+
+        assert!(!session.is_in_flight());
+        session.start_assistant_turn();
+        assert!(session.is_in_flight());
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.status, TurnStatus::Streaming);
+        assert_eq!(assistant.response_text(), "");
+        assert!(assistant.ended_at().is_none());
+
+        session.append_response_text("hello");
+        session.append_response_text(" world");
+        session.finalize_assistant_turn();
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.response_text(), "hello world");
+        assert_eq!(assistant.status, TurnStatus::Finalized);
+        assert!(assistant.ended_at().is_some());
+        assert!(!session.is_in_flight());
     }
 
     #[test]
@@ -521,6 +591,19 @@ mod tests {
     }
 
     #[test]
+    fn multiple_response_items_concatenate_without_separator() {
+        let assistant = AssistantTurn {
+            id: Uuid::new_v4(),
+            started_at: Utc::now(),
+            ended_at: Some(Utc::now()),
+            items: vec![response_item("hello"), response_item(" world")],
+            status: TurnStatus::Finalized,
+        };
+
+        assert_eq!(assistant.response_text(), "hello world");
+    }
+
+    #[test]
     fn append_response_text_updates_streaming_assistant_before_later_user_turns() {
         let mut session = Session {
             turns: vec![assistant_turn(
@@ -537,5 +620,12 @@ mod tests {
             panic!("expected assistant turn");
         };
         assert_eq!(assistant.response_text(), "hello world");
+    }
+
+    fn user_turn_text(turn: &Turn) -> Option<String> {
+        match turn {
+            Turn::User(user) => Some(user.text()),
+            Turn::Assistant(_) | Turn::Summary(_) => None,
+        }
     }
 }

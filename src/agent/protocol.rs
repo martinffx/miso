@@ -1,5 +1,6 @@
 use crate::agent::types::{Session, UserMessage};
 use crate::provider::types::ProviderError;
+use uuid::Uuid;
 
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +15,8 @@ pub enum Command {
     NewSession,
     /// Update the active session model for future provider calls.
     SetModel(String),
+    /// Load a different project-scoped session as the active session.
+    SwitchSession(Uuid),
     // Approve(ApprovalId, Decision) is stubbed for v2
 }
 
@@ -53,6 +56,7 @@ mod tests {
         let _ = Command::Shutdown;
         let _ = Command::NewSession;
         let _ = Command::SetModel("gpt-test".to_string());
+        let _ = Command::SwitchSession(Uuid::nil());
     }
 
     #[test]

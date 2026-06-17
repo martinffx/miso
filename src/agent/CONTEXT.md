@@ -72,6 +72,10 @@ _Avoid_: Session itself.
 A request sent to the Agent boundary, such as enqueueing user input or interrupting work.
 _Avoid_: UI-only command.
 
+**Session Switch**:
+An Agent-owned runtime transition that persists the current interruption boundary, then makes another stored Session active.
+_Avoid_: UI file load, worktree switch.
+
 **Agent Event**:
 An event emitted by the Agent boundary toward the UI.
 _Avoid_: Turn, Item.
@@ -119,3 +123,7 @@ Domain expert: "A `Session Record` in the `Session Store`, representing one dura
 Developer: "If the user submits another message while the assistant is still streaming, is that message outside the session until the next call starts?"
 
 Domain expert: "No. The submitted content becomes a `Pending User Turn` in the `Session` immediately. The `Pending User Turn Queue` only tracks which recorded User Turns still need to be included in the next provider call."
+
+Developer: "If the user switches sessions while output is still streaming, does the UI load the file directly?"
+
+Domain expert: "No. `Session Switch` is owned by the `Agent`. The current in-flight `Assistant Turn` becomes interrupted at a persistence boundary, then the requested stored `Session` becomes active and emits a new `Session Projection`."

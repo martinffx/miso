@@ -177,6 +177,10 @@ Developer: "If I open a linked worktree, do I get a different session namespace?
 
 Domain expert: "No. The storage scope is the `Project`, not the worktree path. Linked worktrees share one `Project`, and the `Project Key` is what appears in the `Session Store` path."
 
+Developer: "When I resume an old Session, do future model calls reuse whatever provider settings were stored at the time?"
+
+Domain expert: "No. The durable `Session` holds conversation history, not runtime model settings. Resume loads the stored `Session`, then future provider calls use the current `Config`."
+
 Developer: "What happens when a Session gets too large?"
 
 Domain expert: "We use `Compaction`: create a new Session with a `Summary Turn`, and link it back to the original `Parent Session`."

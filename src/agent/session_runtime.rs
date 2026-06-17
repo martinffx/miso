@@ -114,6 +114,12 @@ impl SessionRuntime {
         Session::with_settings(settings)
     }
 
+    pub fn switch_to(&mut self, session_id: Uuid) -> Result<Session, SessionRuntimeError> {
+        let record = self.store.read(session_id)?;
+        self.active_record = Some(ActiveRecord::from_record(&record));
+        Ok(record.session)
+    }
+
     pub fn store(&self) -> &SessionStore {
         &self.store
     }
@@ -240,5 +246,26 @@ mod tests {
         let session = runtime.begin_new_session(CallSettings::with_model("custom/model"));
 
         assert_eq!(session.settings().model, "custom/model");
+    }
+
+    #[test]
+    fn switch_to_loads_requested_project_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let first = record_for(finalized_session("first"), Utc::now());
+        let second = record_for(
+            finalized_session("second"),
+            Utc::now() + Duration::seconds(1),
+        );
+        store.write(&first).unwrap();
+        store.write(&second).unwrap();
+        let (mut runtime, session) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();
+
+        assert_eq!(session.id(), first.id);
+
+        let switched = runtime.switch_to(second.id).unwrap();
+
+        assert_eq!(switched.id(), second.id);
     }
 }

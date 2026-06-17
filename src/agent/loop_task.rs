@@ -186,6 +186,30 @@ async fn wait_for_stream_start<P: Provider>(
                             return Ok(StartupAction::Shutdown);
                         }
                     }
+                    Some(Command::SwitchSession(session_id)) => {
+                        if !session.turns().is_empty() {
+                            persist_required(session_runtime, session, event_tx).await?;
+                        }
+                        match session_runtime.switch_to(session_id) {
+                            Ok(mut next_session) => {
+                                next_session.replace_settings(runtime_settings.clone());
+                                *session = next_session;
+                                *allow_startup_call = !session.pending_user_turn_ids().is_empty();
+                                if !send_snapshot(event_tx, session).await {
+                                    return Ok(StartupAction::Shutdown);
+                                }
+                            }
+                            Err(err) => {
+                                if !send_snapshot(event_tx, session).await {
+                                    return Ok(StartupAction::Shutdown);
+                                }
+                                if !send_error(event_tx, AgentError::Other(err.to_string())).await {
+                                    return Ok(StartupAction::Shutdown);
+                                }
+                            }
+                        }
+                        return Ok(StartupAction::Aborted);
+                    }
                     None => {
                         shutdown_without_stream(session, session_runtime, event_tx).await?;
                         return Ok(StartupAction::Shutdown);
@@ -245,6 +269,23 @@ async fn process_idle_command(
             }
             Ok(IdleAction::Continue)
         }
+        Command::SwitchSession(session_id) => match session_runtime.switch_to(session_id) {
+            Ok(mut next_session) => {
+                next_session.replace_settings(runtime_settings.clone());
+                *session = next_session;
+                *allow_startup_call = !session.pending_user_turn_ids().is_empty();
+                if !send_snapshot(event_tx, session).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+                Ok(IdleAction::Continue)
+            }
+            Err(err) => {
+                if !send_error(event_tx, AgentError::Other(err.to_string())).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+                Ok(IdleAction::Continue)
+            }
+        },
     }
 }
 
@@ -302,6 +343,29 @@ async fn process_stream_command(
                 return Ok(StreamCommandAction::Shutdown);
             }
             Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::SwitchSession(session_id)) => {
+            session.interrupt_assistant_turn();
+            persist_required(session_runtime, session, event_tx).await?;
+            match session_runtime.switch_to(session_id) {
+                Ok(mut next_session) => {
+                    next_session.replace_settings(runtime_settings.clone());
+                    *session = next_session;
+                    *allow_startup_call = !session.pending_user_turn_ids().is_empty();
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(StreamCommandAction::Shutdown);
+                    }
+                }
+                Err(err) => {
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(StreamCommandAction::Shutdown);
+                    }
+                    if !send_error(event_tx, AgentError::Other(err.to_string())).await {
+                        return Ok(StreamCommandAction::Shutdown);
+                    }
+                }
+            }
+            Ok(StreamCommandAction::DropStream)
         }
         None => {
             session.interrupt_assistant_turn();
