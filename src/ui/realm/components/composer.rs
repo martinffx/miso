@@ -1,11 +1,12 @@
 use crate::agent::protocol::AgentEvent;
+use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::theme::{UiTheme, default_theme};
+use crate::ui::theme::{UiTheme, default_theme, resolve};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
     TEXTAREA_CMD_DEL_WORD, TEXTAREA_CMD_MOVE_WORD_BACK, TEXTAREA_CMD_MOVE_WORD_FORWARD,
-    TEXTAREA_CMD_NEWLINE, TextArea,
+    TEXTAREA_CMD_NEWLINE, TEXTAREA_CURSOR_LINE_STYLE, TEXTAREA_CURSOR_STYLE, TextArea,
 };
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
@@ -149,9 +150,14 @@ pub struct Composer {
     component: TextArea<'static>,
     theme: UiTheme,
     line_count: usize,
+    picker_active: bool,
+    cursor_column_hint: Option<usize>,
 }
 
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
+pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
+pub const COMPOSER_CMD_PICKER_INACTIVE: &str = "miso.composer.picker.inactive";
+pub const COMPOSER_THEME_ATTR: &str = "miso.composer.theme";
 
 impl Default for Composer {
     fn default() -> Self {
@@ -169,6 +175,8 @@ impl Composer {
             component: Self::textarea(theme.clone()),
             theme,
             line_count: 1,
+            picker_active: false,
+            cursor_column_hint: Some(0),
         }
     }
 
@@ -210,6 +218,89 @@ impl Composer {
     pub fn clear(&mut self) {
         self.component = Self::textarea(self.theme.clone());
         self.line_count = 1;
+        self.cursor_column_hint = Some(0);
+    }
+
+    fn apply_theme(&mut self, theme: UiTheme) {
+        self.theme = theme.clone();
+        self.component.attr(
+            Attribute::Borders,
+            AttrValue::Borders(Borders::default().color(theme.accent)),
+        );
+        self.component
+            .attr(Attribute::Style, AttrValue::Style(theme.primary_bold));
+        self.component.attr(
+            Attribute::Custom(TEXTAREA_CURSOR_STYLE),
+            AttrValue::Style(theme.accent_bold.reversed()),
+        );
+        self.component.attr(
+            Attribute::Custom(TEXTAREA_CURSOR_LINE_STYLE),
+            AttrValue::Style(theme.secondary),
+        );
+    }
+
+    fn current_text(&self) -> String {
+        Self::text_from_state(self.state()).unwrap_or_default()
+    }
+
+    fn is_at_start_position(&self) -> bool {
+        matches!(self.cursor_column_hint, Some(0)) && !self.current_text().contains('\n')
+    }
+
+    fn update_cursor_hint_after_paste(&mut self, previous_text: &str, inserted_text: &str) {
+        let current_text = self.current_text();
+        if previous_text.contains('\n')
+            || current_text.contains('\n')
+            || inserted_text.contains('\n')
+        {
+            self.cursor_column_hint = None;
+            return;
+        }
+
+        self.cursor_column_hint = self.cursor_column_hint.map(|cursor| {
+            cursor
+                .saturating_add(inserted_text.chars().count())
+                .min(current_text.chars().count())
+        });
+    }
+
+    fn update_cursor_hint(&mut self, action: &ComposerAction, previous_text: &str) {
+        let current_text = self.current_text();
+        if previous_text.contains('\n') || current_text.contains('\n') {
+            self.cursor_column_hint = None;
+            return;
+        }
+
+        let current_len = current_text.chars().count();
+        self.cursor_column_hint = match action {
+            ComposerAction::GoTo(Position::Begin) => Some(0),
+            ComposerAction::GoTo(Position::End) => Some(current_len),
+            ComposerAction::GoTo(Position::At(_)) => None,
+            ComposerAction::Type(_) => self
+                .cursor_column_hint
+                .map(|cursor| cursor.saturating_add(1).min(current_len)),
+            ComposerAction::Move(Direction::Left) => self
+                .cursor_column_hint
+                .map(|cursor| cursor.saturating_sub(1)),
+            ComposerAction::Move(Direction::Right) => self
+                .cursor_column_hint
+                .map(|cursor| cursor.saturating_add(1).min(current_len)),
+            ComposerAction::Delete => self
+                .cursor_column_hint
+                .map(|cursor| cursor.saturating_sub(1).min(current_len)),
+            ComposerAction::Cancel | ComposerAction::DelLineByEnd => self
+                .cursor_column_hint
+                .map(|cursor| cursor.min(current_len)),
+            ComposerAction::DelLineByHead => Some(0),
+            ComposerAction::Move(Direction::Up)
+            | ComposerAction::Move(Direction::Down)
+            | ComposerAction::Newline
+            | ComposerAction::DelWord
+            | ComposerAction::DelNextWord
+            | ComposerAction::MoveWordBack
+            | ComposerAction::MoveWordForward => None,
+            ComposerAction::Submit | ComposerAction::Interrupt => self.cursor_column_hint,
+        };
     }
 
     fn line_count(&self) -> usize {
@@ -238,6 +329,44 @@ impl Composer {
             _ => None,
         }
     }
+
+    fn picker_msg(&self, key: &KeyEvent) -> Option<UiMsg> {
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        match key {
+            KeyEvent {
+                code: Key::Char('c' | 'C'),
+                ..
+            } if is_ctrl => Some(UiMsg::PickerClose),
+            KeyEvent {
+                code: Key::Enter, ..
+            } => Some(UiMsg::PickerSelect),
+            KeyEvent { code: Key::Esc, .. } => Some(UiMsg::PickerClose),
+            KeyEvent { code: Key::Up, .. } => Some(UiMsg::PickerMovePrevious),
+            KeyEvent {
+                code: Key::Char('p' | 'P'),
+                ..
+            } if is_ctrl => Some(UiMsg::PickerMovePrevious),
+            KeyEvent {
+                code: Key::Down, ..
+            } => Some(UiMsg::PickerMoveNext),
+            KeyEvent {
+                code: Key::Char('n' | 'N'),
+                ..
+            } if is_ctrl => Some(UiMsg::PickerMoveNext),
+            KeyEvent {
+                code: Key::Backspace,
+                ..
+            } => Some(UiMsg::PickerBackspace),
+            KeyEvent {
+                code: Key::Char(ch),
+                ..
+            } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
+                Some(UiMsg::PickerAppend(*ch))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Component for Composer {
@@ -250,6 +379,13 @@ impl Component for Composer {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if attr == Attribute::Custom(COMPOSER_THEME_ATTR)
+            && let AttrValue::String(theme_name) = value
+        {
+            self.apply_theme(resolve(&theme_name));
+            return;
+        }
+
         self.component.attr(attr, value);
     }
 
@@ -263,6 +399,16 @@ impl Component for Composer {
             return CmdResult::Changed(self.state());
         }
 
+        if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE) {
+            self.picker_active = true;
+            return CmdResult::Changed(self.state());
+        }
+
+        if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_INACTIVE) {
+            self.picker_active = false;
+            return CmdResult::Changed(self.state());
+        }
+
         self.component.perform(cmd)
     }
 }
@@ -271,14 +417,35 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
     fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
         if let Event::Paste(text) = ev {
             let sanitized = sanitize_terminal_text(text);
+            let previous_text = self.current_text();
             self.component.paste(&sanitized);
+            self.update_cursor_hint_after_paste(&previous_text, &sanitized);
             self.line_count =
                 Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
             return Some(UiMsg::ComposerChanged(self.line_count()));
         }
 
         let key = ev.as_keyboard()?;
+        if self.picker_active {
+            return self.picker_msg(key);
+        }
+
+        if matches!(key.code, Key::Char('/'))
+            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+            && (self.current_text().is_empty() || self.is_at_start_position())
+        {
+            return Some(UiMsg::OpenPicker(PickerKind::Commands));
+        }
+
+        if matches!(key.code, Key::Char('?'))
+            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+            && self.current_text().is_empty()
+        {
+            return Some(UiMsg::OpenPicker(PickerKind::Help));
+        }
+
         let action = key_to_action(key)?;
+        let previous_text = self.current_text();
 
         let result = match action {
             ComposerAction::Submit => return self.submit(),
@@ -300,6 +467,8 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                 self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD))
             }
         };
+
+        self.update_cursor_hint(&action, &previous_text);
 
         self.changed_msg(result)
     }
@@ -662,5 +831,142 @@ mod tests {
         );
 
         assert_eq!(composer_text(&composer), "hi!");
+    }
+
+    #[test]
+    fn typing_slash_from_empty_opens_command_picker() {
+        let mut composer = Composer::new();
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn typing_slash_inside_text_remains_normal_input() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::ComposerChanged(1))
+        );
+        assert_eq!(composer_text(&composer), "a/");
+    }
+
+    #[test]
+    fn typing_slash_at_start_position_opens_command_picker() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+        composer.on(&ctrl_key(Key::Char('a')));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert_eq!(composer_text(&composer), "a");
+    }
+
+    #[test]
+    fn typing_slash_after_left_arrow_to_column_zero_opens_command_picker() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+        composer.on(&key(Key::Left));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert_eq!(composer_text(&composer), "a");
+    }
+
+    #[test]
+    fn typing_slash_after_home_then_delete_still_opens_command_picker() {
+        let mut composer = Composer::new();
+        for ch in "ab".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        composer.on(&key(Key::Home));
+        composer.on(&key(Key::Delete));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert_eq!(composer_text(&composer), "b");
+    }
+
+    #[test]
+    fn typing_question_mark_from_empty_opens_help() {
+        let mut composer = Composer::new();
+
+        assert_eq!(
+            composer.on(&key(Key::Char('?'))),
+            Some(UiMsg::OpenPicker(PickerKind::Help))
+        );
+        assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn typing_question_mark_in_ordinary_text_remains_normal_input() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('?'))),
+            Some(UiMsg::ComposerChanged(1))
+        );
+        assert_eq!(composer_text(&composer), "a?");
+    }
+
+    #[test]
+    fn active_picker_consumes_filter_and_navigation_keys() {
+        let mut composer = Composer::new();
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('m'))),
+            Some(UiMsg::PickerAppend('m'))
+        );
+        assert_eq!(composer.on(&key(Key::Down)), Some(UiMsg::PickerMoveNext));
+        assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::PickerMovePrevious));
+        assert_eq!(
+            composer.on(&key(Key::Backspace)),
+            Some(UiMsg::PickerBackspace)
+        );
+        assert_eq!(composer.on(&key(Key::Enter)), Some(UiMsg::PickerSelect));
+        assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::PickerClose));
+        assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn active_picker_treats_ctrl_c_as_close_only() {
+        let mut composer = Composer::new();
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+
+        assert_eq!(
+            composer.on(&ctrl_key(Key::Char('c'))),
+            Some(UiMsg::PickerClose)
+        );
+    }
+
+    #[test]
+    fn theme_change_preserves_slash_picker_start_detection() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+        composer.on(&ctrl_key(Key::Char('a')));
+
+        composer.attr(
+            Attribute::Custom(COMPOSER_THEME_ATTR),
+            AttrValue::String("catppuccin".to_string()),
+        );
+
+        assert_eq!(
+            composer.on(&key(Key::Char('/'))),
+            Some(UiMsg::OpenPicker(PickerKind::Commands))
+        );
+        assert_eq!(composer_text(&composer), "a");
     }
 }

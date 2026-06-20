@@ -43,11 +43,11 @@ pub fn prompt_turns_for_pending_call(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{DateTime, Utc};
     use crate::agent::types::{
         AssistantTurn, ContentBlock, Item, ResponseItem, Session, SummaryTurn, ThinkingItem,
         ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
     };
+    use chrono::{DateTime, Utc};
     use uuid::Uuid;
 
     fn timestamp() -> DateTime<Utc> {

@@ -2,10 +2,11 @@ mod agent_events;
 mod components;
 mod model;
 mod projection;
+mod slash;
 mod terminal;
 mod text;
 mod types;
 
 pub use agent_events::AgentEventReceiver;
-pub use model::Model;
+pub use model::{Model, StartupSelectionMetadata};
 pub use types::AgentCommandSink;

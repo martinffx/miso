@@ -40,8 +40,11 @@ impl Project {
 
     pub fn resolve() -> Result<Self, ProjectError> {
         let cwd = std::env::current_dir()?.canonicalize()?;
-        let repo_root = git_output(&cwd, &["rev-parse", "--show-toplevel"])
-            .and_then(|path| PathBuf::from(path).canonicalize().map_err(ProjectError::from));
+        let repo_root = git_output(&cwd, &["rev-parse", "--show-toplevel"]).and_then(|path| {
+            PathBuf::from(path)
+                .canonicalize()
+                .map_err(ProjectError::from)
+        });
 
         match repo_root {
             Ok(repo_root) => {
@@ -80,10 +83,7 @@ pub enum ProjectError {
 }
 
 fn git_output(cwd: &Path, args: &[&str]) -> Result<String, ProjectError> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .output()?;
+    let output = Command::new("git").args(args).current_dir(cwd).output()?;
     if !output.status.success() {
         return Err(ProjectError::Git(
             String::from_utf8_lossy(&output.stderr).trim().to_string(),
@@ -94,7 +94,8 @@ fn git_output(cwd: &Path, args: &[&str]) -> Result<String, ProjectError> {
 }
 
 fn has_git_ancestor(path: &Path) -> bool {
-    path.ancestors().any(|ancestor| ancestor.join(".git").exists())
+    path.ancestors()
+        .any(|ancestor| ancestor.join(".git").exists())
 }
 
 fn project_key(name_source: &Path, identity_source: &Path) -> String {

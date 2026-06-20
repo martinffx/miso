@@ -7,9 +7,10 @@ use crate::agent::loop_task::agent_task;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::types::{CallSettings, Session};
+use crate::config::Config;
 use crate::provider::factory::ActiveProvider;
 use crate::session_store::{SessionStore, SessionStoreError};
-use crate::ui::realm::{AgentCommandSink, AgentEventReceiver, Model};
+use crate::ui::realm::{AgentCommandSink, AgentEventReceiver, Model, StartupSelectionMetadata};
 use crate::ui::theme::UiTheme;
 
 pub struct MisoApp {
@@ -24,9 +25,16 @@ impl MisoApp {
         initial_settings: CallSettings,
         session_store: SessionStore,
         startup_mode: StartupSessionMode,
+        config: &Config,
     ) -> io::Result<Self> {
         Ok(Self {
-            ui: MisoUi { theme },
+            ui: MisoUi {
+                theme,
+                selection_metadata: StartupSelectionMetadata {
+                    provider_profile: config.provider.clone(),
+                    current_model: config.model.clone(),
+                },
+            },
             agent: MisoAgent::new(provider, initial_settings, session_store, startup_mode)?,
         })
     }
@@ -41,24 +49,22 @@ impl MisoApp {
 
         let _ = shutdown_tx.send(Command::Shutdown);
         match tokio::time::timeout(Duration::from_millis(250), &mut agent_handle).await {
-            Ok(join_result) => {
-                match join_result {
-                    Ok(Ok(())) => {}
-                    Ok(Err(err)) => {
-                        tracing::error!(error = %err, "agent task failed");
-                        if ui_result.is_ok() {
-                            return Err(io::Error::other(format!("agent task failed: {err}")));
-                        }
+            Ok(join_result) => match join_result {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::error!(error = %err, "agent task failed");
+                    if ui_result.is_ok() {
+                        return Err(io::Error::other(format!("agent task failed: {err}")));
                     }
-                    Err(err) if !err.is_cancelled() => {
-                        tracing::error!(error = %err, "agent task failed");
-                        if ui_result.is_ok() {
-                            return Err(io::Error::other(format!("agent task failed: {err}")));
-                        }
-                    }
-                    Err(_) => {}
                 }
-            }
+                Err(err) if !err.is_cancelled() => {
+                    tracing::error!(error = %err, "agent task failed");
+                    if ui_result.is_ok() {
+                        return Err(io::Error::other(format!("agent task failed: {err}")));
+                    }
+                }
+                Err(_) => {}
+            },
             Err(_) => {
                 tracing::warn!("agent shutdown timed out; aborting task");
                 agent_handle.abort();
@@ -72,6 +78,7 @@ impl MisoApp {
 
 pub struct MisoUi {
     theme: UiTheme,
+    selection_metadata: StartupSelectionMetadata,
 }
 
 impl MisoUi {
@@ -81,8 +88,10 @@ impl MisoUi {
         agent_events: AgentEventReceiver,
     ) -> io::Result<()> {
         let theme = self.theme;
+        let selection_metadata = self.selection_metadata;
         tokio::task::spawn_blocking(move || {
-            let mut model = Model::new_with_io(command_sink, agent_events, theme)?;
+            let mut model =
+                Model::new_with_io(command_sink, agent_events, theme, selection_metadata)?;
             model.run()
         })
         .await
@@ -104,8 +113,10 @@ impl MisoAgent {
         session_store: SessionStore,
         startup_mode: StartupSessionMode,
     ) -> io::Result<Self> {
-        let (session_runtime, initial_session) =
-            SessionRuntime::start(session_store, startup_mode).map_err(map_session_runtime_error)?;
+        let (session_runtime, mut initial_session) =
+            SessionRuntime::start(session_store, startup_mode)
+                .map_err(map_session_runtime_error)?;
+        initial_session.replace_settings(initial_settings.clone());
         Ok(Self {
             provider,
             initial_settings,
@@ -152,13 +163,47 @@ fn map_session_store_error(err: SessionStoreError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::Project;
     use crate::auth::SecretValue;
+    use crate::project::Project;
     use crate::provider::openai::OpenAiProvider;
     use std::path::Path;
 
     fn session_store() -> SessionStore {
-        SessionStore::new(std::env::temp_dir(), Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap())
+        SessionStore::new(
+            std::env::temp_dir(),
+            Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap(),
+        )
+    }
+
+    #[test]
+    fn app_construction_passes_provider_profile_and_current_model_into_ui_state() {
+        let provider = ActiveProvider::OpenAi(
+            OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+        );
+        let config = Config {
+            provider: crate::config::OPENROUTER_PROVIDER.to_string(),
+            model: "moonshotai/kimi-k2.6".to_string(),
+            ..Config::default()
+        };
+
+        let app = MisoApp::new(
+            crate::ui::theme::default_theme(),
+            provider,
+            CallSettings::with_model("moonshotai/kimi-k2.6"),
+            session_store(),
+            StartupSessionMode::New,
+            &config,
+        )
+        .unwrap();
+
+        assert_eq!(
+            app.ui.selection_metadata.provider_profile,
+            crate::config::OPENROUTER_PROVIDER
+        );
+        assert_eq!(
+            app.ui.selection_metadata.current_model,
+            "moonshotai/kimi-k2.6"
+        );
     }
 
     #[test]
@@ -171,10 +216,11 @@ mod tests {
             reasoning_effort: Some(crate::agent::types::Effort::High),
         };
 
-        let agent = MisoAgent::new(provider, settings, session_store(), StartupSessionMode::New)
-            .unwrap();
+        let agent =
+            MisoAgent::new(provider, settings, session_store(), StartupSessionMode::New).unwrap();
 
         assert_eq!(agent.initial_settings.model, "o3-mini");
+        assert_eq!(agent.initial_session.settings().model, "o3-mini");
         assert_eq!(
             agent.initial_settings.reasoning_effort,
             Some(crate::agent::types::Effort::High)

@@ -1,12 +1,13 @@
 use crate::agent::protocol::AgentEvent;
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::UiMsg;
+use ratatui::style::Style;
 use ratatui::text::Text;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::Event;
-use tuirealm::props::{AttrValue, Attribute, QueryResult};
+use tuirealm::props::{AttrValue, AttrValueRef, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::{State, StateValue};
@@ -14,6 +15,7 @@ use tuirealm::state::{State, StateValue};
 #[derive(Default)]
 pub struct StreamView {
     text: Text<'static>,
+    style: Style,
 }
 
 impl StreamView {
@@ -24,24 +26,26 @@ impl StreamView {
 
 impl Component for StreamView {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        frame.render_widget(Paragraph::new(self.text.clone()), area);
+        frame.render_widget(Paragraph::new(self.text.clone()).style(self.style), area);
     }
 
-    fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
-        None
+    fn query<'a>(&'a self, attr: Attribute) -> Option<QueryResult<'a>> {
+        match attr {
+            Attribute::Style => Some(QueryResult::from(AttrValueRef::Style(self.style))),
+            _ => None,
+        }
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
-        if attr != Attribute::Content {
-            return;
-        }
-
-        match value {
-            AttrValue::String(text) => {
+        match (attr, value) {
+            (Attribute::Content, AttrValue::String(text)) => {
                 self.text = Text::from(SafeText::from_raw(&text).into_string());
             }
-            AttrValue::Text(text) => {
+            (Attribute::Content, AttrValue::Text(text)) => {
                 self.text = text;
+            }
+            (Attribute::Style, AttrValue::Style(style)) => {
+                self.style = style;
             }
             _ => {}
         }

@@ -44,6 +44,30 @@ _Avoid_: Turn cursor.
 A renderable block of user or assistant content, such as paragraph, code, or preformatted output.
 _Avoid_: Token stream.
 
+**Slash Command**:
+A UI control entered from the Composer with a leading `/` that triggers command-oriented behavior instead of a user turn.
+_Avoid_: Session history, prompt text.
+
+**Command Registry**:
+The shared catalog of slash-command names, aliases, and descriptions used by the UI command surfaces.
+_Avoid_: Divergent command picker and dispatcher definitions.
+
+**Command Picker**:
+The transient Status Area replacement that lists available Slash Commands for selection from the UI.
+_Avoid_: Persistent menu, transcript view.
+
+**Help Menu**:
+The transient Status Area replacement that presents in-place shortcut and command help inside the UI. `?` and `/help` intentionally open the same informational help surface.
+_Avoid_: External documentation, session output.
+
+**Model Picker**:
+The transient Status Area replacement that lets the user choose the active Model for the current Session.
+_Avoid_: Config editor, provider discovery.
+
+**Theme Picker**:
+The transient Status Area replacement that lets the user choose the live UI Theme.
+_Avoid_: Persistent settings screen, Agent control.
+
 ## Diagram
 
 ### UI Rendering Flow

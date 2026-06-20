@@ -165,8 +165,7 @@ mod tests {
     #[test]
     fn resume_flag_parses_for_long_form() {
         let session_id = Uuid::new_v4();
-        let command =
-            parse_from(["miso", "--resume", &session_id.to_string()]).unwrap();
+        let command = parse_from(["miso", "--resume", &session_id.to_string()]).unwrap();
         assert_eq!(command, Command::Resume(session_id));
     }
 
@@ -186,7 +185,8 @@ mod tests {
 
     #[test]
     fn uppercase_full_resume_uuid_is_accepted() {
-        let command = parse_from(["miso", "--resume", "123E4567-E89B-12D3-A456-426614174000"]).unwrap();
+        let command =
+            parse_from(["miso", "--resume", "123E4567-E89B-12D3-A456-426614174000"]).unwrap();
 
         assert_eq!(
             command,

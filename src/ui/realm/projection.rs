@@ -140,8 +140,8 @@ fn push_streaming_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{DateTime, Utc};
     use crate::agent::types::{AssistantTurn, Item, ResponseItem, TurnId};
+    use chrono::{DateTime, Utc};
     use uuid::Uuid;
 
     fn timestamp() -> DateTime<Utc> {
