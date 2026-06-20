@@ -503,11 +503,8 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) = start_runtime_with_settings(
-        store.clone(),
-        StartupSessionMode::New,
-        settings.clone(),
-    );
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
@@ -1213,6 +1210,81 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     );
     assert!(cancelled.pending_user_turn_ids().is_empty());
     assert!(persisted.session.pending_user_turn_ids().is_empty());
+}
+
+#[tokio::test]
+async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
+    struct CountingBlockingStartupProvider {
+        stream_count: Arc<Mutex<usize>>,
+    }
+
+    impl Provider for CountingBlockingStartupProvider {
+        #[allow(clippy::manual_async_fn)]
+        fn stream(
+            &self,
+            _session_id: Uuid,
+            _prompt: &[PromptTurn],
+            _settings: &CallSettings,
+        ) -> impl std::future::Future<
+            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        > + Send {
+            let stream_count = self.stream_count.clone();
+            async move {
+                *stream_count.lock().unwrap() += 1;
+                futures::future::pending::<()>().await;
+                Box::pin(stream::iter(vec![ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            }
+        }
+    }
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let stream_count = Arc::new(Mutex::new(0));
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        CountingBlockingStartupProvider {
+            stream_count: stream_count.clone(),
+        },
+        settings,
+        session,
+        runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
+    tokio::task::yield_now().await;
+    assert_eq!(*stream_count.lock().unwrap(), 1);
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("second")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().len() == 2 && session.pending_user_turn_ids().len() == 2
+    })
+    .await;
+    tokio::task::yield_now().await;
+
+    cmd_tx.send(Command::Cancel).unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.pending_user_turn_ids().is_empty()
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(*stream_count.lock().unwrap(), 1);
 }
 
 #[tokio::test]

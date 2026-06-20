@@ -212,4 +212,15 @@ mod tests {
         assert_eq!(picker.selected(), 2);
         assert_eq!(picker.selected_item().unwrap().value, "theme");
     }
+
+    #[test]
+    fn selected_index_remains_valid_for_visible_items() {
+        let mut picker = PickerState::new(PickerKind::Themes, items());
+
+        picker.append_query('c');
+        assert!(picker.selected() < picker.visible_items().len());
+
+        picker.pop_query();
+        assert!(picker.selected() < picker.visible_items().len());
+    }
 }

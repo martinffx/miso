@@ -66,7 +66,8 @@ pub fn render_picker_inline(
     let selected = if items.is_empty() {
         None
     } else {
-        Some(picker.selected().min(items.len().saturating_sub(1)))
+        debug_assert!(picker.selected() < items.len());
+        Some(picker.selected())
     };
     state.select(selected);
 

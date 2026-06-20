@@ -262,6 +262,20 @@ impl Session {
         std::mem::take(&mut self.pending_user_turn_ids)
     }
 
+    pub fn take_pending_user_turns(&mut self, turn_ids: &[TurnId]) -> Vec<TurnId> {
+        let turn_ids = turn_ids.iter().copied().collect::<HashSet<_>>();
+        let mut taken = Vec::new();
+        self.pending_user_turn_ids.retain(|turn_id| {
+            if turn_ids.contains(turn_id) {
+                taken.push(*turn_id);
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
+
     pub fn start_assistant_turn(&mut self) {
         self.turns.push(Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
@@ -529,6 +543,19 @@ mod tests {
 
         assert_eq!(pending, vec![first, second]);
         assert!(session.pending_user_turn_ids.is_empty());
+    }
+
+    #[test]
+    fn selected_pending_ids_are_returned_and_removed_in_order() {
+        let mut session = Session::default();
+        let first = session.enqueue(UserMessage::new("first"));
+        let second = session.enqueue(UserMessage::new("second"));
+        let third = session.enqueue(UserMessage::new("third"));
+
+        let pending = session.take_pending_user_turns(&[first, third]);
+
+        assert_eq!(pending, vec![first, third]);
+        assert_eq!(session.pending_user_turn_ids, vec![second]);
     }
 
     #[test]

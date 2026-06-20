@@ -51,8 +51,8 @@ pub async fn agent_task<P: Provider>(
             )
             .await?
             {
-                StartupAction::Started(stream) => {
-                    let _ = session.take_pending_user_turns_for_call();
+                StartupAction::Started(stream, pending_turn_ids) => {
+                    let _ = session.take_pending_user_turns(&pending_turn_ids);
                     session.start_assistant_turn();
                     if !send_snapshot(&event_tx, &session).await {
                         break;
@@ -123,7 +123,10 @@ pub async fn agent_task<P: Provider>(
 }
 
 enum StartupAction {
-    Started(Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>),
+    Started(
+        Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        Vec<crate::agent::types::TurnId>,
+    ),
     Aborted,
     Shutdown,
 }
@@ -137,13 +140,13 @@ async fn wait_for_stream_start<P: Provider>(
     runtime_settings: &mut CallSettings,
     allow_startup_call: &mut bool,
 ) -> Result<StartupAction, AgentError> {
-    loop {
-        let pending_turn_ids = session.pending_user_turn_ids().to_vec();
-        let startup_prompt = prompt_turns_for_pending_call(session, &pending_turn_ids);
-        let startup_settings = runtime_settings.clone();
-        let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
-        tokio::pin!(startup);
+    let pending_turn_ids = session.pending_user_turn_ids().to_vec();
+    let startup_prompt = prompt_turns_for_pending_call(session, &pending_turn_ids);
+    let startup_settings = runtime_settings.clone();
+    let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
+    tokio::pin!(startup);
 
+    loop {
         tokio::select! {
             biased;
             cmd = command_rx.recv() => {
@@ -217,7 +220,7 @@ async fn wait_for_stream_start<P: Provider>(
                 }
             }
             stream = &mut startup => {
-                return Ok(StartupAction::Started(stream));
+                return Ok(StartupAction::Started(stream, pending_turn_ids));
             }
         }
     }
