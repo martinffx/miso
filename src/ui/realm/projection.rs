@@ -299,12 +299,19 @@ fn project_assistant_item_block(
         }
         Item::Tool(tool) => {
             let kind = ItemKind::from_tool_name(&tool.name);
+            let classify_diff_lines = kind == ItemKind::Edit;
             let mut body = Vec::new();
             if !tool.input.is_empty() {
-                body.push(RenderedContentBlock::Pre(pre_block(&tool.input)));
+                body.push(RenderedContentBlock::Pre(pre_block(
+                    &tool.input,
+                    classify_diff_lines,
+                )));
             }
             if let Some(output) = tool.output.as_deref().filter(|output| !output.is_empty()) {
-                body.push(RenderedContentBlock::Pre(pre_block(output)));
+                body.push(RenderedContentBlock::Pre(pre_block(
+                    output,
+                    classify_diff_lines,
+                )));
             }
 
             Some(ProjectedAssistantBlock {
@@ -352,13 +359,14 @@ fn summarize_tool_input(text: &str) -> Option<String> {
     Some(truncate_to_display_width(first_line, 80))
 }
 
-fn pre_block(text: &str) -> PreBlock {
+fn pre_block(text: &str, classify_diff_lines: bool) -> PreBlock {
+    let sanitized = sanitize_terminal_text(text);
     PreBlock {
-        lines: text
+        lines: sanitized
             .split('\n')
             .map(|line| RenderedPreLine {
                 text: line.to_string(),
-                kind: RenderedPreLineKind::from_line(line),
+                kind: RenderedPreLineKind::from_line(line, classify_diff_lines),
             })
             .collect(),
     }
@@ -383,8 +391,10 @@ fn truncate_to_display_width(text: &str, max_width: usize) -> String {
 }
 
 impl RenderedPreLineKind {
-    fn from_line(line: &str) -> Self {
-        if line.starts_with('+') {
+    fn from_line(line: &str, classify_diff_lines: bool) -> Self {
+        if !classify_diff_lines {
+            Self::Context
+        } else if line.starts_with('+') {
             Self::Add
         } else if line.starts_with('-') {
             Self::Delete
@@ -1064,11 +1074,18 @@ mod tests {
         ToolItemStatus, TurnId,
     };
     use crate::ui::theme::default_theme;
+    use chrono::{DateTime, Utc};
     use uuid::Uuid;
+
+    fn timestamp() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+    }
 
     fn user_turn(id: TurnId, text: &str) -> Turn {
         Turn::User(UserTurn {
             id,
+            started_at: timestamp(),
+            ended_at: timestamp(),
             content: vec![ContentBlock::Text {
                 text: text.to_string(),
             }],
@@ -1093,6 +1110,8 @@ mod tests {
     fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
         Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
+            started_at: timestamp(),
+            ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
             items,
             status,
         })
@@ -1105,6 +1124,8 @@ mod tests {
     fn summary_turn(text: &str) -> Turn {
         Turn::Summary(SummaryTurn {
             id: Uuid::new_v4(),
+            started_at: timestamp(),
+            ended_at: timestamp(),
             summary: text.to_string(),
         })
     }
@@ -1379,6 +1400,76 @@ mod tests {
     }
 
     #[test]
+    fn tool_pre_blocks_are_sanitized_before_rendering() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![Item::Tool(ToolItem {
+                id: Uuid::new_v4(),
+                name: "bash".to_string(),
+                status: ToolItemStatus::Completed,
+                input: String::new(),
+                output: Some("safe\u{1b}[31munsafe".to_string()),
+            })],
+        ));
+
+        let blocks = project_session_blocks(&session);
+
+        let [RenderBlock::ItemCard(card)] = blocks.blocks.as_slice() else {
+            panic!("expected one tool card");
+        };
+        let [RenderedContentBlock::Pre(pre)] = card.body.as_slice() else {
+            panic!("expected one pre block");
+        };
+        assert_eq!(pre.lines[0].text, "safeunsafe");
+        assert_eq!(pre.lines[0].kind, RenderedPreLineKind::Context);
+    }
+
+    #[test]
+    fn only_edit_tool_pre_blocks_classify_diff_lines() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![
+                Item::Tool(ToolItem {
+                    id: Uuid::new_v4(),
+                    name: "bash".to_string(),
+                    status: ToolItemStatus::Completed,
+                    input: String::new(),
+                    output: Some("+passed\n-rw-r--r--".to_string()),
+                }),
+                Item::Tool(ToolItem {
+                    id: Uuid::new_v4(),
+                    name: "apply_patch".to_string(),
+                    status: ToolItemStatus::Completed,
+                    input: String::new(),
+                    output: Some("-old\n+new".to_string()),
+                }),
+            ],
+        ));
+
+        let blocks = project_session_blocks(&session);
+
+        let [RenderBlock::ItemCard(shell), RenderBlock::ItemCard(edit)] = blocks.blocks.as_slice()
+        else {
+            panic!("expected shell and edit cards");
+        };
+        let [RenderedContentBlock::Pre(shell_pre)] = shell.body.as_slice() else {
+            panic!("expected shell pre block");
+        };
+        let [RenderedContentBlock::Pre(edit_pre)] = edit.body.as_slice() else {
+            panic!("expected edit pre block");
+        };
+
+        assert_eq!(shell.kind, ItemKind::Shell);
+        assert_eq!(shell_pre.lines[0].kind, RenderedPreLineKind::Context);
+        assert_eq!(shell_pre.lines[1].kind, RenderedPreLineKind::Context);
+        assert_eq!(edit.kind, ItemKind::Edit);
+        assert_eq!(edit_pre.lines[0].kind, RenderedPreLineKind::Delete);
+        assert_eq!(edit_pre.lines[1].kind, RenderedPreLineKind::Add);
+    }
+
+    #[test]
     fn user_turns_produce_user_blocks() {
         let mut session = Session::default();
         session.turns.push(user_turn(Uuid::new_v4(), "ship it"));
@@ -1510,7 +1601,7 @@ mod tests {
                             },
                             RenderedPreLine {
                                 text: "+passed".to_string(),
-                                kind: RenderedPreLineKind::Add,
+                                kind: RenderedPreLineKind::Context,
                             },
                         ],
                     }),

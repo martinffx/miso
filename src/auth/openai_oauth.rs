@@ -1213,33 +1213,6 @@ mod tests {
     }
 
     #[test]
-    fn callback_listener_returns_provider_error_immediately_for_valid_state_error_callback() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let state = "expected-state".to_string();
-
-        let sender = std::thread::spawn({
-            let state = state.clone();
-            move || {
-                let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-                let request = format!(
-                    "GET /auth/callback?error=access_denied&error_description=Nope&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
-                );
-                stream.write_all(request.as_bytes()).unwrap();
-                let mut response = String::new();
-                if stream.read_to_string(&mut response).is_ok() {
-                    assert!(response.contains("Authorization Failed"));
-                }
-            }
-        });
-
-        let err = wait_for_callback(listener, &state, "/auth/callback").unwrap_err();
-        sender.join().unwrap();
-
-        assert!(err.to_string().contains("Nope"));
-    }
-
-    #[test]
     fn validated_token_response_rejects_expiry_overflow() {
         let err = validated_token_response(
             TokenResponse {

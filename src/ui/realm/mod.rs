@@ -2,6 +2,7 @@ mod agent_events;
 mod components;
 mod model;
 mod projection;
+mod slash;
 mod terminal;
 mod text;
 mod thinking_indicator;

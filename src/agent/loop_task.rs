@@ -1,5 +1,6 @@
 use crate::agent::projection::prompt_turns_for_pending_call;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
+use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::types::{CallSettings, Session};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
@@ -19,37 +20,74 @@ pub async fn agent_task<P: Provider>(
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     initial_settings: CallSettings,
-) {
-    let mut session = Session::with_settings(initial_settings);
+    initial_session: Session,
+    mut session_runtime: SessionRuntime,
+) -> Result<(), AgentError> {
+    let mut session = initial_session;
+    let mut runtime_settings = initial_settings;
+    session.replace_settings(runtime_settings.clone());
+    let mut allow_startup_call = !session.pending_user_turn_ids().is_empty();
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
 
+    if !session.turns().is_empty() && !send_snapshot(&event_tx, &session).await {
+        return Ok(());
+    }
+
     loop {
-        if active_stream.is_none()
-            && !session.pending_user_turn_ids.is_empty()
+        if allow_startup_call
+            && active_stream.is_none()
+            && !session.pending_user_turn_ids().is_empty()
             && !session.is_in_flight()
         {
-            let pending_turn_ids = session.take_pending_user_turns_for_call();
-            session.start_assistant_turn();
-            if !send_snapshot(&event_tx, &session).await {
-                break;
+            match wait_for_stream_start(
+                &provider,
+                &mut session,
+                &mut session_runtime,
+                &mut command_rx,
+                &event_tx,
+                &mut runtime_settings,
+                &mut allow_startup_call,
+            )
+            .await?
+            {
+                StartupAction::Started(stream, pending_turn_ids) => {
+                    let _ = session.take_pending_user_turns(&pending_turn_ids);
+                    session.start_assistant_turn();
+                    if !send_snapshot(&event_tx, &session).await {
+                        break;
+                    }
+                    active_stream = Some(stream);
+                }
+                StartupAction::Aborted => {}
+                StartupAction::Shutdown => return Ok(()),
             }
-
-            let prompt = prompt_turns_for_pending_call(&session, &pending_turn_ids);
-            let stream = provider
-                .stream(session.id, &prompt, &session.settings)
-                .await;
-            active_stream = Some(Box::pin(stream));
             continue;
         }
 
         if active_stream.is_none() {
             let cmd = match command_rx.recv().await {
                 Some(cmd) => cmd,
-                None => break,
+                None => {
+                    shutdown_without_stream(&mut session, &mut session_runtime, &event_tx).await?;
+                    break;
+                }
             };
-            if !process_command(&mut session, cmd, &event_tx).await {
-                break;
+            if matches!(cmd, Command::Enqueue(_)) {
+                allow_startup_call = true;
+            }
+            match process_idle_command(
+                &mut session,
+                &mut session_runtime,
+                cmd,
+                &event_tx,
+                &mut runtime_settings,
+                &mut allow_startup_call,
+            )
+            .await?
+            {
+                IdleAction::Continue => {}
+                IdleAction::Shutdown => break,
             }
             continue;
         }
@@ -58,107 +96,349 @@ pub async fn agent_task<P: Provider>(
         tokio::select! {
             biased;
             cmd = command_rx.recv() => {
-                match cmd {
-                    Some(Command::Enqueue(msg)) => {
-                        session.enqueue(msg);
-                        if !send_snapshot(&event_tx, &session).await {
-                            break;
-                        }
-                    }
-                    Some(Command::Cancel) => {
-                        active_stream = None;
-                        session.interrupt_assistant_turn();
-                        if !send_snapshot(&event_tx, &session).await {
-                            break;
-                        }
-                    }
-                    None => {
-                        break;
-                    }
+                match process_stream_command(
+                    &mut session,
+                    &mut session_runtime,
+                    cmd,
+                    &event_tx,
+                    &mut runtime_settings,
+                    &mut allow_startup_call,
+                ).await? {
+                    StreamCommandAction::Continue => {}
+                    StreamCommandAction::DropStream => active_stream = None,
+                    StreamCommandAction::Shutdown => return Ok(()),
                 }
             }
             maybe_event = stream.next() => {
-                match handle_stream_event(&mut session, maybe_event, &event_tx).await {
-                    StreamAction::Continue => {}
-                    StreamAction::DropStream => {
-                        active_stream = None;
+                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx).await {
+                    StreamEventAction::Continue => {}
+                    StreamEventAction::DropStream => active_stream = None,
+                    StreamEventAction::Shutdown => break,
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+enum StartupAction {
+    Started(
+        Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        Vec<crate::agent::types::TurnId>,
+    ),
+    Aborted,
+    Shutdown,
+}
+
+async fn wait_for_stream_start<P: Provider>(
+    provider: &P,
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    command_rx: &mut mpsc::UnboundedReceiver<Command>,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    runtime_settings: &mut CallSettings,
+    allow_startup_call: &mut bool,
+) -> Result<StartupAction, AgentError> {
+    let pending_turn_ids = session.pending_user_turn_ids().to_vec();
+    let startup_prompt = prompt_turns_for_pending_call(session, &pending_turn_ids);
+    let startup_settings = runtime_settings.clone();
+    let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
+    tokio::pin!(startup);
+
+    loop {
+        tokio::select! {
+            biased;
+            cmd = command_rx.recv() => {
+                match cmd {
+                    Some(Command::Enqueue(msg)) => {
+                        session.enqueue(msg);
+                        persist_boundary(session_runtime, session, event_tx).await;
+                        if !send_snapshot(event_tx, session).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
                     }
-                    StreamAction::Shutdown => {
-                        break;
+                    Some(Command::Cancel) => {
+                        let _ = session.take_pending_user_turns_for_call();
+                        *allow_startup_call = false;
+                        persist_boundary(session_runtime, session, event_tx).await;
+                        if !send_snapshot(event_tx, session).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                        return Ok(StartupAction::Aborted);
+                    }
+                    Some(Command::Shutdown) => {
+                        shutdown_without_stream(session, session_runtime, event_tx).await?;
+                        return Ok(StartupAction::Shutdown);
+                    }
+                    Some(Command::NewSession) => {
+                        if !session.turns().is_empty() {
+                            persist_required(session_runtime, session, event_tx).await?;
+                        }
+                        *session = session_runtime.begin_new_session(runtime_settings.clone());
+                        *allow_startup_call = false;
+                        if !send_snapshot(event_tx, session).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                        return Ok(StartupAction::Aborted);
+                    }
+                    Some(Command::SetModel(model)) => {
+                        runtime_settings.model = model.clone();
+                        session.set_model(model);
+                        if !send_snapshot(event_tx, session).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                    }
+                    Some(Command::SwitchSession(session_id)) => {
+                        if !session.turns().is_empty() {
+                            persist_required(session_runtime, session, event_tx).await?;
+                        }
+                        match session_runtime.switch_to(session_id) {
+                            Ok(mut next_session) => {
+                                next_session.replace_settings(runtime_settings.clone());
+                                *session = next_session;
+                                *allow_startup_call = !session.pending_user_turn_ids().is_empty();
+                                if !send_snapshot(event_tx, session).await {
+                                    return Ok(StartupAction::Shutdown);
+                                }
+                            }
+                            Err(err) => {
+                                if !send_snapshot(event_tx, session).await {
+                                    return Ok(StartupAction::Shutdown);
+                                }
+                                if !send_error(event_tx, AgentError::Other(err.to_string())).await {
+                                    return Ok(StartupAction::Shutdown);
+                                }
+                            }
+                        }
+                        return Ok(StartupAction::Aborted);
+                    }
+                    None => {
+                        shutdown_without_stream(session, session_runtime, event_tx).await?;
+                        return Ok(StartupAction::Shutdown);
                     }
                 }
+            }
+            stream = &mut startup => {
+                return Ok(StartupAction::Started(stream, pending_turn_ids));
             }
         }
     }
 }
 
-/// Process a command when no stream is active.
-/// Returns false if the event channel is closed (time to shut down).
-async fn process_command(
+enum IdleAction {
+    Continue,
+    Shutdown,
+}
+
+async fn process_idle_command(
     session: &mut Session,
+    session_runtime: &mut SessionRuntime,
     cmd: Command,
     event_tx: &mpsc::Sender<AgentEvent>,
-) -> bool {
+    runtime_settings: &mut CallSettings,
+    allow_startup_call: &mut bool,
+) -> Result<IdleAction, AgentError> {
     match cmd {
         Command::Enqueue(msg) => {
             session.enqueue(msg);
-            send_snapshot(event_tx, session).await
+            persist_boundary(session_runtime, session, event_tx).await;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            Ok(IdleAction::Continue)
         }
-        Command::Cancel => true,
+        Command::Cancel => Ok(IdleAction::Continue),
+        Command::Shutdown => {
+            shutdown_without_stream(session, session_runtime, event_tx).await?;
+            Ok(IdleAction::Shutdown)
+        }
+        Command::NewSession => {
+            if !session.turns().is_empty() {
+                persist_required(session_runtime, session, event_tx).await?;
+            }
+            *session = session_runtime.begin_new_session(runtime_settings.clone());
+            *allow_startup_call = false;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            Ok(IdleAction::Continue)
+        }
+        Command::SetModel(model) => {
+            runtime_settings.model = model.clone();
+            session.set_model(model);
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            Ok(IdleAction::Continue)
+        }
+        Command::SwitchSession(session_id) => match session_runtime.switch_to(session_id) {
+            Ok(mut next_session) => {
+                next_session.replace_settings(runtime_settings.clone());
+                *session = next_session;
+                *allow_startup_call = !session.pending_user_turn_ids().is_empty();
+                if !send_snapshot(event_tx, session).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+                Ok(IdleAction::Continue)
+            }
+            Err(err) => {
+                if !send_error(event_tx, AgentError::Other(err.to_string())).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+                Ok(IdleAction::Continue)
+            }
+        },
     }
 }
 
-/// What to do after handling a stream event.
-enum StreamAction {
+enum StreamCommandAction {
     Continue,
     DropStream,
     Shutdown,
 }
 
-/// Handle a single event from the provider stream.
+async fn process_stream_command(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    cmd: Option<Command>,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    runtime_settings: &mut CallSettings,
+    allow_startup_call: &mut bool,
+) -> Result<StreamCommandAction, AgentError> {
+    match cmd {
+        Some(Command::Enqueue(msg)) => {
+            session.enqueue(msg);
+            persist_boundary(session_runtime, session, event_tx).await;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(StreamCommandAction::Shutdown);
+            }
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::Cancel) => {
+            session.interrupt_assistant_turn();
+            persist_boundary(session_runtime, session, event_tx).await;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(StreamCommandAction::Shutdown);
+            }
+            Ok(StreamCommandAction::DropStream)
+        }
+        Some(Command::Shutdown) => {
+            session.interrupt_assistant_turn();
+            persist_required(session_runtime, session, event_tx).await?;
+            let _ = send_snapshot(event_tx, session).await;
+            Ok(StreamCommandAction::Shutdown)
+        }
+        Some(Command::NewSession) => {
+            session.interrupt_assistant_turn();
+            persist_required(session_runtime, session, event_tx).await?;
+            *session = session_runtime.begin_new_session(runtime_settings.clone());
+            *allow_startup_call = false;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(StreamCommandAction::Shutdown);
+            }
+            Ok(StreamCommandAction::DropStream)
+        }
+        Some(Command::SetModel(model)) => {
+            runtime_settings.model = model.clone();
+            session.set_model(model);
+            if !send_snapshot(event_tx, session).await {
+                return Ok(StreamCommandAction::Shutdown);
+            }
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::SwitchSession(session_id)) => {
+            session.interrupt_assistant_turn();
+            persist_required(session_runtime, session, event_tx).await?;
+            match session_runtime.switch_to(session_id) {
+                Ok(mut next_session) => {
+                    next_session.replace_settings(runtime_settings.clone());
+                    *session = next_session;
+                    *allow_startup_call = !session.pending_user_turn_ids().is_empty();
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(StreamCommandAction::Shutdown);
+                    }
+                }
+                Err(err) => {
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(StreamCommandAction::Shutdown);
+                    }
+                    if !send_error(event_tx, AgentError::Other(err.to_string())).await {
+                        return Ok(StreamCommandAction::Shutdown);
+                    }
+                }
+            }
+            Ok(StreamCommandAction::DropStream)
+        }
+        None => {
+            session.interrupt_assistant_turn();
+            persist_required(session_runtime, session, event_tx).await?;
+            let _ = send_snapshot(event_tx, session).await;
+            Ok(StreamCommandAction::Shutdown)
+        }
+    }
+}
+
+enum StreamEventAction {
+    Continue,
+    DropStream,
+    Shutdown,
+}
+
 async fn handle_stream_event(
     session: &mut Session,
+    session_runtime: &mut SessionRuntime,
     maybe_event: Option<ProviderEvent>,
     event_tx: &mpsc::Sender<AgentEvent>,
-) -> StreamAction {
+) -> StreamEventAction {
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
             session.append_response_text(&delta);
             if !send_snapshot(event_tx, session).await {
-                return StreamAction::Shutdown;
+                return StreamEventAction::Shutdown;
             }
-            StreamAction::Continue
+            StreamEventAction::Continue
         }
         Some(ProviderEvent::Done { stop_reason }) => {
             session.finalize_assistant_turn();
+            persist_boundary(session_runtime, session, event_tx).await;
             let _ = stop_reason;
             if !send_snapshot(event_tx, session).await {
-                return StreamAction::Shutdown;
+                return StreamEventAction::Shutdown;
             }
-            StreamAction::DropStream
+            StreamEventAction::DropStream
         }
         Some(ProviderEvent::Error(err)) => {
             session.interrupt_assistant_turn();
+            persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
-                return StreamAction::Shutdown;
+                return StreamEventAction::Shutdown;
             }
-            if event_tx
-                .send(AgentEvent::Error(AgentError::Provider(err)))
-                .await
-                .is_err()
-            {
-                return StreamAction::Shutdown;
+            if !send_error(event_tx, AgentError::Provider(err)).await {
+                return StreamEventAction::Shutdown;
             }
-            StreamAction::DropStream
+            StreamEventAction::DropStream
         }
         None => {
             session.interrupt_assistant_turn();
+            persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
-                return StreamAction::Shutdown;
+                return StreamEventAction::Shutdown;
             }
-            StreamAction::DropStream
+            StreamEventAction::DropStream
         }
     }
+}
+
+async fn shutdown_without_stream(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> Result<(), AgentError> {
+    if !session.turns().is_empty() {
+        persist_required(session_runtime, session, event_tx).await?;
+    }
+    Ok(())
 }
 
 /// Send a session snapshot to the UI.
@@ -168,4 +448,35 @@ async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -
         .send(AgentEvent::SessionSnapshot(session.clone()))
         .await
         .is_ok()
+}
+
+async fn send_error(event_tx: &mpsc::Sender<AgentEvent>, err: AgentError) -> bool {
+    event_tx.send(AgentEvent::Error(err)).await.is_ok()
+}
+
+async fn persist_boundary(
+    session_runtime: &mut SessionRuntime,
+    session: &Session,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) {
+    if let Err(err) = session_runtime.persist(session) {
+        let _ = send_error(
+            event_tx,
+            AgentError::Other(format!("session persistence failed: {err}")),
+        )
+        .await;
+    }
+}
+
+async fn persist_required(
+    session_runtime: &mut SessionRuntime,
+    session: &Session,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> Result<(), AgentError> {
+    if let Err(err) = session_runtime.persist(session) {
+        let err = AgentError::Other(format!("session persistence failed: {err}"));
+        let _ = send_error(event_tx, err.clone()).await;
+        return Err(err);
+    }
+    Ok(())
 }

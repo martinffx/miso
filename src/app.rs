@@ -1,12 +1,15 @@
 use std::io;
+use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
 use crate::agent::loop_task::agent_task;
-use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::CallSettings;
+use crate::agent::protocol::{AgentError, AgentEvent, Command};
+use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
+use crate::agent::types::{CallSettings, Session};
 use crate::config::Config;
 use crate::provider::factory::ActiveProvider;
+use crate::session_store::{SessionStore, SessionStoreError};
 use crate::ui::realm::{AgentCommandSink, AgentEventReceiver, Model, StartupSelectionMetadata};
 use crate::ui::theme::UiTheme;
 
@@ -20,38 +23,62 @@ impl MisoApp {
         theme: UiTheme,
         provider: ActiveProvider,
         initial_settings: CallSettings,
+        session_store: SessionStore,
+        startup_mode: StartupSessionMode,
         config: &Config,
     ) -> io::Result<Self> {
+        let current_theme = if config.theme.trim().is_empty() {
+            "default".to_string()
+        } else {
+            config.theme.clone()
+        };
+
         Ok(Self {
             ui: MisoUi {
                 theme,
                 selection_metadata: StartupSelectionMetadata {
                     provider_profile: config.provider.clone(),
                     current_model: config.model.clone(),
-                    current_theme: config.theme.clone(),
+                    current_theme,
                     current_working_directory: std::env::current_dir()
                         .map(|path| path.display().to_string())
                         .unwrap_or_else(|_| ".".to_string()),
                 },
             },
-            agent: MisoAgent::new(provider, initial_settings),
+            agent: MisoAgent::new(provider, initial_settings, session_store, startup_mode)?,
         })
     }
 
     pub async fn run(self) -> io::Result<()> {
         let (agent_cmd_tx, agent_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         let (agent_event_tx, agent_event_rx) = tokio::sync::mpsc::channel(64);
+        let shutdown_tx = agent_cmd_tx.clone();
 
-        let agent_handle = self.agent.spawn(agent_cmd_rx, agent_event_tx);
+        let mut agent_handle = self.agent.spawn(agent_cmd_rx, agent_event_tx);
         let ui_result = self.ui.run(agent_cmd_tx, agent_event_rx).await;
 
-        agent_handle.abort();
-        if let Err(err) = agent_handle.await
-            && !err.is_cancelled()
-        {
-            tracing::error!(error = %err, "agent task failed");
-            if ui_result.is_ok() {
-                return Err(io::Error::other(format!("agent task failed: {err}")));
+        let _ = shutdown_tx.send(Command::Shutdown);
+        match tokio::time::timeout(Duration::from_millis(250), &mut agent_handle).await {
+            Ok(join_result) => match join_result {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::error!(error = %err, "agent task failed");
+                    if ui_result.is_ok() {
+                        return Err(io::Error::other(format!("agent task failed: {err}")));
+                    }
+                }
+                Err(err) if !err.is_cancelled() => {
+                    tracing::error!(error = %err, "agent task failed");
+                    if ui_result.is_ok() {
+                        return Err(io::Error::other(format!("agent task failed: {err}")));
+                    }
+                }
+                Err(_) => {}
+            },
+            Err(_) => {
+                tracing::warn!("agent shutdown timed out; aborting task");
+                agent_handle.abort();
+                let _ = agent_handle.await;
             }
         }
 
@@ -85,27 +112,61 @@ impl MisoUi {
 pub struct MisoAgent {
     provider: ActiveProvider,
     initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
 }
 
 impl MisoAgent {
-    pub fn new(provider: ActiveProvider, initial_settings: CallSettings) -> Self {
-        Self {
+    pub fn new(
+        provider: ActiveProvider,
+        initial_settings: CallSettings,
+        session_store: SessionStore,
+        startup_mode: StartupSessionMode,
+    ) -> io::Result<Self> {
+        let (session_runtime, mut initial_session) =
+            SessionRuntime::start(session_store, startup_mode)
+                .map_err(map_session_runtime_error)?;
+        initial_session.replace_settings(initial_settings.clone());
+        Ok(Self {
             provider,
             initial_settings,
-        }
+            initial_session,
+            session_runtime,
+        })
     }
 
     fn spawn(
         self,
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
         event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
-    ) -> JoinHandle<()> {
+    ) -> JoinHandle<Result<(), AgentError>> {
         tokio::spawn(agent_task(
             command_rx,
             event_tx,
             self.provider,
             self.initial_settings,
+            self.initial_session,
+            self.session_runtime,
         ))
+    }
+}
+
+fn map_session_runtime_error(err: SessionRuntimeError) -> io::Error {
+    match err {
+        SessionRuntimeError::Store(store_err) => map_session_store_error(store_err),
+        SessionRuntimeError::NoStoredSessionForProject { .. } => {
+            io::Error::new(io::ErrorKind::NotFound, err.to_string())
+        }
+    }
+}
+
+fn map_session_store_error(err: SessionStoreError) -> io::Error {
+    match err {
+        SessionStoreError::Io(err) => err,
+        SessionStoreError::NotFound { .. } => io::Error::new(io::ErrorKind::NotFound, err),
+        SessionStoreError::Parse(_) | SessionStoreError::Validation(_) => {
+            io::Error::new(io::ErrorKind::InvalidData, err)
+        }
     }
 }
 
@@ -113,7 +174,47 @@ impl MisoAgent {
 mod tests {
     use super::*;
     use crate::auth::SecretValue;
+    use crate::project::Project;
     use crate::provider::openai::OpenAiProvider;
+    use std::path::Path;
+
+    fn session_store() -> SessionStore {
+        SessionStore::new(
+            std::env::temp_dir(),
+            Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap(),
+        )
+    }
+
+    #[test]
+    fn app_construction_passes_provider_profile_and_current_model_into_ui_state() {
+        let provider = ActiveProvider::OpenAi(
+            OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+        );
+        let config = Config {
+            provider: crate::config::OPENROUTER_PROVIDER.to_string(),
+            model: "moonshotai/kimi-k2.6".to_string(),
+            ..Config::default()
+        };
+
+        let app = MisoApp::new(
+            crate::ui::theme::default_theme(),
+            provider,
+            CallSettings::with_model("moonshotai/kimi-k2.6"),
+            session_store(),
+            StartupSessionMode::New,
+            &config,
+        )
+        .unwrap();
+
+        assert_eq!(
+            app.ui.selection_metadata.provider_profile,
+            crate::config::OPENROUTER_PROVIDER
+        );
+        assert_eq!(
+            app.ui.selection_metadata.current_model,
+            "moonshotai/kimi-k2.6"
+        );
+    }
 
     #[test]
     fn app_construction_passes_startup_metadata_into_ui_state() {
@@ -131,6 +232,8 @@ mod tests {
             crate::ui::theme::default_theme(),
             provider,
             CallSettings::with_model("moonshotai/kimi-k2.6"),
+            session_store(),
+            StartupSessionMode::New,
             &config,
         )
         .unwrap();
@@ -162,9 +265,11 @@ mod tests {
             reasoning_effort: Some(crate::agent::types::Effort::High),
         };
 
-        let agent = MisoAgent::new(provider, settings);
+        let agent =
+            MisoAgent::new(provider, settings, session_store(), StartupSessionMode::New).unwrap();
 
         assert_eq!(agent.initial_settings.model, "o3-mini");
+        assert_eq!(agent.initial_session.settings().model, "o3-mini");
         assert_eq!(
             agent.initial_settings.reasoning_effort,
             Some(crate::agent::types::Effort::High)

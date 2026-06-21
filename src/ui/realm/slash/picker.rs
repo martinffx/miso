@@ -1,0 +1,226 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerKind {
+    Commands,
+    Help,
+    Models,
+    Themes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerItem {
+    pub value: String,
+    pub label: String,
+    pub description: String,
+    pub current: bool,
+}
+
+impl PickerItem {
+    pub fn new(
+        value: impl Into<String>,
+        label: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            description: description.into(),
+            current: false,
+        }
+    }
+
+    pub fn current(mut self, current: bool) -> Self {
+        self.current = current;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerState {
+    kind: PickerKind,
+    query: String,
+    selected: usize,
+    items: Vec<PickerItem>,
+}
+
+impl PickerState {
+    pub fn new(kind: PickerKind, items: Vec<PickerItem>) -> Self {
+        let selected = Self::default_selected(kind, &items);
+        Self {
+            kind,
+            query: String::new(),
+            selected,
+            items,
+        }
+    }
+
+    fn default_selected(kind: PickerKind, items: &[PickerItem]) -> usize {
+        match kind {
+            PickerKind::Models | PickerKind::Themes => {
+                items.iter().position(|item| item.current).unwrap_or(0)
+            }
+            PickerKind::Commands | PickerKind::Help => 0,
+        }
+    }
+
+    fn reset_selection(&mut self) {
+        self.selected = if self.query.is_empty() {
+            Self::default_selected(self.kind, &self.items)
+        } else {
+            0
+        };
+    }
+
+    pub fn kind(&self) -> PickerKind {
+        self.kind
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    pub fn visible_items(&self) -> Vec<&PickerItem> {
+        let query = self.query.trim().to_ascii_lowercase();
+        self.items
+            .iter()
+            .filter(|item| {
+                query.is_empty()
+                    || item.value.to_ascii_lowercase().contains(&query)
+                    || item.label.to_ascii_lowercase().contains(&query)
+                    || item.description.to_ascii_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    pub fn append_query(&mut self, ch: char) {
+        self.query.push(ch);
+        self.reset_selection();
+    }
+
+    pub fn pop_query(&mut self) {
+        self.query.pop();
+        self.reset_selection();
+    }
+
+    pub fn select_next(&mut self) {
+        let visible_len = self.visible_items().len();
+        if visible_len == 0 {
+            self.selected = 0;
+            return;
+        }
+
+        self.selected = (self.selected + 1) % visible_len;
+    }
+
+    pub fn select_previous(&mut self) {
+        let visible_len = self.visible_items().len();
+        if visible_len == 0 {
+            self.selected = 0;
+            return;
+        }
+
+        self.selected = if self.selected == 0 {
+            visible_len - 1
+        } else {
+            self.selected - 1
+        };
+    }
+
+    pub fn selected_item(&self) -> Option<&PickerItem> {
+        self.visible_items().get(self.selected).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items() -> Vec<PickerItem> {
+        vec![
+            PickerItem::new("help", "/help", "Show help"),
+            PickerItem::new("clear", "/clear", "Start fresh"),
+            PickerItem::new("theme", "/theme", "Switch theme").current(true),
+        ]
+    }
+
+    #[test]
+    fn command_picker_starts_with_first_item_selected() {
+        let picker = PickerState::new(PickerKind::Commands, items());
+        assert_eq!(picker.selected(), 0);
+        assert_eq!(picker.visible_items()[0].value, "help");
+    }
+
+    #[test]
+    fn filtering_narrows_items_predictably() {
+        let mut picker = PickerState::new(PickerKind::Commands, items());
+        for ch in "theme".chars() {
+            picker.append_query(ch);
+        }
+
+        let visible = picker.visible_items();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].value, "theme");
+    }
+
+    #[test]
+    fn selection_movement_behaves_consistently() {
+        let mut picker = PickerState::new(PickerKind::Commands, items());
+
+        picker.select_next();
+        assert_eq!(picker.selected(), 1);
+
+        picker.select_next();
+        assert_eq!(picker.selected(), 2);
+
+        picker.select_next();
+        assert_eq!(picker.selected(), 0);
+
+        picker.select_previous();
+        assert_eq!(picker.selected(), 2);
+    }
+
+    #[test]
+    fn current_item_marking_is_preserved() {
+        let picker = PickerState::new(PickerKind::Themes, items());
+        let current = picker
+            .visible_items()
+            .into_iter()
+            .find(|item| item.current)
+            .unwrap();
+        assert_eq!(current.value, "theme");
+    }
+
+    #[test]
+    fn current_item_starts_selected_when_present() {
+        let picker = PickerState::new(PickerKind::Themes, items());
+
+        assert_eq!(picker.selected(), 2);
+        assert_eq!(picker.selected_item().unwrap().value, "theme");
+    }
+
+    #[test]
+    fn clearing_query_restores_current_item_selection() {
+        let mut picker = PickerState::new(PickerKind::Themes, items());
+
+        picker.append_query('c');
+        assert_eq!(picker.selected(), 0);
+
+        picker.pop_query();
+        assert_eq!(picker.selected(), 2);
+        assert_eq!(picker.selected_item().unwrap().value, "theme");
+    }
+
+    #[test]
+    fn selected_index_remains_valid_for_visible_items() {
+        let mut picker = PickerState::new(PickerKind::Themes, items());
+
+        picker.append_query('c');
+        assert!(picker.selected() < picker.visible_items().len());
+
+        picker.pop_query();
+        assert!(picker.selected() < picker.visible_items().len());
+    }
+}

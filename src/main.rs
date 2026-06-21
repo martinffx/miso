@@ -14,6 +14,21 @@ fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::
     std::io::Error::new(kind, err.to_string())
 }
 
+fn startup_session_mode(
+    command: &miso::cli::Command,
+) -> Option<miso::agent::session_runtime::StartupSessionMode> {
+    match command {
+        miso::cli::Command::Run => Some(miso::agent::session_runtime::StartupSessionMode::New),
+        miso::cli::Command::Continue => {
+            Some(miso::agent::session_runtime::StartupSessionMode::Continue)
+        }
+        miso::cli::Command::Resume(session_id) => Some(
+            miso::agent::session_runtime::StartupSessionMode::Resume(*session_id),
+        ),
+        miso::cli::Command::AuthOpenAi | miso::cli::Command::AuthOpenRouter => None,
+    }
+}
+
 fn resolve_startup_config(
     command: &miso::cli::Command,
     config_result: Result<miso::config::Config, miso::config::ConfigError>,
@@ -66,7 +81,6 @@ async fn resolve_startup_state(
 }
 
 fn init_tracing(config: &miso::config::Config) {
-    // Priority: RUST_LOG env var > config.log_level > "info"
     let log_level = std::env::var("RUST_LOG").unwrap_or_else(|_| config.log_level.clone());
 
     let env_filter = EnvFilter::new(&log_level);
@@ -129,6 +143,8 @@ fn main() -> std::io::Result<()> {
     }
     match command {
         miso::cli::Command::Run => {}
+        miso::cli::Command::Continue => {}
+        miso::cli::Command::Resume(_) => {}
         miso::cli::Command::AuthOpenAi => {
             let auth_path = miso::auth::auth_store_path().map_err(|e| {
                 tracing::error!(error = %e, "failed to resolve auth store path");
@@ -169,6 +185,37 @@ fn main() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to load auth store");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
+    let project = miso::project::Project::resolve().map_err(|e| {
+        tracing::error!(error = %e, "failed to resolve project");
+        startup_error(std::io::ErrorKind::InvalidData, e)
+    })?;
+    let session_store = miso::session_store::SessionStore::from_config_root(
+        config_path
+            .parent()
+            .expect("config path always has a parent")
+            .to_path_buf(),
+        project,
+    );
+    let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
+    miso::agent::session_runtime::SessionRuntime::validate_startup(&session_store, startup_mode)
+        .map_err(|e| {
+            tracing::error!(error = %e, command = ?command, "failed to validate startup session");
+            match e {
+                miso::agent::session_runtime::SessionRuntimeError::Store(err) => match err {
+                    miso::session_store::SessionStoreError::Io(err) => err,
+                    miso::session_store::SessionStoreError::NotFound { .. } => {
+                        startup_error(std::io::ErrorKind::NotFound, err)
+                    }
+                    miso::session_store::SessionStoreError::Parse(_)
+                    | miso::session_store::SessionStoreError::Validation(_) => {
+                        startup_error(std::io::ErrorKind::InvalidData, err)
+                    }
+                },
+                miso::agent::session_runtime::SessionRuntimeError::NoStoredSessionForProject {
+                    ..
+                } => startup_error(std::io::ErrorKind::NotFound, e),
+            }
+        })?;
 
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
@@ -181,7 +228,13 @@ fn main() -> std::io::Result<()> {
             e
         })?;
     runtime
-        .block_on(run_app(config, provider, initial_settings))
+        .block_on(run_app(
+            config,
+            provider,
+            initial_settings,
+            session_store,
+            startup_mode,
+        ))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
             e
@@ -192,12 +245,21 @@ async fn run_app(
     config: miso::config::Config,
     provider: miso::provider::factory::ActiveProvider,
     initial_settings: miso::agent::types::CallSettings,
+    session_store: miso::session_store::SessionStore,
+    startup_mode: miso::agent::session_runtime::StartupSessionMode,
 ) -> std::io::Result<()> {
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
 
     tracing::info!("creating app");
-    let app = miso::app::MisoApp::new(theme, provider, initial_settings, &config)?;
+    let app = miso::app::MisoApp::new(
+        theme,
+        provider,
+        initial_settings,
+        session_store,
+        startup_mode,
+        &config,
+    )?;
     tracing::info!("app created, running");
     app.run().await?;
     tracing::info!("app finished");
@@ -231,6 +293,32 @@ mod tests {
     fn run_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
             &miso::cli::Command::Run,
+            Err(miso::config::ConfigError::Validation(
+                "bad config".to_string(),
+            )),
+        )
+        .unwrap_err();
+
+        assert_eq!(err.to_string(), "bad config");
+    }
+
+    #[test]
+    fn continue_command_config_failures_remain_fatal() {
+        let err = resolve_startup_config(
+            &miso::cli::Command::Continue,
+            Err(miso::config::ConfigError::Validation(
+                "bad config".to_string(),
+            )),
+        )
+        .unwrap_err();
+
+        assert_eq!(err.to_string(), "bad config");
+    }
+
+    #[test]
+    fn resume_command_config_failures_remain_fatal() {
+        let err = resolve_startup_config(
+            &miso::cli::Command::Resume(uuid::Uuid::new_v4()),
             Err(miso::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
@@ -328,5 +416,42 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(err.to_string(), "system clock error");
+    }
+
+    #[test]
+    fn run_command_maps_to_new_startup_mode() {
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::Run),
+            Some(miso::agent::session_runtime::StartupSessionMode::New)
+        );
+    }
+
+    #[test]
+    fn continue_command_maps_to_continue_startup_mode() {
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::Continue),
+            Some(miso::agent::session_runtime::StartupSessionMode::Continue)
+        );
+    }
+
+    #[test]
+    fn resume_command_maps_to_resume_startup_mode() {
+        let session_id = uuid::Uuid::new_v4();
+
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::Resume(session_id)),
+            Some(miso::agent::session_runtime::StartupSessionMode::Resume(
+                session_id
+            ))
+        );
+    }
+
+    #[test]
+    fn auth_commands_have_no_startup_mode() {
+        assert_eq!(startup_session_mode(&miso::cli::Command::AuthOpenAi), None);
+        assert_eq!(
+            startup_session_mode(&miso::cli::Command::AuthOpenRouter),
+            None
+        );
     }
 }

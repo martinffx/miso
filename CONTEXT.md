@@ -24,6 +24,14 @@ _Avoid_: Bot, model, LLM when referring to the whole workflow.
 A durable conversation context that the Agent works on and the user can later continue or resume.
 _Avoid_: Transcript, chat log when the resumable scope matters.
 
+**Project**:
+The session-storage scope for one workspace, resolved from the repository identity shared by linked worktrees, or from the current working directory when no repository exists.
+_Avoid_: Worktree, clone when the storage scope matters.
+
+**Project Key**:
+The storage-safe identifier derived from a `Project` and used in session-store paths.
+_Avoid_: Project, branch name.
+
 **Turn**:
 The canonical ordered unit inside a Session.
 _Avoid_: Entry, message when referring to the product-level session model.
@@ -67,12 +75,24 @@ The provider-facing cache identity associated with a prompt request.
 _Avoid_: Cache Prefix.
 
 **Continue**:
-Open the most recent existing Session.
+Open the most recent existing Session in the current `Project`.
 _Avoid_: Resume when the user is not selecting a specific Session.
 
 **Resume**:
-Open a specific existing Session.
+Open a specific existing Session in the current `Project`.
 _Avoid_: Continue when the user is selecting by identity.
+
+**Session Store**:
+The local durable storage boundary for `Session` records, scoped by `Project`.
+_Avoid_: Auth store, config file.
+
+**Session Record**:
+The serialized durable representation of one `Session` stored in the `Session Store`.
+_Avoid_: Session when the stored form matters.
+
+**Branch**:
+The source control branch captured as session metadata when a `Session` is created. It may be unknown when no branch can be resolved.
+_Avoid_: Current branch when referring to stored session metadata.
 
 **Compaction**:
 Create a new Session from a summary of an older Session.
@@ -152,6 +172,14 @@ Domain expert: "No. `MisoApp` is the runtime coordinator for one run. The durabl
 Developer: "When a new user message arrives, do we rebuild the whole prompt?"
 
 Domain expert: "We append a new `Turn` to the `Session`, then produce a new `Prompt Projection`. The `Cache Prefix` should stay stable while new Turns append at the end."
+
+Developer: "If I open a linked worktree, do I get a different session namespace?"
+
+Domain expert: "No. The storage scope is the `Project`, not the worktree path. Linked worktrees share one `Project`, and the `Project Key` is what appears in the `Session Store` path."
+
+Developer: "When I resume an old Session, do future model calls reuse whatever provider settings were stored at the time?"
+
+Domain expert: "No. The durable `Session` holds conversation history, not runtime model settings. Resume loads the stored `Session`, then future provider calls use the current `Config`."
 
 Developer: "What happens when a Session gets too large?"
 
