@@ -24,6 +24,14 @@ _Avoid_: Route, URL.
 The internal client that speaks to one Provider Backend through one Endpoint family.
 _Avoid_: Agent, session.
 
+**Responses Endpoint**:
+The `responses` API family used for model interaction on a Provider Backend.
+_Avoid_: Chat API, route, URL.
+
+**Responses ProviderClient**:
+The internal client that sends `Prompt Projection` to a Backend's `Responses Endpoint` and normalizes the stream into `ProviderEvent`s.
+_Avoid_: Provider, Agent, session.
+
 **ProviderEvent**:
 The normalized stream output emitted by the Provider boundary.
 _Avoid_: Durable Session item.
@@ -84,3 +92,7 @@ Domain expert: "`ProviderEvent`s. The provider normalizes its wire format before
 Developer: "Does Endpoint mean the full URL?"
 
 Domain expert: "No. `Endpoint` means the provider API family, such as `responses`."
+
+Developer: "If both OpenAI and OpenRouter use `responses`, are they the same provider?"
+
+Domain expert: "No. They are different `Backend`s behind different `Provider Profile`s. They can still share one `Responses ProviderClient` shape because the endpoint family is the same."
