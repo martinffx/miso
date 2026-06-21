@@ -27,12 +27,22 @@ impl MisoApp {
         startup_mode: StartupSessionMode,
         config: &Config,
     ) -> io::Result<Self> {
+        let current_theme = if config.theme.trim().is_empty() {
+            "default".to_string()
+        } else {
+            config.theme.clone()
+        };
+
         Ok(Self {
             ui: MisoUi {
                 theme,
                 selection_metadata: StartupSelectionMetadata {
                     provider_profile: config.provider.clone(),
                     current_model: config.model.clone(),
+                    current_theme,
+                    current_working_directory: std::env::current_dir()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|_| ".".to_string()),
                 },
             },
             agent: MisoAgent::new(provider, initial_settings, session_store, startup_mode)?,
@@ -203,6 +213,45 @@ mod tests {
         assert_eq!(
             app.ui.selection_metadata.current_model,
             "moonshotai/kimi-k2.6"
+        );
+    }
+
+    #[test]
+    fn app_construction_passes_startup_metadata_into_ui_state() {
+        let provider = ActiveProvider::OpenAi(
+            OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+        );
+        let config = Config {
+            provider: crate::config::OPENROUTER_PROVIDER.to_string(),
+            model: "moonshotai/kimi-k2.6".to_string(),
+            theme: "catppuccin".to_string(),
+            ..Config::default()
+        };
+
+        let app = MisoApp::new(
+            crate::ui::theme::default_theme(),
+            provider,
+            CallSettings::with_model("moonshotai/kimi-k2.6"),
+            session_store(),
+            StartupSessionMode::New,
+            &config,
+        )
+        .unwrap();
+
+        assert_eq!(
+            app.ui.selection_metadata.provider_profile,
+            crate::config::OPENROUTER_PROVIDER
+        );
+        assert_eq!(
+            app.ui.selection_metadata.current_model,
+            "moonshotai/kimi-k2.6"
+        );
+        assert_eq!(app.ui.selection_metadata.current_theme, "catppuccin");
+        assert!(
+            !app.ui
+                .selection_metadata
+                .current_working_directory
+                .is_empty()
         );
     }
 

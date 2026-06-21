@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::time::SystemTime;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -73,6 +74,24 @@ pub struct ResponseItem {
 pub struct ThinkingItem {
     pub(crate) id: ItemId,
     pub(crate) text: String,
+    pub(crate) status: ThinkingItemStatus,
+    pub(crate) started_at: Option<SystemTime>,
+    pub(crate) ended_at: Option<SystemTime>,
+}
+
+impl ThinkingItem {
+    // Used by tests today; will be used by Agent event handling once providers
+    // emit normalized thinking-token events.
+    #[allow(dead_code)]
+    pub(crate) fn new(text: impl Into<String>, status: ThinkingItemStatus) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            text: text.into(),
+            status,
+            started_at: None,
+            ended_at: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +109,13 @@ pub enum ToolItemStatus {
     Running,
     Completed,
     Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ThinkingItemStatus {
+    #[default]
+    Running,
+    Completed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -281,18 +307,25 @@ impl Session {
             id: Uuid::new_v4(),
             started_at: Utc::now(),
             ended_at: None,
-            items: vec![Item::Response(ResponseItem {
-                id: Uuid::new_v4(),
-                text: String::new(),
-            })],
+            items: Vec::new(),
             status: TurnStatus::Streaming,
         }));
     }
 
     pub fn append_response_text(&mut self, delta: &str) {
-        if let Some(response) = self.active_response_item_mut() {
+        let Some(assistant) = self.active_assistant_turn_mut() else {
+            return;
+        };
+
+        if let Some(Item::Response(response)) = assistant.items.last_mut() {
             response.text.push_str(delta);
+            return;
         }
+
+        assistant.items.push(Item::Response(ResponseItem {
+            id: Uuid::new_v4(),
+            text: delta.to_string(),
+        }));
     }
 
     pub fn finalize_assistant_turn(&mut self) {
@@ -336,17 +369,6 @@ impl Session {
             }
             Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
         })
-    }
-
-    fn active_response_item_mut(&mut self) -> Option<&mut ResponseItem> {
-        self.active_assistant_turn_mut()?
-            .items
-            .iter_mut()
-            .rev()
-            .find_map(|item| match item {
-                Item::Response(response) => Some(response),
-                Item::Thinking(_) | Item::Tool(_) => None,
-            })
     }
 
     pub fn validate(&self) -> Result<(), SessionValidationError> {
@@ -647,6 +669,38 @@ mod tests {
             panic!("expected assistant turn");
         };
         assert_eq!(assistant.response_text(), "hello world");
+    }
+
+    #[test]
+    fn append_response_text_creates_new_response_after_non_response_items() {
+        let mut session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Streaming,
+                vec![
+                    response_item("hello"),
+                    Item::Tool(ToolItem {
+                        id: Uuid::new_v4(),
+                        name: "bash".to_string(),
+                        status: ToolItemStatus::Completed,
+                        input: "pwd".to_string(),
+                        output: Some("/tmp".to_string()),
+                    }),
+                ],
+            )],
+            ..Session::default()
+        };
+
+        session.append_response_text(" world");
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.response_text(), "hello world");
+        assert!(matches!(assistant.items.last(), Some(Item::Response(_))));
+        assert!(matches!(
+            assistant.items.as_slice(),
+            [Item::Response(_), Item::Tool(_), Item::Response(_)]
+        ));
     }
 
     fn user_turn_text(turn: &Turn) -> Option<String> {

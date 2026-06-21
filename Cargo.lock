@@ -1948,6 +1948,7 @@ dependencies = [
  "tracing-subscriber",
  "tui-realm-textarea",
  "tuirealm",
+ "unicode-width",
  "url",
  "uuid",
  "wiremock",

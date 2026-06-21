@@ -5,6 +5,7 @@
 pub fn sanitize_terminal_text(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
+    let mut column = 0usize;
 
     while let Some(ch) = chars.next() {
         if ch == '\u{1b}' {
@@ -12,8 +13,20 @@ pub fn sanitize_terminal_text(input: &str) -> String {
             continue;
         }
 
-        if ch == '\n' || ch == '\t' || !ch.is_control() {
+        if ch == '\n' {
             output.push(ch);
+            column = 0;
+        } else if ch == '\t' {
+            let spaces = 4 - (column % 4);
+            output.push_str(&" ".repeat(spaces));
+            column += spaces;
+        } else if !ch.is_control() {
+            output.push(ch);
+            column += if ch.is_ascii() {
+                1
+            } else {
+                unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
+            };
         }
     }
 
@@ -112,7 +125,8 @@ mod tests {
 
     #[test]
     fn preserves_plain_whitespace() {
-        assert_eq!(sanitize_terminal_text("a\n\tb\u{0}c"), "a\n\tbc");
+        assert_eq!(sanitize_terminal_text("a\n\tb\u{0}c"), "a\n    bc");
+        assert_eq!(sanitize_terminal_text("ab\tc"), "ab  c");
     }
 
     #[test]

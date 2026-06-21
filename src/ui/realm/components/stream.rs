@@ -69,6 +69,8 @@ impl AppComponent<UiMsg, AgentEvent> for StreamView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::{Color, Style};
+    use ratatui::text::{Line, Span};
     use tuirealm::state::StateValue;
 
     #[test]
@@ -110,6 +112,26 @@ mod tests {
         assert_eq!(
             stream.state().unwrap_single(),
             StateValue::String("one\ntwo".to_string())
+        );
+    }
+
+    #[test]
+    fn stream_view_preserves_styled_text_content() {
+        let mut stream = StreamView::new();
+        let style = Style::default().fg(Color::Magenta).bold();
+
+        stream.attr(
+            Attribute::Content,
+            AttrValue::Text(Text::from(vec![Line::from(vec![Span::styled(
+                "styled".to_string(),
+                style,
+            )])])),
+        );
+
+        assert_eq!(stream.text.lines[0].spans[0].style, style);
+        assert_eq!(
+            stream.state().unwrap_single(),
+            StateValue::String("styled".to_string())
         );
     }
 }

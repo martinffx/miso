@@ -20,12 +20,36 @@ _Avoid_: Scrollback, transcript.
 The bordered interface drawn inside the Viewport.
 _Avoid_: Window when the Viewport distinction matters.
 
+**User Block**:
+The full-width rendered session block used to present a User Turn inside the Stream Section.
+_Avoid_: Bubble when the terminal rendering is not box-shaped.
+
+**ItemCard**:
+The rendered session grouping for one durable assistant Item, shown as header plus optional indented body lines.
+_Avoid_: Event card, because Event refers to a live runtime signal.
+
+**ItemKind**:
+The UI-only visual classification used to style an ItemCard, such as thinking, shell, search, read, or edit.
+_Avoid_: EventKind, because Event refers to a live runtime signal.
+
+**AnswerBlock**:
+The rendered assistant conclusion shown as plain prose after any preceding ItemCards.
+_Avoid_: Event card, tool output.
+
 **Composer**:
 The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
+**Activity Row**:
+The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`.
+_Avoid_: Thought content, status metadata.
+
+**Status Row**:
+The plain one-line viewport footer used for metadata and exceptional state such as interruption or error.
+_Avoid_: Generic loading indicator, durable thought content.
+
 **Stream Section**:
-The region of the Panel that shows the visible tail of the Session Projection.
+The region of the Viewport that shows the visible tail of the Session Projection.
 _Avoid_: Transcript, history pane.
 
 **Native Scrollback**:
@@ -43,6 +67,10 @@ _Avoid_: Turn cursor.
 **Content Block**:
 A renderable block of user or assistant content, such as paragraph, code, or preformatted output.
 _Avoid_: Token stream.
+
+**Rendered Content Block**:
+The UI projection-only content block rendered inside an ItemCard or AnswerBlock, such as paragraph or preformatted output.
+_Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
 A UI control entered from the Composer with a leading `/` that triggers command-oriented behavior instead of a user turn.

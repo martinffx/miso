@@ -11,9 +11,12 @@ use tui_realm_textarea::{
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
-use tuirealm::props::{AttrValue, Attribute, Borders, QueryResult};
+use tuirealm::props::{AttrValue, Attribute, BorderSides, Borders, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
+use tuirealm::ratatui::style::Style;
+use tuirealm::ratatui::text::{Line, Text};
+use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::{State, StateValue};
 
 /// Actions the composer can perform in response to input events.
@@ -182,7 +185,7 @@ impl Composer {
 
     fn textarea(theme: UiTheme) -> TextArea<'static> {
         TextArea::default()
-            .borders(Borders::default().color(theme.accent))
+            .borders(Borders::default().sides(BorderSides::NONE))
             .layout_margin(0)
             .style(theme.primary_bold)
             .cursor_style(theme.accent_bold.reversed())
@@ -225,7 +228,11 @@ impl Composer {
         self.theme = theme.clone();
         self.component.attr(
             Attribute::Borders,
-            AttrValue::Borders(Borders::default().color(theme.accent)),
+            AttrValue::Borders(
+                Borders::default()
+                    .sides(BorderSides::NONE)
+                    .color(theme.accent),
+            ),
         );
         self.component
             .attr(Attribute::Style, AttrValue::Style(theme.primary_bold));
@@ -371,7 +378,48 @@ impl Composer {
 
 impl Component for Composer {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        self.component.view(frame, area);
+        if area.height == 0 || area.width == 0 {
+            return;
+        }
+
+        let separator = "─".repeat(usize::from(area.width));
+        frame.render_widget(
+            Paragraph::new(separator.as_str()).style(self.theme.secondary),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+
+        if area.height > 1 {
+            frame.render_widget(
+                Paragraph::new(separator).style(self.theme.secondary),
+                Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
+            );
+        }
+
+        let content_height = area.height.saturating_sub(2);
+        if content_height == 0 {
+            return;
+        }
+
+        let gutter_lines = std::iter::once(Line::styled("> ", self.theme.accent_bold))
+            .chain(std::iter::repeat_n(
+                Line::styled("  ", Style::default()),
+                usize::from(content_height.saturating_sub(1)),
+            ))
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Paragraph::new(Text::from(gutter_lines)),
+            Rect::new(area.x, area.y + 1, area.width.min(2), content_height),
+        );
+
+        self.component.view(
+            frame,
+            Rect::new(
+                area.x.saturating_add(2),
+                area.y + 1,
+                area.width.saturating_sub(2),
+                content_height,
+            ),
+        );
     }
 
     fn query<'a>(&'a self, attr: Attribute) -> Option<QueryResult<'a>> {
@@ -640,6 +688,39 @@ mod tests {
         composer_lines(composer).join("\n")
     }
 
+    fn render_composer_buffer(
+        composer: &mut Composer,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).expect("TestBackend never fails");
+        terminal
+            .draw(|frame| composer.view(frame, Rect::new(0, 0, width, height)))
+            .expect("composer render should succeed");
+        terminal.backend().buffer().clone()
+    }
+
+    fn buffer_row_string(buffer: &ratatui::buffer::Buffer, row: u16) -> String {
+        let area = buffer.area();
+        let width = usize::from(area.width);
+        let start = usize::from(row) * width;
+        buffer.content()[start..start + width]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    }
+
+    fn buffer_cell_bg(
+        buffer: &ratatui::buffer::Buffer,
+        column: u16,
+        row: u16,
+    ) -> ratatui::style::Color {
+        let area = buffer.area();
+        let width = usize::from(area.width);
+        buffer.content()[usize::from(row) * width + usize::from(column)].bg
+    }
+
     #[test]
     fn typing_changes_composer_state() {
         let mut composer = Composer::new();
@@ -729,10 +810,39 @@ mod tests {
     }
 
     #[test]
-    fn textarea_has_border() {
-        let composer = Composer::new();
+    fn composer_renders_separator_chrome() {
+        let mut composer = Composer::new();
 
-        assert!(composer.query(Attribute::Borders).is_some());
+        let buffer = render_composer_buffer(&mut composer, 12, 3);
+
+        assert_eq!(buffer_row_string(&buffer, 0), "────────────");
+        assert_eq!(buffer_row_string(&buffer, 1), ">           ");
+        assert_eq!(buffer_row_string(&buffer, 2), "────────────");
+    }
+
+    #[test]
+    fn theme_change_preserves_borderless_separator_chrome() {
+        let mut composer = Composer::new();
+        composer.attr(
+            Attribute::Custom(COMPOSER_THEME_ATTR),
+            AttrValue::String("catppuccin".to_string()),
+        );
+
+        let buffer = render_composer_buffer(&mut composer, 12, 3);
+
+        assert_eq!(buffer_row_string(&buffer, 0), "────────────");
+        assert_eq!(buffer_row_string(&buffer, 1), ">           ");
+        assert_eq!(buffer_row_string(&buffer, 2), "────────────");
+    }
+
+    #[test]
+    fn composer_inner_rows_use_plain_terminal_background() {
+        let mut composer = Composer::new();
+
+        let buffer = render_composer_buffer(&mut composer, 12, 3);
+
+        assert_eq!(buffer_cell_bg(&buffer, 0, 1), ratatui::style::Color::Reset);
+        assert_eq!(buffer_cell_bg(&buffer, 5, 1), ratatui::style::Color::Reset);
     }
 
     #[test]
@@ -740,6 +850,49 @@ mod tests {
         let composer = Composer::new();
 
         assert!(composer.query(Attribute::Title).is_none());
+    }
+
+    #[test]
+    fn multiline_composer_renders_first_line_prompt_and_indented_continuations() {
+        let mut composer = Composer::new();
+        for event in [
+            key(Key::Char('a')),
+            key(Key::Char('s')),
+            key(Key::Char('d')),
+            key(Key::Char('a')),
+            key(Key::Char('s')),
+            key(Key::Char('f')),
+            key(Key::Char('f')),
+            key(Key::Char('a')),
+            key(Key::Char('s')),
+            key_with_modifiers(Key::Enter, KeyModifiers::SHIFT),
+            key(Key::Char('a')),
+            key(Key::Char('s')),
+            key(Key::Char('d')),
+            key(Key::Char('a')),
+            key(Key::Char('d')),
+            key_with_modifiers(Key::Enter, KeyModifiers::SHIFT),
+            key(Key::Char('q')),
+            key(Key::Char('s')),
+            key(Key::Char('d')),
+            key(Key::Char('a')),
+            key(Key::Char('f')),
+            key(Key::Char('a')),
+            key(Key::Char('s')),
+            key(Key::Char('d')),
+            key(Key::Char('g')),
+            key(Key::Char('d')),
+        ] {
+            composer.on(&event);
+        }
+
+        let buffer = render_composer_buffer(&mut composer, 14, 5);
+
+        assert_eq!(buffer_row_string(&buffer, 0), "──────────────");
+        assert_eq!(buffer_row_string(&buffer, 1), "> asdasffas   ");
+        assert_eq!(buffer_row_string(&buffer, 2), "  asdad       ");
+        assert_eq!(buffer_row_string(&buffer, 3), "  qsdafasdgd  ");
+        assert_eq!(buffer_row_string(&buffer, 4), "──────────────");
     }
 
     #[test]
