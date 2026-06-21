@@ -1,14 +1,14 @@
-# Implementation Plan: Build Optimisation
+# Implementation Plan: OpenRouter Responses Client
 
 ## Goal
 
-Remove the duplicate provider HTTP stack by moving OpenRouter onto a shared Responses endpoint client, then tighten Cargo/build verification with low-risk dependency, CI, and release-profile cleanup.
+Move OpenRouter onto a shared reqwest-based Responses endpoint client, then remove the duplicate provider HTTP stack and tighten the adjacent Cargo/build verification changes that fall out of that refactor.
 
 ## Phase 1: Shared Responses ProviderClient Foundation
 
 ### T1: Extract shared Responses transport and backend policy module
 **Inputs:**
-- Approved design at `docs/specs/2026-06-21-build-optimisation/design.md`
+- Approved design at `docs/specs/2026-06-21-openrouter-responses-client/design.md`
 - Current Responses implementation in `src/provider/openai.rs`
 - Provider glossary in `src/provider/CONTEXT.md`
 

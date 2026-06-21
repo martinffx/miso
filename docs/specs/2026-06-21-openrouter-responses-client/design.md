@@ -1,4 +1,4 @@
-# Build Optimisation
+# OpenRouter Responses Client
 
 Status: approved for planning
 
@@ -6,7 +6,7 @@ Status: approved for planning
 
 Miso's current Rust build graph is heavier than necessary for the product surface it ships today. The largest avoidable cost is in the provider layer, where Miso already has a hand-written OpenAI `Responses Endpoint` path but still pulls in `async-openai` for OpenRouter chat completions. That leaves the build with two HTTP client stacks and duplicate `reqwest` versions.
 
-The user wants a single build-optimisation slice that improves local build health across dependency graph shape, conservative Cargo hygiene, basic CI verification, and release profile hygiene without turning this into a runtime-performance project.
+The user wants a single implementation slice centered on replacing OpenRouter's `async-openai` path with a shared reqwest-based Responses client, while also taking the adjacent build-graph cleanup that falls out of that change without turning this into a runtime-performance project.
 
 ## Scope
 
