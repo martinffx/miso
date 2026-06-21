@@ -1,0 +1,2 @@
+# Keep local Cargo config portable.
+# Release tuning lives in Cargo.toml; avoid machine-specific linker flags here.

@@ -1,25 +1,25 @@
 use crate::agent::projection::PromptTurn;
-use crate::agent::types::{CallSettings, Effort};
+use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
+use crate::provider::responses_client::{self, ResponsesBackendPolicy, ResponsesClient, SseDecoder};
 use crate::provider::trait_def::Provider;
-use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
-use async_openai::Client;
-use async_openai::config::OpenAIConfig;
-use async_openai::types::{
-    ChatCompletionRequestAssistantMessage, ChatCompletionRequestAssistantMessageContent,
-    ChatCompletionRequestMessage, ChatCompletionRequestUserMessage,
-    ChatCompletionRequestUserMessageContent, CreateChatCompletionRequest, FinishReason,
-    ReasoningEffort,
-};
+use crate::provider::types::{ProviderError, ProviderEvent};
 use futures::{Stream, StreamExt};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
+use reqwest_tracing::TracingMiddleware;
 use std::pin::Pin;
+use std::time::Duration;
 use uuid::Uuid;
 
-const OPENROUTER_API_BASE: &str = "https://openrouter.ai/api/v1";
+const OPENROUTER_RESPONSES_URL: &str = "https://openrouter.ai/api/v1/responses";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
 pub struct OpenRouterProvider {
-    client: Client<OpenAIConfig>,
+    client: ClientWithMiddleware,
+    responses_client: ResponsesClient,
 }
 
 impl OpenRouterProvider {
@@ -30,138 +30,164 @@ impl OpenRouterProvider {
             ));
         }
 
-        let client = Client::with_config(
-            OpenAIConfig::new()
-                .with_api_key(api_key.expose_secret())
-                .with_api_base(OPENROUTER_API_BASE),
-        );
-
-        Ok(Self { client })
+        Ok(Self {
+            client: build_client(api_key.expose_secret())?,
+            responses_client: responses_client(),
+        })
     }
 }
 
-fn build_request(prompt: &[PromptTurn], settings: &CallSettings) -> CreateChatCompletionRequest {
-    // Keep provider-specific request builders separate for now; once richer
-    // content types or another provider need the same mapping, extract it.
-    let messages: Vec<ChatCompletionRequestMessage> = prompt
-        .iter()
-        .map(|prompt_turn| match prompt_turn {
-            PromptTurn::User { content } => {
-                ChatCompletionRequestMessage::User(ChatCompletionRequestUserMessage {
-                    content: ChatCompletionRequestUserMessageContent::Text(content.clone()),
-                    name: None,
-                })
-            }
-            PromptTurn::Assistant { content } => ChatCompletionRequestMessage::Assistant({
-                #[allow(deprecated)]
-                ChatCompletionRequestAssistantMessage {
-                    content: Some(ChatCompletionRequestAssistantMessageContent::Text(
-                        content.clone(),
-                    )),
-                    refusal: None,
-                    name: None,
-                    audio: None,
-                    tool_calls: None,
-                    function_call: None,
-                }
-            }),
-        })
-        .collect();
+fn build_client(_api_key: &str) -> Result<ClientWithMiddleware, ProviderError> {
+    let mut headers = HeaderMap::new();
+    let mut auth = HeaderValue::from_str(&format!("Bearer {_api_key}")).map_err(|err| {
+        ProviderError::Credential(format!("invalid OpenRouter bearer token header: {err}"))
+    })?;
+    auth.set_sensitive(true);
+    headers.insert(AUTHORIZATION, auth);
 
-    let reasoning_effort = settings.reasoning_effort.map(|effort| match effort {
-        Effort::Low => ReasoningEffort::Low,
-        Effort::Medium => ReasoningEffort::Medium,
-        Effort::High => ReasoningEffort::High,
-    });
+    let http_client = reqwest::Client::builder()
+        .default_headers(headers)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .build()
+        .map_err(|err| {
+            ProviderError::Internal(format!("failed to build OpenRouter HTTP client: {err}"))
+        })?;
 
-    CreateChatCompletionRequest {
-        messages,
-        model: settings.model.clone(),
-        stream: Some(true),
-        n: Some(1),
-        reasoning_effort,
-        ..Default::default()
+    Ok(ClientBuilder::new(http_client)
+        .with(TracingMiddleware::default())
+        .build())
+}
+
+fn passthrough_model(model: &str) -> String {
+    model.to_string()
+}
+
+fn no_default_instructions() -> Option<String> {
+    None
+}
+
+fn no_request_headers(_session_id: Uuid) -> Result<HeaderMap, ProviderError> {
+    Ok(HeaderMap::new())
+}
+
+fn responses_policy() -> ResponsesBackendPolicy {
+    ResponsesBackendPolicy {
+        provider_label: "OpenRouter",
+        backend_label: "openrouter",
+        responses_url: OPENROUTER_RESPONSES_URL,
+        normalize_model: passthrough_model,
+        default_instructions: no_default_instructions,
+        request_headers: no_request_headers,
     }
+}
+
+fn responses_client() -> ResponsesClient {
+    ResponsesClient::new(responses_policy())
 }
 
 impl Provider for OpenRouterProvider {
     async fn stream(
         &self,
-        _session_id: Uuid,
+        session_id: Uuid,
         prompt: &[PromptTurn],
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-        let request = build_request(prompt, settings);
+        let client = self.client.clone();
+        let responses_client = self.responses_client;
+        let request = responses_client.build_request(prompt, settings);
 
-        let inner: async_openai::types::ChatCompletionResponseStream =
-            match self.client.chat().create_stream(request).await {
-                Ok(stream) => stream,
-                Err(e) => {
-                    return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
-                        ProviderError::Api {
-                            message: e.to_string(),
-                            status_code: None,
-                            error_code: None,
-                        },
-                    )]));
-                }
-            };
+        let model = request.model.clone();
+        tracing::info!(
+            provider = "openrouter",
+            endpoint = "responses",
+            backend = responses_client.backend_label(),
+            model = %model,
+            "starting OpenRouter Responses request"
+        );
 
-        Box::pin(
-            inner
-                .map(|result| match result {
-                    Ok(response) => {
-                        let mut events = Vec::new();
-                        for choice in response.choices {
-                            if let Some(content) = choice.delta.content {
-                                events.push(ProviderEvent::TextDelta(content));
-                            }
-                            if let Some(finish_reason) = choice.finish_reason {
-                                let stop_reason = match finish_reason {
-                                    FinishReason::Stop => StopReason::EndTurn,
-                                    FinishReason::Length => StopReason::Length,
-                                    _ => StopReason::Other,
-                                };
-                                events.push(ProviderEvent::Done { stop_reason });
+        let response = match responses_client.send_request(&client, session_id, &request).await {
+            Ok(response) => response,
+            Err(err) => {
+                return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]));
+            }
+        };
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let headers = response.headers().clone();
+            let body = responses_client::read_error_body_capped(
+                response,
+                responses_client::MAX_ERROR_BODY_BYTES,
+            )
+            .await;
+            return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
+                responses_client.non_success_error(status, &headers, &body),
+            )]));
+        }
+
+        Box::pin(async_stream::stream! {
+            let mut decoder = SseDecoder::default();
+            let mut bytes_stream = response.bytes_stream();
+
+            while let Some(chunk) = bytes_stream.next().await {
+                match chunk {
+                    Ok(chunk) => match responses_client.process_sse_messages(&mut decoder, &chunk) {
+                        Ok(events) => {
+                            for event in events {
+                                if matches!(event, ProviderEvent::Done { .. }) {
+                                    yield event;
+                                    return;
+                                }
+                                if matches!(event, ProviderEvent::Error(_)) {
+                                    yield event;
+                                    return;
+                                }
+                                yield event;
                             }
                         }
-                        futures::stream::iter(events)
+                        Err(err) => {
+                            yield ProviderEvent::Error(err);
+                            return;
+                        }
+                    },
+                    Err(err) => {
+                        yield ProviderEvent::Error(ProviderError::Network {
+                            message: err.to_string(),
+                            retryable: false,
+                        });
+                        return;
                     }
-                    Err(e) => {
-                        futures::stream::iter(vec![ProviderEvent::Error(ProviderError::Api {
-                            message: e.to_string(),
-                            status_code: None,
-                            error_code: None,
-                        })])
-                    }
-                })
-                .flatten(),
-        )
+                }
+            }
+
+            yield ProviderEvent::Error(responses_client.stream_end_error(&decoder));
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::responses_client::ResponsesContentPart;
+    use crate::provider::types::StopReason;
 
     #[test]
-    fn openrouter_provider_targets_openrouter_api_base() {
-        let provider = OpenRouterProvider::new(SecretValue::from("sk-openrouter")).unwrap();
-
-        let _ = provider;
-        assert_eq!(OPENROUTER_API_BASE, "https://openrouter.ai/api/v1");
+    fn openrouter_provider_targets_openrouter_responses_url() {
+        assert_eq!(responses_policy().responses_url, OPENROUTER_RESPONSES_URL);
     }
 
     #[test]
     fn openrouter_model_ids_pass_through_unchanged() {
-        let request = build_request(
+        let client = responses_client();
+        let request = client.build_request(
             &[],
             &CallSettings {
                 model: "moonshotai/kimi-k2.6".to_string(),
                 reasoning_effort: None,
             },
         );
-        let prefixed_request = build_request(
+        let prefixed_request = client.build_request(
             &[],
             &CallSettings {
                 model: "openai/gpt-5.5".to_string(),
@@ -182,7 +208,8 @@ mod tests {
 
     #[test]
     fn openrouter_request_builder_maps_prompt_turns() {
-        let request = build_request(
+        let client = responses_client();
+        let request = client.build_request(
             &[
                 PromptTurn::User {
                     content: "hello".to_string(),
@@ -194,6 +221,80 @@ mod tests {
             &CallSettings::default(),
         );
 
-        assert_eq!(request.messages.len(), 2);
+        assert_eq!(request.input.len(), 2);
+        assert_eq!(
+            request.input[0].content,
+            vec![ResponsesContentPart::InputText {
+                text: "hello".to_string(),
+            }]
+        );
+        assert_eq!(
+            request.input[1].content,
+            vec![ResponsesContentPart::OutputText {
+                text: "hi".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn openrouter_stream_events_are_normalized() {
+        let client = responses_client();
+        let mut decoder = SseDecoder::default();
+        let events = client
+            .process_sse_messages(
+                &mut decoder,
+                b"data: {\"type\":\"response.content_part.delta\",\"delta\":{\"text\":\"hi\"}}\n\ndata: {\"type\":\"response.done\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n",
+            )
+            .unwrap();
+
+        assert_eq!(
+            events,
+            vec![
+                ProviderEvent::TextDelta("hi".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn openrouter_done_incomplete_maps_to_length_stop() {
+        let client = responses_client();
+        let mut decoder = SseDecoder::default();
+        let events = client
+            .process_sse_messages(
+                &mut decoder,
+                b"data: {\"type\":\"response.done\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\ndata: [DONE]\n\n",
+            )
+            .unwrap();
+
+        assert_eq!(
+            events,
+            vec![ProviderEvent::Done {
+                stop_reason: StopReason::Length,
+            }]
+        );
+    }
+
+    #[test]
+    fn openrouter_done_failed_surfaces_error_before_done_sentinel() {
+        let client = responses_client();
+        let mut decoder = SseDecoder::default();
+        let events = client
+            .process_sse_messages(
+                &mut decoder,
+                b"data: {\"type\":\"response.done\",\"response\":{\"status\":\"failed\",\"error\":{\"message\":\"denied\",\"code\":\"policy\"}}}\n\ndata: [DONE]\n\n",
+            )
+            .unwrap();
+
+        assert_eq!(
+            events,
+            vec![ProviderEvent::Error(ProviderError::Api {
+                message: "denied".to_string(),
+                status_code: None,
+                error_code: Some("policy".to_string()),
+            })]
+        );
     }
 }

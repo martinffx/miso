@@ -1,20 +1,19 @@
 use crate::agent::projection::PromptTurn;
-use crate::agent::types::{CallSettings, Effort};
+use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
 use crate::auth::openai_oauth;
+use crate::provider::responses_client::{self, ResponsesBackendPolicy, ResponsesClient};
 use crate::provider::trait_def::Provider;
-use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
+use crate::provider::types::{ProviderError, ProviderEvent};
 use async_stream::stream;
 use futures::{Stream, StreamExt};
 use http::Extensions;
 use reqwest::header::{
-    ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT,
+    AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, USER_AGENT,
 };
 use reqwest::{Request, Response, StatusCode};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware, Middleware, Next};
 use reqwest_tracing::TracingMiddleware;
-use serde::Serialize;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -23,13 +22,12 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
-const OPENAI_CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
+const OPENAI_API_RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
+const OPENAI_CODEX_RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
 const CODEX_DEFAULT_INSTRUCTIONS: &str = "You are a helpful assistant.";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
-const MAX_SSE_BUFFER_BYTES: usize = 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = responses_client::MAX_ERROR_BODY_BYTES;
 const SAFE_RESPONSE_HEADERS: &[&str] = &[
     "retry-after",
     "x-ratelimit-limit-requests",
@@ -49,22 +47,11 @@ enum OpenAiBackend {
 }
 
 impl OpenAiBackend {
-    fn base_url(self) -> &'static str {
-        match self {
-            Self::PublicApi => OPENAI_API_BASE,
-            Self::ChatGptCodex => OPENAI_CODEX_BASE,
-        }
-    }
-
     fn label(self) -> &'static str {
         match self {
             Self::PublicApi => "api",
             Self::ChatGptCodex => "chatgpt_codex",
         }
-    }
-
-    fn responses_url(self) -> String {
-        format!("{}/responses", self.base_url())
     }
 }
 
@@ -124,6 +111,7 @@ pub struct OpenAiProvider {
     credentials: OpenAiCredentials,
     backend: OpenAiBackend,
     auth_mode: OpenAiAuthMode,
+    responses_client: ResponsesClient,
 }
 
 impl std::fmt::Debug for OpenAiProvider {
@@ -239,6 +227,7 @@ impl OpenAiProvider {
             credentials,
             backend,
             auth_mode,
+            responses_client: ResponsesClient::new(responses_policy(backend)),
         })
     }
 }
@@ -353,16 +342,26 @@ fn collect_safe_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn request_headers_for_backend(
-    backend: OpenAiBackend,
-    session_id: Uuid,
-) -> Result<HeaderMap, ProviderError> {
+fn normalize_model(model: &str) -> String {
+    model.strip_prefix("openai/").unwrap_or(model).to_string()
+}
+
+type SseDecoder = responses_client::SseDecoder;
+
+fn no_default_instructions() -> Option<String> {
+    None
+}
+
+fn codex_default_instructions() -> Option<String> {
+    Some(CODEX_DEFAULT_INSTRUCTIONS.to_string())
+}
+
+fn public_api_request_headers(_session_id: Uuid) -> Result<HeaderMap, ProviderError> {
+    Ok(HeaderMap::new())
+}
+
+fn codex_request_headers(session_id: Uuid) -> Result<HeaderMap, ProviderError> {
     let mut headers = HeaderMap::new();
-
-    if backend != OpenAiBackend::ChatGptCodex {
-        return Ok(headers);
-    }
-
     headers.insert(
         HeaderName::from_static("originator"),
         HeaderValue::from_static("miso"),
@@ -385,412 +384,101 @@ fn request_headers_for_backend(
             ProviderError::Configuration(format!("invalid Codex session id header: {err}"))
         })?,
     );
-
     Ok(headers)
 }
 
-fn normalize_model(model: &str) -> String {
-    model.strip_prefix("openai/").unwrap_or(model).to_string()
+fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
+    match backend {
+        OpenAiBackend::PublicApi => ResponsesBackendPolicy {
+            provider_label: "OpenAI",
+            backend_label: backend.label(),
+            responses_url: OPENAI_API_RESPONSES_URL,
+            normalize_model,
+            default_instructions: no_default_instructions,
+            request_headers: public_api_request_headers,
+        },
+        OpenAiBackend::ChatGptCodex => ResponsesBackendPolicy {
+            provider_label: "OpenAI",
+            backend_label: backend.label(),
+            responses_url: OPENAI_CODEX_RESPONSES_URL,
+            normalize_model,
+            default_instructions: codex_default_instructions,
+            request_headers: codex_request_headers,
+        },
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ResponsesRequest {
-    model: String,
-    input: Vec<ResponsesInputMessage>,
-    stream: bool,
-    store: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    instructions: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning: Option<ResponsesReasoning>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ResponsesReasoning {
-    effort: ResponsesReasoningEffort,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum ResponsesReasoningEffort {
-    Low,
-    Medium,
-    High,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ResponsesInputMessage {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    role: String,
-    content: Vec<ResponsesContentPart>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ResponsesContentPart {
-    InputText { text: String },
-    OutputText { text: String },
-}
-
+#[cfg(test)]
 fn build_request(
     prompt: &[PromptTurn],
     settings: &CallSettings,
     backend: OpenAiBackend,
-) -> ResponsesRequest {
-    // Keep provider-specific request builders separate for now; once richer
-    // content types or another provider need the same mapping, extract it.
-    let input = prompt.iter().map(prompt_turn_to_message).collect();
-
-    let reasoning = settings.reasoning_effort.map(|effort| ResponsesReasoning {
-        effort: match effort {
-            Effort::Low => ResponsesReasoningEffort::Low,
-            Effort::Medium => ResponsesReasoningEffort::Medium,
-            Effort::High => ResponsesReasoningEffort::High,
-        },
-    });
-
-    ResponsesRequest {
-        model: normalize_model(&settings.model),
-        input,
-        stream: true,
-        store: false,
-        instructions: (backend == OpenAiBackend::ChatGptCodex)
-            .then(|| CODEX_DEFAULT_INSTRUCTIONS.to_string()),
-        reasoning,
-    }
+) -> responses_client::ResponsesRequest {
+    responses_client::build_request(prompt, settings, responses_policy(backend))
 }
 
-fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> ResponsesInputMessage {
-    match prompt_turn {
-        PromptTurn::User { content } => ResponsesInputMessage {
-            kind: "message",
-            role: "user".to_string(),
-            content: vec![ResponsesContentPart::InputText {
-                text: content.clone(),
-            }],
-        },
-        PromptTurn::Assistant { content } => ResponsesInputMessage {
-            kind: "message",
-            role: "assistant".to_string(),
-            content: vec![ResponsesContentPart::OutputText {
-                text: content.clone(),
-            }],
-        },
-    }
-}
-
-#[derive(Default)]
-struct SseDecoder {
-    buffer: Vec<u8>,
-}
-
-impl SseDecoder {
-    fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseMessage>, ProviderError> {
-        if self.buffer.len().saturating_add(chunk.len()) > MAX_SSE_BUFFER_BYTES {
-            return Err(ProviderError::Parse(format!(
-                "OpenAI Responses SSE frame exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
-            )));
-        }
-        self.buffer.extend_from_slice(chunk);
-        let mut messages = Vec::new();
-
-        while let Some((idx, delimiter_len)) = find_frame_boundary(&self.buffer) {
-            let frame = self.buffer.drain(..idx).collect::<Vec<u8>>();
-            self.buffer.drain(..delimiter_len);
-            let frame = std::str::from_utf8(&frame).map_err(|err| {
-                ProviderError::Parse(format!("invalid OpenAI Responses SSE frame: {err}"))
-            })?;
-            if let Some(message) = parse_sse_message(frame) {
-                messages.push(message);
-            }
-        }
-
-        Ok(messages)
-    }
-
-    fn has_buffered_data(&self) -> bool {
-        !self.buffer.is_empty()
-    }
-}
-
-fn find_frame_boundary(buffer: &[u8]) -> Option<(usize, usize)> {
-    let mut idx = 0;
-    while idx < buffer.len() {
-        match buffer[idx] {
-            b'\n' if buffer.get(idx + 1) == Some(&b'\n') => return Some((idx, 2)),
-            b'\r' if buffer.get(idx + 1) == Some(&b'\r') => return Some((idx, 2)),
-            b'\r'
-                if buffer.get(idx + 1) == Some(&b'\n')
-                    && buffer.get(idx + 2) == Some(&b'\r')
-                    && buffer.get(idx + 3) == Some(&b'\n') =>
-            {
-                return Some((idx, 4));
-            }
-            _ => idx += 1,
-        }
-    }
-
-    None
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SseMessage {
-    event: Option<String>,
-    data: String,
-}
-
-fn parse_sse_message(frame: &str) -> Option<SseMessage> {
-    let mut event = None;
-    let mut data_lines = Vec::new();
-
-    for line in frame.lines() {
-        if line.is_empty() || line.starts_with(':') {
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("event:") {
-            event = Some(value.trim_start().to_string());
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("data:") {
-            data_lines.push(value.trim_start().to_string());
-        }
-    }
-
-    if data_lines.is_empty() {
-        return None;
-    }
-
-    Some(SseMessage {
-        event,
-        data: data_lines.join("\n"),
-    })
-}
-
-fn parse_response_event(data: &str) -> Result<Option<ProviderEvent>, ProviderError> {
-    let payload: Value = serde_json::from_str(data)
-        .map_err(|err| ProviderError::Parse(format!("invalid OpenAI Responses event: {err}")))?;
-
-    let Some(kind) = payload.get("type").and_then(Value::as_str) else {
-        return Err(ProviderError::Parse(
-            "OpenAI Responses event missing type".to_string(),
-        ));
-    };
-
-    match kind {
-        "response.output_text.delta" => Ok(payload
-            .get("delta")
-            .and_then(Value::as_str)
-            .map(|delta| ProviderEvent::TextDelta(delta.to_string()))),
-        "response.completed" => Ok(Some(ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn,
-        })),
-        "response.failed" => {
-            let message = payload
-                .pointer("/response/error/message")
-                .and_then(Value::as_str)
-                .or_else(|| payload.pointer("/error/message").and_then(Value::as_str))
-                .unwrap_or("OpenAI Responses request failed")
-                .to_string();
-            let error_code = payload
-                .pointer("/response/error/code")
-                .and_then(Value::as_str)
-                .or_else(|| payload.pointer("/error/code").and_then(Value::as_str))
-                .map(str::to_string);
-
-            Ok(Some(ProviderEvent::Error(ProviderError::Api {
-                message,
-                status_code: None,
-                error_code,
-            })))
-        }
-        "response.incomplete" => {
-            let reason = payload
-                .pointer("/response/incomplete_details/reason")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            match reason {
-                "max_output_tokens" | "max_tokens" => Ok(Some(ProviderEvent::Done {
-                    stop_reason: StopReason::Length,
-                })),
-                _ => Ok(Some(ProviderEvent::Error(ProviderError::Api {
-                    message: format!("OpenAI Responses request incomplete: {reason}"),
-                    status_code: None,
-                    error_code: None,
-                }))),
-            }
-        }
-        _ => Ok(None),
-    }
-}
-
-fn extract_error_message_and_code(body: &str) -> (Option<String>, Option<String>) {
-    let Ok(value) = serde_json::from_str::<Value>(body) else {
-        return (None, None);
-    };
-
-    let message = value
-        .pointer("/error/message")
-        .and_then(Value::as_str)
-        .or_else(|| value.pointer("/message").and_then(Value::as_str))
-        .or_else(|| value.pointer("/detail").and_then(Value::as_str))
-        .or_else(|| value.pointer("/error").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|message| !message.is_empty())
-        .map(str::to_string);
-    let error_code = value
-        .pointer("/error/code")
-        .and_then(Value::as_str)
-        .or_else(|| value.pointer("/code").and_then(Value::as_str))
-        .map(str::to_string);
-
-    (message, error_code)
-}
-
-fn error_body_preview(body: &str) -> Option<String> {
-    let compact = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    if compact.is_empty() {
-        return None;
-    }
-
-    const MAX_BODY_PREVIEW_CHARS: usize = 240;
-    let mut chars = compact.chars();
-    let preview: String = chars.by_ref().take(MAX_BODY_PREVIEW_CHARS).collect();
-    let truncated = chars.next().is_some();
-
-    Some(if truncated {
-        format!("{preview}...")
-    } else {
-        preview
-    })
-}
-
-fn non_success_error(status: StatusCode, headers: &HeaderMap, body: &str) -> ProviderError {
-    let (body_message, error_code) = extract_error_message_and_code(body);
-    let body_preview = error_body_preview(body);
-
-    tracing::warn!(
-        status = %status,
-        safe_headers = ?collect_safe_headers(headers),
-        body_preview = body_preview.as_deref().unwrap_or(""),
-        "OpenAI Responses request failed"
-    );
-
-    let message = match body_message.or_else(|| body_preview.clone()) {
-        Some(detail) => format!("OpenAI Responses request failed: {status} {detail}"),
-        None => format!("OpenAI Responses request failed: {status}"),
-    };
-
-    ProviderError::Api {
-        message,
-        status_code: Some(status.as_u16()),
-        error_code,
-    }
-}
-
-fn request_error(error: reqwest_middleware::Error) -> ProviderError {
-    ProviderError::Network {
-        message: error.to_string(),
-        retryable: false,
-    }
-}
-
-async fn read_error_body_capped(mut response: Response, max_bytes: usize) -> String {
-    let mut body = Vec::new();
-
-    while body.len() < max_bytes {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                let remaining = max_bytes - body.len();
-                let take = remaining.min(chunk.len());
-                body.extend_from_slice(&chunk[..take]);
-                if take < chunk.len() {
-                    break;
-                }
-            }
-            Ok(None) => break,
-            Err(err) => {
-                tracing::debug!(error = %err, "failed reading capped OpenAI error body");
-                break;
-            }
-        }
-    }
-
-    String::from_utf8_lossy(&body).into_owned()
-}
-
-async fn send_request(
-    client: &ClientWithMiddleware,
+#[cfg(test)]
+fn request_headers_for_backend(
     backend: OpenAiBackend,
     session_id: Uuid,
-    request: &ResponsesRequest,
-) -> Result<Response, ProviderError> {
-    let backend_headers = request_headers_for_backend(backend, session_id)?;
-    let mut request_builder = client
-        .post(backend.responses_url())
-        .header(ACCEPT, "text/event-stream")
-        .header(CONTENT_TYPE, "application/json")
-        .json(request);
-
-    for (name, value) in &backend_headers {
-        request_builder = request_builder.header(name, value);
+) -> Result<HeaderMap, ProviderError> {
+    match backend {
+        OpenAiBackend::PublicApi => public_api_request_headers(session_id),
+        OpenAiBackend::ChatGptCodex => codex_request_headers(session_id),
     }
-
-    request_builder.send().await.map_err(request_error)
 }
 
+#[cfg(test)]
+fn parse_sse_message(frame: &str) -> Option<responses_client::SseMessage> {
+    responses_client::parse_sse_message(frame)
+}
+
+#[cfg(test)]
+fn parse_response_event(data: &str) -> Result<Option<ProviderEvent>, ProviderError> {
+    responses_client::parse_response_event("OpenAI", data)
+}
+
+#[cfg(test)]
+fn non_success_error_for_backend(
+    backend: OpenAiBackend,
+    status: StatusCode,
+    headers: &HeaderMap,
+    body: &str,
+) -> ProviderError {
+    responses_client::non_success_error(responses_policy(backend), status, headers, body)
+}
+
+#[cfg(test)]
+fn non_success_error(status: StatusCode, headers: &HeaderMap, body: &str) -> ProviderError {
+    non_success_error_for_backend(OpenAiBackend::PublicApi, status, headers, body)
+}
+
+async fn read_error_body_capped(response: Response, max_bytes: usize) -> String {
+    responses_client::read_error_body_capped(response, max_bytes).await
+}
+
+#[cfg(test)]
+fn stream_end_error_for_backend(backend: OpenAiBackend, decoder: &SseDecoder) -> ProviderError {
+    responses_client::stream_end_error(responses_policy(backend), decoder)
+}
+
+#[cfg(test)]
 fn stream_end_error(decoder: &SseDecoder) -> ProviderError {
-    if decoder.has_buffered_data() {
-        ProviderError::Parse("OpenAI Responses stream ended with incomplete SSE frame".to_string())
-    } else {
-        ProviderError::Network {
-            message: "OpenAI Responses stream ended before terminal event".to_string(),
-            retryable: false,
-        }
-    }
+    stream_end_error_for_backend(OpenAiBackend::PublicApi, decoder)
 }
 
-fn process_sse_messages(
+#[cfg(test)]
+fn process_sse_messages_for_backend(
+    backend: OpenAiBackend,
     decoder: &mut SseDecoder,
     chunk: &[u8],
 ) -> Result<Vec<ProviderEvent>, ProviderError> {
-    let mut events = Vec::new();
-    for message in decoder.push(chunk)? {
-        if message.data == "[DONE]" {
-            events.push(ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            });
-            continue;
-        }
+    responses_client::process_sse_messages(decoder, chunk, responses_policy(backend))
+}
 
-        match parse_response_event(&message.data) {
-            Ok(Some(event)) => {
-                if matches!(event, ProviderEvent::Error(_)) {
-                    return Ok(vec![event]);
-                }
-                events.push(event);
-            }
-            Ok(None) => {
-                tracing::trace!(
-                    event_type = message.event.as_deref().unwrap_or("message"),
-                    "ignoring OpenAI Responses event"
-                );
-            }
-            Err(err) => {
-                // Malformed upstream frames abort the stream immediately.
-                // Preserving earlier same-chunk deltas is deferred until we
-                // see a real provider emit mixed valid/invalid frames.
-                tracing::warn!(
-                    event_type = message.event.as_deref().unwrap_or("message"),
-                    error = %err,
-                    "failed to parse OpenAI Responses event"
-                );
-                return Err(err);
-            }
-        }
-    }
-
-    Ok(events)
+#[cfg(test)]
+fn process_sse_messages(decoder: &mut SseDecoder, chunk: &[u8]) -> Result<Vec<ProviderEvent>, ProviderError> {
+    process_sse_messages_for_backend(OpenAiBackend::PublicApi, decoder, chunk)
 }
 
 impl Provider for OpenAiProvider {
@@ -801,17 +489,17 @@ impl Provider for OpenAiProvider {
         settings: &CallSettings,
     ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
     {
-        let request = build_request(prompt, settings, self.backend);
+        let request = self.responses_client.build_request(prompt, settings);
         let credentials = self.credentials.clone();
-        let backend = self.backend;
         let auth_mode = self.auth_mode;
+        let responses_client = self.responses_client;
 
         async move {
             let model = request.model.clone();
             tracing::info!(
                 provider = "openai",
                 endpoint = "responses",
-                backend = backend.label(),
+                backend = responses_client.backend_label(),
                 auth_mode = auth_mode.label(),
                 model = %model,
                 "starting OpenAI Responses request"
@@ -819,7 +507,7 @@ impl Provider for OpenAiProvider {
 
             let response = match credentials {
                 OpenAiCredentials::ApiKey(client) => {
-                    match send_request(&client, backend, session_id, &request).await {
+                    match responses_client.send_request(&client, session_id, &request).await {
                         Ok(response) => response,
                         Err(err) => {
                             return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
@@ -842,7 +530,10 @@ impl Provider for OpenAiProvider {
                     };
 
                     let first_response =
-                        match send_request(&first_client, backend, session_id, &request).await {
+                        match responses_client
+                            .send_request(&first_client, session_id, &request)
+                            .await
+                        {
                             Ok(response) => response,
                             Err(err) => {
                                 return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
@@ -866,7 +557,10 @@ impl Provider for OpenAiProvider {
                             session.client()
                         };
 
-                        match send_request(&retry_client, backend, session_id, &request).await {
+                        match responses_client
+                            .send_request(&retry_client, session_id, &request)
+                            .await
+                        {
                             Ok(response) => response,
                             Err(err) => {
                                 return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
@@ -884,7 +578,7 @@ impl Provider for OpenAiProvider {
                 let headers = response.headers().clone();
                 let body = read_error_body_capped(response, MAX_ERROR_BODY_BYTES).await;
                 return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
-                    non_success_error(status, &headers, &body),
+                    responses_client.non_success_error(status, &headers, &body),
                 )])) as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
             }
 
@@ -895,7 +589,7 @@ impl Provider for OpenAiProvider {
                 while let Some(chunk) = bytes_stream.next().await {
                     match chunk {
                         Ok(chunk) => {
-                            match process_sse_messages(&mut decoder, &chunk) {
+                            match responses_client.process_sse_messages(&mut decoder, &chunk) {
                                 Ok(events) => {
                                     for event in events {
                                         if matches!(event, ProviderEvent::Done { .. }) {
@@ -925,7 +619,7 @@ impl Provider for OpenAiProvider {
                     }
                 }
 
-                yield ProviderEvent::Error(stream_end_error(&decoder));
+                yield ProviderEvent::Error(responses_client.stream_end_error(&decoder));
             };
 
             Box::pin(stream) as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>
@@ -937,6 +631,8 @@ impl Provider for OpenAiProvider {
 mod tests {
     use super::*;
     use crate::agent::projection::PromptTurn;
+    use crate::agent::types::Effort;
+    use crate::provider::types::StopReason;
     use base64::Engine;
     use std::io;
 
@@ -1003,13 +699,13 @@ mod tests {
         assert!(!request.store);
         assert_eq!(
             request.input[0].content,
-            vec![ResponsesContentPart::InputText {
+            vec![responses_client::ResponsesContentPart::InputText {
                 text: "hello".to_string()
             }]
         );
         assert_eq!(
             request.input[1].content,
-            vec![ResponsesContentPart::OutputText {
+            vec![responses_client::ResponsesContentPart::OutputText {
                 text: "hi".to_string()
             }]
         );
@@ -1025,8 +721,8 @@ mod tests {
 
         assert_eq!(
             request.reasoning,
-            Some(ResponsesReasoning {
-                effort: ResponsesReasoningEffort::High
+            Some(responses_client::ResponsesReasoning {
+                effort: responses_client::ResponsesReasoningEffort::High
             })
         );
     }
@@ -1128,7 +824,7 @@ mod tests {
     #[test]
     fn openai_api_key_targets_public_responses_url() {
         assert_eq!(
-            OpenAiBackend::PublicApi.responses_url(),
+            OPENAI_API_RESPONSES_URL,
             "https://api.openai.com/v1/responses"
         );
     }
@@ -1136,7 +832,7 @@ mod tests {
     #[test]
     fn openai_oauth_targets_codex_responses_url() {
         assert_eq!(
-            OpenAiBackend::ChatGptCodex.responses_url(),
+            OPENAI_CODEX_RESPONSES_URL,
             "https://chatgpt.com/backend-api/codex/responses"
         );
     }
@@ -1223,13 +919,14 @@ mod tests {
     fn sse_decoder_rejects_frames_larger_than_buffer_cap() {
         let mut decoder = SseDecoder::default();
         let err = decoder
-            .push(&vec![b'x'; MAX_SSE_BUFFER_BYTES + 1])
+            .push(&vec![b'x'; responses_client::MAX_SSE_BUFFER_BYTES + 1])
             .unwrap_err();
 
         assert_eq!(
             err,
             ProviderError::Parse(format!(
-                "OpenAI Responses SSE frame exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
+                "OpenAI Responses SSE frame exceeded {} byte buffer limit",
+                responses_client::MAX_SSE_BUFFER_BYTES
             ))
         );
     }
