@@ -8,9 +8,7 @@ use crate::provider::types::{ProviderError, ProviderEvent};
 use async_stream::stream;
 use futures::{Stream, StreamExt};
 use http::Extensions;
-use reqwest::header::{
-    AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, USER_AGENT,
-};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use reqwest::{Request, Response, StatusCode};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware, Middleware, Next};
 use reqwest_tracing::TracingMiddleware;
@@ -477,7 +475,10 @@ fn process_sse_messages_for_backend(
 }
 
 #[cfg(test)]
-fn process_sse_messages(decoder: &mut SseDecoder, chunk: &[u8]) -> Result<Vec<ProviderEvent>, ProviderError> {
+fn process_sse_messages(
+    decoder: &mut SseDecoder,
+    chunk: &[u8],
+) -> Result<Vec<ProviderEvent>, ProviderError> {
     process_sse_messages_for_backend(OpenAiBackend::PublicApi, decoder, chunk)
 }
 
@@ -507,7 +508,10 @@ impl Provider for OpenAiProvider {
 
             let response = match credentials {
                 OpenAiCredentials::ApiKey(client) => {
-                    match responses_client.send_request(&client, session_id, &request).await {
+                    match responses_client
+                        .send_request(&client, session_id, &request)
+                        .await
+                    {
                         Ok(response) => response,
                         Err(err) => {
                             return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
@@ -529,19 +533,16 @@ impl Provider for OpenAiProvider {
                         session.client()
                     };
 
-                    let first_response =
-                        match responses_client
-                            .send_request(&first_client, session_id, &request)
-                            .await
-                        {
-                            Ok(response) => response,
-                            Err(err) => {
-                                return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
-                                    err,
-                                )]))
-                                    as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
-                            }
-                        };
+                    let first_response = match responses_client
+                        .send_request(&first_client, session_id, &request)
+                        .await
+                    {
+                        Ok(response) => response,
+                        Err(err) => {
+                            return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
+                                as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
+                        }
+                    };
 
                     if first_response.status() != StatusCode::UNAUTHORIZED {
                         first_response
@@ -1084,8 +1085,9 @@ mod tests {
         assert_eq!(
             err,
             ProviderError::Api {
-                message: "OpenAI Responses request failed: 429 Too Many Requests rate limited"
-                    .to_string(),
+                message:
+                    "OpenAI Responses request failed: 429 Too Many Requests [too_many_requests]"
+                        .to_string(),
                 status_code: Some(429),
                 error_code: Some("too_many_requests".to_string()),
             }
@@ -1104,7 +1106,8 @@ mod tests {
         assert_eq!(
             err,
             ProviderError::Api {
-                message: "OpenAI Responses request failed: 400 Bad Request bad payload".to_string(),
+                message: "OpenAI Responses request failed: 400 Bad Request [bad_request]"
+                    .to_string(),
                 status_code: Some(400),
                 error_code: Some("bad_request".to_string()),
             }
@@ -1123,9 +1126,7 @@ mod tests {
         assert_eq!(
             err,
             ProviderError::Api {
-                message:
-                    "OpenAI Responses request failed: 400 Bad Request plain upstream failure body"
-                        .to_string(),
+                message: "OpenAI Responses request failed: 400 Bad Request".to_string(),
                 status_code: Some(400),
                 error_code: None,
             }

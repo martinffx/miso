@@ -1,7 +1,9 @@
 use crate::agent::projection::PromptTurn;
 use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
-use crate::provider::responses_client::{self, ResponsesBackendPolicy, ResponsesClient, SseDecoder};
+use crate::provider::responses_client::{
+    self, ResponsesBackendPolicy, ResponsesClient, SseDecoder,
+};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent};
 use futures::{Stream, StreamExt};
@@ -106,7 +108,10 @@ impl Provider for OpenRouterProvider {
             "starting OpenRouter Responses request"
         );
 
-        let response = match responses_client.send_request(&client, session_id, &request).await {
+        let response = match responses_client
+            .send_request(&client, session_id, &request)
+            .await
+        {
             Ok(response) => response,
             Err(err) => {
                 return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]));

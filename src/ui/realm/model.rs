@@ -36,6 +36,7 @@ const STATUS_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
 const MAX_PICKER_STATUS_HEIGHT: u16 = 8;
+const AGENT_COMMAND_CHANNEL_CLOSED_ERROR: &str = "agent command channel closed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LayoutMetrics {
@@ -316,9 +317,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn turn_from_session(session: &Session) -> TurnSummary {
-        if session.is_in_flight() {
-            TurnSummary::Streaming
-        } else if !session.pending_user_turn_ids().is_empty() {
+        if session.is_in_flight() || !session.pending_user_turn_ids().is_empty() {
             TurnSummary::Streaming
         } else if session.last_turn_interrupted() {
             TurnSummary::Interrupted
@@ -381,10 +380,13 @@ impl<T: MisoTerminal> Model<T> {
         false
     }
 
-    fn send_agent_command_or_quit(&mut self, command: Command) -> bool {
+    fn send_agent_command_or_error(&mut self, command: Command) -> bool {
         let sent = self.send_agent_command(command);
         if !sent && self.command_sink.is_some() {
-            self.quit = true;
+            self.turn = TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
+            self.refresh_activity();
+            self.refresh_status();
+            self.redraw = true;
         }
         sent
     }
@@ -582,8 +584,9 @@ impl<T: MisoTerminal> Model<T> {
 
     fn submit_composer(&mut self, text: String) {
         if let Some(outcome) = dispatch(&text) {
-            self.clear_composer();
-            self.apply_slash_outcome(outcome);
+            if self.apply_slash_outcome(outcome) {
+                self.clear_composer();
+            }
             self.redraw = true;
             return;
         }
@@ -593,16 +596,16 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         self.last_interrupt = None;
+        if self.command_sink.is_some()
+            && !self.send_agent_command_or_error(Command::Enqueue(UserMessage::new(text.clone())))
+        {
+            return;
+        }
         self.clear_composer();
         self.turn = TurnSummary::Streaming;
         self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
-        if self.command_sink.is_some()
-            && !self.send_agent_command_or_quit(Command::Enqueue(UserMessage::new(text)))
-        {
-            return;
-        }
     }
 
     fn open_picker(&mut self, kind: PickerKind) {
@@ -699,10 +702,10 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
             (Some(PickerKind::Models), Some(item)) => {
-                self.close_picker();
                 let model = item.value;
-                if self.send_agent_command_or_quit(Command::SetModel(model.clone())) {
+                if self.send_agent_command_or_error(Command::SetModel(model.clone())) {
                     self.pending_model = Some(model);
+                    self.close_picker();
                 }
             }
             (Some(PickerKind::Themes), Some(item)) => {
@@ -715,13 +718,17 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
-    fn apply_slash_outcome(&mut self, outcome: SlashOutcome) {
+    fn apply_slash_outcome(&mut self, outcome: SlashOutcome) -> bool {
         match outcome {
-            SlashOutcome::OpenPicker(kind) => self.open_picker(kind),
-            SlashOutcome::NewSession => {
-                let _ = self.send_agent_command_or_quit(Command::NewSession);
+            SlashOutcome::OpenPicker(kind) => {
+                self.open_picker(kind);
+                true
             }
-            SlashOutcome::Quit => self.quit = true,
+            SlashOutcome::NewSession => self.send_agent_command_or_error(Command::NewSession),
+            SlashOutcome::Quit => {
+                self.quit = true;
+                true
+            }
         }
     }
 
@@ -804,7 +811,7 @@ impl<T: MisoTerminal> Model<T> {
     fn interrupt(&mut self) {
         let was_streaming = matches!(self.turn, TurnSummary::Streaming);
         if was_streaming {
-            if self.command_sink.is_some() && !self.send_agent_command_or_quit(Command::Cancel) {
+            if self.command_sink.is_some() && !self.send_agent_command_or_error(Command::Cancel) {
                 self.redraw = true;
                 return;
             }
@@ -1972,17 +1979,33 @@ mod tests {
     }
 
     #[test]
-    fn submit_composer_quits_when_agent_channel_is_closed() {
+    fn submit_composer_preserves_input_and_surfaces_error_when_agent_channel_is_closed() {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         drop(rx);
         let mut model = Model::<RealmTerminal>::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
         )
         .unwrap();
+        let composer = model.app.get_component_mut(&Id::Composer).unwrap();
+        composer.on(&tuirealm::event::Event::Keyboard(
+            tuirealm::event::KeyEvent {
+                code: tuirealm::event::Key::Char('a'),
+                modifiers: tuirealm::event::KeyModifiers::NONE,
+            },
+        ));
 
-        model.update(UiMsg::SubmitComposer("hello".to_string()));
+        model.update(UiMsg::SubmitComposer("a".to_string()));
 
-        assert!(model.quit);
+        assert!(!model.quit);
+        assert_eq!(model.composer_text(), "a");
+        assert_eq!(
+            model.turn,
+            TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string())
+        );
+        assert_eq!(
+            status_text(&model),
+            format!("error: {AGENT_COMMAND_CHANNEL_CLOSED_ERROR}")
+        );
     }
 
     #[test]

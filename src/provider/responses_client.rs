@@ -349,7 +349,11 @@ fn parse_response_done(
             let reason = payload
                 .pointer("/response/incomplete_details/reason")
                 .and_then(Value::as_str)
-                .or_else(|| payload.pointer("/incomplete_details/reason").and_then(Value::as_str))
+                .or_else(|| {
+                    payload
+                        .pointer("/incomplete_details/reason")
+                        .and_then(Value::as_str)
+                })
                 .unwrap_or("unknown");
             match reason {
                 "max_output_tokens" | "max_tokens" => Ok(Some(ProviderEvent::Done {
@@ -391,7 +395,7 @@ pub(crate) fn non_success_error(
     headers: &HeaderMap,
     body: &str,
 ) -> ProviderError {
-    let (body_message, error_code) = extract_error_message_and_code(body);
+    let (_body_message, error_code) = extract_error_message_and_code(body);
     let body_preview = error_body_preview(body);
 
     tracing::warn!(
@@ -403,13 +407,7 @@ pub(crate) fn non_success_error(
         "Responses request failed"
     );
 
-    let message = match body_message.or_else(|| body_preview.clone()) {
-        Some(detail) => format!(
-            "{} Responses request failed: {status} {detail}",
-            policy.provider_label
-        ),
-        None => format!("{} Responses request failed: {status}", policy.provider_label),
-    };
+    let message = user_facing_error_message(policy.provider_label, status, error_code.as_deref());
 
     ProviderError::Api {
         message,
@@ -439,6 +437,17 @@ fn extract_error_message_and_code(body: &str) -> (Option<String>, Option<String>
         .map(str::to_string);
 
     (message, error_code)
+}
+
+fn user_facing_error_message(
+    provider_label: &str,
+    status: StatusCode,
+    error_code: Option<&str>,
+) -> String {
+    match error_code {
+        Some(code) => format!("{provider_label} Responses request failed: {status} [{code}]"),
+        None => format!("{provider_label} Responses request failed: {status}"),
+    }
 }
 
 fn error_body_preview(body: &str) -> Option<String> {
@@ -564,7 +573,8 @@ pub(crate) fn process_sse_messages(
         match parse_response_event(policy.provider_label, &message.data) {
             Ok(Some(event)) => {
                 if matches!(event, ProviderEvent::Error(_)) {
-                    return Ok(vec![event]);
+                    events.push(event);
+                    return Ok(events);
                 }
                 events.push(event);
             }
@@ -584,6 +594,10 @@ pub(crate) fn process_sse_messages(
                     error = %err,
                     "failed to parse Responses event"
                 );
+                if !events.is_empty() {
+                    events.push(ProviderEvent::Error(err.clone()));
+                    return Ok(events);
+                }
                 return Err(err);
             }
         }
@@ -683,8 +697,7 @@ mod tests {
         assert_eq!(
             err,
             ProviderError::Api {
-                message: "OpenAI Responses request failed: 400 Bad Request bad payload"
-                    .to_string(),
+                message: "OpenAI Responses request failed: 400 Bad Request".to_string(),
                 status_code: Some(400),
                 error_code: None,
             }
@@ -813,11 +826,74 @@ mod tests {
         assert_eq!(
             err,
             ProviderError::Api {
-                message: "OpenAI Responses request failed: 429 Too Many Requests rate limited"
-                    .to_string(),
+                message:
+                    "OpenAI Responses request failed: 429 Too Many Requests [too_many_requests]"
+                        .to_string(),
                 status_code: Some(429),
                 error_code: Some("too_many_requests".to_string()),
             }
         );
+    }
+
+    #[test]
+    fn non_success_error_omits_plain_text_body_from_user_message() {
+        let headers = HeaderMap::new();
+        let err = non_success_error(
+            test_policy(),
+            StatusCode::BAD_REQUEST,
+            &headers,
+            "plain upstream failure body",
+        );
+
+        assert_eq!(
+            err,
+            ProviderError::Api {
+                message: "OpenAI Responses request failed: 400 Bad Request".to_string(),
+                status_code: Some(400),
+                error_code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn same_chunk_delta_and_failed_event_preserves_partial_output() {
+        let mut decoder = SseDecoder::default();
+        let events = process_sse_messages(
+            &mut decoder,
+            b"data: {\"type\":\"response.content_part.delta\",\"delta\":{\"text\":\"hi\"}}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\",\"code\":\"nope\"}}}\n\n",
+            test_policy(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            events,
+            vec![
+                ProviderEvent::TextDelta("hi".to_string()),
+                ProviderEvent::Error(ProviderError::Api {
+                    message: "denied".to_string(),
+                    status_code: None,
+                    error_code: Some("nope".to_string()),
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn same_chunk_delta_and_parse_error_preserves_partial_output() {
+        let mut decoder = SseDecoder::default();
+        let events = process_sse_messages(
+            &mut decoder,
+            b"data: {\"type\":\"response.content_part.delta\",\"delta\":{\"text\":\"hi\"}}\n\ndata: {not json}\n\n",
+            test_policy(),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            events.as_slice(),
+            [
+                ProviderEvent::TextDelta(delta),
+                ProviderEvent::Error(ProviderError::Parse(_))
+            ] if delta == "hi"
+        ));
     }
 }
