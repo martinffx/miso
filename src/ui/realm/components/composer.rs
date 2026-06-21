@@ -228,7 +228,11 @@ impl Composer {
         self.theme = theme.clone();
         self.component.attr(
             Attribute::Borders,
-            AttrValue::Borders(Borders::default().color(theme.accent)),
+            AttrValue::Borders(
+                Borders::default()
+                    .sides(BorderSides::NONE)
+                    .color(theme.accent),
+            ),
         );
         self.component
             .attr(Attribute::Style, AttrValue::Style(theme.primary_bold));
@@ -397,12 +401,10 @@ impl Component for Composer {
         }
 
         let gutter_lines = std::iter::once(Line::styled("> ", self.theme.accent_bold))
-            .chain(
-                std::iter::repeat_n(
-                    Line::styled("  ", Style::default()),
-                    usize::from(content_height.saturating_sub(1)),
-                ),
-            )
+            .chain(std::iter::repeat_n(
+                Line::styled("  ", Style::default()),
+                usize::from(content_height.saturating_sub(1)),
+            ))
             .collect::<Vec<_>>();
         frame.render_widget(
             Paragraph::new(Text::from(gutter_lines)),
@@ -810,6 +812,21 @@ mod tests {
     #[test]
     fn composer_renders_separator_chrome() {
         let mut composer = Composer::new();
+
+        let buffer = render_composer_buffer(&mut composer, 12, 3);
+
+        assert_eq!(buffer_row_string(&buffer, 0), "────────────");
+        assert_eq!(buffer_row_string(&buffer, 1), ">           ");
+        assert_eq!(buffer_row_string(&buffer, 2), "────────────");
+    }
+
+    #[test]
+    fn theme_change_preserves_borderless_separator_chrome() {
+        let mut composer = Composer::new();
+        composer.attr(
+            Attribute::Custom(COMPOSER_THEME_ATTR),
+            AttrValue::String("catppuccin".to_string()),
+        );
 
         let buffer = render_composer_buffer(&mut composer, 12, 3);
 
