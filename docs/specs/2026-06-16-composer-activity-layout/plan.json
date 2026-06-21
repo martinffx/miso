@@ -1,0 +1,104 @@
+{
+  "feature": "composer-activity-layout",
+  "spec": "docs/specs/2026-06-16-composer-activity-layout/design.md",
+  "goal": "Separate viewport activity from durable thought rendering and redesign the Composer to a separator-framed prompt layout.",
+  "tasks": [
+    {
+      "id": "T1",
+      "name": "Add activity row and layout support",
+      "inputs": [
+        "docs/specs/2026-06-16-composer-activity-layout/design.md",
+        "src/ui/realm/model.rs",
+        "src/ui/realm/types.rs",
+        "src/ui/realm/components/status.rs"
+      ],
+      "description": "Add a dedicated activity component id and mount point, update layout metrics and areas to reserve a streaming-only activity row above the Composer, and keep the bottom Status row as one-line meta-only status.",
+      "files": {
+        "modify": [
+          "src/ui/realm/model.rs",
+          "src/ui/realm/types.rs"
+        ]
+      },
+      "validation": [
+        "layout tests cover activity-row presence only while streaming",
+        "bottom status row remains one line"
+      ]
+    },
+    {
+      "id": "T2",
+      "name": "Separate loading and thinking labels",
+      "inputs": [
+        "src/ui/realm/thinking_indicator.rs",
+        "src/ui/realm/projection.rs",
+        "src/agent/types.rs"
+      ],
+      "description": "Change generic streaming activity to `Working...`, preserve Braille spinner vocabulary for running thinking items, and keep `+ Thought:` only for completed thinking items.",
+      "files": {
+        "modify": [
+          "src/ui/realm/thinking_indicator.rs",
+          "src/ui/realm/projection.rs"
+        ]
+      },
+      "validation": [
+        "generic streaming activity does not contain `Thought:`",
+        "running thinking items render with spinner prefix",
+        "completed thinking items render with `+ Thought:`"
+      ]
+    },
+    {
+      "id": "T3",
+      "name": "Redesign Composer rendering",
+      "inputs": [
+        "src/ui/realm/components/composer.rs",
+        "existing Composer keybinding tests"
+      ],
+      "description": "Keep TextArea as the editing engine but replace the visible boxed chrome with separator lines, a first-line `> ` prompt, and two-space indented continuation lines.",
+      "files": {
+        "modify": [
+          "src/ui/realm/components/composer.rs"
+        ]
+      },
+      "validation": [
+        "composer render tests cover separator chrome and multiline indentation",
+        "existing editing and submit behavior tests remain green"
+      ]
+    },
+    {
+      "id": "T4",
+      "name": "Update focused tests and context",
+      "inputs": [
+        "src/ui/CONTEXT.md",
+        "updated model, projection, and composer behavior"
+      ],
+      "description": "Refresh focused tests and update UI glossary text so Activity Row and Status are distinct viewport concepts.",
+      "files": {
+        "modify": [
+          "src/ui/CONTEXT.md",
+          "src/ui/realm/model.rs",
+          "src/ui/realm/projection.rs",
+          "src/ui/realm/components/composer.rs"
+        ]
+      },
+      "validation": [
+        "focused Rust tests pass",
+        "UI glossary reflects the resolved terms"
+      ]
+    },
+    {
+      "id": "T5",
+      "name": "Run quality gates",
+      "inputs": [
+        "README.md quality commands",
+        "final diff"
+      ],
+      "description": "Run formatting and targeted/full tests as needed for the changed UI paths.",
+      "files": {
+        "modify": []
+      },
+      "validation": [
+        "cargo test",
+        "cargo fmt --check"
+      ]
+    }
+  ]
+}

@@ -114,9 +114,7 @@ impl SessionStore {
     }
 
     fn project_dir(&self) -> PathBuf {
-        self.root
-            .join("sessions")
-            .join(self.project.key().as_str())
+        self.root.join("sessions").join(self.project.key().as_str())
     }
 }
 
@@ -127,7 +125,10 @@ pub enum SessionStoreError {
     #[error("failed to parse session record: {0}")]
     Parse(#[from] SerdeError),
     #[error("session {session_id} not found in project {project_key}")]
-    NotFound { session_id: Uuid, project_key: String },
+    NotFound {
+        session_id: Uuid,
+        project_key: String,
+    },
     #[error("invalid session record: {0}")]
     Validation(String),
 }
@@ -259,14 +260,7 @@ mod tests {
         .unwrap();
 
         let err = store
-            .read(Uuid::parse_str(
-                mismatched_path
-                    .file_stem()
-                    .unwrap()
-                    .to_str()
-                    .unwrap(),
-            )
-            .unwrap())
+            .read(Uuid::parse_str(mismatched_path.file_stem().unwrap().to_str().unwrap()).unwrap())
             .unwrap_err();
 
         assert!(matches!(err, SessionStoreError::Validation(_)));
@@ -318,6 +312,9 @@ mod tests {
 
         let err = store.latest().unwrap_err();
 
-        assert!(matches!(err, SessionStoreError::Validation(_) | SessionStoreError::Parse(_)));
+        assert!(matches!(
+            err,
+            SessionStoreError::Validation(_) | SessionStoreError::Parse(_)
+        ));
     }
 }

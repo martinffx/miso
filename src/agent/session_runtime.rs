@@ -1,5 +1,4 @@
-use crate::agent::types::Session;
-use crate::agent::types::Turn;
+use crate::agent::types::{CallSettings, Session, Turn, TurnStatus};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -40,9 +39,11 @@ impl SessionRuntime {
         match mode {
             StartupSessionMode::New => Ok(()),
             StartupSessionMode::Continue => {
-                store.latest()?.ok_or_else(|| SessionRuntimeError::NoStoredSessionForProject {
-                    project_key: store.project_key().to_string(),
-                })?;
+                store
+                    .latest()?
+                    .ok_or_else(|| SessionRuntimeError::NoStoredSessionForProject {
+                        project_key: store.project_key().to_string(),
+                    })?;
                 Ok(())
             }
             StartupSessionMode::Resume(session_id) => {
@@ -108,6 +109,11 @@ impl SessionRuntime {
         Ok(())
     }
 
+    pub fn begin_new_session(&mut self, settings: CallSettings) -> Session {
+        self.active_record = None;
+        Session::with_settings(settings)
+    }
+
     pub fn switch_to(&mut self, session_id: Uuid) -> Result<Session, SessionRuntimeError> {
         let record = self.store.read(session_id)?;
         self.active_record = Some(ActiveRecord::from_record(&record));
@@ -133,8 +139,7 @@ fn durable_session(session: &Session) -> Session {
     durable.turns.retain(|turn| {
         !matches!(
             turn,
-            Turn::Assistant(assistant)
-                if assistant.status() == crate::agent::types::TurnStatus::Streaming
+            Turn::Assistant(assistant) if assistant.status() == TurnStatus::Streaming
         )
     });
     durable
@@ -187,11 +192,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let older = record_for(finalized_session("older"), Utc::now());
-        let newer = record_for(finalized_session("newer"), Utc::now() + Duration::seconds(10));
+        let newer = record_for(
+            finalized_session("newer"),
+            Utc::now() + Duration::seconds(10),
+        );
         store.write(&older).unwrap();
         store.write(&newer).unwrap();
 
-        let (_runtime, session) = SessionRuntime::start(store, StartupSessionMode::Continue).unwrap();
+        let (_runtime, session) =
+            SessionRuntime::start(store, StartupSessionMode::Continue).unwrap();
 
         assert_eq!(session.id(), newer.id);
     }
@@ -213,7 +222,8 @@ mod tests {
     fn persist_creates_record_on_first_boundary_and_preserves_created_at() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
-        let (mut runtime, mut session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         session.enqueue(UserMessage::new("hello"));
 
         runtime.persist(&session).unwrap();
@@ -228,14 +238,29 @@ mod tests {
     }
 
     #[test]
+    fn begin_new_session_resets_active_record_and_preserves_requested_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let (mut runtime, _) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+
+        let session = runtime.begin_new_session(CallSettings::with_model("custom/model"));
+
+        assert_eq!(session.settings().model, "custom/model");
+    }
+
+    #[test]
     fn switch_to_loads_requested_project_session() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let first = record_for(finalized_session("first"), Utc::now());
-        let second = record_for(finalized_session("second"), Utc::now() + Duration::seconds(1));
+        let second = record_for(
+            finalized_session("second"),
+            Utc::now() + Duration::seconds(1),
+        );
         store.write(&first).unwrap();
         store.write(&second).unwrap();
-        let (mut runtime, session) = SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();
+        let (mut runtime, session) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();
 
         assert_eq!(session.id(), first.id);
 

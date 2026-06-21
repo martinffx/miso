@@ -1,10 +1,12 @@
 use crate::agent::protocol::{AgentEvent, Command};
+use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::SafeText;
 use tokio::sync::mpsc;
 use tuirealm::application::Application;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Id {
+    Activity,
     Composer,
     Stream,
     Status,
@@ -15,6 +17,13 @@ pub enum Id {
 pub enum UiMsg {
     SubmitComposer(String),
     ComposerChanged(usize),
+    OpenPicker(PickerKind),
+    PickerAppend(char),
+    PickerBackspace,
+    PickerMoveNext,
+    PickerMovePrevious,
+    PickerSelect,
+    PickerClose,
     Interrupt,
     Agent(AgentEvent),
     Tick,
@@ -48,8 +57,14 @@ mod tests {
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
-        let ids = [Id::Composer, Id::Stream, Id::Status, Id::GlobalEvents];
-        assert_eq!(ids.len(), 4);
+        let ids = [
+            Id::Activity,
+            Id::Composer,
+            Id::Stream,
+            Id::Status,
+            Id::GlobalEvents,
+        ];
+        assert_eq!(ids.len(), 5);
     }
 
     #[test]

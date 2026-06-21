@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::time::SystemTime;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -15,6 +16,8 @@ pub struct Session {
     pub(crate) id: Uuid,
     pub(crate) turns: Vec<Turn>,
     pub(crate) pending_user_turn_ids: Vec<TurnId>,
+    #[serde(skip, default)]
+    pub(crate) settings: CallSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +74,24 @@ pub struct ResponseItem {
 pub struct ThinkingItem {
     pub(crate) id: ItemId,
     pub(crate) text: String,
+    pub(crate) status: ThinkingItemStatus,
+    pub(crate) started_at: Option<SystemTime>,
+    pub(crate) ended_at: Option<SystemTime>,
+}
+
+impl ThinkingItem {
+    // Used by tests today; will be used by Agent event handling once providers
+    // emit normalized thinking-token events.
+    #[allow(dead_code)]
+    pub(crate) fn new(text: impl Into<String>, status: ThinkingItemStatus) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            text: text.into(),
+            status,
+            started_at: None,
+            ended_at: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +109,13 @@ pub enum ToolItemStatus {
     Running,
     Completed,
     Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ThinkingItemStatus {
+    #[default]
+    Running,
+    Completed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -160,7 +188,7 @@ impl UserMessage {
 }
 
 /// Per-call settings that can change mid-session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallSettings {
     pub model: String,
     pub reasoning_effort: Option<Effort>,
@@ -185,7 +213,7 @@ impl CallSettings {
 }
 
 /// Reasoning effort level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
     Low,
@@ -200,6 +228,7 @@ impl Default for Session {
             id: Uuid::new_v4(),
             turns: Vec::new(),
             pending_user_turn_ids: Vec::new(),
+            settings: CallSettings::default(),
         }
     }
 }
@@ -209,8 +238,27 @@ impl Session {
         Self::default()
     }
 
+    pub fn with_settings(settings: CallSettings) -> Self {
+        Self {
+            settings,
+            ..Self::default()
+        }
+    }
+
     pub fn id(&self) -> Uuid {
         self.id
+    }
+
+    pub fn settings(&self) -> &CallSettings {
+        &self.settings
+    }
+
+    pub fn replace_settings(&mut self, settings: CallSettings) {
+        self.settings = settings;
+    }
+
+    pub fn set_model(&mut self, model: String) {
+        self.settings.model = model;
     }
 
     pub fn turns(&self) -> &[Turn] {
@@ -240,23 +288,44 @@ impl Session {
         std::mem::take(&mut self.pending_user_turn_ids)
     }
 
+    pub fn take_pending_user_turns(&mut self, turn_ids: &[TurnId]) -> Vec<TurnId> {
+        let turn_ids = turn_ids.iter().copied().collect::<HashSet<_>>();
+        let mut taken = Vec::new();
+        self.pending_user_turn_ids.retain(|turn_id| {
+            if turn_ids.contains(turn_id) {
+                taken.push(*turn_id);
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
+
     pub fn start_assistant_turn(&mut self) {
         self.turns.push(Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
             started_at: Utc::now(),
             ended_at: None,
-            items: vec![Item::Response(ResponseItem {
-                id: Uuid::new_v4(),
-                text: String::new(),
-            })],
+            items: Vec::new(),
             status: TurnStatus::Streaming,
         }));
     }
 
     pub fn append_response_text(&mut self, delta: &str) {
-        if let Some(response) = self.active_response_item_mut() {
+        let Some(assistant) = self.active_assistant_turn_mut() else {
+            return;
+        };
+
+        if let Some(Item::Response(response)) = assistant.items.last_mut() {
             response.text.push_str(delta);
+            return;
         }
+
+        assistant.items.push(Item::Response(ResponseItem {
+            id: Uuid::new_v4(),
+            text: delta.to_string(),
+        }));
     }
 
     pub fn finalize_assistant_turn(&mut self) {
@@ -302,17 +371,6 @@ impl Session {
         })
     }
 
-    fn active_response_item_mut(&mut self) -> Option<&mut ResponseItem> {
-        self.active_assistant_turn_mut()?
-            .items
-            .iter_mut()
-            .rev()
-            .find_map(|item| match item {
-                Item::Response(response) => Some(response),
-                Item::Thinking(_) | Item::Tool(_) => None,
-            })
-    }
-
     pub fn validate(&self) -> Result<(), SessionValidationError> {
         let mut user_turn_ids = HashSet::new();
         for turn in &self.turns {
@@ -326,12 +384,12 @@ impl Session {
                 Turn::Assistant(assistant) => {
                     match assistant.status {
                         TurnStatus::Streaming if assistant.ended_at.is_some() => {
-                            return Err(SessionValidationError::InvalidAssistantLifecycle)
+                            return Err(SessionValidationError::InvalidAssistantLifecycle);
                         }
                         TurnStatus::Finalized | TurnStatus::Interrupted
                             if assistant.ended_at.is_none() =>
                         {
-                            return Err(SessionValidationError::InvalidAssistantLifecycle)
+                            return Err(SessionValidationError::InvalidAssistantLifecycle);
                         }
                         _ => {}
                     }
@@ -401,6 +459,7 @@ mod tests {
     #[test]
     fn user_message_new() {
         let msg = UserMessage::new("hello");
+
         assert_eq!(msg.content, "hello");
     }
 
@@ -410,6 +469,7 @@ mod tests {
         assert_ne!(session.id, Uuid::nil());
         assert!(session.turns.is_empty());
         assert!(session.pending_user_turn_ids.is_empty());
+        assert_eq!(session.settings.model, "gpt-4o-mini");
     }
 
     #[test]
@@ -421,6 +481,13 @@ mod tests {
     }
 
     #[test]
+    fn with_settings_preserves_requested_model() {
+        let session = Session::with_settings(CallSettings::with_model("custom/model"));
+
+        assert_eq!(session.settings().model, "custom/model");
+    }
+
+    #[test]
     fn session_enqueue_creates_user_turn_and_pending_id() {
         let mut session = Session::default();
 
@@ -428,29 +495,64 @@ mod tests {
 
         assert_eq!(session.pending_user_turn_ids, vec![turn_id]);
         assert_eq!(session.turns.len(), 1);
-        assert_eq!(
-            session.turns[0],
-            Turn::User(UserTurn {
-                id: turn_id,
-                started_at: session.turns[0]
-                    .clone()
-                    .into_user()
-                    .expect("user turn")
-                    .started_at,
-                ended_at: session.turns[0]
-                    .clone()
-                    .into_user()
-                    .expect("user turn")
-                    .ended_at,
-                content: vec![ContentBlock::Text {
-                    text: "hello".to_string(),
-                }],
-            })
-        );
+        assert_eq!(user_turn_text(&session.turns[0]).as_deref(), Some("hello"));
         let Turn::User(user) = &session.turns[0] else {
             panic!("expected user turn");
         };
         assert_eq!(user.started_at(), user.ended_at());
+    }
+
+    #[test]
+    fn session_serde_omits_runtime_settings() {
+        let base = Utc::now();
+        let session = Session {
+            id: Uuid::new_v4(),
+            turns: vec![
+                Turn::User(UserTurn {
+                    id: Uuid::new_v4(),
+                    started_at: base,
+                    ended_at: base,
+                    content: vec![ContentBlock::Text {
+                        text: "hello".to_string(),
+                    }],
+                }),
+                Turn::Assistant(AssistantTurn {
+                    id: Uuid::new_v4(),
+                    started_at: base,
+                    ended_at: Some(base + Duration::seconds(1)),
+                    items: vec![response_item("world")],
+                    status: TurnStatus::Finalized,
+                }),
+            ],
+            pending_user_turn_ids: vec![],
+            settings: CallSettings::with_model("openai/gpt-5.5"),
+        };
+
+        let json = serde_json::to_string(&session).unwrap();
+        let round_trip: Session = serde_json::from_str(&json).unwrap();
+
+        assert!(!json.contains("settings"));
+        assert_eq!(round_trip.id(), session.id());
+        assert_eq!(round_trip.turns(), session.turns());
+        assert_eq!(
+            round_trip.pending_user_turn_ids(),
+            session.pending_user_turn_ids()
+        );
+        assert_eq!(round_trip.settings(), &CallSettings::default());
+    }
+
+    #[test]
+    fn session_serde_accepts_records_without_runtime_settings() {
+        let json = serde_json::json!({
+            "id": Uuid::nil(),
+            "turns": [],
+            "pending_user_turn_ids": []
+        });
+
+        let session: Session = serde_json::from_value(json).unwrap();
+
+        assert_eq!(session.id(), Uuid::nil());
+        assert_eq!(session.settings(), &CallSettings::default());
     }
 
     #[test]
@@ -463,6 +565,31 @@ mod tests {
 
         assert_eq!(pending, vec![first, second]);
         assert!(session.pending_user_turn_ids.is_empty());
+    }
+
+    #[test]
+    fn selected_pending_ids_are_returned_and_removed_in_order() {
+        let mut session = Session::default();
+        let first = session.enqueue(UserMessage::new("first"));
+        let second = session.enqueue(UserMessage::new("second"));
+        let third = session.enqueue(UserMessage::new("third"));
+
+        let pending = session.take_pending_user_turns(&[first, third]);
+
+        assert_eq!(pending, vec![first, third]);
+        assert_eq!(session.pending_user_turn_ids, vec![second]);
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_pending_user_turn_ids() {
+        let mut session = Session::default();
+        let id = session.enqueue(UserMessage::new("hello"));
+        session.pending_user_turn_ids.push(id);
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::DuplicatePendingUserTurn)
+        ));
     }
 
     #[test]
@@ -545,52 +672,41 @@ mod tests {
     }
 
     #[test]
-    fn session_serde_round_trips_with_timestamps() {
-        let base = Utc::now();
-        let session = Session {
-            id: Uuid::new_v4(),
-            turns: vec![
-                Turn::User(UserTurn {
-                    id: Uuid::new_v4(),
-                    started_at: base,
-                    ended_at: base,
-                    content: vec![ContentBlock::Text {
-                        text: "hello".to_string(),
-                    }],
-                }),
-                Turn::Assistant(AssistantTurn {
-                    id: Uuid::new_v4(),
-                    started_at: base,
-                    ended_at: Some(base + Duration::seconds(1)),
-                    items: vec![response_item("world")],
-                    status: TurnStatus::Finalized,
-                }),
-                Turn::Summary(SummaryTurn {
-                    id: Uuid::new_v4(),
-                    started_at: base,
-                    ended_at: base + Duration::seconds(2),
-                    summary: "summary".to_string(),
-                }),
-            ],
-            pending_user_turn_ids: vec![Uuid::new_v4()],
+    fn append_response_text_creates_new_response_after_non_response_items() {
+        let mut session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Streaming,
+                vec![
+                    response_item("hello"),
+                    Item::Tool(ToolItem {
+                        id: Uuid::new_v4(),
+                        name: "bash".to_string(),
+                        status: ToolItemStatus::Completed,
+                        input: "pwd".to_string(),
+                        output: Some("/tmp".to_string()),
+                    }),
+                ],
+            )],
+            ..Session::default()
         };
 
-        let json = serde_json::to_string(&session).unwrap();
-        let round_trip: Session = serde_json::from_str(&json).unwrap();
+        session.append_response_text(" world");
 
-        assert_eq!(round_trip, session);
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.response_text(), "hello world");
+        assert!(matches!(assistant.items.last(), Some(Item::Response(_))));
+        assert!(matches!(
+            assistant.items.as_slice(),
+            [Item::Response(_), Item::Tool(_), Item::Response(_)]
+        ));
     }
 
-    trait TurnTestExt {
-        fn into_user(self) -> Option<UserTurn>;
-    }
-
-    impl TurnTestExt for Turn {
-        fn into_user(self) -> Option<UserTurn> {
-            match self {
-                Turn::User(user) => Some(user),
-                Turn::Assistant(_) | Turn::Summary(_) => None,
-            }
+    fn user_turn_text(turn: &Turn) -> Option<String> {
+        match turn {
+            Turn::User(user) => Some(user.text()),
+            Turn::Assistant(_) | Turn::Summary(_) => None,
         }
     }
 }

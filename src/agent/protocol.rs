@@ -9,8 +9,12 @@ pub enum Command {
     Enqueue(UserMessage),
     /// Abort the in-flight model call.
     Cancel,
-    /// Gracefully stop the agent and persist any interrupted output.
+    /// Persist state and shut the agent down gracefully.
     Shutdown,
+    /// Replace the current session with a fresh empty one.
+    NewSession,
+    /// Update the active session model for future provider calls.
+    SetModel(String),
     /// Load a different project-scoped session as the active session.
     SwitchSession(Uuid),
     // Approve(ApprovalId, Decision) is stubbed for v2
@@ -50,6 +54,8 @@ mod tests {
         let _ = Command::Enqueue(UserMessage::new("hello"));
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
+        let _ = Command::NewSession;
+        let _ = Command::SetModel("gpt-test".to_string());
         let _ = Command::SwitchSession(Uuid::nil());
     }
 

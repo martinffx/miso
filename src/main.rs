@@ -81,7 +81,6 @@ async fn resolve_startup_state(
 }
 
 fn init_tracing(config: &miso::config::Config) {
-    // Priority: RUST_LOG env var > config.log_level > "info"
     let log_level = std::env::var("RUST_LOG").unwrap_or_else(|_| config.log_level.clone());
 
     let env_filter = EnvFilter::new(&log_level);
@@ -212,9 +211,9 @@ fn main() -> std::io::Result<()> {
                         startup_error(std::io::ErrorKind::InvalidData, err)
                     }
                 },
-                miso::agent::session_runtime::SessionRuntimeError::NoStoredSessionForProject { .. } => {
-                    startup_error(std::io::ErrorKind::NotFound, e)
-                }
+                miso::agent::session_runtime::SessionRuntimeError::NoStoredSessionForProject {
+                    ..
+                } => startup_error(std::io::ErrorKind::NotFound, e),
             }
         })?;
 
@@ -227,7 +226,7 @@ fn main() -> std::io::Result<()> {
         .map_err(|e| {
             tracing::error!(error = %e, "failed to resolve startup state");
             e
-    })?;
+        })?;
     runtime
         .block_on(run_app(
             config,
@@ -259,6 +258,7 @@ async fn run_app(
         initial_settings,
         session_store,
         startup_mode,
+        &config,
     )?;
     tracing::info!("app created, running");
     app.run().await?;
@@ -440,16 +440,15 @@ mod tests {
 
         assert_eq!(
             startup_session_mode(&miso::cli::Command::Resume(session_id)),
-            Some(miso::agent::session_runtime::StartupSessionMode::Resume(session_id))
+            Some(miso::agent::session_runtime::StartupSessionMode::Resume(
+                session_id
+            ))
         );
     }
 
     #[test]
     fn auth_commands_have_no_startup_mode() {
-        assert_eq!(
-            startup_session_mode(&miso::cli::Command::AuthOpenAi),
-            None
-        );
+        assert_eq!(startup_session_mode(&miso::cli::Command::AuthOpenAi), None);
         assert_eq!(
             startup_session_mode(&miso::cli::Command::AuthOpenRouter),
             None
