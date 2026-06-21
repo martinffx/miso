@@ -1,0 +1,899 @@
+use crate::agent::projection::PromptTurn;
+use crate::agent::types::{CallSettings, Effort};
+use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
+use reqwest::{Response, StatusCode};
+use reqwest_middleware::ClientWithMiddleware;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+const SAFE_RESPONSE_HEADERS: &[&str] = &[
+    "retry-after",
+    "x-ratelimit-limit-requests",
+    "x-ratelimit-remaining-requests",
+    "x-ratelimit-reset-requests",
+    "x-ratelimit-limit-tokens",
+    "x-ratelimit-remaining-tokens",
+    "x-ratelimit-reset-tokens",
+    "openai-processing-ms",
+    "x-request-id",
+    "cf-ray",
+];
+
+pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_SSE_BUFFER_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResponsesBackendPolicy {
+    pub provider_label: &'static str,
+    pub backend_label: &'static str,
+    pub responses_url: &'static str,
+    pub normalize_model: fn(&str) -> String,
+    pub default_instructions: fn() -> Option<String>,
+    pub request_headers: fn(Uuid) -> Result<HeaderMap, ProviderError>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResponsesClient {
+    policy: ResponsesBackendPolicy,
+}
+
+impl ResponsesClient {
+    pub(crate) fn new(policy: ResponsesBackendPolicy) -> Self {
+        Self { policy }
+    }
+
+    pub(crate) fn backend_label(&self) -> &'static str {
+        self.policy.backend_label
+    }
+
+    pub(crate) fn build_request(
+        &self,
+        prompt: &[PromptTurn],
+        settings: &CallSettings,
+    ) -> ResponsesRequest {
+        build_request(prompt, settings, self.policy)
+    }
+
+    pub(crate) async fn send_request(
+        &self,
+        client: &ClientWithMiddleware,
+        session_id: Uuid,
+        request: &ResponsesRequest,
+    ) -> Result<Response, ProviderError> {
+        send_request(client, self.policy, session_id, request).await
+    }
+
+    pub(crate) fn non_success_error(
+        &self,
+        status: StatusCode,
+        headers: &HeaderMap,
+        body: &str,
+    ) -> ProviderError {
+        non_success_error(self.policy, status, headers, body)
+    }
+
+    pub(crate) fn stream_end_error(&self, decoder: &SseDecoder) -> ProviderError {
+        stream_end_error(self.policy, decoder)
+    }
+
+    pub(crate) fn process_sse_messages(
+        &self,
+        decoder: &mut SseDecoder,
+        chunk: &[u8],
+    ) -> Result<Vec<ProviderEvent>, ProviderError> {
+        process_sse_messages(decoder, chunk, self.policy)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesRequest {
+    pub(crate) model: String,
+    pub(crate) input: Vec<ResponsesInputMessage>,
+    pub(crate) stream: bool,
+    pub(crate) store: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reasoning: Option<ResponsesReasoning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesReasoning {
+    pub(crate) effort: ResponsesReasoningEffort,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ResponsesReasoningEffort {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesInputMessage {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    pub(crate) role: String,
+    pub(crate) content: Vec<ResponsesContentPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ResponsesContentPart {
+    InputText { text: String },
+    OutputText { text: String },
+}
+
+#[derive(Default)]
+pub(crate) struct SseDecoder {
+    buffer: Vec<u8>,
+}
+
+impl SseDecoder {
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseMessage>, ProviderError> {
+        if self.buffer.len().saturating_add(chunk.len()) > MAX_SSE_BUFFER_BYTES {
+            return Err(ProviderError::Parse(format!(
+                "OpenAI Responses SSE frame exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
+            )));
+        }
+
+        self.buffer.extend_from_slice(chunk);
+        let mut messages = Vec::new();
+
+        while let Some((idx, delimiter_len)) = find_frame_boundary(&self.buffer) {
+            let frame = self.buffer.drain(..idx).collect::<Vec<u8>>();
+            self.buffer.drain(..delimiter_len);
+            let frame = std::str::from_utf8(&frame).map_err(|err| {
+                ProviderError::Parse(format!("invalid OpenAI Responses SSE frame: {err}"))
+            })?;
+            if let Some(message) = parse_sse_message(frame) {
+                messages.push(message);
+            }
+        }
+
+        Ok(messages)
+    }
+
+    pub(crate) fn has_buffered_data(&self) -> bool {
+        !self.buffer.is_empty()
+    }
+}
+
+fn find_frame_boundary(buffer: &[u8]) -> Option<(usize, usize)> {
+    let mut idx = 0;
+    while idx < buffer.len() {
+        match buffer[idx] {
+            b'\n' if buffer.get(idx + 1) == Some(&b'\n') => return Some((idx, 2)),
+            b'\r' if buffer.get(idx + 1) == Some(&b'\r') => return Some((idx, 2)),
+            b'\r'
+                if buffer.get(idx + 1) == Some(&b'\n')
+                    && buffer.get(idx + 2) == Some(&b'\r')
+                    && buffer.get(idx + 3) == Some(&b'\n') =>
+            {
+                return Some((idx, 4));
+            }
+            _ => idx += 1,
+        }
+    }
+
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SseMessage {
+    pub(crate) event: Option<String>,
+    pub(crate) data: String,
+}
+
+pub(crate) fn build_request(
+    prompt: &[PromptTurn],
+    settings: &CallSettings,
+    policy: ResponsesBackendPolicy,
+) -> ResponsesRequest {
+    let input = prompt.iter().map(prompt_turn_to_message).collect();
+    let reasoning = settings.reasoning_effort.map(|effort| ResponsesReasoning {
+        effort: match effort {
+            Effort::Low => ResponsesReasoningEffort::Low,
+            Effort::Medium => ResponsesReasoningEffort::Medium,
+            Effort::High => ResponsesReasoningEffort::High,
+        },
+    });
+
+    ResponsesRequest {
+        model: (policy.normalize_model)(&settings.model),
+        input,
+        stream: true,
+        store: false,
+        instructions: (policy.default_instructions)(),
+        reasoning,
+    }
+}
+
+fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> ResponsesInputMessage {
+    match prompt_turn {
+        PromptTurn::User { content } => ResponsesInputMessage {
+            kind: "message",
+            role: "user".to_string(),
+            content: vec![ResponsesContentPart::InputText {
+                text: content.clone(),
+            }],
+        },
+        PromptTurn::Assistant { content } => ResponsesInputMessage {
+            kind: "message",
+            role: "assistant".to_string(),
+            content: vec![ResponsesContentPart::OutputText {
+                text: content.clone(),
+            }],
+        },
+    }
+}
+
+pub(crate) fn parse_sse_message(frame: &str) -> Option<SseMessage> {
+    let mut event = None;
+    let mut data_lines = Vec::new();
+
+    for line in frame.lines() {
+        if line.is_empty() || line.starts_with(':') {
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("event:") {
+            event = Some(value.trim_start().to_string());
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("data:") {
+            data_lines.push(value.trim_start().to_string());
+        }
+    }
+
+    if data_lines.is_empty() {
+        return None;
+    }
+
+    Some(SseMessage {
+        event,
+        data: data_lines.join("\n"),
+    })
+}
+
+pub(crate) fn parse_response_event(
+    provider_label: &str,
+    data: &str,
+) -> Result<Option<ProviderEvent>, ProviderError> {
+    let payload: Value = serde_json::from_str(data).map_err(|err| {
+        ProviderError::Parse(format!("invalid {provider_label} Responses event: {err}"))
+    })?;
+
+    let Some(kind) = payload.get("type").and_then(Value::as_str) else {
+        return Err(ProviderError::Parse(format!(
+            "{provider_label} Responses event missing type"
+        )));
+    };
+
+    match kind {
+        "response.output_text.delta" => Ok(payload
+            .get("delta")
+            .and_then(Value::as_str)
+            .map(|delta| ProviderEvent::TextDelta(delta.to_string()))),
+        "response.content_part.delta" => Ok(extract_content_part_delta(&payload)
+            .map(|delta| ProviderEvent::TextDelta(delta.to_string()))),
+        "response.completed" => Ok(Some(ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        })),
+        "response.done" => parse_response_done(provider_label, &payload),
+        "response.failed" => {
+            let message = payload
+                .pointer("/response/error/message")
+                .and_then(Value::as_str)
+                .or_else(|| payload.pointer("/error/message").and_then(Value::as_str))
+                .unwrap_or("Responses request failed")
+                .to_string();
+            let error_code = payload
+                .pointer("/response/error/code")
+                .and_then(Value::as_str)
+                .or_else(|| payload.pointer("/error/code").and_then(Value::as_str))
+                .map(str::to_string);
+
+            Ok(Some(ProviderEvent::Error(ProviderError::Api {
+                message,
+                status_code: None,
+                error_code,
+            })))
+        }
+        "response.incomplete" => {
+            let reason = payload
+                .pointer("/response/incomplete_details/reason")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            match reason {
+                "max_output_tokens" | "max_tokens" => Ok(Some(ProviderEvent::Done {
+                    stop_reason: StopReason::Length,
+                })),
+                _ => Ok(Some(ProviderEvent::Error(ProviderError::Api {
+                    message: format!("{provider_label} Responses request incomplete: {reason}"),
+                    status_code: None,
+                    error_code: None,
+                }))),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn extract_content_part_delta(payload: &Value) -> Option<&str> {
+    payload
+        .pointer("/delta/text")
+        .and_then(Value::as_str)
+        .or_else(|| payload.pointer("/part/text").and_then(Value::as_str))
+        .or_else(|| payload.get("delta").and_then(Value::as_str))
+}
+
+fn parse_response_done(
+    provider_label: &str,
+    payload: &Value,
+) -> Result<Option<ProviderEvent>, ProviderError> {
+    let status = payload
+        .pointer("/response/status")
+        .and_then(Value::as_str)
+        .or_else(|| payload.get("status").and_then(Value::as_str))
+        .unwrap_or("completed");
+
+    match status {
+        "completed" => Ok(Some(ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        })),
+        "incomplete" => {
+            let reason = payload
+                .pointer("/response/incomplete_details/reason")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    payload
+                        .pointer("/incomplete_details/reason")
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("unknown");
+            match reason {
+                "max_output_tokens" | "max_tokens" => Ok(Some(ProviderEvent::Done {
+                    stop_reason: StopReason::Length,
+                })),
+                _ => Ok(Some(ProviderEvent::Error(ProviderError::Api {
+                    message: format!("{provider_label} Responses request incomplete: {reason}"),
+                    status_code: None,
+                    error_code: None,
+                }))),
+            }
+        }
+        "failed" => {
+            let message = payload
+                .pointer("/response/error/message")
+                .and_then(Value::as_str)
+                .or_else(|| payload.pointer("/error/message").and_then(Value::as_str))
+                .unwrap_or("Responses request failed")
+                .to_string();
+            let error_code = payload
+                .pointer("/response/error/code")
+                .and_then(Value::as_str)
+                .or_else(|| payload.pointer("/error/code").and_then(Value::as_str))
+                .map(str::to_string);
+
+            Ok(Some(ProviderEvent::Error(ProviderError::Api {
+                message,
+                status_code: None,
+                error_code,
+            })))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn non_success_error(
+    policy: ResponsesBackendPolicy,
+    status: StatusCode,
+    headers: &HeaderMap,
+    body: &str,
+) -> ProviderError {
+    let (_body_message, error_code) = extract_error_message_and_code(body);
+    let body_preview = error_body_preview(body);
+
+    tracing::warn!(
+        status = %status,
+        safe_headers = ?collect_safe_headers(headers),
+        body_preview = body_preview.as_deref().unwrap_or(""),
+        provider = policy.provider_label,
+        backend = policy.backend_label,
+        "Responses request failed"
+    );
+
+    let message = user_facing_error_message(policy.provider_label, status, error_code.as_deref());
+
+    ProviderError::Api {
+        message,
+        status_code: Some(status.as_u16()),
+        error_code,
+    }
+}
+
+fn extract_error_message_and_code(body: &str) -> (Option<String>, Option<String>) {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return (None, None);
+    };
+
+    let message = value
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .or_else(|| value.pointer("/message").and_then(Value::as_str))
+        .or_else(|| value.pointer("/detail").and_then(Value::as_str))
+        .or_else(|| value.pointer("/error").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(str::to_string);
+    let error_code = value
+        .pointer("/error/code")
+        .and_then(Value::as_str)
+        .or_else(|| value.pointer("/code").and_then(Value::as_str))
+        .map(str::to_string);
+
+    (message, error_code)
+}
+
+fn user_facing_error_message(
+    provider_label: &str,
+    status: StatusCode,
+    error_code: Option<&str>,
+) -> String {
+    match error_code {
+        Some(code) => format!("{provider_label} Responses request failed: {status} [{code}]"),
+        None => format!("{provider_label} Responses request failed: {status}"),
+    }
+}
+
+fn error_body_preview(body: &str) -> Option<String> {
+    let compact = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return None;
+    }
+
+    const MAX_BODY_PREVIEW_CHARS: usize = 240;
+    let mut chars = compact.chars();
+    let preview: String = chars.by_ref().take(MAX_BODY_PREVIEW_CHARS).collect();
+    let truncated = chars.next().is_some();
+
+    Some(if truncated {
+        format!("{preview}...")
+    } else {
+        preview
+    })
+}
+
+fn collect_safe_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+    SAFE_RESPONSE_HEADERS
+        .iter()
+        .filter_map(|name| {
+            headers
+                .get(*name)
+                .and_then(|value| value.to_str().ok())
+                .map(|value| ((*name).to_string(), value.to_string()))
+        })
+        .collect()
+}
+
+pub(crate) fn request_error(error: reqwest_middleware::Error) -> ProviderError {
+    ProviderError::Network {
+        message: error.to_string(),
+        retryable: false,
+    }
+}
+
+pub(crate) async fn read_error_body_capped(mut response: Response, max_bytes: usize) -> String {
+    let mut body = Vec::new();
+
+    while body.len() < max_bytes {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = max_bytes - body.len();
+                let take = remaining.min(chunk.len());
+                body.extend_from_slice(&chunk[..take]);
+                if take < chunk.len() {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                tracing::debug!(error = %err, "failed reading capped provider error body");
+                break;
+            }
+        }
+    }
+
+    String::from_utf8_lossy(&body).into_owned()
+}
+
+pub(crate) async fn send_request(
+    client: &ClientWithMiddleware,
+    policy: ResponsesBackendPolicy,
+    session_id: Uuid,
+    request: &ResponsesRequest,
+) -> Result<Response, ProviderError> {
+    let backend_headers = (policy.request_headers)(session_id)?;
+    let mut request_builder = client
+        .post(policy.responses_url)
+        .header(ACCEPT, "text/event-stream")
+        .header(CONTENT_TYPE, "application/json")
+        .json(request);
+
+    for (name, value) in &backend_headers {
+        request_builder = request_builder.header(name, value);
+    }
+
+    request_builder.send().await.map_err(request_error)
+}
+
+pub(crate) fn stream_end_error(
+    policy: ResponsesBackendPolicy,
+    decoder: &SseDecoder,
+) -> ProviderError {
+    if decoder.has_buffered_data() {
+        ProviderError::Parse(format!(
+            "{} Responses stream ended with incomplete SSE frame",
+            policy.provider_label
+        ))
+    } else {
+        ProviderError::Network {
+            message: format!(
+                "{} Responses stream ended before terminal event",
+                policy.provider_label
+            ),
+            retryable: false,
+        }
+    }
+}
+
+pub(crate) fn process_sse_messages(
+    decoder: &mut SseDecoder,
+    chunk: &[u8],
+    policy: ResponsesBackendPolicy,
+) -> Result<Vec<ProviderEvent>, ProviderError> {
+    let mut events = Vec::new();
+    for message in decoder.push(chunk)? {
+        if message.data == "[DONE]" {
+            if !events.iter().any(|event| {
+                matches!(event, ProviderEvent::Done { .. })
+                    || matches!(event, ProviderEvent::Error(_))
+            }) {
+                events.push(ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                });
+            }
+            continue;
+        }
+
+        match parse_response_event(policy.provider_label, &message.data) {
+            Ok(Some(event)) => {
+                if matches!(event, ProviderEvent::Error(_)) {
+                    events.push(event);
+                    return Ok(events);
+                }
+                events.push(event);
+            }
+            Ok(None) => {
+                tracing::trace!(
+                    provider = policy.provider_label,
+                    backend = policy.backend_label,
+                    event_type = message.event.as_deref().unwrap_or("message"),
+                    "ignoring Responses event"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    provider = policy.provider_label,
+                    backend = policy.backend_label,
+                    event_type = message.event.as_deref().unwrap_or("message"),
+                    error = %err,
+                    "failed to parse Responses event"
+                );
+                if !events.is_empty() {
+                    events.push(ProviderEvent::Error(err.clone()));
+                    return Ok(events);
+                }
+                return Err(err);
+            }
+        }
+    }
+
+    Ok(events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::types::Effort;
+    use crate::provider::types::StopReason;
+
+    fn test_policy() -> ResponsesBackendPolicy {
+        ResponsesBackendPolicy {
+            provider_label: "OpenAI",
+            backend_label: "api",
+            responses_url: "https://api.openai.com/v1/responses",
+            normalize_model: |model| model.strip_prefix("openai/").unwrap_or(model).to_string(),
+            default_instructions: || None,
+            request_headers: |_session_id| Ok(HeaderMap::new()),
+        }
+    }
+
+    #[test]
+    fn shared_request_builder_maps_prompt_turns() {
+        let prompt = vec![
+            PromptTurn::User {
+                content: "hello".to_string(),
+            },
+            PromptTurn::Assistant {
+                content: "hi".to_string(),
+            },
+        ];
+        let settings = CallSettings::default();
+        let request = build_request(&prompt, &settings, test_policy());
+
+        assert_eq!(request.input.len(), 2);
+        assert_eq!(request.model, "gpt-4o-mini");
+        assert!(request.stream);
+        assert!(!request.store);
+        assert_eq!(
+            request.input[0].content,
+            vec![ResponsesContentPart::InputText {
+                text: "hello".to_string()
+            }]
+        );
+        assert_eq!(
+            request.input[1].content,
+            vec![ResponsesContentPart::OutputText {
+                text: "hi".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn shared_request_builder_includes_explicit_reasoning_effort() {
+        let settings = CallSettings {
+            model: "o3-mini".to_string(),
+            reasoning_effort: Some(Effort::High),
+        };
+        let request = build_request(&[], &settings, test_policy());
+
+        assert_eq!(
+            request.reasoning,
+            Some(ResponsesReasoning {
+                effort: ResponsesReasoningEffort::High
+            })
+        );
+    }
+
+    #[test]
+    fn shared_client_build_request_uses_backend_policy() {
+        let client = ResponsesClient::new(test_policy());
+        let request = client.build_request(
+            &[],
+            &CallSettings {
+                model: "openai/gpt-5.5".to_string(),
+                reasoning_effort: None,
+            },
+        );
+
+        assert_eq!(client.backend_label(), "api");
+        assert_eq!(request.model, "gpt-5.5");
+    }
+
+    #[test]
+    fn shared_client_non_success_error_uses_policy_label() {
+        let client = ResponsesClient::new(test_policy());
+        let err = client.non_success_error(
+            StatusCode::BAD_REQUEST,
+            &HeaderMap::new(),
+            r#"{"message":"bad payload"}"#,
+        );
+
+        assert_eq!(
+            err,
+            ProviderError::Api {
+                message: "OpenAI Responses request failed: 400 Bad Request".to_string(),
+                status_code: Some(400),
+                error_code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_sse_message_reads_event_and_data_lines() {
+        let message =
+            parse_sse_message("event: response\ndata: {\"type\":\"response.completed\"}\n")
+                .unwrap();
+
+        assert_eq!(message.event.as_deref(), Some("response"));
+        assert_eq!(message.data, "{\"type\":\"response.completed\"}");
+    }
+
+    #[test]
+    fn parse_sse_message_ignores_event_only_frames() {
+        assert!(parse_sse_message("event: ping\n\n").is_none());
+    }
+
+    #[test]
+    fn sse_decoder_handles_chunked_messages() {
+        let mut decoder = SseDecoder::default();
+        assert!(
+            decoder
+                .push(b"data: {\"type\":\"response.output_text.delta\",")
+                .unwrap()
+                .is_empty()
+        );
+        let messages = decoder.push(b"\"delta\":\"hi\"}\n\n").unwrap();
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            messages[0].data,
+            "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}"
+        );
+    }
+
+    #[test]
+    fn sse_decoder_rejects_frames_larger_than_buffer_cap() {
+        let mut decoder = SseDecoder::default();
+        let err = decoder
+            .push(&vec![b'x'; MAX_SSE_BUFFER_BYTES + 1])
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            ProviderError::Parse(format!(
+                "OpenAI Responses SSE frame exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
+            ))
+        );
+    }
+
+    #[test]
+    fn parse_response_event_maps_text_delta() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_text.delta","delta":"hello"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(event, Some(ProviderEvent::TextDelta("hello".to_string())));
+    }
+
+    #[test]
+    fn parse_response_event_maps_completed() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.completed","response":{"id":"resp_1"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn
+            })
+        );
+    }
+
+    #[test]
+    fn parse_response_event_maps_failed() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.failed","response":{"error":{"message":"denied","code":"nope"}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::Error(ProviderError::Api {
+                message: "denied".to_string(),
+                status_code: None,
+                error_code: Some("nope".to_string()),
+            }))
+        );
+    }
+
+    #[test]
+    fn parse_response_event_maps_max_output_truncation_to_length_stop() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::Done {
+                stop_reason: StopReason::Length,
+            })
+        );
+    }
+
+    #[test]
+    fn non_success_error_includes_status_and_code() {
+        let headers = HeaderMap::new();
+        let err = non_success_error(
+            test_policy(),
+            StatusCode::TOO_MANY_REQUESTS,
+            &headers,
+            r#"{"error":{"message":"rate limited","code":"too_many_requests"}}"#,
+        );
+
+        assert_eq!(
+            err,
+            ProviderError::Api {
+                message:
+                    "OpenAI Responses request failed: 429 Too Many Requests [too_many_requests]"
+                        .to_string(),
+                status_code: Some(429),
+                error_code: Some("too_many_requests".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn non_success_error_omits_plain_text_body_from_user_message() {
+        let headers = HeaderMap::new();
+        let err = non_success_error(
+            test_policy(),
+            StatusCode::BAD_REQUEST,
+            &headers,
+            "plain upstream failure body",
+        );
+
+        assert_eq!(
+            err,
+            ProviderError::Api {
+                message: "OpenAI Responses request failed: 400 Bad Request".to_string(),
+                status_code: Some(400),
+                error_code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn same_chunk_delta_and_failed_event_preserves_partial_output() {
+        let mut decoder = SseDecoder::default();
+        let events = process_sse_messages(
+            &mut decoder,
+            b"data: {\"type\":\"response.content_part.delta\",\"delta\":{\"text\":\"hi\"}}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\",\"code\":\"nope\"}}}\n\n",
+            test_policy(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            events,
+            vec![
+                ProviderEvent::TextDelta("hi".to_string()),
+                ProviderEvent::Error(ProviderError::Api {
+                    message: "denied".to_string(),
+                    status_code: None,
+                    error_code: Some("nope".to_string()),
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn same_chunk_delta_and_parse_error_preserves_partial_output() {
+        let mut decoder = SseDecoder::default();
+        let events = process_sse_messages(
+            &mut decoder,
+            b"data: {\"type\":\"response.content_part.delta\",\"delta\":{\"text\":\"hi\"}}\n\ndata: {not json}\n\n",
+            test_policy(),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            events.as_slice(),
+            [
+                ProviderEvent::TextDelta(delta),
+                ProviderEvent::Error(ProviderError::Parse(_))
+            ] if delta == "hi"
+        ));
+    }
+}

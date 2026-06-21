@@ -1,0 +1,294 @@
+{
+  "feature": "openrouter-responses-client",
+  "spec": "docs/specs/2026-06-21-openrouter-responses-client/design.md",
+  "goal": "Move OpenRouter onto a shared reqwest-based Responses endpoint client, then remove the duplicate provider HTTP stack and tighten the adjacent Cargo/build verification changes that fall out of that refactor.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Shared Responses ProviderClient Foundation",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Extract shared Responses transport and backend policy module",
+          "depends_on": [],
+          "inputs": [
+            "Approved design at docs/specs/2026-06-21-openrouter-responses-client/design.md",
+            "Current Responses implementation in src/provider/openai.rs",
+            "Provider glossary in src/provider/CONTEXT.md"
+          ],
+          "description": "Create a dedicated shared provider module for the Responses endpoint family. Move generic request and stream responsibilities out of the OpenAI provider: shared request types, SSE frame decoding, terminal-event handling, non-success error parsing, and a backend-policy shape that can describe endpoint URL, tracing label, model normalization, default instructions, and per-request headers. Keep the Provider trait unchanged and do not migrate provider adapters in this task.",
+          "files": {
+            "create": [
+              "src/provider/responses_client.rs"
+            ],
+            "modify": [
+              "src/provider/mod.rs",
+              "src/provider/openai.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "shared Responses request serialization is covered by unit tests in the shared client module",
+              "shared SSE decoding and terminal-event parsing are covered by unit tests in the shared client module",
+              "shared non-success error parsing remains covered by unit tests"
+            ],
+            "acceptance": [
+              "Provider trait and provider factory surface remain unchanged after extraction",
+              "Shared Responses logic no longer lives only inside the OpenAI provider module",
+              "The shared module owns backend policy and generic Responses transport concerns"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Rewire OpenAI adapters onto the shared Responses client",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "T1 shared Responses client",
+            "Existing OpenAI backend and auth behavior in src/provider/openai.rs",
+            "Existing OpenAI provider tests"
+          ],
+          "description": "Refactor OpenAiProvider so it becomes a provider-profile adapter over the shared Responses client. Preserve OpenAI-specific responsibilities: public API vs ChatGPT Codex backend selection, OAuth refresh behavior, model normalization for openai/ prefixes, Codex default instructions, and backend-specific headers. Do not change the provider-facing ProviderEvent contract.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/openai.rs",
+              "src/provider/responses_client.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "OpenAI provider tests still cover public API and ChatGPT Codex Responses targets",
+              "OpenAI provider tests still cover OAuth refresh and 401 retry behavior",
+              "OpenAI provider tests still cover model normalization and backend-specific headers"
+            ],
+            "acceptance": [
+              "OpenAI public API still targets /v1/responses",
+              "ChatGPT Codex still targets /backend-api/codex/responses",
+              "openai/ model prefix normalization remains OpenAI-only",
+              "OpenAI provider still emits only normalized ProviderEvents"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "OpenRouter Migration And Dependency Removal",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Move OpenRouter onto the shared Responses endpoint path",
+          "depends_on": [
+            "T1",
+            "T2"
+          ],
+          "inputs": [
+            "T1 shared Responses client",
+            "T2 OpenAI adapter pattern",
+            "Current OpenRouter behavior in src/provider/openrouter.rs",
+            "Approved shared-endpoint decision in the design"
+          ],
+          "description": "Replace the async-openai Chat Completions implementation with an OpenRouter provider-profile adapter that uses the shared Responses client. Keep OpenRouter-specific behavior narrow: base URL selection, API-key validation, model passthrough, and any OpenRouter-only headers or event-parser variations required by real Responses streaming behavior. Do not introduce a broader generic provider abstraction.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/openrouter.rs",
+              "src/provider/factory.rs",
+              "src/provider/responses_client.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "OpenRouter provider tests cover Responses request construction",
+              "OpenRouter provider tests cover streamed event normalization",
+              "OpenRouter provider tests still cover missing-credential failure before the first request"
+            ],
+            "acceptance": [
+              "OpenRouter targets https://openrouter.ai/api/v1/responses",
+              "OpenRouter model IDs pass through unchanged",
+              "OpenRouter provider emits only normalized ProviderEvents"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Remove async-openai and close the duplicate provider stack",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "T3 OpenRouter migration complete",
+            "Current dependency graph in Cargo.toml and Cargo.lock",
+            "cargo tree --duplicates as the structural acceptance signal"
+          ],
+          "description": "Remove async-openai and any direct dependency surface that only existed for the old OpenRouter Chat Completions path. Update the lockfile accordingly. Keep the provider factory and crate exports coherent after the removal.",
+          "files": {
+            "create": [],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/provider/mod.rs",
+              "src/provider/openrouter.rs",
+              "src/provider/factory.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "provider factory and startup provider tests still compile against the same top-level provider seam",
+              "the project compiles without async-openai in the manifest"
+            ],
+            "acceptance": [
+              "async-openai is absent from Cargo.toml",
+              "async-openai is absent from Cargo.lock",
+              "duplicate reqwest versions introduced by async-openai are removed from cargo tree --duplicates"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Cargo Hygiene And Release Profile Cleanup",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Trim broad Cargo features and remove unused dependencies",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Current dependency declarations in Cargo.toml",
+            "Direct code usage across src/ and tests/",
+            "Design constraints that keep Auth behavior intact and avoid provider feature gates"
+          ],
+          "description": "Reduce Cargo feature breadth and dependency weight without changing product scope. Trim tokio/full to the minimal tested feature set, disable unnecessary reqwest defaults where safe, and remove clearly unused dependencies such as reqwest-retry if implementation confirms no remaining usage. Keep Auth's blocking and async HTTP paths intact.",
+          "files": {
+            "create": [],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "OpenAI, OpenRouter, and Auth tests still pass after feature trimming",
+              "project build commands still succeed with the reduced Cargo feature set"
+            ],
+            "acceptance": [
+              "Tokio features match actual runtime and test usage rather than full",
+              "Reqwest feature selection is explicit and no broader than required",
+              "Unused dependencies removed in this task are absent from the manifest and lockfile"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Add conservative release profile hygiene",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "Approved design scope for low-risk release tuning",
+            "Existing Cargo.toml"
+          ],
+          "description": "Add explicit release-profile settings that improve build intent without depending on platform-specific linker configuration. Keep this to standard Cargo profile settings only. Do not introduce nightly-only behavior, custom linker flags, or machine-specific assumptions.",
+          "files": {
+            "create": [
+              ".cargo/config.toml"
+            ],
+            "modify": [
+              "Cargo.toml"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "normal development and test commands still work with the updated profile and config setup"
+            ],
+            "acceptance": [
+              "Release profile settings are explicit in version-controlled config",
+              "No platform-specific linker or toolchain assumptions are introduced"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Build Verification And Stabilization",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Add a basic Rust CI workflow",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "Approved design scope for basic CI",
+            "Current repo root configuration files rustfmt.toml, clippy.toml, and Cargo.toml"
+          ],
+          "description": "Create a minimal GitHub Actions workflow that verifies the Rust project on pull requests and pushes. Keep the workflow conventional and low-maintenance. Prefer a basic gate that checks compilation and tests rather than turning CI into a release pipeline.",
+          "files": {
+            "create": [
+              ".github/workflows/rust.yml"
+            ],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "workflow syntax is valid YAML and uses conventional Rust setup actions"
+            ],
+            "acceptance": [
+              "CI runs on the standard repository events chosen by the plan",
+              "CI runs the agreed basic Rust verification commands",
+              "The workflow does not attempt release, packaging, or deployment steps"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Run end-to-end verification and close regressions",
+          "depends_on": [
+            "T2",
+            "T4",
+            "T6",
+            "T7"
+          ],
+          "inputs": [
+            "T1 through T7 complete",
+            "Existing provider, startup, and agent-loop tests",
+            "cargo tree --duplicates as the structural acceptance check"
+          ],
+          "description": "Run the full quality gates for this slice, fix any regressions exposed by the provider migration or Cargo cleanup, and confirm that the dependency graph now reflects the intended simplification. This task is for stabilization only, not for adding new scope.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/responses_client.rs",
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs",
+              "src/provider/factory.rs",
+              "Cargo.toml",
+              "Cargo.lock",
+              ".cargo/config.toml",
+              ".github/workflows/rust.yml",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check passes",
+              "cargo test passes",
+              "cargo fmt --check passes if formatting is part of the final verification command set"
+            ],
+            "acceptance": [
+              "cargo tree --duplicates reflects removal of the old duplicate provider stack",
+              "OpenAI and OpenRouter startup and provider behavior still pass their relevant tests after the graph cleanup"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
