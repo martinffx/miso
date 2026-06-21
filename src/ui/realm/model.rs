@@ -1114,8 +1114,9 @@ mod tests {
     use super::*;
     use crate::agent::protocol::Command;
     use crate::agent::types::{
-        AssistantTurn, CallSettings, ContentBlock, Item, ResponseItem, Session, ThinkingItem,
-        ThinkingItemStatus, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
+        AssistantTurn, CallSettings, Item, ResponseItem, Session, ThinkingItem,
+        ThinkingItemStatus, ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage,
+        UserTurn, UserTurnStatus,
     };
     use crate::ui::realm::projection::render_session_lines_with_style;
     use crate::ui::realm::types::{Id, UiMsg};
@@ -1445,9 +1446,10 @@ mod tests {
             id: uuid::Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: timestamp(),
-            content: vec![ContentBlock::Text {
+            items: vec![UserItem {
                 text: text.to_string(),
             }],
+            status: UserTurnStatus::Done,
         })
     }
 

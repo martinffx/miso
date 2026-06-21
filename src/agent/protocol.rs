@@ -7,6 +7,8 @@ use uuid::Uuid;
 pub enum Command {
     /// Append a user message to the session queue and wake the loop.
     Enqueue(UserMessage),
+    /// Answer a tool or assistant user-input request explicitly.
+    ToolResponse(UserMessage),
     /// Abort the in-flight model call.
     Cancel,
     /// Persist state and shut the agent down gracefully.
@@ -52,11 +54,20 @@ mod tests {
     #[test]
     fn command_variants_exist() {
         let _ = Command::Enqueue(UserMessage::new("hello"));
+        let _ = Command::ToolResponse(UserMessage::new("hello"));
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
         let _ = Command::NewSession;
         let _ = Command::SetModel("gpt-test".to_string());
         let _ = Command::SwitchSession(Uuid::nil());
+    }
+
+    #[test]
+    fn tool_response_command_is_distinct_from_enqueue() {
+        assert_ne!(
+            Command::Enqueue(UserMessage::new("hello")),
+            Command::ToolResponse(UserMessage::new("hello"))
+        );
     }
 
     #[test]

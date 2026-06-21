@@ -1,5 +1,5 @@
 use crate::agent::types::{
-    ContentBlock, Item, Session, ThinkingItemStatus, ToolItemStatus, Turn, TurnStatus, UserTurn,
+    Item, Session, ThinkingItemStatus, ToolItemStatus, Turn, TurnStatus, UserTurn,
 };
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
@@ -1058,12 +1058,7 @@ pub(crate) fn plan_line_commit(
 }
 
 fn user_turn_text(user: &UserTurn) -> String {
-    user.content
-        .iter()
-        .map(|block| match block {
-            ContentBlock::Text { text } => text.as_str(),
-        })
-        .collect()
+    user.text()
 }
 
 #[cfg(test)]
@@ -1071,7 +1066,7 @@ mod tests {
     use super::*;
     use crate::agent::types::{
         AssistantTurn, Item, ResponseItem, SummaryTurn, ThinkingItem, ThinkingItemStatus, ToolItem,
-        ToolItemStatus, TurnId,
+        ToolItemStatus, TurnId, UserItem, UserTurnStatus,
     };
     use crate::ui::theme::default_theme;
     use chrono::{DateTime, Utc};
@@ -1086,9 +1081,10 @@ mod tests {
             id,
             started_at: timestamp(),
             ended_at: timestamp(),
-            content: vec![ContentBlock::Text {
+            items: vec![UserItem {
                 text: text.to_string(),
             }],
+            status: UserTurnStatus::Done,
         })
     }
 

@@ -1,5 +1,4 @@
-use crate::agent::types::{Session, Turn, TurnId, TurnStatus};
-use std::collections::HashSet;
+use crate::agent::types::{Session, Turn, TurnStatus, UserTurnStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptTurn {
@@ -7,18 +6,13 @@ pub enum PromptTurn {
     Assistant { content: String },
 }
 
-pub fn prompt_turns_for_pending_call(
-    session: &Session,
-    pending_turn_ids: &[TurnId],
-) -> Vec<PromptTurn> {
-    let current_pending: HashSet<TurnId> = session.pending_user_turn_ids.iter().copied().collect();
-    let selected_pending: HashSet<TurnId> = pending_turn_ids.iter().copied().collect();
+pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     let mut prompt = Vec::new();
 
     for turn in &session.turns {
         match turn {
             Turn::User(user) => {
-                if current_pending.contains(&user.id) && !selected_pending.contains(&user.id) {
+                if user.status() == UserTurnStatus::Pending {
                     continue;
                 }
 
@@ -44,8 +38,8 @@ pub fn prompt_turns_for_pending_call(
 mod tests {
     use super::*;
     use crate::agent::types::{
-        AssistantTurn, ContentBlock, Item, ResponseItem, Session, SummaryTurn, ThinkingItem,
-        ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
+        AssistantTurn, Item, ResponseItem, Session, SummaryTurn, ThinkingItem, ToolItem,
+        ToolItemStatus, Turn, TurnStatus, UserItem, UserTurn, UserTurnStatus,
     };
     use chrono::{DateTime, Utc};
     use uuid::Uuid;
@@ -54,14 +48,15 @@ mod tests {
         DateTime::from_timestamp(1_700_000_000, 0).unwrap()
     }
 
-    fn user_turn(id: TurnId, text: &str) -> Turn {
+    fn user_turn(text: &str, status: UserTurnStatus) -> Turn {
         Turn::User(UserTurn {
-            id,
+            id: Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: timestamp(),
-            content: vec![ContentBlock::Text {
+            items: vec![UserItem {
                 text: text.to_string(),
             }],
+            status,
         })
     }
 
@@ -85,12 +80,12 @@ mod tests {
     #[test]
     fn processed_user_turns_become_prompt_user_turns() {
         let session = Session {
-            turns: vec![user_turn(Uuid::new_v4(), "hello")],
+            turns: vec![user_turn("hello", UserTurnStatus::Done)],
             ..Session::default()
         };
 
         assert_eq!(
-            prompt_turns_for_pending_call(&session, &[]),
+            prompt_turns_for_pending_call(&session),
             vec![PromptTurn::User {
                 content: "hello".to_string(),
             }]
@@ -108,7 +103,7 @@ mod tests {
         };
 
         assert_eq!(
-            prompt_turns_for_pending_call(&session, &[]),
+            prompt_turns_for_pending_call(&session),
             vec![
                 PromptTurn::Assistant {
                     content: "done".to_string(),
@@ -130,29 +125,23 @@ mod tests {
             ..Session::default()
         };
 
-        assert!(prompt_turns_for_pending_call(&session, &[]).is_empty());
+        assert!(prompt_turns_for_pending_call(&session).is_empty());
     }
 
     #[test]
-    fn selected_pending_user_turns_appear_as_distinct_prompt_turns_in_order() {
-        let processed = Uuid::new_v4();
-        let selected_first = Uuid::new_v4();
-        let selected_second = Uuid::new_v4();
-        let excluded_pending = Uuid::new_v4();
+    fn pending_user_turns_are_excluded_from_current_prompt() {
         let session = Session {
             turns: vec![
-                user_turn(processed, "processed"),
+                user_turn("processed", UserTurnStatus::Done),
                 assistant_turn(TurnStatus::Finalized, vec![response_item("reply")]),
-                user_turn(selected_first, "queued one"),
-                user_turn(selected_second, "queued two"),
-                user_turn(excluded_pending, "future"),
+                user_turn("queued one", UserTurnStatus::Submitting),
+                user_turn("future", UserTurnStatus::Pending),
             ],
-            pending_user_turn_ids: vec![excluded_pending],
             ..Session::default()
         };
 
         assert_eq!(
-            prompt_turns_for_pending_call(&session, &[selected_first, selected_second]),
+            prompt_turns_for_pending_call(&session),
             vec![
                 PromptTurn::User {
                     content: "processed".to_string(),
@@ -162,9 +151,6 @@ mod tests {
                 },
                 PromptTurn::User {
                     content: "queued one".to_string(),
-                },
-                PromptTurn::User {
-                    content: "queued two".to_string(),
                 },
             ]
         );
@@ -181,7 +167,7 @@ mod tests {
         };
 
         assert_eq!(
-            prompt_turns_for_pending_call(&session, &[]),
+            prompt_turns_for_pending_call(&session),
             vec![PromptTurn::Assistant {
                 content: "hello world".to_string(),
             }]
@@ -218,6 +204,6 @@ mod tests {
             ..Session::default()
         };
 
-        assert!(prompt_turns_for_pending_call(&session, &[]).is_empty());
+        assert!(prompt_turns_for_pending_call(&session).is_empty());
     }
 }

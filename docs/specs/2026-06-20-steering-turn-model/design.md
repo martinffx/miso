@@ -32,6 +32,56 @@ That shape fights the steering workflow we want:
 - New product UX for choosing between tool response and steering input.
 - Concurrent assistant/provider calls.
 
+## Constraints
+
+- The Agent owns the canonical `Session`; the UI renders only a projection of that session.
+- The provider seam continues to accept provider-facing prompt turns rather than raw session state.
+- Stored sessions must remain free of streaming assistant turns because `SessionRuntime` strips them before persistence and `SessionStore` rejects them on read.
+- Steering input becomes durable session content immediately, even if the next provider call has not started yet.
+- This is still a PoC-era hard break for stored session records; no migration path is required.
+
+## Research
+
+### Current Session Shape
+
+- `src/agent/types.rs` already uses `Session.turns: Vec<Turn>` with `Turn::User`, `Turn::Assistant`, and `Turn::Summary`.
+- `AssistantTurn` is already item-based through `items: Vec<Item>`, but `UserTurn` is still asymmetric and stores `content: Vec<ContentBlock>`.
+- `Item` currently has `Response`, `Thinking`, and `Tool`; there is no durable `Tool Response Item` yet.
+- Pending steering is still modeled as `pending_user_turn_ids: Vec<TurnId>`, which allows multiple pending user turns.
+- There is no explicit `UserTurnStatus`; pending versus submitted state is inferred from `pending_user_turn_ids` plus runtime state.
+
+### Current Agent Loop Behavior
+
+- `Session::enqueue(...)` always creates a new `UserTurn` and appends its id to `pending_user_turn_ids`, regardless of whether the assistant is idle, starting a provider call, or actively streaming.
+- `src/agent/loop_task.rs` starts provider work only when there is no active stream, pending ids exist, and no assistant turn is currently streaming.
+- The loop starts `provider.stream(...)` before it creates an `AssistantTurn`; the assistant turn is only created once the provider stream future resolves.
+- Because of that ordering, the current provider-start gap already exists: commands can arrive after submission has begun but before the first provider event and before any assistant turn exists.
+- Enqueue during that startup gap creates another pending user turn but does not restart the already-started provider request.
+- Cancel during that startup gap clears pending ids and aborts startup without creating an interrupted assistant turn.
+- Once the stream exists, the loop removes the selected pending ids, creates a streaming `AssistantTurn`, and then consumes `ProviderEvent`s.
+- `ProviderEvent::Error` after stream creation interrupts the active assistant turn and leaves the consumed user turns out of the pending queue.
+
+### Current Projection Behavior
+
+- `src/agent/projection.rs` maps each `UserTurn` to one `PromptTurn::User` and each finalized or interrupted `AssistantTurn` to one `PromptTurn::Assistant`.
+- Current pending-call projection accepts a selected list of pending turn ids and emits each selected pending user turn as a distinct provider user message.
+- `UserTurn::text()` concatenates `ContentBlock`s without inserting separators.
+- The OpenAI and OpenRouter provider adapters already consume plain `PromptTurn` text messages, so prompt projection remains the main seam for this refactor.
+
+### Current UI And Persistence Behavior
+
+- `src/ui/realm/projection.rs` renders pending user turns immediately, including after a streaming assistant turn.
+- Pending user turns that appear after a streaming assistant tail remain visible but do not become scrollback-committable until the unstable assistant tail stabilizes.
+- `SessionRuntime` persists user turns and other durable boundaries immediately, but strips streaming assistant turns before writing session records.
+- `SessionStore` validates duplicate or unknown pending user turn ids, but it does not yet validate single-pending-turn or submitting-turn lifecycle rules.
+
+### Implications For This Spec
+
+- The new design needs to replace `pending_user_turn_ids` with one durable pending steering turn rather than layering more runtime rules on top of the queue.
+- The acceptance boundary should move from "provider stream future resolved" to "first provider event received" so a `Submitting User Turn` can revert cleanly to `Pending` on pre-first-event failure.
+- Tool or assistant input answers need an explicit command/event path; the current `Command` model cannot distinguish a tool response from ordinary steering text.
+- Resume behavior for a stored `Submitting User Turn` is still unresolved and needs an explicit rule before implementation.
+
 ## Resolved Language
 
 - `Turn` contains `Items`.
@@ -202,6 +252,7 @@ This is a PoC-era hard break for persisted session records. We will not preserve
 - Files: no new files.
 - Validation: `cargo fmt --check`, `cargo check`, focused agent/session tests, full `cargo test` if targeted gates pass.
 
-## Open Review Point
+## Open Review Points
 
-The current plan draft assumes the tool/user-input answer path will use explicit command/event routing rather than inferring intent from free-form text. If that assumption is wrong, the implementation plan needs revision before coding.
+- The current draft assumes the tool/user-input answer path will use explicit command/event routing rather than inferring intent from free-form text. If that assumption is wrong, the implementation plan needs revision before coding.
+- The current draft does not yet define how a stored `Submitting User Turn` should recover on resume. The implementation needs an explicit rule for whether startup rewrites it to `Pending` or retries submission immediately.
