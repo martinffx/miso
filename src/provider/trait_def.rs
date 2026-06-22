@@ -1,4 +1,4 @@
-use crate::agent::projection::PromptTurn;
+use crate::agent::projection::PromptProjection;
 use crate::agent::types::CallSettings;
 use futures::Stream;
 use std::future::Future;
@@ -29,7 +29,7 @@ pub trait Provider {
     fn stream(
         &self,
         session_id: Uuid,
-        prompt: &[PromptTurn],
+        projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send;
 }

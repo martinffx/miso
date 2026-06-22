@@ -162,6 +162,10 @@ impl UserTurn {
 }
 
 impl AssistantTurn {
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
     pub fn status(&self) -> TurnStatus {
         self.status
     }
@@ -182,6 +186,18 @@ impl AssistantTurn {
                 Item::Thinking(_) | Item::Tool(_) => None,
             })
             .collect()
+    }
+}
+
+impl ThinkingItem {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl ResponseItem {
+    pub fn text(&self) -> &str {
+        &self.text
     }
 }
 
@@ -456,6 +472,40 @@ impl Session {
                     }));
                 }
             }
+        }
+    }
+
+    pub fn append_thinking_text(&mut self, delta: &str) {
+        let Some(assistant) = self.streaming_assistant_turn_mut() else {
+            return;
+        };
+
+        match assistant.items.last_mut() {
+            Some(Item::Thinking(thinking)) if thinking.status == ThinkingItemStatus::Running => {
+                thinking.text.push_str(delta);
+            }
+            Some(Item::Response(_)) | Some(Item::Tool(_)) | Some(Item::Thinking(_)) | None => {
+                assistant.items.push(Item::Thinking(ThinkingItem::new(
+                    delta,
+                    ThinkingItemStatus::Running,
+                )));
+            }
+        }
+    }
+
+    pub fn complete_thinking_item(&mut self) {
+        let Some(assistant) = self.streaming_assistant_turn_mut() else {
+            return;
+        };
+
+        if let Some(Item::Thinking(thinking)) = assistant
+            .items
+            .iter_mut()
+            .rev()
+            .find(|item| matches!(item, Item::Thinking(thinking) if thinking.status == ThinkingItemStatus::Running))
+        {
+            thinking.status = ThinkingItemStatus::Completed;
+            thinking.ended_at = Some(SystemTime::now());
         }
     }
 
@@ -824,6 +874,10 @@ mod tests {
                 output: output.map(str::to_string),
             }),
         )
+    }
+
+    fn thinking_item(text: &str) -> Item {
+        Item::Thinking(ThinkingItem::new(text, ThinkingItemStatus::Running))
     }
 
     #[test]
@@ -1385,6 +1439,57 @@ mod tests {
             assistant.items.as_slice(),
             [Item::Response(_), Item::Tool(_), Item::Response(_)]
         ));
+    }
+
+    #[test]
+    fn append_thinking_text_creates_and_appends_distinct_thinking_item() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+
+        session.append_thinking_text("I ");
+        session.append_response_text("answer");
+        session.append_thinking_text("think");
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.response_text(), "answer");
+        assert_eq!(assistant.items.len(), 3);
+        let Item::Thinking(thinking) = &assistant.items[0] else {
+            panic!("expected thinking item");
+        };
+        assert_eq!(thinking.text, "I ");
+        let Item::Response(response) = &assistant.items[1] else {
+            panic!("expected response item");
+        };
+        assert_eq!(response.text, "answer");
+        let Item::Thinking(thinking) = &assistant.items[2] else {
+            panic!("expected thinking item");
+        };
+        assert_eq!(thinking.text, "think");
+    }
+
+    #[test]
+    fn append_thinking_text_updates_streaming_assistant_before_later_user_turns() {
+        let mut session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Streaming,
+                vec![response_item("hello"), thinking_item("I")],
+            )],
+            ..Session::default()
+        };
+        session.append_to_pending_user_turn(UserMessage::new("follow up"));
+
+        session.append_thinking_text(" think");
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        let Item::Thinking(thinking) = &assistant.items[1] else {
+            panic!("expected thinking item");
+        };
+        assert_eq!(thinking.text, "I think");
+        assert_eq!(assistant.response_text(), "hello");
     }
 
     fn user_turn_items(turn: &Turn) -> Option<Vec<&str>> {

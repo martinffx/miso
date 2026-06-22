@@ -1,3 +1,5 @@
+use crate::agent::projection::PromptProjection;
+#[cfg(test)]
 use crate::agent::projection::PromptTurn;
 use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
@@ -486,11 +488,13 @@ impl Provider for OpenAiProvider {
     fn stream(
         &self,
         session_id: Uuid,
-        prompt: &[PromptTurn],
+        projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
     {
-        let request = self.responses_client.build_request(prompt, settings);
+        let request = self
+            .responses_client
+            .build_request(projection.turns(), settings);
         let credentials = self.credentials.clone();
         let auth_mode = self.auth_mode;
         let responses_client = self.responses_client;

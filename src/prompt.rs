@@ -1,0 +1,275 @@
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use thiserror::Error;
+
+pub const CODE_MODE_ID: &str = "code";
+pub const PLAN_MODE_ID: &str = "plan";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptMode {
+    id: String,
+    label: String,
+    prompt: String,
+}
+
+impl PromptMode {
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        prompt: impl Into<String>,
+    ) -> Result<Self, PromptModeError> {
+        let id = id.into();
+        if id.trim().is_empty() {
+            return Err(PromptModeError::EmptyId);
+        }
+
+        Ok(Self {
+            id,
+            label: label.into(),
+            prompt: canonicalize_prompt_body(&prompt.into()),
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptModeRegistry {
+    modes: Vec<PromptMode>,
+}
+
+impl PromptModeRegistry {
+    pub fn built_in() -> Self {
+        Self {
+            modes: built_in_modes(),
+        }
+    }
+
+    pub fn with_configured(configured: Vec<PromptMode>) -> Self {
+        let mut code = built_in_code_mode();
+        let mut plan = built_in_plan_mode();
+        let mut configured_modes = BTreeMap::new();
+
+        for mode in configured {
+            match mode.id() {
+                CODE_MODE_ID => code = mode,
+                PLAN_MODE_ID => plan = mode,
+                _ => {
+                    configured_modes.insert(mode.id().to_string(), mode);
+                }
+            }
+        }
+
+        let mut modes = vec![code, plan];
+        modes.extend(configured_modes.into_values());
+        Self { modes }
+    }
+
+    pub fn modes(&self) -> &[PromptMode] {
+        &self.modes
+    }
+
+    pub fn get(&self, id: &str) -> Option<&PromptMode> {
+        self.modes.iter().find(|mode| mode.id() == id)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemContext {
+    rendered: String,
+}
+
+impl SystemContext {
+    pub fn from_prompt_body(prompt_body: &str) -> Self {
+        Self {
+            rendered: canonicalize_prompt_body(prompt_body),
+        }
+    }
+
+    pub fn rendered(&self) -> &str {
+        &self.rendered
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptCacheKey(String);
+
+impl PromptCacheKey {
+    pub fn from_system_context(system_context: &SystemContext) -> Self {
+        Self(format!(
+            "miso:system:{}",
+            prompt_fingerprint(system_context.rendered())
+        ))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum PromptModeError {
+    #[error("mode id cannot be empty")]
+    EmptyId,
+}
+
+pub fn canonicalize_prompt_body(body: &str) -> String {
+    let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<&str> = normalized.split('\n').collect();
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+
+    let mut rendered = lines.join("\n");
+    rendered.push('\n');
+    rendered
+}
+
+pub fn label_from_prompt_body(body: &str) -> Option<String> {
+    body.lines()
+        .find_map(markdown_h1_label)
+        .filter(|label| !label.is_empty())
+}
+
+fn markdown_h1_label(line: &str) -> Option<String> {
+    let heading = line.trim_start().strip_prefix("# ")?.trim();
+    let label = heading
+        .rsplit_once(' ')
+        .and_then(|(label, closing)| closing.chars().all(|ch| ch == '#').then_some(label))
+        .unwrap_or(heading)
+        .trim();
+
+    (!label.is_empty()).then(|| label.to_string())
+}
+
+fn built_in_modes() -> Vec<PromptMode> {
+    vec![built_in_code_mode(), built_in_plan_mode()]
+}
+
+fn built_in_code_mode() -> PromptMode {
+    PromptMode::new(CODE_MODE_ID, "Code", include_str!("prompts/code.md"))
+        .expect("built-in code mode is valid")
+}
+
+fn built_in_plan_mode() -> PromptMode {
+    PromptMode::new(PLAN_MODE_ID, "Plan", include_str!("prompts/plan.md"))
+        .expect("built-in plan mode is valid")
+}
+
+fn prompt_fingerprint(rendered: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(rendered.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_ins_include_code_and_plan() {
+        let registry = PromptModeRegistry::built_in();
+
+        assert!(registry.get(CODE_MODE_ID).is_some());
+        assert!(registry.get(PLAN_MODE_ID).is_some());
+        assert!(
+            registry
+                .get(CODE_MODE_ID)
+                .unwrap()
+                .prompt()
+                .contains("## Coding Mode")
+        );
+        assert!(
+            registry
+                .get(PLAN_MODE_ID)
+                .unwrap()
+                .prompt()
+                .contains("## Planning-Only Mode")
+        );
+    }
+
+    #[test]
+    fn registry_ordering_keeps_built_ins_first_then_configured_sorted() {
+        let registry = PromptModeRegistry::with_configured(vec![
+            PromptMode::new("review", "Review", "review prompt").unwrap(),
+            PromptMode::new("debug", "Debug", "debug prompt").unwrap(),
+        ]);
+
+        let ids: Vec<&str> = registry.modes().iter().map(PromptMode::id).collect();
+        assert_eq!(ids, vec!["code", "plan", "debug", "review"]);
+    }
+
+    #[test]
+    fn configured_code_and_plan_override_built_ins() {
+        let registry = PromptModeRegistry::with_configured(vec![
+            PromptMode::new("plan", "Plan Override", "plan override").unwrap(),
+            PromptMode::new("code", "Code Override", "code override").unwrap(),
+        ]);
+
+        assert_eq!(registry.modes()[0].id(), "code");
+        assert_eq!(registry.modes()[0].label(), "Code Override");
+        assert_eq!(registry.modes()[0].prompt(), "code override\n");
+        assert_eq!(registry.modes()[1].id(), "plan");
+        assert_eq!(registry.modes()[1].label(), "Plan Override");
+        assert_eq!(registry.modes()[1].prompt(), "plan override\n");
+    }
+
+    #[test]
+    fn prompt_canonicalization_normalizes_crlf() {
+        assert_eq!(canonicalize_prompt_body("one\r\ntwo\r\n"), "one\ntwo\n");
+    }
+
+    #[test]
+    fn prompt_canonicalization_strips_trailing_whitespace_only_lines() {
+        assert_eq!(canonicalize_prompt_body("one\n  \n\t\n"), "one\n");
+    }
+
+    #[test]
+    fn rendered_system_context_ends_with_exactly_one_newline() {
+        let context = SystemContext::from_prompt_body("one\n\n");
+
+        assert_eq!(context.rendered(), "one\n");
+    }
+
+    #[test]
+    fn prompt_label_comes_from_first_markdown_h1() {
+        assert_eq!(
+            label_from_prompt_body("intro\n# Review Mode #\nbody"),
+            Some("Review Mode".to_string())
+        );
+        assert_eq!(
+            label_from_prompt_body("   # C# Review ###\nbody"),
+            Some("C# Review".to_string())
+        );
+        assert_eq!(label_from_prompt_body("## Review\nbody"), None);
+    }
+
+    #[test]
+    fn fingerprint_and_cache_key_are_computed_from_rendered_bytes() {
+        let raw = "same\r\n\r\n";
+        let context = SystemContext::from_prompt_body(raw);
+        let key = PromptCacheKey::from_system_context(&context);
+        let expected_hash = prompt_fingerprint("same\n");
+
+        assert_eq!(context.rendered(), "same\n");
+        assert_eq!(key.as_str(), format!("miso:system:{expected_hash}"));
+        assert_eq!(
+            key,
+            PromptCacheKey::from_system_context(&SystemContext::from_prompt_body("same\n"))
+        );
+        assert_ne!(
+            key,
+            PromptCacheKey::from_system_context(&SystemContext::from_prompt_body("different\n"))
+        );
+    }
+}

@@ -44,8 +44,16 @@ _Avoid_: Model when referring to the whole external service boundary.
 The model identifier selected for a Provider call, such as `openai/gpt-5.5`.
 _Avoid_: Provider, agent.
 
+**Mode**:
+The runtime selection that chooses which Prompt Miso uses as System Context for future provider calls, such as `code`, `plan`, or `review`.
+_Avoid_: Session mode, Provider Profile, Model.
+
+**Prompt**:
+The System Context text body associated with a Mode, loaded from a built-in definition or configured prompt file.
+_Avoid_: User Turn, Session history, Provider request.
+
 **Config**:
-The user-controlled startup configuration that selects product behavior such as Provider, Model, Theme, and log level.
+The user-controlled startup configuration that selects product behavior such as Provider, Model, Mode, Theme, and log level.
 _Avoid_: Session state, auth state.
 
 **Theme**:

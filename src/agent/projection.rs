@@ -1,11 +1,79 @@
 use crate::agent::types::{
     AssistantTurn, Item, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurnStatus,
 };
+use crate::prompt::{PromptCacheKey, PromptMode, SystemContext};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptTurn {
     User { content: String },
     Assistant { content: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptProjection {
+    system_context: SystemContext,
+    turns: Vec<PromptTurn>,
+    cache: PromptCache,
+}
+
+impl PromptProjection {
+    pub fn new(system_context: SystemContext, turns: Vec<PromptTurn>, cache: PromptCache) -> Self {
+        Self {
+            system_context,
+            turns,
+            cache,
+        }
+    }
+
+    pub fn system_context(&self) -> &SystemContext {
+        &self.system_context
+    }
+
+    pub fn turns(&self) -> &[PromptTurn] {
+        &self.turns
+    }
+
+    pub fn cache(&self) -> &PromptCache {
+        &self.cache
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptCache {
+    key: PromptCacheKey,
+    retention: Option<PromptCacheRetention>,
+}
+
+impl PromptCache {
+    pub fn new(key: PromptCacheKey, retention: Option<PromptCacheRetention>) -> Self {
+        Self { key, retention }
+    }
+
+    pub fn key(&self) -> &PromptCacheKey {
+        &self.key
+    }
+
+    pub fn retention(&self) -> Option<PromptCacheRetention> {
+        self.retention
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptCacheRetention {
+    TwentyFourHours,
+}
+
+pub fn prompt_projection_for_pending_call(
+    mode: &PromptMode,
+    session: &Session,
+) -> PromptProjection {
+    let system_context = SystemContext::from_prompt_body(mode.prompt());
+    let key = PromptCacheKey::from_system_context(&system_context);
+    PromptProjection::new(
+        system_context,
+        prompt_turns_for_pending_call(session),
+        PromptCache::new(key, None),
+    )
 }
 
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
@@ -95,6 +163,7 @@ mod tests {
         AssistantTurn, Item, ResponseItem, Session, SummaryTurn, ThinkingItem, ToolItem,
         ToolItemStatus, Turn, TurnStatus, UserItem, UserTurn, UserTurnStatus,
     };
+    use crate::prompt::PromptMode;
     use chrono::{DateTime, Utc};
     use uuid::Uuid;
 
@@ -333,5 +402,93 @@ mod tests {
         };
 
         assert!(prompt_turns_for_pending_call(&session).is_empty());
+    }
+
+    #[test]
+    fn prompt_projection_contains_rendered_system_context_and_cache_metadata() {
+        let mode = PromptMode::new("review", "Review", "review prompt\r\n\r\n").unwrap();
+        let session = Session::default();
+
+        let projection = prompt_projection_for_pending_call(&mode, &session);
+
+        assert_eq!(projection.system_context().rendered(), "review prompt\n");
+        assert_eq!(
+            projection.cache().key().as_str(),
+            "miso:system:5108537b18e2d343d18841a9b2deb70de977033e07cc4639b0946b5d24f8c507"
+        );
+        assert_eq!(projection.cache().retention(), None);
+    }
+
+    #[test]
+    fn prompt_projection_keeps_session_turns_dynamic_and_ordered() {
+        let session = Session {
+            turns: vec![
+                user_turn("processed", UserTurnStatus::Done),
+                assistant_turn(TurnStatus::Finalized, vec![response_item("reply")]),
+                user_turn("selected", UserTurnStatus::Submitting),
+                user_turn("future", UserTurnStatus::Pending),
+            ],
+            ..Session::default()
+        };
+        let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
+
+        let projection = prompt_projection_for_pending_call(&mode, &session);
+
+        assert_eq!(
+            projection.turns(),
+            &[
+                PromptTurn::User {
+                    content: "processed".to_string(),
+                },
+                PromptTurn::Assistant {
+                    content: "reply".to_string(),
+                },
+                PromptTurn::User {
+                    content: "selected".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn prompt_projection_preserves_turn_exclusion_rules() {
+        let session = Session {
+            turns: vec![
+                Turn::Summary(SummaryTurn {
+                    id: Uuid::new_v4(),
+                    started_at: timestamp(),
+                    ended_at: timestamp(),
+                    summary: "summary".to_string(),
+                }),
+                assistant_turn(TurnStatus::Streaming, vec![response_item("live")]),
+                assistant_turn(
+                    TurnStatus::Finalized,
+                    vec![
+                        Item::Thinking(ThinkingItem::new(
+                            "thinking",
+                            crate::agent::types::ThinkingItemStatus::Completed,
+                        )),
+                        Item::Tool(ToolItem {
+                            id: Uuid::new_v4(),
+                            name: "bash".to_string(),
+                            status: ToolItemStatus::Completed,
+                            input: "pwd".to_string(),
+                            output: Some("/tmp".to_string()),
+                        }),
+                    ],
+                ),
+            ],
+            ..Session::default()
+        };
+        let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
+
+        let projection = prompt_projection_for_pending_call(&mode, &session);
+
+        assert_eq!(
+            projection.turns(),
+            &[PromptTurn::Assistant {
+                content: "[tool: bash]\ninput: pwd\noutput: /tmp".to_string(),
+            }]
+        );
     }
 }

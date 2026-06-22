@@ -3,6 +3,7 @@ pub enum PickerKind {
     Commands,
     Help,
     Models,
+    Modes,
     Themes,
 }
 
@@ -55,7 +56,7 @@ impl PickerState {
 
     fn default_selected(kind: PickerKind, items: &[PickerItem]) -> usize {
         match kind {
-            PickerKind::Models | PickerKind::Themes => {
+            PickerKind::Models | PickerKind::Modes | PickerKind::Themes => {
                 items.iter().position(|item| item.current).unwrap_or(0)
             }
             PickerKind::Commands | PickerKind::Help => 0,

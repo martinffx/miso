@@ -1,7 +1,8 @@
-use crate::agent::projection::prompt_turns_for_pending_call;
+use crate::agent::projection::prompt_projection_for_pending_call;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::types::{CallSettings, Session};
+use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 use futures::StreamExt;
@@ -15,16 +16,24 @@ use tokio::sync::mpsc;
 ///
 /// Uses `tokio::select!` to process commands and stream events concurrently,
 /// so cancellation can be handled mid-stream.
-pub async fn agent_task<P: Provider>(
+pub async fn agent_task_with_modes<P: Provider>(
     mut command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     initial_settings: CallSettings,
     initial_session: Session,
     mut session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
 ) -> Result<(), AgentError> {
+    if prompt_modes.get(&initial_mode_id).is_none() {
+        return Err(AgentError::Config(format!(
+            "unsupported mode '{initial_mode_id}'"
+        )));
+    }
     let mut session = initial_session;
     let mut runtime_settings = initial_settings;
+    let mut active_mode_id = initial_mode_id;
     session.replace_settings(runtime_settings.clone());
     let mut allow_startup_call = has_user_turn_provider_start(&session);
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
@@ -47,6 +56,8 @@ pub async fn agent_task<P: Provider>(
                 &mut command_rx,
                 &event_tx,
                 &mut runtime_settings,
+                &prompt_modes,
+                &mut active_mode_id,
                 &mut allow_startup_call,
             )
             .await?
@@ -77,6 +88,8 @@ pub async fn agent_task<P: Provider>(
                 cmd,
                 &event_tx,
                 &mut runtime_settings,
+                &prompt_modes,
+                &mut active_mode_id,
                 &mut allow_startup_call,
             )
             .await?
@@ -97,6 +110,8 @@ pub async fn agent_task<P: Provider>(
                     cmd,
                     &event_tx,
                     &mut runtime_settings,
+                    &prompt_modes,
+                    &mut active_mode_id,
                     &mut allow_startup_call,
                 ).await? {
                     StreamCommandAction::Continue => {}
@@ -130,6 +145,8 @@ async fn wait_for_stream_start<P: Provider>(
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
     event_tx: &mpsc::Sender<AgentEvent>,
     runtime_settings: &mut CallSettings,
+    prompt_modes: &PromptModeRegistry,
+    active_mode_id: &mut String,
     allow_startup_call: &mut bool,
 ) -> Result<StartupAction, AgentError> {
     let continuation_start = session.has_assistant_continuation_ready();
@@ -137,7 +154,10 @@ async fn wait_for_stream_start<P: Provider>(
     if !continuation_start && !session.has_submitting_user_turn() {
         let _ = session.promote_pending_user_turn_to_submitting();
     }
-    let startup_prompt = prompt_turns_for_pending_call(session);
+    let startup_mode = prompt_modes
+        .get(active_mode_id)
+        .ok_or_else(|| AgentError::Config(format!("unsupported mode '{active_mode_id}'")))?;
+    let startup_prompt = prompt_projection_for_pending_call(startup_mode, session);
     let startup_settings = runtime_settings.clone();
     let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
     tokio::pin!(startup);
@@ -215,6 +235,23 @@ async fn wait_for_stream_start<P: Provider>(
                             return Ok(StartupAction::Shutdown);
                         }
                     }
+                    Some(Command::SetMode(mode_id)) => {
+                        match set_active_mode(prompt_modes, active_mode_id, mode_id) {
+                            Ok(mode_id) => {
+                                if !send_mode_changed(event_tx, mode_id).await {
+                                    return Ok(StartupAction::Shutdown);
+                                }
+                                if !send_snapshot(event_tx, session).await {
+                                    return Ok(StartupAction::Shutdown);
+                                }
+                            }
+                            Err(err) => {
+                                if !send_error(event_tx, err).await {
+                                    return Ok(StartupAction::Shutdown);
+                                }
+                            }
+                        }
+                    }
                     Some(Command::SwitchSession(session_id)) => {
                         if continuation_start {
                             let _ = session.cancel_running_tool_items();
@@ -278,6 +315,8 @@ async fn process_idle_command(
     cmd: Command,
     event_tx: &mpsc::Sender<AgentEvent>,
     runtime_settings: &mut CallSettings,
+    prompt_modes: &PromptModeRegistry,
+    active_mode_id: &mut String,
     allow_startup_call: &mut bool,
 ) -> Result<IdleAction, AgentError> {
     match cmd {
@@ -352,6 +391,24 @@ async fn process_idle_command(
             }
             Ok(IdleAction::Continue)
         }
+        Command::SetMode(mode_id) => {
+            match set_active_mode(prompt_modes, active_mode_id, mode_id) {
+                Ok(mode_id) => {
+                    if !send_mode_changed(event_tx, mode_id).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                }
+                Err(err) => {
+                    if !send_error(event_tx, err).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                }
+            }
+            Ok(IdleAction::Continue)
+        }
         Command::SwitchSession(session_id) => match session_runtime.switch_to(session_id) {
             Ok(mut next_session) => {
                 next_session.replace_settings(runtime_settings.clone());
@@ -384,6 +441,8 @@ async fn process_stream_command(
     cmd: Option<Command>,
     event_tx: &mpsc::Sender<AgentEvent>,
     runtime_settings: &mut CallSettings,
+    prompt_modes: &PromptModeRegistry,
+    active_mode_id: &mut String,
     allow_startup_call: &mut bool,
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
@@ -455,6 +514,24 @@ async fn process_stream_command(
             }
             Ok(StreamCommandAction::Continue)
         }
+        Some(Command::SetMode(mode_id)) => {
+            match set_active_mode(prompt_modes, active_mode_id, mode_id) {
+                Ok(mode_id) => {
+                    if !send_mode_changed(event_tx, mode_id).await {
+                        return Ok(StreamCommandAction::Shutdown);
+                    }
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(StreamCommandAction::Shutdown);
+                    }
+                }
+                Err(err) => {
+                    if !send_error(event_tx, err).await {
+                        return Ok(StreamCommandAction::Shutdown);
+                    }
+                }
+            }
+            Ok(StreamCommandAction::Continue)
+        }
         Some(Command::SwitchSession(session_id)) => {
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
                 recover_startup_gap_user_turn(session);
@@ -514,6 +591,19 @@ fn map_tool_item_update_error(err: crate::agent::types::ToolItemUpdateError) -> 
     }
 }
 
+fn set_active_mode(
+    prompt_modes: &PromptModeRegistry,
+    active_mode_id: &mut String,
+    mode_id: String,
+) -> Result<String, AgentError> {
+    if prompt_modes.get(&mode_id).is_none() {
+        return Err(AgentError::Config(format!("unsupported mode '{mode_id}'")));
+    }
+
+    *active_mode_id = mode_id.clone();
+    Ok(mode_id)
+}
+
 enum StreamEventAction {
     Continue,
     DropStream,
@@ -531,6 +621,21 @@ async fn handle_stream_event(
         Some(ProviderEvent::TextDelta(delta)) => {
             accept_submitting_turn_on_first_provider_event(session);
             session.append_response_text(&delta);
+            if !send_snapshot(event_tx, session).await {
+                return StreamEventAction::Shutdown;
+            }
+            StreamEventAction::Continue
+        }
+        Some(ProviderEvent::ThinkingDelta(delta)) => {
+            accept_submitting_turn_on_first_provider_event(session);
+            session.append_thinking_text(&delta);
+            if !send_snapshot(event_tx, session).await {
+                return StreamEventAction::Shutdown;
+            }
+            StreamEventAction::Continue
+        }
+        Some(ProviderEvent::ThinkingDone) => {
+            session.complete_thinking_item();
             if !send_snapshot(event_tx, session).await {
                 return StreamEventAction::Shutdown;
             }
@@ -633,6 +738,13 @@ async fn shutdown_without_stream(
 async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -> bool {
     event_tx
         .send(AgentEvent::SessionSnapshot(session.clone()))
+        .await
+        .is_ok()
+}
+
+async fn send_mode_changed(event_tx: &mpsc::Sender<AgentEvent>, mode_id: String) -> bool {
+    event_tx
+        .send(AgentEvent::ModeChanged(mode_id))
         .await
         .is_ok()
 }

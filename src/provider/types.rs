@@ -3,6 +3,10 @@
 pub enum ProviderEvent {
     /// A chunk of text from the model.
     TextDelta(String),
+    /// A chunk of visible thinking summary from the model.
+    ThinkingDelta(String),
+    /// The model has finished emitting visible thinking summary content.
+    ThinkingDone,
     // ToolCallStarted, ToolCallArgsDelta, ToolCallComplete are stubbed for v2
     /// The model has finished generating.
     Done { stop_reason: StopReason },
@@ -59,6 +63,8 @@ mod tests {
     #[test]
     fn provider_event_variants_exist() {
         let _ = ProviderEvent::TextDelta("hello".to_string());
+        let _ = ProviderEvent::ThinkingDelta("thinking".to_string());
+        let _ = ProviderEvent::ThinkingDone;
         let _ = ProviderEvent::Done {
             stop_reason: StopReason::EndTurn,
         };

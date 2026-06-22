@@ -1,4 +1,4 @@
-use crate::agent::projection::PromptTurn;
+use crate::agent::projection::PromptProjection;
 use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
 use crate::provider::responses_client::{
@@ -92,12 +92,12 @@ impl Provider for OpenRouterProvider {
     async fn stream(
         &self,
         session_id: Uuid,
-        prompt: &[PromptTurn],
+        projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
         let client = self.client.clone();
         let responses_client = self.responses_client;
-        let request = responses_client.build_request(prompt, settings);
+        let request = responses_client.build_request(projection.turns(), settings);
 
         let model = request.model.clone();
         tracing::info!(
@@ -174,6 +174,7 @@ impl Provider for OpenRouterProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::projection::PromptTurn;
     use crate::provider::responses_client::ResponsesContentPart;
     use crate::provider::types::StopReason;
 

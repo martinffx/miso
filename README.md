@@ -35,6 +35,7 @@ Example:
 ```toml
 provider = "openai_oauth"
 model = "openai/gpt-5.5"
+mode = "code"
 theme = "catppuccin"
 log_level = "info"
 ```
@@ -46,6 +47,39 @@ Environment variables can override supported scalar settings:
 - `MISO_THEME`
 - `MISO_LOG_LEVEL`
 - `MISO_REASONING_EFFORT`
+
+## Prompt Modes
+
+Modes choose the Prompt used as System Context for future provider calls. The active Mode is runtime state; it is not stored in Session records.
+
+Built-in Modes:
+
+- `code` - coding-oriented behavior, used by default
+- `plan` - planning-only behavior
+
+You can set the startup Mode in `miso.toml`:
+
+```toml
+mode = "plan"
+```
+
+Custom Modes come from Markdown files under the config root's `prompts/` directory. The filename stem is the Mode id, and the first Markdown H1 is the picker label. If there is no H1, Miso uses the Mode id as the label.
+
+Example:
+
+```toml
+mode = "review"
+```
+
+With the default config location, that example loads `~/.config/miso/prompts/review.md`:
+
+```markdown
+# Review
+
+Review the code for correctness, maintainability, and missing tests.
+```
+
+In the UI, use `/mode` to open the Mode picker. Use `Shift-Tab` to cycle to the next Mode without opening the picker.
 
 ## Providers
 

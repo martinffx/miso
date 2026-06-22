@@ -24,6 +24,7 @@ pub enum UiMsg {
     PickerMovePrevious,
     PickerSelect,
     PickerClose,
+    CycleMode,
     Interrupt,
     Agent(AgentEvent),
     Tick,

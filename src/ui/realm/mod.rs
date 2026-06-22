@@ -10,4 +10,5 @@ mod types;
 
 pub use agent_events::AgentEventReceiver;
 pub use model::{Model, StartupSelectionMetadata};
+pub use slash::ModeCatalogEntry;
 pub use types::AgentCommandSink;

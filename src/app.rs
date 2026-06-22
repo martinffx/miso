@@ -3,14 +3,17 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
-use crate::agent::loop_task::agent_task;
+use crate::agent::loop_task::agent_task_with_modes;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::types::{CallSettings, Session};
 use crate::config::Config;
+use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::ActiveProvider;
 use crate::session_store::{SessionStore, SessionStoreError};
-use crate::ui::realm::{AgentCommandSink, AgentEventReceiver, Model, StartupSelectionMetadata};
+use crate::ui::realm::{
+    AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, StartupSelectionMetadata,
+};
 use crate::ui::theme::UiTheme;
 
 pub struct MisoApp {
@@ -26,6 +29,7 @@ impl MisoApp {
         session_store: SessionStore,
         startup_mode: StartupSessionMode,
         config: &Config,
+        prompt_modes: PromptModeRegistry,
     ) -> io::Result<Self> {
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
@@ -33,6 +37,11 @@ impl MisoApp {
             config.theme.clone()
         };
 
+        let mode_entries = prompt_modes
+            .modes()
+            .iter()
+            .map(|mode| ModeCatalogEntry::new(mode.id(), mode.label()))
+            .collect();
         Ok(Self {
             ui: MisoUi {
                 theme,
@@ -43,9 +52,18 @@ impl MisoApp {
                     current_working_directory: std::env::current_dir()
                         .map(|path| path.display().to_string())
                         .unwrap_or_else(|_| ".".to_string()),
+                    modes: mode_entries,
+                    current_mode: config.mode.clone(),
                 },
             },
-            agent: MisoAgent::new(provider, initial_settings, session_store, startup_mode)?,
+            agent: MisoAgent::new(
+                provider,
+                initial_settings,
+                session_store,
+                startup_mode,
+                prompt_modes,
+                config.mode.clone(),
+            )?,
         })
     }
 
@@ -114,6 +132,8 @@ pub struct MisoAgent {
     initial_settings: CallSettings,
     initial_session: Session,
     session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
 }
 
 impl MisoAgent {
@@ -122,6 +142,8 @@ impl MisoAgent {
         initial_settings: CallSettings,
         session_store: SessionStore,
         startup_mode: StartupSessionMode,
+        prompt_modes: PromptModeRegistry,
+        initial_mode_id: String,
     ) -> io::Result<Self> {
         let (session_runtime, mut initial_session) =
             SessionRuntime::start(session_store, startup_mode)
@@ -132,6 +154,8 @@ impl MisoAgent {
             initial_settings,
             initial_session,
             session_runtime,
+            prompt_modes,
+            initial_mode_id,
         })
     }
 
@@ -140,13 +164,15 @@ impl MisoAgent {
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
         event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
     ) -> JoinHandle<Result<(), AgentError>> {
-        tokio::spawn(agent_task(
+        tokio::spawn(agent_task_with_modes(
             command_rx,
             event_tx,
             self.provider,
             self.initial_settings,
             self.initial_session,
             self.session_runtime,
+            self.prompt_modes,
+            self.initial_mode_id,
         ))
     }
 }
@@ -186,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn app_construction_passes_provider_profile_and_current_model_into_ui_state() {
+    fn app_construction_passes_selection_metadata_into_ui_state() {
         let provider = ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
@@ -203,6 +229,7 @@ mod tests {
             session_store(),
             StartupSessionMode::New,
             &config,
+            PromptModeRegistry::built_in(),
         )
         .unwrap();
 
@@ -213,6 +240,16 @@ mod tests {
         assert_eq!(
             app.ui.selection_metadata.current_model,
             "moonshotai/kimi-k2.6"
+        );
+        assert_eq!(app.ui.selection_metadata.current_mode, "code");
+        assert_eq!(
+            app.ui
+                .selection_metadata
+                .modes
+                .iter()
+                .map(|mode| (mode.id.as_str(), mode.label.as_str()))
+                .collect::<Vec<_>>(),
+            [("code", "Code"), ("plan", "Plan")]
         );
     }
 
@@ -235,6 +272,7 @@ mod tests {
             session_store(),
             StartupSessionMode::New,
             &config,
+            PromptModeRegistry::built_in(),
         )
         .unwrap();
 
@@ -265,8 +303,15 @@ mod tests {
             reasoning_effort: Some(crate::agent::types::Effort::High),
         };
 
-        let agent =
-            MisoAgent::new(provider, settings, session_store(), StartupSessionMode::New).unwrap();
+        let agent = MisoAgent::new(
+            provider,
+            settings,
+            session_store(),
+            StartupSessionMode::New,
+            PromptModeRegistry::built_in(),
+            "code".to_string(),
+        )
+        .unwrap();
 
         assert_eq!(agent.initial_settings.model, "o3-mini");
         assert_eq!(agent.initial_session.settings().model, "o3-mini");
@@ -274,5 +319,28 @@ mod tests {
             agent.initial_settings.reasoning_effort,
             Some(crate::agent::types::Effort::High)
         );
+    }
+
+    #[test]
+    fn miso_agent_stores_configured_prompt_modes() {
+        let provider = ActiveProvider::OpenAi(
+            OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+        );
+        let modes = PromptModeRegistry::with_configured(vec![
+            crate::prompt::PromptMode::new("review", "Review", "review system").unwrap(),
+        ]);
+
+        let agent = MisoAgent::new(
+            provider,
+            CallSettings::default(),
+            session_store(),
+            StartupSessionMode::New,
+            modes,
+            "review".to_string(),
+        )
+        .unwrap();
+
+        assert!(agent.prompt_modes.get("review").is_some());
+        assert_eq!(agent.initial_mode_id, "review");
     }
 }
