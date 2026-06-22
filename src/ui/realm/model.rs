@@ -1457,7 +1457,8 @@ mod tests {
         Turn::Assistant(AssistantTurn {
             id: uuid::Uuid::new_v4(),
             started_at: timestamp(),
-            ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
+            ended_at: matches!(status, TurnStatus::Finalized | TurnStatus::Interrupted)
+                .then_some(timestamp()),
             items: vec![Item::Response(ResponseItem {
                 id: uuid::Uuid::new_v4(),
                 text: text.to_string(),

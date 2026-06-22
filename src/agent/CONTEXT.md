@@ -72,17 +72,21 @@ _Avoid_: Hidden chain of thought, token stream.
 A durable Item that represents one tool interaction, including request, status, and result.
 _Avoid_: Tool call event, tool result event as separate durable units.
 
-**Tool Response Item**:
-A user-authored answer to a tool or assistant request, recorded inside the current Assistant Turn so that the tool exchange remains durable history.
-_Avoid_: Pending User Turn, steering input.
+**Tool Answer**:
+A user-authored or tool-produced response recorded on the matching Tool Item inside the current Assistant Turn.
+_Avoid_: Pending User Turn, steering input, standalone item.
 
 **Response Item**:
 The final user-facing assistant content inside an Assistant Turn.
 _Avoid_: Provider response.
 
-**Awaiting User Input**:
-An Assistant Turn state where the assistant cannot continue until a tool or assistant request receives a user response.
-_Avoid_: Idle, pending steering.
+**Awaiting Tool Response**:
+An Assistant Turn state where the assistant is paused until a matching Tool Item receives its response or result.
+_Avoid_: Idle, pending steering, Awaiting User Input when the response may come from a non-human tool.
+
+**Assistant Continuation**:
+Provider work that resumes an Awaiting Tool Response Assistant Turn after the matching Tool Item reaches a terminal state, without creating a new User Turn.
+_Avoid_: Steering submission, new user message.
 
 **Event**:
 A live runtime signal that updates Session projection or durable Items while work is in flight.
@@ -142,7 +146,7 @@ flowchart TD
     PendingTurn --> SafeBoundary{First safe boundary?}
     SafeBoundary -->|assistant terminal| SubmitPending[Submit Pending User Turn]
     SafeBoundary -->|cancel| SubmitPending
-    SafeBoundary -->|tool response appended| InterruptOld[Interrupt previous Assistant Turn]
+    SafeBoundary -->|tool reaches terminal with pending steering| InterruptOld[Interrupt previous Assistant Turn]
     InterruptOld --> SubmitPending
 ```
 
@@ -164,9 +168,9 @@ Developer: "If the user submits another message while the assistant is still str
 
 Domain expert: "No. The submitted content becomes or extends the `Pending User Turn` immediately. That turn accumulates `User Item`s for steering until the current assistant work reaches a safe boundary."
 
-Developer: "If the assistant is waiting for tool input and the user answers, does that start a new User Turn?"
+Developer: "If the assistant is waiting for a tool response and the user answers, does that start a new User Turn?"
 
-Domain expert: "No. A tool answer becomes a `Tool Response Item` in the current `Assistant Turn`. If steering input is pending, the assistant turn is then interrupted and the `Pending User Turn` is submitted next."
+Domain expert: "No. The tool answer is recorded on the matching `Tool Item` in the current `Assistant Turn`. If steering input is pending, the assistant turn is then interrupted and the `Pending User Turn` is submitted next. Otherwise the `Agent` starts an `Assistant Continuation` for the same `Assistant Turn`."
 
 Developer: "If the user switches sessions while output is still streaming, does the UI load the file directly?"
 

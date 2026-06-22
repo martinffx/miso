@@ -929,7 +929,7 @@ pub(crate) fn render_session_lines_with_style_and_tick(
                             };
                             push_rendered_lines(&mut rendered, lines, stable_until);
                         }
-                        TurnStatus::Streaming => {
+                        TurnStatus::Streaming | TurnStatus::AwaitingToolResponse => {
                             if let Some(response_text) = response_text {
                                 if response_text.is_empty() {
                                     stable_prefix_open = false;
@@ -977,7 +977,10 @@ pub(crate) fn render_session_lines_with_style_and_tick(
                     turn_started = true;
                 }
 
-                if assistant.status == TurnStatus::Streaming
+                if matches!(
+                    assistant.status,
+                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                )
                     && assistant.items.iter().any(
                         |item| matches!(item, Item::Response(response) if response.text.is_empty()),
                     )
@@ -1058,7 +1061,63 @@ pub(crate) fn plan_line_commit(
 }
 
 fn user_turn_text(user: &UserTurn) -> String {
-    user.text()
+    user.items
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn assistant_turn_text(assistant: &AssistantTurn) -> String {
+    assistant_item_texts(&assistant.items).join("\n\n")
+}
+
+fn assistant_item_texts(items: &[Item]) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut response = String::new();
+
+    for item in items {
+        match item {
+            Item::Response(chunk) => response.push_str(&chunk.text),
+            Item::Thinking(_) => {}
+            Item::Tool(tool) => {
+                if !response.is_empty() {
+                    blocks.push(std::mem::take(&mut response));
+                }
+                if let Some(block) = render_tool_item(tool) {
+                    blocks.push(block);
+                }
+            }
+        }
+    }
+
+    if !response.is_empty() {
+        blocks.push(response);
+    }
+
+    blocks
+}
+
+fn render_tool_item(tool: &ToolItem) -> Option<String> {
+    match tool.status {
+        ToolItemStatus::Completed => Some(format!(
+            "[tool: {}]\ninput: {}\noutput: {}",
+            tool.name,
+            tool.input,
+            tool.output.as_deref().unwrap_or("")
+        )),
+        ToolItemStatus::Failed => Some(format!(
+            "[tool: {}]\ninput: {}\nerror: {}",
+            tool.name,
+            tool.input,
+            tool.output.as_deref().unwrap_or("failed")
+        )),
+        ToolItemStatus::Cancelled => Some(format!(
+            "[tool: {}]\ninput: {}\nstatus: cancelled",
+            tool.name, tool.input
+        )),
+        ToolItemStatus::Pending | ToolItemStatus::Running => None,
+    }
 }
 
 #[cfg(test)]
@@ -1085,6 +1144,21 @@ mod tests {
                 text: text.to_string(),
             }],
             status: UserTurnStatus::Done,
+        })
+    }
+
+    fn user_turn_with_items(id: TurnId, items: &[&str], status: UserTurnStatus) -> Turn {
+        Turn::User(UserTurn {
+            id,
+            started_at: timestamp(),
+            ended_at: timestamp(),
+            items: items
+                .iter()
+                .map(|text| UserItem {
+                    text: (*text).to_string(),
+                })
+                .collect(),
+            status,
         })
     }
 
@@ -1163,6 +1237,24 @@ mod tests {
             ["> hello", "", "⏺ hi", "  there"]
         );
         assert_eq!(rendered.stable_line_count, 4);
+    }
+
+    #[test]
+    fn multi_item_user_turns_render_in_submission_order() {
+        let mut session = Session::default();
+        session.turns.push(user_turn_with_items(
+            Uuid::new_v4(),
+            &["first", "second", "third"],
+            UserTurnStatus::Done,
+        ));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(
+            line_texts(&rendered.lines),
+            ["first", "", "second", "", "third"]
+        );
+        assert_eq!(rendered.stable_line_count, 5);
     }
 
     #[test]
@@ -1269,6 +1361,44 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_assistant_tool_output_renders_with_assistant_history() {
+        let mut session = Session::default();
+        session.turns.push(Turn::Assistant(AssistantTurn {
+            id: Uuid::new_v4(),
+            started_at: timestamp(),
+            ended_at: Some(timestamp()),
+            items: vec![
+                Item::Response(ResponseItem {
+                    id: Uuid::new_v4(),
+                    text: "assistant asks:".to_string(),
+                }),
+                Item::Tool(ToolItem {
+                    id: Uuid::new_v4(),
+                    name: "approval".to_string(),
+                    status: ToolItemStatus::Completed,
+                    input: "Need approval?".to_string(),
+                    output: Some("approved".to_string()),
+                }),
+            ],
+            status: TurnStatus::Interrupted,
+        }));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(
+            line_texts(&rendered.lines),
+            [
+                "assistant asks:",
+                "",
+                "[tool: approval]",
+                "input: Need approval?",
+                "output: approved",
+            ]
+        );
+        assert_eq!(rendered.stable_line_count, 5);
+    }
+
+    #[test]
     fn pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
         let mut session = Session::default();
         session.turns.push(user_turn(Uuid::new_v4(), "first"));
@@ -1284,6 +1414,28 @@ mod tests {
             ["> first", "", "⏺ stable", "  partial", "", "> follow up"]
         );
         assert_eq!(rendered.stable_line_count, 3);
+    }
+
+    #[test]
+    fn multi_item_pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
+        let mut session = Session::default();
+        session.turns.push(user_turn(Uuid::new_v4(), "first"));
+        session
+            .turns
+            .push(assistant_turn(TurnStatus::Streaming, &["stable\npartial"]));
+        session.turns.push(user_turn_with_items(
+            Uuid::new_v4(),
+            &["follow up", "with detail"],
+            UserTurnStatus::Pending,
+        ));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(
+            line_texts(&rendered.lines),
+            ["first", "stable", "partial", "follow up", "", "with detail"]
+        );
+        assert_eq!(rendered.stable_line_count, 2);
     }
 
     #[test]

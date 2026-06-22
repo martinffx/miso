@@ -1,6 +1,6 @@
 # Steering Turn Model
 
-Status: draft for review
+Status: revised for review
 
 ## Problem
 
@@ -31,6 +31,7 @@ That shape fights the steering workflow we want:
 - Provider-side prompt semantics beyond multi-item user-turn projection.
 - New product UX for choosing between tool response and steering input.
 - Concurrent assistant/provider calls.
+- Provider-side tool-call parsing and normalization from model responses.
 
 ## Constraints
 
@@ -46,7 +47,7 @@ That shape fights the steering workflow we want:
 
 - `src/agent/types.rs` already uses `Session.turns: Vec<Turn>` with `Turn::User`, `Turn::Assistant`, and `Turn::Summary`.
 - `AssistantTurn` is already item-based through `items: Vec<Item>`, but `UserTurn` is still asymmetric and stores `content: Vec<ContentBlock>`.
-- `Item` currently has `Response`, `Thinking`, and `Tool`; there is no durable `Tool Response Item` yet.
+- `Item` currently has `Response`, `Thinking`, and `Tool`; tool answers currently have no dedicated pause/continuation model and should remain recorded on the matching `Tool Item` rather than as a standalone item.
 - Pending steering is still modeled as `pending_user_turn_ids: Vec<TurnId>`, which allows multiple pending user turns.
 - There is no explicit `UserTurnStatus`; pending versus submitted state is inferred from `pending_user_turn_ids` plus runtime state.
 
@@ -60,6 +61,7 @@ That shape fights the steering workflow we want:
 - Cancel during that startup gap clears pending ids and aborts startup without creating an interrupted assistant turn.
 - Once the stream exists, the loop removes the selected pending ids, creates a streaming `AssistantTurn`, and then consumes `ProviderEvent`s.
 - `ProviderEvent::Error` after stream creation interrupts the active assistant turn and leaves the consumed user turns out of the pending queue.
+- The current loop has no explicit `AwaitingToolResponse` assistant state or assistant-continuation path after a tool answer with no pending steering.
 
 ### Current Projection Behavior
 
@@ -80,6 +82,7 @@ That shape fights the steering workflow we want:
 - The new design needs to replace `pending_user_turn_ids` with one durable pending steering turn rather than layering more runtime rules on top of the queue.
 - The acceptance boundary should move from "provider stream future resolved" to "first provider event received" so a `Submitting User Turn` can revert cleanly to `Pending` on pre-first-event failure.
 - Tool or assistant input answers need an explicit command/event path; the current `Command` model cannot distinguish a tool response from ordinary steering text.
+- The assistant needs an explicit paused state and continuation path so a completed tool answer can resume the same assistant turn without creating a new user turn.
 - Resume behavior for a stored `Submitting User Turn` is still unresolved and needs an explicit rule before implementation.
 
 ## Resolved Language
@@ -90,7 +93,9 @@ That shape fights the steering workflow we want:
 - A `Pending User Turn` is the single durable accumulation point for steering input while assistant work is active.
 - A `Submitting User Turn` is in the provider-request acceptance gap before the first provider event.
 - A `Done User Turn` has been accepted into provider-facing history.
-- A tool answer is a `Tool Response Item` inside the current `Assistant Turn`, not a new user turn.
+- `Awaiting Tool Response` is the assistant-turn state used while a tool or user-input request is waiting for a terminal tool result.
+- `Assistant Continuation` resumes an `Awaiting Tool Response` assistant turn after the matching tool reaches a terminal state and no pending steering takes over.
+- A tool answer completes the `Tool Item` that requested it inside the current `Assistant Turn`, not a new user turn or standalone assistant item.
 
 ## Core Rules
 
@@ -108,19 +113,35 @@ That shape fights the steering workflow we want:
 
 If the provider fails before the first response event, the user turn returns from `Submitting` to `Pending`.
 
+### Tool Item Statuses
+
+- `Pending`: the assistant has requested tool or user input but work has not started yet.
+- `Running`: the tool call is actively in progress and has not yet reached a safe boundary.
+- `Completed`: the tool call finished successfully and any required output or user response was recorded on the tool item.
+- `Failed`: the tool call ended in an error.
+- `Cancelled`: the tool call was explicitly interrupted before completion.
+
+Only `Completed`, `Failed`, and `Cancelled` are terminal tool states.
+
 ### Steering Promotion
 
 The `Pending User Turn` is submitted automatically at the first safe boundary:
 
 - the current assistant turn reaches a terminal status;
 - the current assistant turn is canceled;
-- a tool/user-input response is appended to the current assistant turn and the pending steering turn should take over.
+- a running tool reaches a terminal state and the pending steering turn should take over.
+
+If a `Tool Item` is `Running`, steering input still becomes durable immediately in the single `Pending User Turn`, but that pending turn must not be promoted until the running tool becomes `Completed`, `Failed`, or `Cancelled`.
 
 ### Tool/User-Input Waits
 
-- A tool or assistant request for user input pauses the current assistant turn.
-- If the user answers that request, the answer is recorded as a `Tool Response Item` in the current assistant turn.
-- If a `Pending User Turn` exists, the assistant turn is then marked interrupted and the pending turn is submitted next.
+- A tool or assistant request pauses the current assistant turn in `Awaiting Tool Response`.
+- If the user answers that request, the answer targets the matching `Tool Item` explicitly and completes that tool item rather than creating a separate assistant item.
+- Direct `ToolResponse` commands are valid only for `Pending` tool items. `Running` tool items must finish through the tool execution path or cancellation.
+- If a `Tool Item` is `Running`, the agent must wait for it to complete or cancel it before pending steering can take over.
+- If no `Pending User Turn` exists when the tool reaches a terminal state, the agent starts an `Assistant Continuation` for the same assistant turn.
+- If a `Pending User Turn` exists when the tool reaches a terminal state, the assistant turn is then marked interrupted and the pending turn is submitted next.
+- If the user cancels while a tool is running, the running tool item is recorded as `Cancelled` before any pending steering promotion occurs.
 - The next provider prompt includes the interrupted assistant/tool exchange before the promoted user turn.
 
 ### Prompt Projection
@@ -128,6 +149,7 @@ The `Pending User Turn` is submitted automatically at the first safe boundary:
 - One `User Turn` maps to one provider-facing user prompt turn.
 - Multiple `User Items` in a user turn are joined with blank lines in submission order.
 - Interrupted assistant turns remain prompt-visible.
+- Tool calls and their recorded outputs remain paired in prompt-visible history; tool answers are not flattened into assistant prose.
 
 ## Diagrams
 
@@ -144,17 +166,24 @@ stateDiagram-v2
     AssistantStreaming --> UserPending: Enqueue while assistant active\ncreate/append Pending UserTurn
     UserPending --> UserPending: more Enqueue\nappend UserItem
 
-    AssistantStreaming --> AwaitingToolInput: assistant requests user/tool input
+    AssistantStreaming --> AwaitingToolResponse: assistant requests tool/user input
+    AwaitingToolResponse --> AwaitingToolResponse: tool starts or keeps running
 
-    AwaitingToolInput --> AssistantStreaming: user answers tool request\nno Pending UserTurn
-    AwaitingToolInput --> InterruptPrevious: user answers tool request\nPending UserTurn exists
-    InterruptPrevious --> UserSubmitting: append tool response item\nmark AssistantTurn Interrupted\nsubmit Pending UserTurn
+    AwaitingToolResponse --> AwaitingToolResponse: Enqueue while tool active\ncreate/append Pending UserTurn
+    AwaitingToolResponse --> AssistantStreaming: tool reaches terminal\nno Pending UserTurn\nAssistant Continuation
+    AwaitingToolResponse --> InterruptPrevious: tool reaches terminal\nPending UserTurn exists
+    InterruptPrevious --> UserSubmitting: mark AssistantTurn Interrupted\nsubmit Pending UserTurn
+
+    AwaitingToolResponse --> AssistantStreaming: user answers pending tool request\ncomplete matching ToolItem\nno Pending UserTurn\nAssistant Continuation
+    AwaitingToolResponse --> InterruptPrevious: user answers pending tool request\ncomplete matching ToolItem\nPending UserTurn exists
 
     AssistantStreaming --> Idle: assistant terminal\nno Pending UserTurn
     AssistantStreaming --> UserSubmitting: assistant terminal\nsubmit Pending UserTurn
 
     AssistantStreaming --> Idle: Cancel\nno Pending UserTurn
     AssistantStreaming --> UserSubmitting: Cancel\nmark AssistantTurn Interrupted\nsubmit Pending UserTurn
+    AwaitingToolResponse --> Idle: Cancel\nToolItem Cancelled\nno Pending UserTurn
+    AwaitingToolResponse --> UserSubmitting: Cancel\nToolItem Cancelled\nmark AssistantTurn Interrupted\nsubmit Pending UserTurn
 ```
 
 ### Steering Sequence
@@ -201,6 +230,7 @@ to a symmetric turn-item model:
 
 - `UserTurn.items: Vec<UserItem>`
 - `AssistantTurn.items: Vec<AssistantItem>`
+- `AssistantTurn.status` includes `AwaitingToolResponse` for paused tool waits and `Streaming` for active or immediately resuming provider work.
 
 This is a PoC-era hard break for persisted session records. We will not preserve compatibility with old serialized `UserTurn.content` records.
 
@@ -230,11 +260,11 @@ This is a PoC-era hard break for persisted session records. We will not preserve
 - Files: modify `src/agent/loop_task.rs`, `tests/agent_loop.rs`.
 - Validation: tests cover idle enqueue, active enqueue accumulation, cancel promotion, and pre-first-response failure.
 
-**T4: Preserve tool-response history before steering takeover**
+**T4: Preserve completed tool history before steering takeover**
 - Inputs: existing tool/approval item model, assistant turn lifecycle.
-- Description: when the assistant is awaiting tool/user input, a user response is attached to the current assistant turn; if steering is pending, the assistant turn becomes interrupted and the pending user turn is submitted next.
+- Description: when the assistant is awaiting tool/user input, a user response completes the matching `Tool Item`; if steering is pending once the tool reaches a terminal state, the assistant turn becomes interrupted and the pending user turn is submitted next. Running tools block steering promotion until they complete or are cancelled.
 - Files: modify `src/agent/types.rs`, `src/agent/loop_task.rs`, any tool/approval projection files that own the current request/response representation.
-- Validation: tests cover answered tool wait with and without pending steering input.
+- Validation: tests cover answered tool wait with and without pending steering input, plus cancellation while a tool is running.
 
 ### P4: Projection And Rendering
 
@@ -252,7 +282,10 @@ This is a PoC-era hard break for persisted session records. We will not preserve
 - Files: no new files.
 - Validation: `cargo fmt --check`, `cargo check`, focused agent/session tests, full `cargo test` if targeted gates pass.
 
-## Open Review Points
+## Resolved Review Notes
 
-- The current draft assumes the tool/user-input answer path will use explicit command/event routing rather than inferring intent from free-form text. If that assumption is wrong, the implementation plan needs revision before coding.
-- The current draft does not yet define how a stored `Submitting User Turn` should recover on resume. The implementation needs an explicit rule for whether startup rewrites it to `Pending` or retries submission immediately.
+- Tool and user-input answers use explicit command routing rather than inferring intent from free-form steering input.
+- Stored `Submitting User Turn`s recover as `Pending` on startup.
+- A running tool blocks steering promotion until the tool reaches a terminal state.
+- Cancelling a running tool records `ToolItemStatus::Cancelled` before any pending steering promotion occurs.
+- Provider-side tool-call parsing remains out of scope for this steering slice.

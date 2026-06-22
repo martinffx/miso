@@ -223,7 +223,7 @@ mod tests {
     fn continue_rewrites_stored_submitting_user_turn_to_pending() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
-        let session = submitting_session("queued");
+        let session = submitting_session("submitting");
         let record = record_for(session, Utc::now());
         store.write(&record).unwrap();
 
@@ -252,7 +252,7 @@ mod tests {
     fn resume_rewrites_stored_submitting_user_turn_to_pending() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
-        let session = submitting_session("queued");
+        let session = submitting_session("submitting");
         let record = record_for(session, Utc::now());
         store.write(&record).unwrap();
 
@@ -270,7 +270,7 @@ mod tests {
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let (mut runtime, mut session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        session.enqueue(UserMessage::new("hello"));
+        session.append_to_pending_user_turn(UserMessage::new("hello"));
 
         runtime.persist(&session).unwrap();
         let first = store.read(session.id()).unwrap();
@@ -320,7 +320,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let first = record_for(finalized_session("first"), Utc::now());
-        let second = record_for(submitting_session("queued"), Utc::now() + Duration::seconds(1));
+        let second = record_for(submitting_session("submitting"), Utc::now() + Duration::seconds(1));
         store.write(&first).unwrap();
         store.write(&second).unwrap();
         let (mut runtime, _) = SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();

@@ -1,14 +1,17 @@
-use crate::agent::types::{Session, UserMessage};
+use crate::agent::types::{ItemId, Session, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
 
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Append a user message to the session queue and wake the loop.
+    /// Append ordinary user input and wake the loop.
     Enqueue(UserMessage),
     /// Answer a tool or assistant user-input request explicitly.
-    ToolResponse(UserMessage),
+    ToolResponse {
+        tool_item_id: ItemId,
+        response: UserMessage,
+    },
     /// Abort the in-flight model call.
     Cancel,
     /// Persist state and shut the agent down gracefully.
@@ -54,7 +57,10 @@ mod tests {
     #[test]
     fn command_variants_exist() {
         let _ = Command::Enqueue(UserMessage::new("hello"));
-        let _ = Command::ToolResponse(UserMessage::new("hello"));
+        let _ = Command::ToolResponse {
+            tool_item_id: Uuid::nil(),
+            response: UserMessage::new("hello"),
+        };
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
         let _ = Command::NewSession;
@@ -66,8 +72,30 @@ mod tests {
     fn tool_response_command_is_distinct_from_enqueue() {
         assert_ne!(
             Command::Enqueue(UserMessage::new("hello")),
-            Command::ToolResponse(UserMessage::new("hello"))
+            Command::ToolResponse {
+                tool_item_id: Uuid::nil(),
+                response: UserMessage::new("hello"),
+            }
         );
+    }
+
+    #[test]
+    fn tool_response_command_carries_target_tool_item_id() {
+        let command = Command::ToolResponse {
+            tool_item_id: Uuid::nil(),
+            response: UserMessage::new("hello"),
+        };
+
+        let Command::ToolResponse {
+            tool_item_id,
+            response,
+        } = command
+        else {
+            panic!("expected tool response command");
+        };
+
+        assert_eq!(tool_item_id, Uuid::nil());
+        assert_eq!(response.content, "hello");
     }
 
     #[test]

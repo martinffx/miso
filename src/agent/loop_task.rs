@@ -37,8 +37,9 @@ pub async fn agent_task<P: Provider>(
     loop {
         if allow_startup_call
             && active_stream.is_none()
-            && session.has_ready_user_turn()
             && !session.is_in_flight()
+            && ((session.has_ready_user_turn() && !session.has_active_assistant_turn())
+                || session.has_assistant_continuation_ready())
         {
             match wait_for_stream_start(
                 &provider,
@@ -132,7 +133,9 @@ async fn wait_for_stream_start<P: Provider>(
     runtime_settings: &mut CallSettings,
     allow_startup_call: &mut bool,
 ) -> Result<StartupAction, AgentError> {
-    if !session.has_submitting_user_turn() {
+    let continuation_start = session.has_assistant_continuation_ready();
+
+    if !continuation_start && !session.has_submitting_user_turn() {
         let _ = session.promote_pending_user_turn_to_submitting();
     }
     let startup_prompt = prompt_turns_for_pending_call(session);
@@ -146,16 +149,18 @@ async fn wait_for_stream_start<P: Provider>(
             cmd = command_rx.recv() => {
                 match cmd {
                     Some(Command::Enqueue(msg)) => {
-                        session.enqueue(msg);
+                        session.append_to_pending_user_turn(msg);
                         persist_boundary(session_runtime, session, event_tx).await;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
                         }
                     }
-                    Some(Command::ToolResponse(_)) => {
+                    Some(Command::ToolResponse { .. }) => {
                         if !send_error(
                             event_tx,
-                            AgentError::Other("tool responses are not implemented yet".to_string()),
+                            AgentError::Other(
+                                "tool responses require a paused assistant turn".to_string(),
+                            ),
                         )
                         .await
                         {
@@ -163,8 +168,14 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::Cancel) => {
-                        let _ = session.revert_submitting_user_turn_to_pending();
-                        *allow_startup_call = false;
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                            *allow_startup_call = session.has_pending_user_turn();
+                        } else {
+                            let _ = session.revert_submitting_user_turn_to_pending();
+                            *allow_startup_call = false;
+                        }
                         persist_boundary(session_runtime, session, event_tx).await;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
@@ -172,12 +183,22 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Aborted);
                     }
                     Some(Command::Shutdown) => {
-                        recover_startup_gap_user_turn(session);
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                        } else {
+                            recover_startup_gap_user_turn(session);
+                        }
                         shutdown_without_stream(session, session_runtime, event_tx).await?;
                         return Ok(StartupAction::Shutdown);
                     }
                     Some(Command::NewSession) => {
-                        recover_startup_gap_user_turn(session);
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                        } else {
+                            recover_startup_gap_user_turn(session);
+                        }
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
@@ -196,7 +217,12 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::SwitchSession(session_id)) => {
-                        recover_startup_gap_user_turn(session);
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                        } else {
+                            recover_startup_gap_user_turn(session);
+                        }
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
@@ -221,13 +247,21 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Aborted);
                     }
                     None => {
-                        recover_startup_gap_user_turn(session);
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                        } else {
+                            recover_startup_gap_user_turn(session);
+                        }
                         shutdown_without_stream(session, session_runtime, event_tx).await?;
                         return Ok(StartupAction::Shutdown);
                     }
                 }
             }
             stream = &mut startup => {
+                if continuation_start {
+                    let _ = session.resume_assistant_continuation();
+                }
                 return Ok(StartupAction::Started(stream));
             }
         }
@@ -249,8 +283,8 @@ async fn process_idle_command(
 ) -> Result<IdleAction, AgentError> {
     match cmd {
         Command::Enqueue(msg) => {
-            if session.has_ready_user_turn() {
-                session.enqueue(msg);
+            if session.has_active_assistant_turn() || session.has_ready_user_turn() {
+                session.append_to_pending_user_turn(msg);
             } else {
                 session.create_submitting_user_turn(msg);
             }
@@ -260,18 +294,42 @@ async fn process_idle_command(
             }
             Ok(IdleAction::Continue)
         }
-        Command::ToolResponse(_) => {
-            if !send_error(
-                event_tx,
-                AgentError::Other("tool responses are not implemented yet".to_string()),
-            )
-            .await
-            {
+        Command::ToolResponse {
+            tool_item_id,
+            response,
+        } => {
+            if let Err(err) = session.complete_tool_item(tool_item_id, response) {
+                if !send_error(event_tx, map_tool_item_update_error(err)).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+                return Ok(IdleAction::Continue);
+            }
+
+            if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                session.interrupt_assistant_turn();
+                *allow_startup_call = true;
+            } else if session.has_assistant_continuation_ready() {
+                *allow_startup_call = true;
+            }
+
+            persist_boundary(session_runtime, session, event_tx).await;
+            if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
             }
             Ok(IdleAction::Continue)
         }
-        Command::Cancel => Ok(IdleAction::Continue),
+        Command::Cancel => {
+            if session.has_active_assistant_turn() {
+                let _ = session.cancel_running_tool_items();
+                session.interrupt_assistant_turn();
+                *allow_startup_call = session.has_pending_user_turn();
+                persist_boundary(session_runtime, session, event_tx).await;
+                if !send_snapshot(event_tx, session).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+            }
+            Ok(IdleAction::Continue)
+        }
         Command::Shutdown => {
             shutdown_without_stream(session, session_runtime, event_tx).await?;
             Ok(IdleAction::Shutdown)
@@ -331,17 +389,17 @@ async fn process_stream_command(
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
         Some(Command::Enqueue(msg)) => {
-            session.enqueue(msg);
+            session.append_to_pending_user_turn(msg);
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown);
             }
             Ok(StreamCommandAction::Continue)
         }
-        Some(Command::ToolResponse(_)) => {
+        Some(Command::ToolResponse { .. }) => {
             if !send_error(
                 event_tx,
-                AgentError::Other("tool responses are not implemented yet".to_string()),
+                AgentError::Other("tool responses require a paused assistant turn".to_string()),
             )
             .await
             {
@@ -350,6 +408,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::Cancel) => {
+            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             *allow_startup_call = session.has_pending_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
@@ -359,12 +418,14 @@ async fn process_stream_command(
             Ok(StreamCommandAction::DropStream)
         }
         Some(Command::Shutdown) => {
+            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             persist_required(session_runtime, session, event_tx).await?;
             let _ = send_snapshot(event_tx, session).await;
             Ok(StreamCommandAction::Shutdown)
         }
         Some(Command::NewSession) => {
+            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             persist_required(session_runtime, session, event_tx).await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
@@ -383,6 +444,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::SwitchSession(session_id)) => {
+            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             persist_required(session_runtime, session, event_tx).await?;
             match session_runtime.switch_to(session_id) {
@@ -406,10 +468,30 @@ async fn process_stream_command(
             Ok(StreamCommandAction::DropStream)
         }
         None => {
+            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             persist_required(session_runtime, session, event_tx).await?;
             let _ = send_snapshot(event_tx, session).await;
             Ok(StreamCommandAction::Shutdown)
+        }
+    }
+}
+
+fn map_tool_item_update_error(
+    err: crate::agent::types::ToolItemUpdateError,
+) -> AgentError {
+    match err {
+        crate::agent::types::ToolItemUpdateError::NoActiveAssistantTurn => {
+            AgentError::Other("tool responses require a paused assistant turn".to_string())
+        }
+        crate::agent::types::ToolItemUpdateError::UnknownToolItem => {
+            AgentError::Other("unknown tool item".to_string())
+        }
+        crate::agent::types::ToolItemUpdateError::RunningToolItem => {
+            AgentError::Other("running tool item cannot accept a response".to_string())
+        }
+        crate::agent::types::ToolItemUpdateError::TerminalToolItem => {
+            AgentError::Other("terminal tool item cannot accept a response".to_string())
         }
     }
 }
@@ -460,6 +542,7 @@ async fn handle_stream_event(
                 }
                 return StreamEventAction::DropStream;
             }
+            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             *allow_startup_call = session.has_pending_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
@@ -481,6 +564,7 @@ async fn handle_stream_event(
                 }
                 return StreamEventAction::DropStream;
             }
+            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             *allow_startup_call = session.has_pending_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;

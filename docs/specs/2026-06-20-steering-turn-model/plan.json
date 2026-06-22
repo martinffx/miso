@@ -1,7 +1,7 @@
 {
   "feature": "steering-turn-model",
   "spec": "docs/specs/2026-06-20-steering-turn-model/design.md",
-  "goal": "Refactor the Agent session model so user turns are item-based, steering input accumulates in one pending user turn, and provider calls advance user-turn lifecycle explicitly.",
+  "goal": "Refactor the Agent session model so user turns are item-based, steering input accumulates in one pending user turn, provider calls advance user-turn lifecycle explicitly, and tool responses can resume the same assistant turn when steering does not take over.",
   "phases": [
     {
       "id": "P1",
@@ -15,7 +15,7 @@
             "Resolved language in docs/specs/2026-06-20-steering-turn-model/design.md",
             "Current glossary in src/agent/CONTEXT.md"
           ],
-          "description": "Update the canonical Agent glossary to describe User Item, Pending User Turn, Submitting User Turn, Done User Turn, Steering, and Tool Response Item using the approved session terminology. Remove queue-oriented pending-turn language so the glossary matches the new single-pending-turn model.",
+          "description": "Update the canonical Agent glossary to describe User Item, Pending User Turn, Submitting User Turn, Done User Turn, Steering, Tool Answer, Awaiting Tool Response, and Assistant Continuation using the approved session terminology. Remove queue-oriented pending-turn language so the glossary matches the new single-pending-turn model.",
           "files": {
             "create": [],
             "modify": [
@@ -25,11 +25,11 @@
           "validation": {
             "tests": [
               "glossary examples describe one pending user turn",
-              "tool answers are described as Tool Response Items rather than user turns"
-            ],
-            "acceptance": [
-              "src/agent/CONTEXT.md contains no queue-based pending-turn language",
-              "glossary terms align with design.md lifecycle and diagrams"
+                "tool answers are described as Tool Answers recorded on matching tool items rather than user turns or standalone items"
+              ],
+              "acceptance": [
+                "src/agent/CONTEXT.md contains no queue-based pending-turn language",
+                "glossary terms align with design.md lifecycle and diagrams"
             ]
           }
         }
@@ -241,7 +241,7 @@
             "Safe-boundary rules from design.md",
             "Current cancel, done, error, and abnormal stream-end paths in src/agent/loop_task.rs"
           ],
-          "description": "After assistant finalization, interruption, cancellation, or abnormal stream end, automatically promote the single pending user turn to Submitting and start the next provider call. Preserve interrupted assistant history before the promoted steering turn takes over.",
+          "description": "After assistant finalization, interruption, cancellation, or abnormal stream end, automatically promote the single pending user turn to Submitting and start the next provider call. Preserve interrupted assistant history before the promoted steering turn takes over, and ensure interruption paths cancel running tool items before the assistant turn is interrupted.",
           "files": {
             "create": [],
             "modify": [
@@ -253,11 +253,14 @@
             "tests": [
               "assistant terminal state promotes pending steering",
               "cancel interrupts assistant and then promotes pending steering",
-              "abnormal stream end preserves interrupted assistant and promotes pending steering"
-            ],
-            "acceptance": [
-              "the next provider call starts automatically at the first safe boundary",
-              "interrupted assistant history remains durable and prompt-visible"
+              "abnormal stream end preserves interrupted assistant and promotes pending steering",
+                "running tool state blocks pending steering promotion until the tool reaches a terminal state",
+                "stream interruption paths cancel running tool items before interrupting the assistant turn"
+              ],
+              "acceptance": [
+                "the next provider call starts automatically at the first safe boundary",
+                "interrupted assistant history remains durable and prompt-visible",
+                "running tools are not treated as safe boundaries for steering takeover"
             ]
           }
         },
@@ -309,7 +312,7 @@
             "Approved planning assumption that tool answers are explicit commands",
             "Current Agent protocol in src/agent/protocol.rs"
           ],
-          "description": "Extend the Agent command protocol with a dedicated command for answering a tool or assistant user-input request. Keep Command::Enqueue as ordinary steering input and do not infer tool answers from free-form user text.",
+          "description": "Extend the Agent command protocol with a dedicated command for answering a tool or assistant user-input request. The command must target the matching tool item explicitly, rather than inferring intent from free-form user text or assuming only one outstanding tool request.",
           "files": {
             "create": [],
             "modify": [
@@ -320,27 +323,29 @@
           "validation": {
             "tests": [
               "protocol tests cover the explicit tool-response command variant",
+              "tool responses include a target tool item identifier",
               "ordinary enqueue remains separate from tool-response routing"
             ],
             "acceptance": [
               "tool-answer intent is explicit at the Agent boundary",
-              "the Agent protocol can distinguish steering from tool-response input"
+              "the Agent protocol can distinguish steering from tool-response input",
+              "tool responses can target a specific tool item deterministically"
             ]
           }
         },
         {
           "id": "T11",
-          "name": "Record tool responses inside assistant turns before steering takeover",
+          "name": "Record tool responses on matching tool items, add cancelled lifecycle, and resume awaiting turns",
           "depends_on": [
             "T8",
             "T10"
           ],
           "inputs": [
-            "Tool Response Item rule from design.md",
+            "Tool-item completion and cancellation rules from design.md",
             "Current assistant item model in src/agent/types.rs",
             "Safe-boundary promotion behavior from T8"
           ],
-          "description": "Add a durable assistant item variant for tool or assistant input responses and a loop path that appends it to the current assistant turn. If pending steering exists after the response is recorded, interrupt the assistant turn and promote the pending user turn next.",
+            "description": "Store tool or assistant input answers on the matching durable tool item rather than as a standalone assistant item. Add explicit `Cancelled` tool lifecycle support, introduce the durable `AwaitingToolResponse` assistant-turn state and assistant-continuation path, reject responses for unknown, terminal, or running tool items, and ensure pending steering waits until the running tool reaches a terminal state before takeover.",
           "files": {
             "create": [],
             "modify": [
@@ -351,14 +356,22 @@
           },
           "validation": {
             "tests": [
-              "tool response with no pending steering stays in the current assistant turn",
-              "tool response with pending steering records the response then promotes steering"
-            ],
-            "acceptance": [
-              "tool answers are durable assistant history rather than new user turns",
-              "steering takeover preserves the interrupted assistant exchange"
-            ]
-          }
+              "tool response completes the matching tool item output",
+              "tool response rejects unknown tool item ids",
+                "tool response rejects terminal tool items",
+                "tool response rejects running tool items",
+                "tool response without pending steering resumes the same assistant turn",
+                "running tool with pending steering stays pending until the tool reaches a terminal state",
+                "cancel during running tool marks the tool item cancelled and then promotes pending steering"
+              ],
+              "acceptance": [
+                "tool answers complete existing tool items rather than creating standalone assistant items",
+                "only pending tool items accept direct ToolResponse commands",
+                "tool items have explicit Completed, Failed, and Cancelled terminal states",
+                "a terminal tool response without pending steering starts assistant continuation for the same assistant turn",
+                "steering takeover preserves the interrupted assistant/tool exchange"
+              ]
+            }
         }
       ]
     },
@@ -368,7 +381,7 @@
       "tasks": [
         {
           "id": "T12",
-          "name": "Update provider prompt projection for multi-item user turns",
+          "name": "Update provider prompt projection for multi-item user turns and tool-result pairing",
           "depends_on": [
             "T8",
             "T11"
@@ -378,7 +391,7 @@
             "Current prompt projection implementation in src/agent/projection.rs",
             "Provider adapters that already consume PromptTurn text messages"
           ],
-          "description": "Update prompt projection so one user turn becomes one provider-facing user message, joining user items with blank lines in submission order. Include Done user turns and the active Submitting turn for the current call, exclude unrelated Pending turns, and preserve interrupted assistant history that should remain provider-visible.",
+          "description": "Update prompt projection so one user turn becomes one provider-facing user message, joining user items with blank lines in submission order. Include Done user turns and the active Submitting turn for the current call, exclude unrelated Pending turns, preserve interrupted assistant history that should remain provider-visible, and keep tool calls paired with their recorded outputs instead of flattening tool answers into assistant prose.",
           "files": {
             "create": [],
             "modify": [
@@ -390,11 +403,13 @@
               "multi-item user turns become one prompt user message joined by blank lines",
               "pending turns unrelated to the current call are excluded",
               "the active submitting turn is included in the current provider prompt",
-              "interrupted assistant history remains prompt-visible before promoted steering"
+              "interrupted assistant history remains prompt-visible before promoted steering",
+              "tool call and completed or cancelled tool output remain paired in prompt-visible history"
             ],
             "acceptance": [
               "providers continue consuming plain PromptTurn text",
-              "prompt ordering matches the durable turn history"
+              "prompt ordering matches the durable turn history",
+              "tool answers are not projected as assistant prose"
             ]
           }
         },
@@ -409,7 +424,7 @@
             "Current rendered session projection in src/ui/realm/projection.rs",
             "Existing stable-line behavior for pending user turns after streaming assistant tails"
           ],
-          "description": "Render UserTurn.items instead of UserTurn.content while preserving the current line-stability and scrollback-commit behavior. Keep pending steering visible immediately, keep later pending lines uncommitted behind unstable assistant output, and ensure any user-visible tool response items render consistently with assistant history.",
+          "description": "Render UserTurn.items instead of UserTurn.content while preserving the current line-stability and scrollback-commit behavior. Keep pending steering visible immediately, keep later pending lines uncommitted behind unstable assistant output, and render tool outputs and cancelled tool states from the owning tool items rather than from standalone tool-response items.",
           "files": {
             "create": [],
             "modify": [
@@ -422,11 +437,13 @@
             "tests": [
               "multi-item user turns render in submission order",
               "pending steering after a streaming assistant tail stays visible but uncommitted",
-              "existing finalized and interrupted assistant rendering still passes"
+              "existing finalized and interrupted assistant rendering still passes",
+              "completed or cancelled tool items render consistently with assistant history"
             ],
             "acceptance": [
               "rendered-session commit planning behavior is preserved",
-              "UI projection uses item-based user turns rather than ContentBlock storage"
+              "UI projection uses item-based user turns rather than ContentBlock storage",
+              "tool results render from tool items rather than standalone tool-response items"
             ]
           }
         }
@@ -471,7 +488,7 @@
             ],
             "acceptance": [
               "single pending-turn lifecycle language is consistent across Agent, UI, and tests",
-              "remaining helper names describe pending, submitting, and done states rather than queue behavior"
+              "remaining helper names describe pending, submitting, done, and cancelled tool states rather than queue behavior"
             ]
           }
         },
