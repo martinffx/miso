@@ -2675,7 +2675,7 @@ mod tests {
         model.view().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
-        assert_eq!(terminal.last_height, 7);
+        assert_eq!(terminal.last_height, 10);
         let rendered = terminal
             .terminal
             .backend()

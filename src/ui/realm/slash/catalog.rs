@@ -48,6 +48,9 @@ pub fn theme_catalog(active_theme: &str) -> Vec<PickerItem> {
     [
         ("default", "Default runtime theme"),
         ("catppuccin", "Catppuccin Mocha theme"),
+        ("dracula", "Dracula theme"),
+        ("gruvbox", "Gruvbox theme"),
+        ("solarized", "Solarized theme"),
     ]
     .into_iter()
     .map(|(value, description)| {
@@ -114,13 +117,16 @@ mod tests {
     }
 
     #[test]
-    fn theme_catalog_contains_default_and_catppuccin() {
+    fn theme_catalog_contains_configured_themes() {
         let themes = theme_catalog("default");
         let values = themes
             .iter()
             .map(|item| item.value.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(values, vec!["default", "catppuccin"]);
+        assert_eq!(
+            values,
+            vec!["default", "catppuccin", "dracula", "gruvbox", "solarized"]
+        );
     }
 
     #[test]
