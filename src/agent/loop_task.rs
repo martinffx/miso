@@ -477,9 +477,7 @@ async fn process_stream_command(
     }
 }
 
-fn map_tool_item_update_error(
-    err: crate::agent::types::ToolItemUpdateError,
-) -> AgentError {
+fn map_tool_item_update_error(err: crate::agent::types::ToolItemUpdateError) -> AgentError {
     match err {
         crate::agent::types::ToolItemUpdateError::NoActiveAssistantTurn => {
             AgentError::Other("tool responses require a paused assistant turn".to_string())
@@ -584,7 +582,7 @@ fn accept_submitting_turn_on_first_provider_event(session: &mut Session) {
 }
 
 fn recover_startup_gap_user_turn(session: &mut Session) {
-    if session.has_submitting_user_turn() && !session.is_in_flight() {
+    if session.has_submitting_user_turn() {
         let _ = session.revert_submitting_user_turn_to_pending();
     }
 }

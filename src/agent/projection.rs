@@ -174,7 +174,10 @@ mod tests {
     #[test]
     fn multi_item_user_turns_join_with_blank_lines() {
         let session = Session {
-            turns: vec![user_turn_with_items(&["first", "second", "third"], UserTurnStatus::Done)],
+            turns: vec![user_turn_with_items(
+                &["first", "second", "third"],
+                UserTurnStatus::Done,
+            )],
             ..Session::default()
         };
 

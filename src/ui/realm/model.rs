@@ -302,6 +302,7 @@ impl<T: MisoTerminal> Model<T> {
             TurnSummary::Streaming => {
                 crate::ui::realm::thinking_indicator::live_activity_status(self.status_tick)
             }
+            TurnSummary::AwaitingToolResponse => "awaiting tool response".to_string(),
             TurnSummary::Idle | TurnSummary::Interrupted | TurnSummary::Error(_) => String::new(),
         }
     }
@@ -309,6 +310,7 @@ impl<T: MisoTerminal> Model<T> {
     fn status_text(&self) -> String {
         match &self.turn {
             TurnSummary::Idle | TurnSummary::Streaming => String::new(),
+            TurnSummary::AwaitingToolResponse => String::new(),
             TurnSummary::Interrupted => "interrupted".to_string(),
             TurnSummary::Error(err) => {
                 format!("error: {}", SafeText::from_raw(err).as_str())
@@ -317,8 +319,10 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn turn_from_session(session: &Session) -> TurnSummary {
-        if session.is_in_flight() || !session.pending_user_turn_ids().is_empty() {
+        if session.is_in_flight() || session.has_ready_user_turn() {
             TurnSummary::Streaming
+        } else if session.has_active_assistant_turn() {
+            TurnSummary::AwaitingToolResponse
         } else if session.last_turn_interrupted() {
             TurnSummary::Interrupted
         } else {
@@ -809,8 +813,11 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self) {
-        let was_streaming = matches!(self.turn, TurnSummary::Streaming);
-        if was_streaming {
+        let has_active_work = matches!(
+            self.turn,
+            TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
+        );
+        if has_active_work {
             if self.command_sink.is_some() && !self.send_agent_command_or_error(Command::Cancel) {
                 self.redraw = true;
                 return;
@@ -1950,6 +1957,7 @@ mod tests {
     fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
         let mut session = Session::default();
         session.enqueue(UserMessage::new("hello"));
+
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
@@ -1958,6 +1966,24 @@ mod tests {
 
         assert_eq!(model.turn, TurnSummary::Streaming);
         assert_eq!(activity_text(&model), "⠋ working...");
+        assert_eq!(status_text(&model), "");
+    }
+
+    #[test]
+    fn awaiting_tool_response_snapshot_sets_active_waiting_status() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn(
+            "assistant asks",
+            TurnStatus::AwaitingToolResponse,
+        ));
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+        assert_eq!(model.turn, TurnSummary::AwaitingToolResponse);
+        assert_eq!(activity_text(&model), "awaiting tool response");
         assert_eq!(status_text(&model), "");
     }
 
@@ -2063,6 +2089,22 @@ mod tests {
         )
         .unwrap();
         model.turn = TurnSummary::Streaming;
+
+        model.update(UiMsg::Interrupt);
+
+        assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+        assert_eq!(model.turn, TurnSummary::Interrupted);
+        assert!(model.redraw);
+    }
+
+    #[test]
+    fn interrupt_sends_cancel_when_waiting_for_tool_response() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model.turn = TurnSummary::AwaitingToolResponse;
 
         model.update(UiMsg::Interrupt);
 

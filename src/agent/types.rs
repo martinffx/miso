@@ -397,10 +397,36 @@ impl Session {
     }
 
     pub fn revert_submitting_user_turn_to_pending(&mut self) -> Option<TurnId> {
-        if self.has_pending_user_turn() {
-            return None;
+        let submitting_index = self.turns.iter().position(
+            |turn| matches!(turn, Turn::User(user) if user.status == UserTurnStatus::Submitting),
+        )?;
+        let pending_index = self.turns.iter().position(
+            |turn| matches!(turn, Turn::User(user) if user.status == UserTurnStatus::Pending),
+        );
+
+        if let Some(pending_index) = pending_index {
+            let Turn::User(mut pending_user) = self.turns.remove(pending_index) else {
+                unreachable!("pending index must point to user turn");
+            };
+
+            let adjusted_submitting_index = if pending_index < submitting_index {
+                submitting_index - 1
+            } else {
+                submitting_index
+            };
+
+            let Turn::User(submitting_user) = &mut self.turns[adjusted_submitting_index] else {
+                unreachable!("submitting index must point to user turn");
+            };
+            submitting_user.status = UserTurnStatus::Pending;
+            submitting_user.items.append(&mut pending_user.items);
+            submitting_user.ended_at = pending_user.ended_at;
+            return Some(submitting_user.id);
         }
-        let user = self.submitting_user_turn_mut()?;
+
+        let Turn::User(user) = &mut self.turns[submitting_index] else {
+            unreachable!("submitting index must point to user turn");
+        };
         user.status = UserTurnStatus::Pending;
         Some(user.id)
     }
@@ -501,7 +527,10 @@ impl Session {
         let mut cancelled_any = false;
         for item in &mut assistant.items {
             if let Item::Tool(tool) = item
-                && tool.status == ToolItemStatus::Running
+                && matches!(
+                    tool.status,
+                    ToolItemStatus::Pending | ToolItemStatus::Running
+                )
             {
                 tool.status = ToolItemStatus::Cancelled;
                 cancelled_any = true;
@@ -611,7 +640,10 @@ impl Session {
                 if matches!(
                     assistant.status,
                     TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-                ) => Some(assistant),
+                ) =>
+            {
+                Some(assistant)
+            }
             Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
         })
     }
@@ -851,7 +883,10 @@ mod tests {
 
         assert_eq!(session.submitting_user_turn_id(), Some(turn_id));
         assert_eq!(session.pending_user_turn_id(), None);
-        assert_eq!(user_turn_status(&session.turns[0]), Some(UserTurnStatus::Submitting));
+        assert_eq!(
+            user_turn_status(&session.turns[0]),
+            Some(UserTurnStatus::Submitting)
+        );
     }
 
     #[test]
@@ -863,7 +898,10 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(session.turns.len(), 1);
         assert_eq!(session.pending_user_turn_id(), Some(first));
-        assert_eq!(user_turn_items(&session.turns[0]), Some(vec!["first", "second"]));
+        assert_eq!(
+            user_turn_items(&session.turns[0]),
+            Some(vec!["first", "second"])
+        );
     }
 
     #[test]
@@ -876,7 +914,10 @@ mod tests {
         assert_eq!(promoted, Some(id));
         assert_eq!(session.pending_user_turn_id(), None);
         assert_eq!(session.submitting_user_turn_id(), Some(id));
-        assert_eq!(user_turn_status(&session.turns[0]), Some(UserTurnStatus::Submitting));
+        assert_eq!(
+            user_turn_status(&session.turns[0]),
+            Some(UserTurnStatus::Submitting)
+        );
     }
 
     #[test]
@@ -888,7 +929,10 @@ mod tests {
 
         assert_eq!(done, Some(id));
         assert_eq!(session.submitting_user_turn_id(), None);
-        assert_eq!(user_turn_status(&session.turns[0]), Some(UserTurnStatus::Done));
+        assert_eq!(
+            user_turn_status(&session.turns[0]),
+            Some(UserTurnStatus::Done)
+        );
     }
 
     #[test]
@@ -901,7 +945,10 @@ mod tests {
         assert_eq!(reverted, Some(id));
         assert_eq!(session.pending_user_turn_id(), Some(id));
         assert_eq!(session.submitting_user_turn_id(), None);
-        assert_eq!(user_turn_status(&session.turns[0]), Some(UserTurnStatus::Pending));
+        assert_eq!(
+            user_turn_status(&session.turns[0]),
+            Some(UserTurnStatus::Pending)
+        );
     }
 
     #[test]
@@ -912,15 +959,24 @@ mod tests {
 
         let reverted = session.revert_submitting_user_turn_to_pending();
 
-        assert_eq!(reverted, None);
-        assert_eq!(session.submitting_user_turn_id(), Some(submitting));
-        assert_eq!(session.pending_user_turn_id(), Some(pending));
+        assert_eq!(reverted, Some(submitting));
+        assert_eq!(session.submitting_user_turn_id(), None);
+        assert_eq!(session.pending_user_turn_id(), Some(submitting));
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(
+            user_turn_items(&session.turns[0]),
+            Some(vec!["first", "second"])
+        );
+        assert_ne!(submitting, pending);
     }
 
     #[test]
     fn validate_rejects_multiple_pending_user_turns() {
         let session = Session {
-            turns: vec![user_turn(UserTurnStatus::Pending), user_turn(UserTurnStatus::Pending)],
+            turns: vec![
+                user_turn(UserTurnStatus::Pending),
+                user_turn(UserTurnStatus::Pending),
+            ],
             ..Session::default()
         };
 
@@ -949,7 +1005,10 @@ mod tests {
     #[test]
     fn validate_accepts_multiple_done_user_turns() {
         let session = Session {
-            turns: vec![user_turn(UserTurnStatus::Done), user_turn(UserTurnStatus::Done)],
+            turns: vec![
+                user_turn(UserTurnStatus::Done),
+                user_turn(UserTurnStatus::Done),
+            ],
             ..Session::default()
         };
 
@@ -1028,7 +1087,10 @@ mod tests {
             .complete_tool_item(tool_id, UserMessage::new("approved"))
             .unwrap();
 
-        assert_eq!(session.tool_item_status(tool_id), Some(ToolItemStatus::Completed));
+        assert_eq!(
+            session.tool_item_status(tool_id),
+            Some(ToolItemStatus::Completed)
+        );
         assert_eq!(session.tool_item_output(tool_id), Some("approved"));
     }
 
@@ -1076,7 +1138,7 @@ mod tests {
     #[test]
     fn cancel_running_tool_items_marks_running_tools_cancelled() {
         let (running_id, running_tool) = tool_item(ToolItemStatus::Running, None);
-        let (_pending_id, pending_tool) = tool_item(ToolItemStatus::Pending, None);
+        let (pending_id, pending_tool) = tool_item(ToolItemStatus::Pending, None);
         let mut session = Session {
             turns: vec![assistant_turn(
                 TurnStatus::Streaming,
@@ -1087,8 +1149,15 @@ mod tests {
 
         assert!(session.cancel_running_tool_items());
 
-        assert_eq!(session.tool_item_status(running_id), Some(ToolItemStatus::Cancelled));
-        assert_eq!(session.has_running_tool_item(), false);
+        assert_eq!(
+            session.tool_item_status(running_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+        assert_eq!(
+            session.tool_item_status(pending_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+        assert!(!session.has_running_tool_item());
     }
 
     #[test]

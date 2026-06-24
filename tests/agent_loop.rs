@@ -7,8 +7,7 @@ use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{AgentEvent, Command};
 use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::types::{
-    CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage,
-    UserTurnStatus,
+    CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };
 use miso::project::Project;
 use miso::provider::trait_def::Provider;
@@ -56,7 +55,9 @@ impl Provider for BlockingStartupProvider {
         _session_id: Uuid,
         _prompt: &[PromptTurn],
         _settings: &CallSettings,
-    ) -> impl std::future::Future<Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> + Send {
+    ) -> impl std::future::Future<
+        Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+    > + Send {
         async move {
             futures::future::pending::<()>().await;
             Box::pin(stream::iter(vec![ProviderEvent::Done {
@@ -446,7 +447,12 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
-            && session.turns().get(1).and_then(assistant_turn_text).as_deref() == Some("partial")
+            && session
+                .turns()
+                .get(1)
+                .and_then(assistant_turn_text)
+                .as_deref()
+                == Some("partial")
     })
     .await;
 
@@ -474,7 +480,10 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
         panic!("expected second turn to be a user turn");
     };
     assert_eq!(session.pending_user_turn_id(), Some(user.id()));
-    assert_eq!(user_turn_status(&session.turns()[2]), Some(UserTurnStatus::Pending));
+    assert_eq!(
+        user_turn_status(&session.turns()[2]),
+        Some(UserTurnStatus::Pending)
+    );
 }
 
 #[tokio::test]
@@ -523,7 +532,8 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 3
             && session.pending_user_turn_id().is_some()
-            && session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+            && session.turns().get(1).and_then(assistant_turn_status)
+                == Some(TurnStatus::Interrupted)
     })
     .await;
 
@@ -596,7 +606,8 @@ async fn assistant_terminal_state_promotes_pending_steering() {
                         yield ProviderEvent::TextDelta("partial".to_string());
                         release_first.notified().await;
                         yield ProviderEvent::Done { stop_reason: StopReason::EndTurn };
-                    }) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+                    })
+                        as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
                 } else {
                     Box::pin(futures::stream::pending())
                         as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
@@ -629,7 +640,12 @@ async fn assistant_terminal_state_promotes_pending_steering() {
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
-            && session.turns().get(1).and_then(assistant_turn_text).as_deref() == Some("partial")
+            && session
+                .turns()
+                .get(1)
+                .and_then(assistant_turn_text)
+                .as_deref()
+                == Some("partial")
     })
     .await;
 
@@ -720,7 +736,8 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
                     Box::pin(async_stream! {
                         yield ProviderEvent::TextDelta("partial".to_string());
                         release_first.notified().await;
-                    }) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+                    })
+                        as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
                 } else {
                     Box::pin(futures::stream::pending())
                         as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
@@ -753,7 +770,12 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
-            && session.turns().get(1).and_then(assistant_turn_text).as_deref() == Some("partial")
+            && session
+                .turns()
+                .get(1)
+                .and_then(assistant_turn_text)
+                .as_deref()
+                == Some("partial")
     })
     .await;
 
@@ -878,7 +900,8 @@ async fn tool_response_completes_the_matching_tool_item_output() {
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let (session, tool_item_id) = paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
+    let (session, tool_item_id) =
+        paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
@@ -906,9 +929,15 @@ async fn tool_response_completes_the_matching_tool_item_output() {
 
     assert_eq!(session.turns().len(), 2);
     assert!(session.pending_user_turn_id().is_none());
-    assert_eq!(session.tool_item_status(tool_item_id), Some(ToolItemStatus::Completed));
+    assert_eq!(
+        session.tool_item_status(tool_item_id),
+        Some(ToolItemStatus::Completed)
+    );
     assert_eq!(session.tool_item_output(tool_item_id), Some("approved"));
-    assert_eq!(assistant_turn_text(&session.turns()[1]).as_deref(), Some("assistant asks: continued"));
+    assert_eq!(
+        assistant_turn_text(&session.turns()[1]).as_deref(),
+        Some("assistant asks: continued")
+    );
     let prompts = observations.prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 1);
     assert_eq!(
@@ -918,7 +947,9 @@ async fn tool_response_completes_the_matching_tool_item_output() {
                 content: "first".to_string(),
             },
             PromptTurn::Assistant {
-                content: "assistant asks: \n\n[tool: approval]\ninput: Need approval?\noutput: approved".to_string(),
+                content:
+                    "assistant asks: \n\n[tool: approval]\ninput: Need approval?\noutput: approved"
+                        .to_string(),
             },
         ]
     );
@@ -933,8 +964,10 @@ async fn tool_response_rejects_unknown_tool_item_ids() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) = start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let (session, _tool_item_id) = paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
+    let (runtime, _session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (session, _tool_item_id) =
+        paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
@@ -964,8 +997,10 @@ async fn tool_response_rejects_terminal_tool_items() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) = start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let (session, tool_item_id) = paused_tool_session("first", "assistant asks: ", ToolItemStatus::Completed);
+    let (runtime, _session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (session, tool_item_id) =
+        paused_tool_session("first", "assistant asks: ", ToolItemStatus::Completed);
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
@@ -1023,7 +1058,8 @@ async fn tool_response_rejects_running_tool_items() {
 }
 
 #[tokio::test]
-async fn running_tool_with_pending_steering_stays_pending_until_the_tool_reaches_a_terminal_state() {
+async fn running_tool_with_pending_steering_stays_pending_until_the_tool_reaches_a_terminal_state()
+{
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
@@ -1032,8 +1068,10 @@ async fn running_tool_with_pending_steering_stays_pending_until_the_tool_reaches
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, _session) = start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let (session, tool_item_id) = paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
+    let (runtime, _session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (session, tool_item_id) =
+        paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
@@ -1058,12 +1096,16 @@ async fn running_tool_with_pending_steering_stays_pending_until_the_tool_reaches
     let _ = handle.await;
 
     assert!(session.pending_user_turn_id().is_some());
-    assert_eq!(session.tool_item_status(tool_item_id), Some(ToolItemStatus::Running));
+    assert_eq!(
+        session.tool_item_status(tool_item_id),
+        Some(ToolItemStatus::Running)
+    );
     assert!(observations.prompts.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promotes_pending_steering() {
+async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promotes_pending_steering()
+ {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
@@ -1074,7 +1116,8 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
     let store = session_store(dir.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let (session, tool_item_id) = paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
+    let (session, tool_item_id) =
+        paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
@@ -1085,7 +1128,10 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("second")))
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.pending_user_turn_id().is_some()).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.pending_user_turn_id().is_some()
+    })
+    .await;
 
     cmd_tx.send(Command::Cancel).unwrap();
 
@@ -1101,7 +1147,52 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
     handle.abort();
     let _ = handle.await;
 
-    assert_eq!(session.tool_item_status(tool_item_id), Some(ToolItemStatus::Cancelled));
+    assert_eq!(
+        session.tool_item_status(tool_item_id),
+        Some(ToolItemStatus::Cancelled)
+    );
+    let persisted = store.read(session.id()).unwrap();
+    assert_eq!(
+        persisted.session.tool_item_status(tool_item_id),
+        Some(ToolItemStatus::Cancelled)
+    );
+}
+
+#[tokio::test]
+async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
+
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, _session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (session, tool_item_id) =
+        paused_tool_session("first", "assistant asks: ", ToolItemStatus::Pending);
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    let _ = next_snapshot(&mut event_rx).await;
+
+    cmd_tx.send(Command::Cancel).unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+            && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Cancelled)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        session.tool_item_status(tool_item_id),
+        Some(ToolItemStatus::Cancelled)
+    );
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
         persisted.session.tool_item_status(tool_item_id),
@@ -1753,7 +1844,8 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
-    let submitting = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
+    let submitting =
+        wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
     cmd_tx.send(Command::Cancel).unwrap();
 
     let cancelled = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1773,7 +1865,10 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
         user_turn_text(&cancelled.turns()[0]).as_deref(),
         Some("hello")
     );
-    assert_eq!(user_turn_status(&cancelled.turns()[0]), Some(UserTurnStatus::Pending));
+    assert_eq!(
+        user_turn_status(&cancelled.turns()[0]),
+        Some(UserTurnStatus::Pending)
+    );
     assert!(persisted.session.pending_user_turn_id().is_some());
 }
 
@@ -1788,13 +1883,19 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, BlockingStartupProvider, settings, session, runtime,
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        settings,
+        session,
+        runtime,
     ));
 
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
-    let submitting = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
+    let submitting =
+        wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
 
     cmd_tx.send(Command::NewSession).unwrap();
 
@@ -1824,18 +1925,28 @@ async fn switch_session_during_submitting_gap_preserves_recoverable_user_turn_st
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, BlockingStartupProvider, settings, session, runtime,
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        settings,
+        session,
+        runtime,
     ));
 
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
-    let submitting = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
+    let submitting =
+        wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
 
-    cmd_tx.send(Command::SwitchSession(next_session.id())).unwrap();
+    cmd_tx
+        .send(Command::SwitchSession(next_session.id()))
+        .unwrap();
 
-    let switched =
-        wait_for_snapshot(&mut event_rx, 500, |session| session.id() == next_session.id()).await;
+    let switched = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.id() == next_session.id()
+    })
+    .await;
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -1857,13 +1968,19 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
-        cmd_rx, event_tx, BlockingStartupProvider, settings, session, runtime,
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        settings,
+        session,
+        runtime,
     ));
 
     cmd_tx
         .send(Command::Enqueue(UserMessage::new("hello")))
         .unwrap();
-    let submitting = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
+    let submitting =
+        wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
 
     cmd_tx.send(Command::Shutdown).unwrap();
     let _ = handle.await;
@@ -1950,8 +2067,9 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
     cmd_tx.send(Command::Cancel).unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         !session.is_in_flight()
-            && session.submitting_user_turn_id().is_some()
+            && session.submitting_user_turn_id().is_none()
             && session.pending_user_turn_id().is_some()
+            && user_turn_text(&session.turns()[0]).as_deref() == Some("first\n\nsecond")
     })
     .await;
 
@@ -1977,7 +2095,8 @@ async fn first_text_event_marks_submitting_user_turn_done() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) = start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
@@ -1996,7 +2115,10 @@ async fn first_text_event_marks_submitting_user_turn_done() {
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(user_turn_status(&session.turns()[0]), Some(UserTurnStatus::Done));
+    assert_eq!(
+        user_turn_status(&session.turns()[0]),
+        Some(UserTurnStatus::Done)
+    );
 }
 
 #[tokio::test]
@@ -2012,7 +2134,8 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) = start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
@@ -2031,7 +2154,10 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(assistant_turn_text(&session.turns()[1]).as_deref(), Some(""));
+    assert_eq!(
+        assistant_turn_text(&session.turns()[1]).as_deref(),
+        Some("")
+    );
 }
 
 #[tokio::test]
@@ -2039,17 +2165,20 @@ async fn provider_error_before_first_event_reverts_submitting_to_pending() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
-        vec![StreamScript::Finite(vec![ProviderEvent::Error(ProviderError::Api {
-            message: "startup failed".to_string(),
-            status_code: Some(503),
-            error_code: None,
-        })])],
+        vec![StreamScript::Finite(vec![ProviderEvent::Error(
+            ProviderError::Api {
+                message: "startup failed".to_string(),
+                status_code: Some(503),
+                error_code: None,
+            },
+        )])],
         ProviderObservations::default(),
     );
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) = start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
@@ -2068,7 +2197,10 @@ async fn provider_error_before_first_event_reverts_submitting_to_pending() {
     let _ = handle.await;
 
     let persisted = store.read(session.id()).unwrap();
-    assert_eq!(persisted.session.pending_user_turn_id(), session.pending_user_turn_id());
+    assert_eq!(
+        persisted.session.pending_user_turn_id(),
+        session.pending_user_turn_id()
+    );
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 }
 
@@ -2076,11 +2208,15 @@ async fn provider_error_before_first_event_reverts_submitting_to_pending() {
 async fn stream_end_before_first_event_does_not_create_empty_interrupted_assistant_turn() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-    let provider = ScriptedProvider::new(vec![StreamScript::Finite(vec![])], ProviderObservations::default());
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![])],
+        ProviderObservations::default(),
+    );
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let (runtime, session) = start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
 
     let handle = tokio::spawn(agent_task(
         cmd_rx, event_tx, provider, settings, session, runtime,
