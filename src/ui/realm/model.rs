@@ -1121,9 +1121,9 @@ mod tests {
     use super::*;
     use crate::agent::protocol::Command;
     use crate::agent::types::{
-        AssistantTurn, CallSettings, Item, ResponseItem, Session, ThinkingItem,
-        ThinkingItemStatus, ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage,
-        UserTurn, UserTurnStatus,
+        AssistantTurn, CallSettings, Item, ResponseItem, Session, ThinkingItem, ThinkingItemStatus,
+        ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage, UserTurn,
+        UserTurnStatus,
     };
     use crate::ui::realm::projection::render_session_lines_with_style;
     use crate::ui::realm::types::{Id, UiMsg};
@@ -1956,7 +1956,7 @@ mod tests {
     #[test]
     fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
         let mut session = Session::default();
-        session.enqueue(UserMessage::new("hello"));
+        session.append_to_pending_user_turn(UserMessage::new("hello"));
 
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))

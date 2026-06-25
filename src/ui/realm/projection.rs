@@ -178,6 +178,7 @@ impl BadgeRender {
             ToolItemStatus::Running => Self::new("running", BadgeTone::Info),
             ToolItemStatus::Completed => Self::new("completed", BadgeTone::Ok),
             ToolItemStatus::Failed => Self::new("failed", BadgeTone::Bad),
+            ToolItemStatus::Cancelled => Self::new("cancelled", BadgeTone::Warn),
         }
     }
 }
@@ -980,11 +981,9 @@ pub(crate) fn render_session_lines_with_style_and_tick(
                 if matches!(
                     assistant.status,
                     TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-                )
-                    && assistant.items.iter().any(
-                        |item| matches!(item, Item::Response(response) if response.text.is_empty()),
-                    )
-                {
+                ) && assistant.items.iter().any(
+                    |item| matches!(item, Item::Response(response) if response.text.is_empty()),
+                ) {
                     stable_prefix_open = false;
                 }
             }
@@ -1066,58 +1065,6 @@ fn user_turn_text(user: &UserTurn) -> String {
         .map(|item| item.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-fn assistant_turn_text(assistant: &AssistantTurn) -> String {
-    assistant_item_texts(&assistant.items).join("\n\n")
-}
-
-fn assistant_item_texts(items: &[Item]) -> Vec<String> {
-    let mut blocks = Vec::new();
-    let mut response = String::new();
-
-    for item in items {
-        match item {
-            Item::Response(chunk) => response.push_str(&chunk.text),
-            Item::Thinking(_) => {}
-            Item::Tool(tool) => {
-                if !response.is_empty() {
-                    blocks.push(std::mem::take(&mut response));
-                }
-                if let Some(block) = render_tool_item(tool) {
-                    blocks.push(block);
-                }
-            }
-        }
-    }
-
-    if !response.is_empty() {
-        blocks.push(response);
-    }
-
-    blocks
-}
-
-fn render_tool_item(tool: &ToolItem) -> Option<String> {
-    match tool.status {
-        ToolItemStatus::Completed => Some(format!(
-            "[tool: {}]\ninput: {}\noutput: {}",
-            tool.name,
-            tool.input,
-            tool.output.as_deref().unwrap_or("")
-        )),
-        ToolItemStatus::Failed => Some(format!(
-            "[tool: {}]\ninput: {}\nerror: {}",
-            tool.name,
-            tool.input,
-            tool.output.as_deref().unwrap_or("failed")
-        )),
-        ToolItemStatus::Cancelled => Some(format!(
-            "[tool: {}]\ninput: {}\nstatus: cancelled",
-            tool.name, tool.input
-        )),
-        ToolItemStatus::Pending | ToolItemStatus::Running => None,
-    }
 }
 
 #[cfg(test)]
@@ -1252,7 +1199,7 @@ mod tests {
 
         assert_eq!(
             line_texts(&rendered.lines),
-            ["first", "", "second", "", "third"]
+            ["> first", "> ", "> second", "> ", "> third"]
         );
         assert_eq!(rendered.stable_line_count, 5);
     }
@@ -1388,11 +1335,11 @@ mod tests {
         assert_eq!(
             line_texts(&rendered.lines),
             [
-                "assistant asks:",
+                "⏺ assistant asks:",
                 "",
-                "[tool: approval]",
-                "input: Need approval?",
-                "output: approved",
+                "⏺ approval(Need approval?)",
+                "  - Need approval?",
+                "    approved",
             ]
         );
         assert_eq!(rendered.stable_line_count, 5);
@@ -1433,9 +1380,18 @@ mod tests {
 
         assert_eq!(
             line_texts(&rendered.lines),
-            ["first", "stable", "partial", "follow up", "", "with detail"]
+            [
+                "> first",
+                "",
+                "⏺ stable",
+                "  partial",
+                "",
+                "> follow up",
+                "> ",
+                "> with detail",
+            ]
         );
-        assert_eq!(rendered.stable_line_count, 2);
+        assert_eq!(rendered.stable_line_count, 3);
     }
 
     #[test]
