@@ -159,17 +159,18 @@ fn validate_record(record: &SessionRecord) -> Result<(), SessionStoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::UserMessage;
+    use crate::agent::types::{Turn, UserMessage, UserTurn, UserTurnStatus};
     use chrono::Duration;
     use std::path::Path;
 
     fn session_record(updated_at: DateTime<Utc>) -> SessionRecord {
         let created_at = updated_at - Duration::seconds(5);
         let mut session = Session::default();
-        session.enqueue(UserMessage::new("hello"));
+        session.create_submitting_user_turn(UserMessage::new("hello"));
+        let _ = session.mark_submitting_user_turn_done();
         session.start_assistant_turn();
         session.append_response_text("world");
-        session.finalize_assistant_turn();
+        session.finalize_assistant_turn().unwrap();
 
         SessionRecord {
             id: session.id(),
@@ -271,8 +272,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let mut session = Session::default();
-        let _ = session.enqueue(UserMessage::new("hello"));
-        let _ = session.take_pending_user_turns_for_call();
+        let _ = session.create_submitting_user_turn(UserMessage::new("hello"));
         session.start_assistant_turn();
         session.append_response_text("partial");
         let record = SessionRecord {
@@ -287,6 +287,43 @@ mod tests {
         std::fs::write(&path, serde_json::to_string_pretty(&record).unwrap()).unwrap();
 
         let err = store.read(record.id).unwrap_err();
+
+        assert!(matches!(err, SessionStoreError::Validation(_)));
+    }
+
+    #[test]
+    fn write_rejects_multiple_pending_user_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let now = Utc::now();
+        let session = Session {
+            turns: vec![
+                Turn::User(UserTurn {
+                    id: Uuid::new_v4(),
+                    started_at: now,
+                    ended_at: now,
+                    items: vec![],
+                    status: UserTurnStatus::Pending,
+                }),
+                Turn::User(UserTurn {
+                    id: Uuid::new_v4(),
+                    started_at: now,
+                    ended_at: now,
+                    items: vec![],
+                    status: UserTurnStatus::Pending,
+                }),
+            ],
+            ..Session::default()
+        };
+        let record = SessionRecord {
+            id: session.id(),
+            branch: Some("feat/session-storage".to_string()),
+            created_at: now - Duration::seconds(5),
+            updated_at: now,
+            session,
+        };
+
+        let err = store.write(&record).unwrap_err();
 
         assert!(matches!(err, SessionStoreError::Validation(_)));
     }

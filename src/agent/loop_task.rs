@@ -26,7 +26,7 @@ pub async fn agent_task<P: Provider>(
     let mut session = initial_session;
     let mut runtime_settings = initial_settings;
     session.replace_settings(runtime_settings.clone());
-    let mut allow_startup_call = !session.pending_user_turn_ids().is_empty();
+    let mut allow_startup_call = has_user_turn_provider_start(&session);
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
 
@@ -37,8 +37,8 @@ pub async fn agent_task<P: Provider>(
     loop {
         if allow_startup_call
             && active_stream.is_none()
-            && !session.pending_user_turn_ids().is_empty()
             && !session.is_in_flight()
+            && can_start_provider_call(&session)
         {
             match wait_for_stream_start(
                 &provider,
@@ -51,12 +51,7 @@ pub async fn agent_task<P: Provider>(
             )
             .await?
             {
-                StartupAction::Started(stream, pending_turn_ids) => {
-                    let _ = session.take_pending_user_turns(&pending_turn_ids);
-                    session.start_assistant_turn();
-                    if !send_snapshot(&event_tx, &session).await {
-                        break;
-                    }
+                StartupAction::Started(stream) => {
                     active_stream = Some(stream);
                 }
                 StartupAction::Aborted => {}
@@ -110,7 +105,7 @@ pub async fn agent_task<P: Provider>(
                 }
             }
             maybe_event = stream.next() => {
-                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx).await {
+                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call).await {
                     StreamEventAction::Continue => {}
                     StreamEventAction::DropStream => active_stream = None,
                     StreamEventAction::Shutdown => break,
@@ -123,10 +118,7 @@ pub async fn agent_task<P: Provider>(
 }
 
 enum StartupAction {
-    Started(
-        Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
-        Vec<crate::agent::types::TurnId>,
-    ),
+    Started(Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>),
     Aborted,
     Shutdown,
 }
@@ -140,8 +132,12 @@ async fn wait_for_stream_start<P: Provider>(
     runtime_settings: &mut CallSettings,
     allow_startup_call: &mut bool,
 ) -> Result<StartupAction, AgentError> {
-    let pending_turn_ids = session.pending_user_turn_ids().to_vec();
-    let startup_prompt = prompt_turns_for_pending_call(session, &pending_turn_ids);
+    let continuation_start = session.has_assistant_continuation_ready();
+
+    if !continuation_start && !session.has_submitting_user_turn() {
+        let _ = session.promote_pending_user_turn_to_submitting();
+    }
+    let startup_prompt = prompt_turns_for_pending_call(session);
     let startup_settings = runtime_settings.clone();
     let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
     tokio::pin!(startup);
@@ -152,15 +148,33 @@ async fn wait_for_stream_start<P: Provider>(
             cmd = command_rx.recv() => {
                 match cmd {
                     Some(Command::Enqueue(msg)) => {
-                        session.enqueue(msg);
+                        session.append_to_pending_user_turn(msg);
                         persist_boundary(session_runtime, session, event_tx).await;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
                         }
                     }
+                    Some(Command::ToolResponse { .. }) => {
+                        if !send_error(
+                            event_tx,
+                            AgentError::Other(
+                                "tool responses require a paused assistant turn".to_string(),
+                            ),
+                        )
+                        .await
+                        {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                    }
                     Some(Command::Cancel) => {
-                        let _ = session.take_pending_user_turns_for_call();
-                        *allow_startup_call = false;
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                            *allow_startup_call = session.has_pending_user_turn();
+                        } else {
+                            let _ = session.revert_submitting_user_turn_to_pending();
+                            *allow_startup_call = false;
+                        }
                         persist_boundary(session_runtime, session, event_tx).await;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
@@ -168,10 +182,22 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Aborted);
                     }
                     Some(Command::Shutdown) => {
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                        } else {
+                            recover_startup_gap_user_turn(session);
+                        }
                         shutdown_without_stream(session, session_runtime, event_tx).await?;
                         return Ok(StartupAction::Shutdown);
                     }
                     Some(Command::NewSession) => {
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                        } else {
+                            recover_startup_gap_user_turn(session);
+                        }
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
@@ -190,6 +216,12 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::SwitchSession(session_id)) => {
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                        } else {
+                            recover_startup_gap_user_turn(session);
+                        }
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
@@ -197,7 +229,7 @@ async fn wait_for_stream_start<P: Provider>(
                             Ok(mut next_session) => {
                                 next_session.replace_settings(runtime_settings.clone());
                                 *session = next_session;
-                                *allow_startup_call = !session.pending_user_turn_ids().is_empty();
+                                *allow_startup_call = has_user_turn_provider_start(session);
                                 if !send_snapshot(event_tx, session).await {
                                     return Ok(StartupAction::Shutdown);
                                 }
@@ -214,13 +246,22 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Aborted);
                     }
                     None => {
+                        if continuation_start {
+                            let _ = session.cancel_running_tool_items();
+                            session.interrupt_assistant_turn();
+                        } else {
+                            recover_startup_gap_user_turn(session);
+                        }
                         shutdown_without_stream(session, session_runtime, event_tx).await?;
                         return Ok(StartupAction::Shutdown);
                     }
                 }
             }
             stream = &mut startup => {
-                return Ok(StartupAction::Started(stream, pending_turn_ids));
+                if continuation_start {
+                    let _ = session.resume_assistant_continuation();
+                }
+                return Ok(StartupAction::Started(stream));
             }
         }
     }
@@ -241,14 +282,53 @@ async fn process_idle_command(
 ) -> Result<IdleAction, AgentError> {
     match cmd {
         Command::Enqueue(msg) => {
-            session.enqueue(msg);
+            if session.has_active_assistant_turn() || session.has_pending_user_turn() {
+                session.append_to_pending_user_turn(msg);
+            } else {
+                session.create_submitting_user_turn(msg);
+            }
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
             }
             Ok(IdleAction::Continue)
         }
-        Command::Cancel => Ok(IdleAction::Continue),
+        Command::ToolResponse {
+            tool_item_id,
+            response,
+        } => {
+            if let Err(err) = session.complete_tool_item(tool_item_id, response) {
+                if !send_error(event_tx, map_tool_item_update_error(err)).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+                return Ok(IdleAction::Continue);
+            }
+
+            if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                session.interrupt_assistant_turn();
+                *allow_startup_call = true;
+            } else if session.has_assistant_continuation_ready() {
+                *allow_startup_call = true;
+            }
+
+            persist_boundary(session_runtime, session, event_tx).await;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            Ok(IdleAction::Continue)
+        }
+        Command::Cancel => {
+            if session.has_active_assistant_turn() {
+                let _ = session.cancel_running_tool_items();
+                session.interrupt_assistant_turn();
+                *allow_startup_call = session.has_pending_user_turn();
+                persist_boundary(session_runtime, session, event_tx).await;
+                if !send_snapshot(event_tx, session).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+            }
+            Ok(IdleAction::Continue)
+        }
         Command::Shutdown => {
             shutdown_without_stream(session, session_runtime, event_tx).await?;
             Ok(IdleAction::Shutdown)
@@ -276,7 +356,7 @@ async fn process_idle_command(
             Ok(mut next_session) => {
                 next_session.replace_settings(runtime_settings.clone());
                 *session = next_session;
-                *allow_startup_call = !session.pending_user_turn_ids().is_empty();
+                *allow_startup_call = has_user_turn_provider_start(session);
                 if !send_snapshot(event_tx, session).await {
                     return Ok(IdleAction::Shutdown);
                 }
@@ -308,15 +388,33 @@ async fn process_stream_command(
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
         Some(Command::Enqueue(msg)) => {
-            session.enqueue(msg);
+            session.append_to_pending_user_turn(msg);
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown);
             }
             Ok(StreamCommandAction::Continue)
         }
+        Some(Command::ToolResponse { .. }) => {
+            if !send_error(
+                event_tx,
+                AgentError::Other("tool responses require a paused assistant turn".to_string()),
+            )
+            .await
+            {
+                return Ok(StreamCommandAction::Shutdown);
+            }
+            Ok(StreamCommandAction::Continue)
+        }
         Some(Command::Cancel) => {
-            session.interrupt_assistant_turn();
+            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
+                recover_startup_gap_user_turn(session);
+                *allow_startup_call = false;
+            } else {
+                let _ = session.cancel_running_tool_items();
+                session.interrupt_assistant_turn();
+                *allow_startup_call = session.has_pending_user_turn();
+            }
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown);
@@ -324,13 +422,23 @@ async fn process_stream_command(
             Ok(StreamCommandAction::DropStream)
         }
         Some(Command::Shutdown) => {
-            session.interrupt_assistant_turn();
+            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
+                recover_startup_gap_user_turn(session);
+            } else {
+                let _ = session.cancel_running_tool_items();
+                session.interrupt_assistant_turn();
+            }
             persist_required(session_runtime, session, event_tx).await?;
             let _ = send_snapshot(event_tx, session).await;
             Ok(StreamCommandAction::Shutdown)
         }
         Some(Command::NewSession) => {
-            session.interrupt_assistant_turn();
+            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
+                recover_startup_gap_user_turn(session);
+            } else {
+                let _ = session.cancel_running_tool_items();
+                session.interrupt_assistant_turn();
+            }
             persist_required(session_runtime, session, event_tx).await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
@@ -348,13 +456,18 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::SwitchSession(session_id)) => {
-            session.interrupt_assistant_turn();
+            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
+                recover_startup_gap_user_turn(session);
+            } else {
+                let _ = session.cancel_running_tool_items();
+                session.interrupt_assistant_turn();
+            }
             persist_required(session_runtime, session, event_tx).await?;
             match session_runtime.switch_to(session_id) {
                 Ok(mut next_session) => {
                     next_session.replace_settings(runtime_settings.clone());
                     *session = next_session;
-                    *allow_startup_call = !session.pending_user_turn_ids().is_empty();
+                    *allow_startup_call = has_user_turn_provider_start(session);
                     if !send_snapshot(event_tx, session).await {
                         return Ok(StreamCommandAction::Shutdown);
                     }
@@ -371,10 +484,32 @@ async fn process_stream_command(
             Ok(StreamCommandAction::DropStream)
         }
         None => {
-            session.interrupt_assistant_turn();
+            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
+                recover_startup_gap_user_turn(session);
+            } else {
+                let _ = session.cancel_running_tool_items();
+                session.interrupt_assistant_turn();
+            }
             persist_required(session_runtime, session, event_tx).await?;
             let _ = send_snapshot(event_tx, session).await;
             Ok(StreamCommandAction::Shutdown)
+        }
+    }
+}
+
+fn map_tool_item_update_error(err: crate::agent::types::ToolItemUpdateError) -> AgentError {
+    match err {
+        crate::agent::types::ToolItemUpdateError::NoActiveAssistantTurn => {
+            AgentError::Other("tool responses require a paused assistant turn".to_string())
+        }
+        crate::agent::types::ToolItemUpdateError::UnknownToolItem => {
+            AgentError::Other("unknown tool item".to_string())
+        }
+        crate::agent::types::ToolItemUpdateError::RunningToolItem => {
+            AgentError::Other("running tool item cannot accept a response".to_string())
+        }
+        crate::agent::types::ToolItemUpdateError::TerminalToolItem => {
+            AgentError::Other("terminal tool item cannot accept a response".to_string())
         }
     }
 }
@@ -390,9 +525,11 @@ async fn handle_stream_event(
     session_runtime: &mut SessionRuntime,
     maybe_event: Option<ProviderEvent>,
     event_tx: &mpsc::Sender<AgentEvent>,
+    allow_startup_call: &mut bool,
 ) -> StreamEventAction {
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
+            accept_submitting_turn_on_first_provider_event(session);
             session.append_response_text(&delta);
             if !send_snapshot(event_tx, session).await {
                 return StreamEventAction::Shutdown;
@@ -400,7 +537,9 @@ async fn handle_stream_event(
             StreamEventAction::Continue
         }
         Some(ProviderEvent::Done { stop_reason }) => {
-            session.finalize_assistant_turn();
+            accept_submitting_turn_on_first_provider_event(session);
+            let _ = session.finalize_assistant_turn();
+            *allow_startup_call = session.has_pending_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
             let _ = stop_reason;
             if !send_snapshot(event_tx, session).await {
@@ -409,7 +548,21 @@ async fn handle_stream_event(
             StreamEventAction::DropStream
         }
         Some(ProviderEvent::Error(err)) => {
+            if session.has_submitting_user_turn() && !session.is_in_flight() {
+                let _ = session.revert_submitting_user_turn_to_pending();
+                *allow_startup_call = false;
+                persist_boundary(session_runtime, session, event_tx).await;
+                if !send_snapshot(event_tx, session).await {
+                    return StreamEventAction::Shutdown;
+                }
+                if !send_error(event_tx, AgentError::Provider(err)).await {
+                    return StreamEventAction::Shutdown;
+                }
+                return StreamEventAction::DropStream;
+            }
+            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
+            *allow_startup_call = session.has_pending_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return StreamEventAction::Shutdown;
@@ -420,13 +573,47 @@ async fn handle_stream_event(
             StreamEventAction::DropStream
         }
         None => {
+            if session.has_submitting_user_turn() && !session.is_in_flight() {
+                let _ = session.revert_submitting_user_turn_to_pending();
+                *allow_startup_call = false;
+                persist_boundary(session_runtime, session, event_tx).await;
+                if !send_snapshot(event_tx, session).await {
+                    return StreamEventAction::Shutdown;
+                }
+                return StreamEventAction::DropStream;
+            }
+            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
+            *allow_startup_call = session.has_pending_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return StreamEventAction::Shutdown;
             }
             StreamEventAction::DropStream
         }
+    }
+}
+
+fn accept_submitting_turn_on_first_provider_event(session: &mut Session) {
+    if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
+        let _ = session.mark_submitting_user_turn_done();
+        session.start_assistant_turn();
+    }
+}
+
+fn can_start_provider_call(session: &Session) -> bool {
+    ((session.has_pending_user_turn() || session.has_submitting_user_turn())
+        && !session.has_active_assistant_turn())
+        || session.has_assistant_continuation_ready()
+}
+
+fn has_user_turn_provider_start(session: &Session) -> bool {
+    session.has_pending_user_turn() || session.has_submitting_user_turn()
+}
+
+fn recover_startup_gap_user_turn(session: &mut Session) {
+    if session.has_submitting_user_turn() {
+        let _ = session.revert_submitting_user_turn_to_pending();
     }
 }
 

@@ -36,6 +36,7 @@ pub enum TurnSummary {
     #[default]
     Idle,
     Streaming,
+    AwaitingToolResponse,
     Interrupted,
     Error(String),
 }

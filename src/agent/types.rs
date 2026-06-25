@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::time::SystemTime;
 use thiserror::Error;
 use uuid::Uuid;
@@ -15,7 +14,6 @@ pub type ItemId = Uuid;
 pub struct Session {
     pub(crate) id: Uuid,
     pub(crate) turns: Vec<Turn>,
-    pub(crate) pending_user_turn_ids: Vec<TurnId>,
     #[serde(skip, default)]
     pub(crate) settings: CallSettings,
 }
@@ -32,7 +30,8 @@ pub struct UserTurn {
     pub(crate) id: TurnId,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) ended_at: DateTime<Utc>,
-    pub(crate) content: Vec<ContentBlock>,
+    pub(crate) items: Vec<UserItem>,
+    pub(crate) status: UserTurnStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +59,16 @@ pub enum Item {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ContentBlock {
-    Text { text: String },
+pub struct UserItem {
+    pub(crate) text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum UserTurnStatus {
+    #[default]
+    Pending,
+    Submitting,
+    Done,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +116,7 @@ pub enum ToolItemStatus {
     Running,
     Completed,
     Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -122,6 +130,7 @@ pub enum ThinkingItemStatus {
 pub enum TurnStatus {
     #[default]
     Streaming,
+    AwaitingToolResponse,
     Finalized,
     Interrupted,
 }
@@ -140,12 +149,15 @@ impl UserTurn {
     }
 
     pub fn text(&self) -> String {
-        self.content
+        self.items
             .iter()
-            .map(|block| match block {
-                ContentBlock::Text { text } => text.as_str(),
-            })
-            .collect()
+            .map(|item| item.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    pub fn status(&self) -> UserTurnStatus {
+        self.status
     }
 }
 
@@ -171,6 +183,19 @@ impl AssistantTurn {
             })
             .collect()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolItemUpdateError {
+    NoActiveAssistantTurn,
+    UnknownToolItem,
+    RunningToolItem,
+    TerminalToolItem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssistantTurnUpdateError {
+    NoStreamingAssistantTurn,
 }
 
 /// A user message arriving at the agent command boundary.
@@ -227,7 +252,6 @@ impl Default for Session {
         Self {
             id: Uuid::new_v4(),
             turns: Vec::new(),
-            pending_user_turn_ids: Vec::new(),
             settings: CallSettings::default(),
         }
     }
@@ -265,41 +289,150 @@ impl Session {
         &self.turns
     }
 
-    pub fn pending_user_turn_ids(&self) -> &[TurnId] {
-        &self.pending_user_turn_ids
+    pub fn pending_user_turn_id(&self) -> Option<TurnId> {
+        self.turns.iter().find_map(|turn| match turn {
+            Turn::User(user) if user.status == UserTurnStatus::Pending => Some(user.id),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
     }
 
-    pub fn enqueue(&mut self, message: UserMessage) -> TurnId {
+    pub fn has_pending_user_turn(&self) -> bool {
+        self.pending_user_turn_id().is_some()
+    }
+
+    pub fn submitting_user_turn_id(&self) -> Option<TurnId> {
+        self.turns.iter().find_map(|turn| match turn {
+            Turn::User(user) if user.status == UserTurnStatus::Submitting => Some(user.id),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    pub fn has_submitting_user_turn(&self) -> bool {
+        self.submitting_user_turn_id().is_some()
+    }
+
+    pub fn has_active_assistant_turn(&self) -> bool {
+        self.open_assistant_turn().is_some()
+    }
+
+    pub fn has_assistant_continuation_ready(&self) -> bool {
+        self.awaiting_assistant_turn().is_some() && !self.has_open_tool_item()
+    }
+
+    pub fn has_open_tool_item(&self) -> bool {
+        self.open_assistant_turn()
+            .map(|assistant| {
+                assistant.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        Item::Tool(tool)
+                            if matches!(tool.status, ToolItemStatus::Pending | ToolItemStatus::Running)
+                    )
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn has_running_tool_item(&self) -> bool {
+        self.open_assistant_turn()
+            .map(|assistant| {
+                assistant.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        Item::Tool(tool) if tool.status == ToolItemStatus::Running
+                    )
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn create_submitting_user_turn(&mut self, message: UserMessage) -> TurnId {
         let id = Uuid::new_v4();
         let now = Utc::now();
         self.turns.push(Turn::User(UserTurn {
             id,
             started_at: now,
             ended_at: now,
-            content: vec![ContentBlock::Text {
+            items: vec![UserItem {
                 text: message.content,
             }],
+            status: UserTurnStatus::Submitting,
         }));
-        self.pending_user_turn_ids.push(id);
         id
     }
 
-    pub fn take_pending_user_turns_for_call(&mut self) -> Vec<TurnId> {
-        std::mem::take(&mut self.pending_user_turn_ids)
+    pub fn append_to_pending_user_turn(&mut self, message: UserMessage) -> TurnId {
+        if let Some(user) = self.pending_user_turn_mut() {
+            user.items.push(UserItem {
+                text: message.content,
+            });
+            user.ended_at = Utc::now();
+            return user.id;
+        }
+
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        self.turns.push(Turn::User(UserTurn {
+            id,
+            started_at: now,
+            ended_at: now,
+            items: vec![UserItem {
+                text: message.content,
+            }],
+            status: UserTurnStatus::Pending,
+        }));
+        id
     }
 
-    pub fn take_pending_user_turns(&mut self, turn_ids: &[TurnId]) -> Vec<TurnId> {
-        let turn_ids = turn_ids.iter().copied().collect::<HashSet<_>>();
-        let mut taken = Vec::new();
-        self.pending_user_turn_ids.retain(|turn_id| {
-            if turn_ids.contains(turn_id) {
-                taken.push(*turn_id);
-                false
+    pub fn promote_pending_user_turn_to_submitting(&mut self) -> Option<TurnId> {
+        let user = self.pending_user_turn_mut()?;
+        user.status = UserTurnStatus::Submitting;
+        Some(user.id)
+    }
+
+    pub fn mark_submitting_user_turn_done(&mut self) -> Option<TurnId> {
+        let user = self.submitting_user_turn_mut()?;
+        user.status = UserTurnStatus::Done;
+        Some(user.id)
+    }
+
+    pub fn revert_submitting_user_turn_to_pending(&mut self) -> Option<TurnId> {
+        // A submitting turn is durable only while the provider request is in the
+        // pre-first-event gap. If that request is abandoned, merge any later
+        // steering into the same recoverable pending turn instead of leaving two
+        // separate pending turns behind.
+        let submitting_index = self.turns.iter().position(
+            |turn| matches!(turn, Turn::User(user) if user.status == UserTurnStatus::Submitting),
+        )?;
+        let pending_index = self.turns.iter().position(
+            |turn| matches!(turn, Turn::User(user) if user.status == UserTurnStatus::Pending),
+        );
+
+        if let Some(pending_index) = pending_index {
+            let Turn::User(mut pending_user) = self.turns.remove(pending_index) else {
+                unreachable!("pending index must point to user turn");
+            };
+
+            let adjusted_submitting_index = if pending_index < submitting_index {
+                submitting_index - 1
             } else {
-                true
-            }
-        });
-        taken
+                submitting_index
+            };
+
+            let Turn::User(submitting_user) = &mut self.turns[adjusted_submitting_index] else {
+                unreachable!("submitting index must point to user turn");
+            };
+            submitting_user.status = UserTurnStatus::Pending;
+            submitting_user.items.append(&mut pending_user.items);
+            submitting_user.ended_at = pending_user.ended_at;
+            return Some(submitting_user.id);
+        }
+
+        let Turn::User(user) = &mut self.turns[submitting_index] else {
+            unreachable!("submitting index must point to user turn");
+        };
+        user.status = UserTurnStatus::Pending;
+        Some(user.id)
     }
 
     pub fn start_assistant_turn(&mut self) {
@@ -313,33 +446,166 @@ impl Session {
     }
 
     pub fn append_response_text(&mut self, delta: &str) {
-        let Some(assistant) = self.active_assistant_turn_mut() else {
-            return;
-        };
-
-        if let Some(Item::Response(response)) = assistant.items.last_mut() {
-            response.text.push_str(delta);
-            return;
+        if let Some(assistant) = self.streaming_assistant_turn_mut() {
+            match assistant.items.last_mut() {
+                Some(Item::Response(response)) => response.text.push_str(delta),
+                Some(Item::Thinking(_)) | Some(Item::Tool(_)) | None => {
+                    assistant.items.push(Item::Response(ResponseItem {
+                        id: Uuid::new_v4(),
+                        text: delta.to_string(),
+                    }));
+                }
+            }
         }
-
-        assistant.items.push(Item::Response(ResponseItem {
-            id: Uuid::new_v4(),
-            text: delta.to_string(),
-        }));
     }
 
-    pub fn finalize_assistant_turn(&mut self) {
-        if let Some(assistant) = self.active_assistant_turn_mut() {
-            assistant.status = TurnStatus::Finalized;
-            assistant.ended_at = Some(Utc::now());
+    pub fn append_tool_call(
+        &mut self,
+        name: impl Into<String>,
+        input: impl Into<String>,
+        status: ToolItemStatus,
+    ) -> Result<ItemId, AssistantTurnUpdateError> {
+        let assistant = self
+            .streaming_assistant_turn_mut()
+            .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
+        let id = Uuid::new_v4();
+        assistant.items.push(Item::Tool(ToolItem {
+            id,
+            name: name.into(),
+            status,
+            input: input.into(),
+            output: None,
+        }));
+        Ok(id)
+    }
+
+    pub fn complete_tool_item(
+        &mut self,
+        tool_item_id: ItemId,
+        message: UserMessage,
+    ) -> Result<(), ToolItemUpdateError> {
+        let assistant = self
+            .awaiting_assistant_turn_mut()
+            .ok_or(ToolItemUpdateError::NoActiveAssistantTurn)?;
+        let tool = assistant
+            .items
+            .iter_mut()
+            .find_map(|item| match item {
+                Item::Tool(tool) if tool.id == tool_item_id => Some(tool),
+                Item::Response(_) | Item::Thinking(_) | Item::Tool(_) => None,
+            })
+            .ok_or(ToolItemUpdateError::UnknownToolItem)?;
+
+        match tool.status {
+            ToolItemStatus::Completed | ToolItemStatus::Failed | ToolItemStatus::Cancelled => {
+                return Err(ToolItemUpdateError::TerminalToolItem);
+            }
+            ToolItemStatus::Running => return Err(ToolItemUpdateError::RunningToolItem),
+            ToolItemStatus::Pending => {}
         }
+
+        tool.status = ToolItemStatus::Completed;
+        tool.output = Some(message.content);
+        Ok(())
+    }
+
+    pub fn await_tool_response(&mut self) -> bool {
+        let Some(assistant) = self.streaming_assistant_turn_mut() else {
+            return false;
+        };
+        assistant.status = TurnStatus::AwaitingToolResponse;
+        true
+    }
+
+    pub fn resume_assistant_continuation(&mut self) -> bool {
+        let Some(assistant) = self.awaiting_assistant_turn_mut() else {
+            return false;
+        };
+        assistant.status = TurnStatus::Streaming;
+        true
+    }
+
+    pub fn cancel_running_tool_items(&mut self) -> bool {
+        let Some(assistant) = self.open_assistant_turn_mut() else {
+            return false;
+        };
+
+        let mut cancelled_any = false;
+        for item in &mut assistant.items {
+            if let Item::Tool(tool) = item
+                && matches!(
+                    tool.status,
+                    ToolItemStatus::Pending | ToolItemStatus::Running
+                )
+            {
+                tool.status = ToolItemStatus::Cancelled;
+                cancelled_any = true;
+            }
+        }
+        cancelled_any
+    }
+
+    pub fn tool_item_status(&self, tool_item_id: ItemId) -> Option<ToolItemStatus> {
+        self.turns.iter().find_map(|turn| match turn {
+            Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
+                Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status),
+                Item::Response(_) | Item::Thinking(_) | Item::Tool(_) => None,
+            }),
+            Turn::User(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    pub fn tool_item_output(&self, tool_item_id: ItemId) -> Option<&str> {
+        self.turns.iter().find_map(|turn| match turn {
+            Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
+                Item::Tool(tool) if tool.id == tool_item_id => tool.output.as_deref(),
+                Item::Response(_) | Item::Thinking(_) | Item::Tool(_) => None,
+            }),
+            Turn::User(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    pub fn finalize_assistant_turn(&mut self) -> Result<(), AssistantTurnUpdateError> {
+        let assistant = self
+            .streaming_assistant_turn_mut()
+            .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
+        assistant.status = TurnStatus::Finalized;
+        assistant.ended_at = Some(Utc::now());
+        Ok(())
     }
 
     pub fn interrupt_assistant_turn(&mut self) {
-        if let Some(assistant) = self.active_assistant_turn_mut() {
+        if let Some(assistant) = self.open_assistant_turn_mut() {
             assistant.status = TurnStatus::Interrupted;
             assistant.ended_at = Some(Utc::now());
         }
+    }
+
+    pub fn recover_awaiting_tool_response_turns(&mut self) -> bool {
+        let mut recovered_any = false;
+        for turn in &mut self.turns {
+            let Turn::Assistant(assistant) = turn else {
+                continue;
+            };
+            if assistant.status != TurnStatus::AwaitingToolResponse {
+                continue;
+            }
+
+            for item in &mut assistant.items {
+                if let Item::Tool(tool) = item
+                    && matches!(
+                        tool.status,
+                        ToolItemStatus::Pending | ToolItemStatus::Running
+                    )
+                {
+                    tool.status = ToolItemStatus::Cancelled;
+                }
+            }
+            assistant.status = TurnStatus::Interrupted;
+            assistant.ended_at = Some(Utc::now());
+            recovered_any = true;
+        }
+        recovered_any
     }
 
     pub fn is_in_flight(&self) -> bool {
@@ -362,7 +628,7 @@ impl Session {
             .unwrap_or(false)
     }
 
-    fn active_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
+    fn streaming_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
         self.turns.iter_mut().rev().find_map(|turn| match turn {
             Turn::Assistant(assistant) if assistant.status == TurnStatus::Streaming => {
                 Some(assistant)
@@ -371,19 +637,94 @@ impl Session {
         })
     }
 
+    fn awaiting_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
+        self.turns.iter_mut().rev().find_map(|turn| match turn {
+            Turn::Assistant(assistant) if assistant.status == TurnStatus::AwaitingToolResponse => {
+                Some(assistant)
+            }
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    fn awaiting_assistant_turn(&self) -> Option<&AssistantTurn> {
+        self.turns.iter().rev().find_map(|turn| match turn {
+            Turn::Assistant(assistant) if assistant.status == TurnStatus::AwaitingToolResponse => {
+                Some(assistant)
+            }
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    fn open_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
+        self.turns.iter_mut().rev().find_map(|turn| match turn {
+            Turn::Assistant(assistant)
+                if matches!(
+                    assistant.status,
+                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                ) =>
+            {
+                Some(assistant)
+            }
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    fn open_assistant_turn(&self) -> Option<&AssistantTurn> {
+        self.turns.iter().rev().find_map(|turn| match turn {
+            Turn::Assistant(assistant)
+                if matches!(
+                    assistant.status,
+                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                ) =>
+            {
+                Some(assistant)
+            }
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    fn pending_user_turn_mut(&mut self) -> Option<&mut UserTurn> {
+        self.turns.iter_mut().find_map(|turn| match turn {
+            Turn::User(user) if user.status == UserTurnStatus::Pending => Some(user),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    fn submitting_user_turn_mut(&mut self) -> Option<&mut UserTurn> {
+        self.turns.iter_mut().find_map(|turn| match turn {
+            Turn::User(user) if user.status == UserTurnStatus::Submitting => Some(user),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+    }
+
     pub fn validate(&self) -> Result<(), SessionValidationError> {
-        let mut user_turn_ids = HashSet::new();
+        let mut pending_user_turns = 0;
+        let mut submitting_user_turns = 0;
+        let mut active_assistant_turns = 0;
         for turn in &self.turns {
             match turn {
                 Turn::User(user) => {
                     if user.started_at > user.ended_at {
                         return Err(SessionValidationError::InvalidTurnTimestamps);
                     }
-                    user_turn_ids.insert(user.id);
+                    match user.status {
+                        UserTurnStatus::Pending => pending_user_turns += 1,
+                        UserTurnStatus::Submitting => submitting_user_turns += 1,
+                        UserTurnStatus::Done => {}
+                    }
                 }
                 Turn::Assistant(assistant) => {
+                    if matches!(
+                        assistant.status,
+                        TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                    ) {
+                        active_assistant_turns += 1;
+                    }
                     match assistant.status {
                         TurnStatus::Streaming if assistant.ended_at.is_some() => {
+                            return Err(SessionValidationError::InvalidAssistantLifecycle);
+                        }
+                        TurnStatus::AwaitingToolResponse if assistant.ended_at.is_some() => {
                             return Err(SessionValidationError::InvalidAssistantLifecycle);
                         }
                         TurnStatus::Finalized | TurnStatus::Interrupted
@@ -407,16 +748,15 @@ impl Session {
             }
         }
 
-        let mut pending_ids = HashSet::new();
-        for pending_id in &self.pending_user_turn_ids {
-            if !pending_ids.insert(*pending_id) {
-                return Err(SessionValidationError::DuplicatePendingUserTurn);
-            }
-            if !user_turn_ids.contains(pending_id) {
-                return Err(SessionValidationError::UnknownPendingUserTurn);
-            }
+        if pending_user_turns > 1 {
+            return Err(SessionValidationError::MultiplePendingUserTurns);
         }
-
+        if submitting_user_turns > 1 {
+            return Err(SessionValidationError::MultipleSubmittingUserTurns);
+        }
+        if active_assistant_turns > 1 {
+            return Err(SessionValidationError::MultipleActiveAssistantTurns);
+        }
         Ok(())
     }
 }
@@ -427,10 +767,12 @@ pub enum SessionValidationError {
     InvalidAssistantLifecycle,
     #[error("turn timestamps are invalid")]
     InvalidTurnTimestamps,
-    #[error("pending user turn id is duplicated")]
-    DuplicatePendingUserTurn,
-    #[error("pending user turn id does not exist in the session")]
-    UnknownPendingUserTurn,
+    #[error("session contains multiple pending user turns")]
+    MultiplePendingUserTurns,
+    #[error("session contains multiple submitting user turns")]
+    MultipleSubmittingUserTurns,
+    #[error("session contains multiple active assistant turns")]
+    MultipleActiveAssistantTurns,
 }
 
 #[cfg(test)]
@@ -438,12 +780,26 @@ mod tests {
     use super::*;
     use chrono::Duration;
 
+    fn user_turn(status: UserTurnStatus) -> Turn {
+        let now = Utc::now();
+        Turn::User(UserTurn {
+            id: Uuid::new_v4(),
+            started_at: now,
+            ended_at: now,
+            items: vec![UserItem {
+                text: "hello".to_string(),
+            }],
+            status,
+        })
+    }
+
     fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
         let started_at = Utc::now();
         Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
             started_at,
-            ended_at: (status != TurnStatus::Streaming).then_some(started_at),
+            ended_at: matches!(status, TurnStatus::Finalized | TurnStatus::Interrupted)
+                .then_some(started_at),
             items,
             status,
         })
@@ -454,6 +810,20 @@ mod tests {
             id: Uuid::new_v4(),
             text: text.to_string(),
         })
+    }
+
+    fn tool_item(status: ToolItemStatus, output: Option<&str>) -> (ItemId, Item) {
+        let id = Uuid::new_v4();
+        (
+            id,
+            Item::Tool(ToolItem {
+                id,
+                name: "approval".to_string(),
+                status,
+                input: "Need approval?".to_string(),
+                output: output.map(str::to_string),
+            }),
+        )
     }
 
     #[test]
@@ -468,7 +838,7 @@ mod tests {
         let session = Session::default();
         assert_ne!(session.id, Uuid::nil());
         assert!(session.turns.is_empty());
-        assert!(session.pending_user_turn_ids.is_empty());
+        assert!(session.pending_user_turn_id().is_none());
         assert_eq!(session.settings.model, "gpt-4o-mini");
     }
 
@@ -488,18 +858,19 @@ mod tests {
     }
 
     #[test]
-    fn session_enqueue_creates_user_turn_and_pending_id() {
+    fn append_to_pending_user_turn_creates_pending_user_turn() {
         let mut session = Session::default();
 
-        let turn_id = session.enqueue(UserMessage::new("hello"));
+        let turn_id = session.append_to_pending_user_turn(UserMessage::new("hello"));
 
-        assert_eq!(session.pending_user_turn_ids, vec![turn_id]);
+        assert_eq!(session.pending_user_turn_id(), Some(turn_id));
         assert_eq!(session.turns.len(), 1);
-        assert_eq!(user_turn_text(&session.turns[0]).as_deref(), Some("hello"));
+        assert_eq!(user_turn_items(&session.turns[0]), Some(vec!["hello"]));
         let Turn::User(user) = &session.turns[0] else {
             panic!("expected user turn");
         };
         assert_eq!(user.started_at(), user.ended_at());
+        assert_eq!(user.status(), UserTurnStatus::Pending);
     }
 
     #[test]
@@ -512,9 +883,10 @@ mod tests {
                     id: Uuid::new_v4(),
                     started_at: base,
                     ended_at: base,
-                    content: vec![ContentBlock::Text {
+                    items: vec![UserItem {
                         text: "hello".to_string(),
                     }],
+                    status: UserTurnStatus::Done,
                 }),
                 Turn::Assistant(AssistantTurn {
                     id: Uuid::new_v4(),
@@ -524,7 +896,6 @@ mod tests {
                     status: TurnStatus::Finalized,
                 }),
             ],
-            pending_user_turn_ids: vec![],
             settings: CallSettings::with_model("openai/gpt-5.5"),
         };
 
@@ -534,10 +905,6 @@ mod tests {
         assert!(!json.contains("settings"));
         assert_eq!(round_trip.id(), session.id());
         assert_eq!(round_trip.turns(), session.turns());
-        assert_eq!(
-            round_trip.pending_user_turn_ids(),
-            session.pending_user_turn_ids()
-        );
         assert_eq!(round_trip.settings(), &CallSettings::default());
     }
 
@@ -545,8 +912,7 @@ mod tests {
     fn session_serde_accepts_records_without_runtime_settings() {
         let json = serde_json::json!({
             "id": Uuid::nil(),
-            "turns": [],
-            "pending_user_turn_ids": []
+            "turns": []
         });
 
         let session: Session = serde_json::from_value(json).unwrap();
@@ -556,39 +922,189 @@ mod tests {
     }
 
     #[test]
-    fn pending_ids_are_returned_in_order_and_cleared() {
+    fn create_submitting_user_turn_creates_submitting_turn() {
         let mut session = Session::default();
-        let first = session.enqueue(UserMessage::new("first"));
-        let second = session.enqueue(UserMessage::new("second"));
+        let turn_id = session.create_submitting_user_turn(UserMessage::new("first"));
 
-        let pending = session.take_pending_user_turns_for_call();
-
-        assert_eq!(pending, vec![first, second]);
-        assert!(session.pending_user_turn_ids.is_empty());
+        assert_eq!(session.submitting_user_turn_id(), Some(turn_id));
+        assert_eq!(session.pending_user_turn_id(), None);
+        assert_eq!(
+            user_turn_status(&session.turns[0]),
+            Some(UserTurnStatus::Submitting)
+        );
     }
 
     #[test]
-    fn selected_pending_ids_are_returned_and_removed_in_order() {
+    fn append_to_pending_user_turn_appends_to_single_pending_user_turn() {
         let mut session = Session::default();
-        let first = session.enqueue(UserMessage::new("first"));
-        let second = session.enqueue(UserMessage::new("second"));
-        let third = session.enqueue(UserMessage::new("third"));
+        let first = session.append_to_pending_user_turn(UserMessage::new("first"));
+        let second = session.append_to_pending_user_turn(UserMessage::new("second"));
 
-        let pending = session.take_pending_user_turns(&[first, third]);
-
-        assert_eq!(pending, vec![first, third]);
-        assert_eq!(session.pending_user_turn_ids, vec![second]);
+        assert_eq!(first, second);
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(session.pending_user_turn_id(), Some(first));
+        assert_eq!(
+            user_turn_items(&session.turns[0]),
+            Some(vec!["first", "second"])
+        );
     }
 
     #[test]
-    fn validate_rejects_duplicate_pending_user_turn_ids() {
+    fn promote_pending_user_turn_changes_same_turn_to_submitting() {
         let mut session = Session::default();
-        let id = session.enqueue(UserMessage::new("hello"));
-        session.pending_user_turn_ids.push(id);
+        let id = session.append_to_pending_user_turn(UserMessage::new("hello"));
+
+        let promoted = session.promote_pending_user_turn_to_submitting();
+
+        assert_eq!(promoted, Some(id));
+        assert_eq!(session.pending_user_turn_id(), None);
+        assert_eq!(session.submitting_user_turn_id(), Some(id));
+        assert_eq!(
+            user_turn_status(&session.turns[0]),
+            Some(UserTurnStatus::Submitting)
+        );
+    }
+
+    #[test]
+    fn mark_submitting_user_turn_done_moves_turn_to_done() {
+        let mut session = Session::default();
+        let id = session.create_submitting_user_turn(UserMessage::new("hello"));
+
+        let done = session.mark_submitting_user_turn_done();
+
+        assert_eq!(done, Some(id));
+        assert_eq!(session.submitting_user_turn_id(), None);
+        assert_eq!(
+            user_turn_status(&session.turns[0]),
+            Some(UserTurnStatus::Done)
+        );
+    }
+
+    #[test]
+    fn revert_submitting_user_turn_to_pending_before_first_output() {
+        let mut session = Session::default();
+        let id = session.create_submitting_user_turn(UserMessage::new("hello"));
+
+        let reverted = session.revert_submitting_user_turn_to_pending();
+
+        assert_eq!(reverted, Some(id));
+        assert_eq!(session.pending_user_turn_id(), Some(id));
+        assert_eq!(session.submitting_user_turn_id(), None);
+        assert_eq!(
+            user_turn_status(&session.turns[0]),
+            Some(UserTurnStatus::Pending)
+        );
+    }
+
+    #[test]
+    fn revert_submitting_user_turn_does_not_create_second_pending_turn() {
+        let mut session = Session::default();
+        let submitting = session.create_submitting_user_turn(UserMessage::new("first"));
+        let pending = session.append_to_pending_user_turn(UserMessage::new("second"));
+
+        let reverted = session.revert_submitting_user_turn_to_pending();
+
+        assert_eq!(reverted, Some(submitting));
+        assert_eq!(session.submitting_user_turn_id(), None);
+        assert_eq!(session.pending_user_turn_id(), Some(submitting));
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(
+            user_turn_items(&session.turns[0]),
+            Some(vec!["first", "second"])
+        );
+        assert_ne!(submitting, pending);
+    }
+
+    #[test]
+    fn validate_rejects_multiple_pending_user_turns() {
+        let session = Session {
+            turns: vec![
+                user_turn(UserTurnStatus::Pending),
+                user_turn(UserTurnStatus::Pending),
+            ],
+            ..Session::default()
+        };
 
         assert!(matches!(
             session.validate(),
-            Err(SessionValidationError::DuplicatePendingUserTurn)
+            Err(SessionValidationError::MultiplePendingUserTurns)
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_multiple_submitting_user_turns() {
+        let session = Session {
+            turns: vec![
+                user_turn(UserTurnStatus::Submitting),
+                user_turn(UserTurnStatus::Submitting),
+            ],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::MultipleSubmittingUserTurns)
+        ));
+    }
+
+    #[test]
+    fn validate_accepts_multiple_done_user_turns() {
+        let session = Session {
+            turns: vec![
+                user_turn(UserTurnStatus::Done),
+                user_turn(UserTurnStatus::Done),
+            ],
+            ..Session::default()
+        };
+
+        assert!(session.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_multiple_streaming_assistant_turns() {
+        let session = Session {
+            turns: vec![
+                assistant_turn(TurnStatus::Streaming, vec![]),
+                assistant_turn(TurnStatus::Streaming, vec![]),
+            ],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::MultipleActiveAssistantTurns)
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_multiple_awaiting_assistant_turns() {
+        let session = Session {
+            turns: vec![
+                assistant_turn(TurnStatus::AwaitingToolResponse, vec![]),
+                assistant_turn(TurnStatus::AwaitingToolResponse, vec![]),
+            ],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::MultipleActiveAssistantTurns)
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_mixed_active_assistant_turns() {
+        let session = Session {
+            turns: vec![
+                assistant_turn(TurnStatus::Streaming, vec![]),
+                assistant_turn(TurnStatus::AwaitingToolResponse, vec![]),
+            ],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::MultipleActiveAssistantTurns)
         ));
     }
 
@@ -609,7 +1125,7 @@ mod tests {
 
         session.append_response_text("hello");
         session.append_response_text(" world");
-        session.finalize_assistant_turn();
+        session.finalize_assistant_turn().unwrap();
 
         let Turn::Assistant(assistant) = &session.turns[0] else {
             panic!("expected assistant turn");
@@ -625,7 +1141,7 @@ mod tests {
         let mut session = Session::default();
         session.start_assistant_turn();
         session.append_response_text("partial");
-        let user_turn_id = session.enqueue(UserMessage::new("follow up"));
+        let user_turn_id = session.append_to_pending_user_turn(UserMessage::new("follow up"));
 
         session.interrupt_assistant_turn();
 
@@ -636,7 +1152,7 @@ mod tests {
         assert_eq!(assistant.status, TurnStatus::Interrupted);
         assert!(assistant.ended_at().is_some());
         assert!(session.last_turn_interrupted());
-        assert_eq!(session.pending_user_turn_ids, vec![user_turn_id]);
+        assert_eq!(session.pending_user_turn_id(), Some(user_turn_id));
     }
 
     #[test]
@@ -653,6 +1169,174 @@ mod tests {
     }
 
     #[test]
+    fn complete_tool_item_updates_matching_output_and_status() {
+        let (tool_id, tool) = tool_item(ToolItemStatus::Pending, None);
+        let mut session = Session {
+            turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![tool])],
+            ..Session::default()
+        };
+
+        session
+            .complete_tool_item(tool_id, UserMessage::new("approved"))
+            .unwrap();
+
+        assert_eq!(
+            session.tool_item_status(tool_id),
+            Some(ToolItemStatus::Completed)
+        );
+        assert_eq!(session.tool_item_output(tool_id), Some("approved"));
+    }
+
+    #[test]
+    fn append_tool_call_rejects_non_streaming_turns() {
+        let mut session = Session::default();
+
+        let result =
+            session.append_tool_call("approval", "Need approval?", ToolItemStatus::Pending);
+
+        assert_eq!(
+            result,
+            Err(AssistantTurnUpdateError::NoStreamingAssistantTurn)
+        );
+    }
+
+    #[test]
+    fn finalize_assistant_turn_rejects_awaiting_tool_response_turns() {
+        let mut session = Session {
+            turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![])],
+            ..Session::default()
+        };
+
+        let result = session.finalize_assistant_turn();
+
+        assert_eq!(
+            result,
+            Err(AssistantTurnUpdateError::NoStreamingAssistantTurn)
+        );
+    }
+
+    #[test]
+    fn complete_tool_item_rejects_unknown_tool_item() {
+        let mut session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::AwaitingToolResponse,
+                vec![response_item("assistant")],
+            )],
+            ..Session::default()
+        };
+
+        let result = session.complete_tool_item(Uuid::new_v4(), UserMessage::new("approved"));
+
+        assert_eq!(result, Err(ToolItemUpdateError::UnknownToolItem));
+    }
+
+    #[test]
+    fn complete_tool_item_rejects_terminal_tool_item() {
+        let (tool_id, tool) = tool_item(ToolItemStatus::Completed, Some("approved"));
+        let mut session = Session {
+            turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![tool])],
+            ..Session::default()
+        };
+
+        let result = session.complete_tool_item(tool_id, UserMessage::new("second answer"));
+
+        assert_eq!(result, Err(ToolItemUpdateError::TerminalToolItem));
+    }
+
+    #[test]
+    fn complete_tool_item_rejects_running_tool_item() {
+        let (tool_id, tool) = tool_item(ToolItemStatus::Running, None);
+        let mut session = Session {
+            turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![tool])],
+            ..Session::default()
+        };
+
+        let result = session.complete_tool_item(tool_id, UserMessage::new("approved"));
+
+        assert_eq!(result, Err(ToolItemUpdateError::RunningToolItem));
+    }
+
+    #[test]
+    fn cancel_running_tool_items_marks_running_tools_cancelled() {
+        let (running_id, running_tool) = tool_item(ToolItemStatus::Running, None);
+        let (pending_id, pending_tool) = tool_item(ToolItemStatus::Pending, None);
+        let mut session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Streaming,
+                vec![running_tool, pending_tool],
+            )],
+            ..Session::default()
+        };
+
+        assert!(session.cancel_running_tool_items());
+
+        assert_eq!(
+            session.tool_item_status(running_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+        assert_eq!(
+            session.tool_item_status(pending_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+        assert!(!session.has_running_tool_item());
+    }
+
+    #[test]
+    fn recover_awaiting_tool_response_turns_interrupts_and_cancels_open_tools_only() {
+        let (pending_id, pending_tool) = tool_item(ToolItemStatus::Pending, None);
+        let (running_id, running_tool) = tool_item(ToolItemStatus::Running, None);
+        let (completed_id, completed_tool) = tool_item(ToolItemStatus::Completed, Some("done"));
+        let mut session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::AwaitingToolResponse,
+                vec![pending_tool, running_tool, completed_tool],
+            )],
+            ..Session::default()
+        };
+
+        assert!(session.recover_awaiting_tool_response_turns());
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.status, TurnStatus::Interrupted);
+        assert!(assistant.ended_at().is_some());
+        assert_eq!(
+            session.tool_item_status(pending_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+        assert_eq!(
+            session.tool_item_status(running_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+        assert_eq!(
+            session.tool_item_status(completed_id),
+            Some(ToolItemStatus::Completed)
+        );
+        assert_eq!(session.tool_item_output(completed_id), Some("done"));
+    }
+
+    #[test]
+    fn user_turn_text_joins_user_items_with_blank_lines() {
+        let user = UserTurn {
+            id: Uuid::new_v4(),
+            started_at: Utc::now(),
+            ended_at: Utc::now(),
+            items: vec![
+                UserItem {
+                    text: "hello".to_string(),
+                },
+                UserItem {
+                    text: " world".to_string(),
+                },
+            ],
+            status: UserTurnStatus::Done,
+        };
+
+        assert_eq!(user.text(), "hello\n\n world");
+    }
+
+    #[test]
     fn append_response_text_updates_streaming_assistant_before_later_user_turns() {
         let mut session = Session {
             turns: vec![assistant_turn(
@@ -661,7 +1345,7 @@ mod tests {
             )],
             ..Session::default()
         };
-        session.enqueue(UserMessage::new("follow up"));
+        session.append_to_pending_user_turn(UserMessage::new("follow up"));
 
         session.append_response_text(" world");
 
@@ -703,9 +1387,16 @@ mod tests {
         ));
     }
 
-    fn user_turn_text(turn: &Turn) -> Option<String> {
+    fn user_turn_items(turn: &Turn) -> Option<Vec<&str>> {
         match turn {
-            Turn::User(user) => Some(user.text()),
+            Turn::User(user) => Some(user.items.iter().map(|item| item.text.as_str()).collect()),
+            Turn::Assistant(_) | Turn::Summary(_) => None,
+        }
+    }
+
+    fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
+        match turn {
+            Turn::User(user) => Some(user.status()),
             Turn::Assistant(_) | Turn::Summary(_) => None,
         }
     }

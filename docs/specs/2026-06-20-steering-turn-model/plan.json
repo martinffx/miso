@@ -1,0 +1,528 @@
+{
+  "feature": "steering-turn-model",
+  "spec": "docs/specs/2026-06-20-steering-turn-model/design.md",
+  "goal": "Refactor the Agent session model so user turns are item-based, steering input accumulates in one pending user turn, provider calls advance user-turn lifecycle explicitly, and tool responses can resume the same assistant turn when steering does not take over.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Domain Language",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Sync Agent glossary with steering lifecycle terms",
+          "depends_on": [],
+          "inputs": [
+            "Resolved language in docs/specs/2026-06-20-steering-turn-model/design.md",
+            "Current glossary in src/agent/CONTEXT.md"
+          ],
+          "description": "Update the canonical Agent glossary to describe User Item, Pending User Turn, Submitting User Turn, Done User Turn, Steering, Tool Answer, Awaiting Tool Response, and Assistant Continuation using the approved session terminology. Remove queue-oriented pending-turn language so the glossary matches the new single-pending-turn model.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/CONTEXT.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "glossary examples describe one pending user turn",
+                "tool answers are described as Tool Answers recorded on matching tool items rather than user turns or standalone items"
+              ],
+              "acceptance": [
+                "src/agent/CONTEXT.md contains no queue-based pending-turn language",
+                "glossary terms align with design.md lifecycle and diagrams"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Session Domain Model",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "Replace user content blocks with user items",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "User turn item rules from design.md",
+            "Current UserTurn.content and ContentBlock usage in src/agent/types.rs",
+            "Current user-turn rendering and prompt projection behavior"
+          ],
+          "description": "Replace UserTurn.content with an item-based user-turn structure and add a durable UserItem type for user-authored text. Keep the runtime text-only for this slice while updating helpers that currently flatten ContentBlock-based user text.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/projection.rs",
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "creating a user turn stores one user item",
+              "user turn helpers flatten user items for existing text-only consumers",
+              "existing user-turn fixtures compile without ContentBlock"
+            ],
+            "acceptance": [
+              "UserTurn no longer stores content: Vec<ContentBlock>",
+              "user-authored durable content lives under UserTurn.items"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Add explicit user turn lifecycle state",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Pending, Submitting, and Done lifecycle rules from design.md",
+            "Current Session validation and persistence validation in src/agent/types.rs and src/session_store.rs"
+          ],
+          "description": "Add explicit lifecycle status to UserTurn so pending, submitting, and accepted user turns are durable state rather than inferred runtime state. Extend session validation to enforce at most one Pending user turn and at most one Submitting user turn.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/session_store.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "validation rejects multiple pending user turns",
+              "validation rejects multiple submitting user turns",
+              "validation accepts multiple done user turns"
+            ],
+            "acceptance": [
+              "UserTurn carries explicit lifecycle state",
+              "session and store validation enforce single-pending and single-submitting invariants"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Replace pending queue operations with single pending turn operations",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "Current queue-style session methods in src/agent/types.rs",
+            "Single pending-turn rules and promotion rules from design.md"
+          ],
+          "description": "Replace queue-oriented session helpers with explicit operations for creating a submitting user turn, appending to the single pending turn, promoting the pending turn to submitting, marking a submitting turn done, and reverting a submitting turn to pending before first provider output.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "idle submission creates a submitting user turn",
+              "active steering creates one pending user turn",
+              "repeated steering appends user items to the same pending turn",
+              "promotion changes the same pending turn into submitting"
+            ],
+            "acceptance": [
+              "Session no longer exposes pending_user_turn_ids queue operations",
+              "single pending-turn behavior is expressed through Session methods"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Recover stored submitting turns as pending on startup",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Approved planning assumption that stored submitting turns recover as pending",
+            "Session startup and persistence flow in src/agent/session_runtime.rs"
+          ],
+          "description": "Normalize any stored Submitting User Turn to Pending during session load so resumed sessions never assume an in-flight provider request survives process restart. Keep continue and resume behavior consistent with this rule.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/session_runtime.rs",
+              "src/session_store.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "resume rewrites a stored submitting user turn to pending",
+              "continue rewrites a stored submitting user turn to pending"
+            ],
+            "acceptance": [
+              "startup never leaves a durable submitting turn active without a live provider call",
+              "recovered turns are eligible for the next provider submission"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Agent Scheduling",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Route idle and active enqueue through the new user-turn lifecycle",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Current enqueue handling in src/agent/loop_task.rs",
+            "Submitting-versus-pending rules from design.md",
+            "Session operations from T4"
+          ],
+          "description": "Update the Agent loop so idle enqueue creates a submitting user turn immediately, while enqueue during provider startup or active assistant work creates or appends the single pending user turn. Preserve immediate durability and snapshot emission for user-authored content.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "idle enqueue creates a submitting user turn",
+              "enqueue during provider-start gap creates or appends pending steering",
+              "enqueue while streaming appends to one pending user turn"
+            ],
+            "acceptance": [
+              "submitted user content is durable immediately in all enqueue paths",
+              "active steering no longer creates multiple independent pending user turns"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Move user-turn acceptance boundary to the first provider event",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "Current wait_for_stream_start and handle_stream_event flow",
+            "Design rule that submitting turns remain unaccepted until the first provider event"
+          ],
+          "description": "Keep a user turn in Submitting after provider stream creation until the first provider event is observed. On the first provider event, mark the submitting turn Done and create or update the assistant turn. If the provider fails before any event, revert the submitting turn to Pending and avoid creating an empty interrupted assistant turn.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "first text event marks the submitting turn done",
+              "provider done as the first event still marks the submitting turn done",
+              "provider error before the first event reverts submitting to pending",
+              "pre-first-event failure does not create an empty interrupted assistant turn"
+            ],
+            "acceptance": [
+              "provider stream creation alone no longer means the user turn is accepted",
+              "submitting-to-done transition happens exactly once per provider call"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Promote pending steering at safe boundaries",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "Safe-boundary rules from design.md",
+            "Current cancel, done, error, and abnormal stream-end paths in src/agent/loop_task.rs"
+          ],
+          "description": "After assistant finalization, interruption, cancellation, or abnormal stream end, automatically promote the single pending user turn to Submitting and start the next provider call. Preserve interrupted assistant history before the promoted steering turn takes over, and ensure interruption paths cancel running tool items before the assistant turn is interrupted.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "assistant terminal state promotes pending steering",
+              "cancel interrupts assistant and then promotes pending steering",
+              "abnormal stream end preserves interrupted assistant and promotes pending steering",
+                "running tool state blocks pending steering promotion until the tool reaches a terminal state",
+                "stream interruption paths cancel running tool items before interrupting the assistant turn"
+              ],
+              "acceptance": [
+                "the next provider call starts automatically at the first safe boundary",
+                "interrupted assistant history remains durable and prompt-visible",
+                "running tools are not treated as safe boundaries for steering takeover"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Normalize session switching and new-session boundaries under lifecycle rules",
+          "depends_on": [
+            "T8",
+            "T5"
+          ],
+          "inputs": [
+            "Current NewSession, SwitchSession, and Shutdown handling in src/agent/loop_task.rs",
+            "Startup normalization from T5"
+          ],
+          "description": "Ensure shutdown, new session, and session switching persist assistant interruption boundaries and user-turn lifecycle consistently. Any durable state that can no longer be attached to a live provider call must recover as Pending rather than remaining Submitting.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/session_runtime.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "new session during the submitting gap leaves no orphaned submitting turn",
+              "switch session during the submitting gap preserves recoverable user-turn state",
+              "shutdown during the submitting gap leaves durable state recoverable on restart"
+            ],
+            "acceptance": [
+              "session boundaries never leave impossible in-flight provider state in storage",
+              "session switching and reset semantics remain explicit and test-covered"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Tool And User-Input Responses",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Add an explicit Agent command for tool or user-input answers",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Approved planning assumption that tool answers are explicit commands",
+            "Current Agent protocol in src/agent/protocol.rs"
+          ],
+          "description": "Extend the Agent command protocol with a dedicated command for answering a tool or assistant user-input request. The command must target the matching tool item explicitly, rather than inferring intent from free-form user text or assuming only one outstanding tool request.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "protocol tests cover the explicit tool-response command variant",
+              "tool responses include a target tool item identifier",
+              "ordinary enqueue remains separate from tool-response routing"
+            ],
+            "acceptance": [
+              "tool-answer intent is explicit at the Agent boundary",
+              "the Agent protocol can distinguish steering from tool-response input",
+              "tool responses can target a specific tool item deterministically"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Record tool responses on matching tool items, add cancelled lifecycle, and resume awaiting turns",
+          "depends_on": [
+            "T8",
+            "T10"
+          ],
+          "inputs": [
+            "Tool-item completion and cancellation rules from design.md",
+            "Current assistant item model in src/agent/types.rs",
+            "Safe-boundary promotion behavior from T8"
+          ],
+            "description": "Store tool or assistant input answers on the matching durable tool item rather than as a standalone assistant item. Add explicit `Cancelled` tool lifecycle support, introduce the durable `AwaitingToolResponse` assistant-turn state and assistant-continuation path, reject responses for unknown, terminal, or running tool items, and ensure pending steering waits until the running tool reaches a terminal state before takeover.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "tool response completes the matching tool item output",
+              "tool response rejects unknown tool item ids",
+                "tool response rejects terminal tool items",
+                "tool response rejects running tool items",
+                "tool response without pending steering resumes the same assistant turn",
+                "running tool with pending steering stays pending until the tool reaches a terminal state",
+                "cancel during running tool marks the tool item cancelled and then promotes pending steering"
+              ],
+              "acceptance": [
+                "tool answers complete existing tool items rather than creating standalone assistant items",
+                "only pending tool items accept direct ToolResponse commands",
+                "tool items have explicit Completed, Failed, and Cancelled terminal states",
+                "a terminal tool response without pending steering starts assistant continuation for the same assistant turn",
+                "steering takeover preserves the interrupted assistant/tool exchange"
+              ]
+            }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Projection And Rendering",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Update provider prompt projection for multi-item user turns and tool-result pairing",
+          "depends_on": [
+            "T8",
+            "T11"
+          ],
+          "inputs": [
+            "Prompt projection rules from design.md",
+            "Current prompt projection implementation in src/agent/projection.rs",
+            "Provider adapters that already consume PromptTurn text messages"
+          ],
+          "description": "Update prompt projection so one user turn becomes one provider-facing user message, joining user items with blank lines in submission order. Include Done user turns and the active Submitting turn for the current call, exclude unrelated Pending turns, preserve interrupted assistant history that should remain provider-visible, and keep tool calls paired with their recorded outputs instead of flattening tool answers into assistant prose.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "multi-item user turns become one prompt user message joined by blank lines",
+              "pending turns unrelated to the current call are excluded",
+              "the active submitting turn is included in the current provider prompt",
+              "interrupted assistant history remains prompt-visible before promoted steering",
+              "tool call and completed or cancelled tool output remain paired in prompt-visible history"
+            ],
+            "acceptance": [
+              "providers continue consuming plain PromptTurn text",
+              "prompt ordering matches the durable turn history",
+              "tool answers are not projected as assistant prose"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Update UI session rendering for user items and steering history",
+          "depends_on": [
+            "T2",
+            "T11"
+          ],
+          "inputs": [
+            "Current rendered session projection in src/ui/realm/projection.rs",
+            "Existing stable-line behavior for pending user turns after streaming assistant tails"
+          ],
+          "description": "Render UserTurn.items instead of UserTurn.content while preserving the current line-stability and scrollback-commit behavior. Keep pending steering visible immediately, keep later pending lines uncommitted behind unstable assistant output, and render tool outputs and cancelled tool states from the owning tool items rather than from standalone tool-response items.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "multi-item user turns render in submission order",
+              "pending steering after a streaming assistant tail stays visible but uncommitted",
+              "existing finalized and interrupted assistant rendering still passes",
+              "completed or cancelled tool items render consistently with assistant history"
+            ],
+            "acceptance": [
+              "rendered-session commit planning behavior is preserved",
+              "UI projection uses item-based user turns rather than ContentBlock storage",
+              "tool results render from tool items rather than standalone tool-response items"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Cleanup And Verification",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "Remove queue-oriented session references across the repo",
+          "depends_on": [
+            "T5",
+            "T9",
+            "T12",
+            "T13"
+          ],
+          "inputs": [
+            "Search results for pending_user_turn_ids, ContentBlock, and queue-style session helpers",
+            "All completed lifecycle, projection, and rendering tasks"
+          ],
+          "description": "Sweep source and test files for queue-oriented pending-turn logic, ContentBlock-based user-turn storage, and helper names that describe the old model. Update remaining fixtures, assertions, and session helpers to lifecycle terminology and the single-pending-turn model.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/projection.rs",
+              "src/agent/session_runtime.rs",
+              "src/session_store.rs",
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "repo search finds no production references to pending_user_turn_ids",
+              "repo search finds no production references to UserTurn.content"
+            ],
+            "acceptance": [
+              "single pending-turn lifecycle language is consistent across Agent, UI, and tests",
+              "remaining helper names describe pending, submitting, done, and cancelled tool states rather than queue behavior"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Run focused quality gates",
+          "depends_on": [
+            "T14"
+          ],
+          "inputs": [
+            "Completed implementation tasks T1-T14",
+            "Current Cargo commands in README.md"
+          ],
+          "description": "Run formatting, compile checks, targeted agent and projection tests, and the full test suite after the steering-turn refactor is complete.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo check",
+              "cargo test --test agent_loop",
+              "cargo test agent",
+              "cargo test projection",
+              "cargo test"
+            ],
+            "acceptance": [
+              "all required quality gates pass",
+              "the steering-turn refactor is verified end to end"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
