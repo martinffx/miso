@@ -1,6 +1,5 @@
 use crate::agent::types::{
-    AssistantTurn, Item, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
-    UserTurnStatus,
+    AssistantTurn, Item, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurnStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +18,7 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
                     continue;
                 }
 
-                let content = prompt_user_turn_text(user);
+                let content = user.text();
                 if !content.is_empty() {
                     prompt.push(PromptTurn::User { content });
                 }
@@ -35,14 +34,6 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     }
 
     prompt
-}
-
-fn prompt_user_turn_text(user: &UserTurn) -> String {
-    user.items
-        .iter()
-        .map(|item| item.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 fn prompt_assistant_turn_text(assistant: &AssistantTurn) -> String {

@@ -108,6 +108,14 @@ _Avoid_: UI file load, worktree switch.
 An event emitted by the Agent boundary toward the UI.
 _Avoid_: Turn, Item.
 
+## Operational Rules
+
+- A `Pending User Turn` is ready to submit to the Provider. A `Submitting User Turn` is not ready; it means the Provider request has already started and the Agent is waiting for the first Provider Event.
+- `Submitting User Turn` checks exist for recovery and control paths only. If the request is cancelled, switched away, shut down, or fails before the first Provider Event, the Agent converts the submitting turn back to the single `Pending User Turn`.
+- The `Session` owns that submitting-to-pending recovery merge because it enforces the durable single-pending-turn invariant. If separate steering input already exists, recovery merges it into the recovered pending turn rather than leaving two pending user turns.
+- Stored `Awaiting Tool Response` turns recover as `Interrupted` on startup or session switch. Only open `Pending` or `Running` tool items are marked `Cancelled`; terminal tool items keep their status and output.
+- `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
+
 ## Diagram
 
 ### User Turn Sequence

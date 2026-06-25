@@ -149,13 +149,16 @@ fn recover_startup_session(mut session: Session) -> Session {
     if session.has_submitting_user_turn() {
         let _ = session.revert_submitting_user_turn_to_pending();
     }
+    let _ = session.recover_awaiting_tool_response_turns();
     session
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::{UserMessage, UserTurnStatus};
+    use crate::agent::types::{
+        AssistantTurn, Item, ToolItem, ToolItemStatus, UserMessage, UserTurnStatus,
+    };
     use crate::project::Project;
     use chrono::Duration;
     use std::path::Path;
@@ -170,8 +173,27 @@ mod tests {
         let _ = session.mark_submitting_user_turn_done();
         session.start_assistant_turn();
         session.append_response_text("done");
-        session.finalize_assistant_turn();
+        session.finalize_assistant_turn().unwrap();
         session
+    }
+
+    fn awaiting_tool_response_session() -> (Session, crate::agent::types::ItemId) {
+        let mut session = finalized_session("first");
+        let tool_id = Uuid::new_v4();
+        session.turns.push(Turn::Assistant(AssistantTurn {
+            id: Uuid::new_v4(),
+            started_at: Utc::now(),
+            ended_at: None,
+            items: vec![Item::Tool(ToolItem {
+                id: tool_id,
+                name: "approval".to_string(),
+                status: ToolItemStatus::Pending,
+                input: "Need approval?".to_string(),
+                output: None,
+            })],
+            status: TurnStatus::AwaitingToolResponse,
+        }));
+        (session, tool_id)
     }
 
     fn submitting_session(text: &str) -> Session {
@@ -376,6 +398,51 @@ mod tests {
         assert_eq!(
             user_turn_status(&switched.turns()[0]),
             Some(UserTurnStatus::Pending)
+        );
+    }
+
+    #[test]
+    fn resume_interrupts_stored_awaiting_tool_response_turn_and_cancels_open_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let (session, tool_id) = awaiting_tool_response_session();
+        let record = record_for(session, Utc::now());
+        store.write(&record).unwrap();
+
+        let (_runtime, resumed) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(record.id)).unwrap();
+
+        let Turn::Assistant(assistant) = resumed.turns().last().unwrap() else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.status(), TurnStatus::Interrupted);
+        assert_eq!(
+            resumed.tool_item_status(tool_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+    }
+
+    #[test]
+    fn switch_to_interrupts_stored_awaiting_tool_response_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let first = record_for(finalized_session("first"), Utc::now());
+        let (second_session, tool_id) = awaiting_tool_response_session();
+        let second = record_for(second_session, Utc::now() + Duration::seconds(1));
+        store.write(&first).unwrap();
+        store.write(&second).unwrap();
+        let (mut runtime, _) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();
+
+        let switched = runtime.switch_to(second.id).unwrap();
+
+        let Turn::Assistant(assistant) = switched.turns().last().unwrap() else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.status(), TurnStatus::Interrupted);
+        assert_eq!(
+            switched.tool_item_status(tool_id),
+            Some(ToolItemStatus::Cancelled)
         );
     }
 

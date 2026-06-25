@@ -1060,11 +1060,7 @@ pub(crate) fn plan_line_commit(
 }
 
 fn user_turn_text(user: &UserTurn) -> String {
-    user.items
-        .iter()
-        .map(|item| item.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    user.text()
 }
 
 #[cfg(test)]

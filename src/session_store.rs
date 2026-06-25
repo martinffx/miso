@@ -170,7 +170,7 @@ mod tests {
         let _ = session.mark_submitting_user_turn_done();
         session.start_assistant_turn();
         session.append_response_text("world");
-        session.finalize_assistant_turn();
+        session.finalize_assistant_turn().unwrap();
 
         SessionRecord {
             id: session.id(),

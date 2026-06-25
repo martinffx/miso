@@ -319,7 +319,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn turn_from_session(session: &Session) -> TurnSummary {
-        if session.is_in_flight() || session.has_ready_user_turn() {
+        if session.is_in_flight() || session.has_pending_user_turn() {
             TurnSummary::Streaming
         } else if session.has_active_assistant_turn() {
             TurnSummary::AwaitingToolResponse

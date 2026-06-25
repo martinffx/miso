@@ -39,6 +39,11 @@ struct ScriptedProvider {
 
 struct BlockingStartupProvider;
 
+struct ImmediatePendingStreamProvider {
+    observations: ProviderObservations,
+    stream_ready: Arc<Notify>,
+}
+
 impl ScriptedProvider {
     fn new(scripts: Vec<StreamScript>, observations: ProviderObservations) -> Self {
         Self {
@@ -63,6 +68,41 @@ impl Provider for BlockingStartupProvider {
             Box::pin(stream::iter(vec![ProviderEvent::Done {
                 stop_reason: StopReason::EndTurn,
             }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+        }
+    }
+}
+
+impl Provider for ImmediatePendingStreamProvider {
+    #[allow(clippy::manual_async_fn)]
+    fn stream(
+        &self,
+        session_id: Uuid,
+        prompt: &[PromptTurn],
+        settings: &CallSettings,
+    ) -> impl std::future::Future<
+        Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+    > + Send {
+        self.observations
+            .prompts
+            .lock()
+            .unwrap()
+            .push(prompt.to_vec());
+        self.observations
+            .session_ids
+            .lock()
+            .unwrap()
+            .push(session_id);
+        self.observations
+            .settings
+            .lock()
+            .unwrap()
+            .push(settings.clone());
+        let stream_ready = self.stream_ready.clone();
+
+        async move {
+            stream_ready.notify_one();
+            Box::pin(futures::stream::pending())
+                as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
         }
     }
 }
@@ -138,7 +178,7 @@ fn finalized_session(user_text: &str, assistant_text: &str) -> Session {
     let _ = session.mark_submitting_user_turn_done();
     session.start_assistant_turn();
     session.append_response_text(assistant_text);
-    session.finalize_assistant_turn();
+    session.finalize_assistant_turn().unwrap();
     session
 }
 
@@ -1869,6 +1909,102 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
         user_turn_status(&cancelled.turns()[0]),
         Some(UserTurnStatus::Pending)
     );
+    assert!(persisted.session.pending_user_turn_id().is_some());
+}
+
+#[tokio::test]
+async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let stream_ready = Arc::new(Notify::new());
+    let provider = ImmediatePendingStreamProvider {
+        observations,
+        stream_ready: stream_ready.clone(),
+    };
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+    let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.submitting_user_turn_id().is_some()
+    })
+    .await;
+    stream_ready.notified().await;
+
+    cmd_tx.send(Command::Cancel).unwrap();
+
+    let cancelled = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.submitting_user_turn_id().is_none() && session.pending_user_turn_id().is_some()
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let persisted = store.read(submitting.id()).unwrap();
+    assert_eq!(cancelled.id(), submitting.id());
+    assert_eq!(persisted.session.submitting_user_turn_id(), None);
+    assert!(persisted.session.pending_user_turn_id().is_some());
+}
+
+#[tokio::test]
+async fn switch_session_after_stream_start_before_first_event_recovers_submitting_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let stream_ready = Arc::new(Notify::new());
+    let provider = ImmediatePendingStreamProvider {
+        observations,
+        stream_ready: stream_ready.clone(),
+    };
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let next_session = finalized_session("next", "history");
+    store
+        .write(&stored_record(next_session.clone(), Utc::now()))
+        .unwrap();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+    let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.submitting_user_turn_id().is_some()
+    })
+    .await;
+    stream_ready.notified().await;
+
+    cmd_tx
+        .send(Command::SwitchSession(next_session.id()))
+        .unwrap();
+
+    let switched = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.id() == next_session.id()
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let persisted = store.read(submitting.id()).unwrap();
+    assert_eq!(switched.id(), next_session.id());
+    assert_eq!(persisted.session.submitting_user_turn_id(), None);
     assert!(persisted.session.pending_user_turn_id().is_some());
 }
 
