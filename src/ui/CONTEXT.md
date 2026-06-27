@@ -40,6 +40,11 @@ _Avoid_: Event card, tool output.
 The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
+**File Reference**:
+A Composer-only UI affordance that inserts a runtime-current-working-directory-relative regular file path with an `@` sigil into user-authored text, such as `@src/main.rs`.
+Paths containing whitespace are represented as quoted File References, such as `@"path with space.rs"`.
+_Avoid_: User Item, attachment, provider file part when referring to v1 file-path insertion.
+
 **Activity Row**:
 The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`.
 _Avoid_: Thought content, status metadata.
