@@ -1,5 +1,6 @@
 use crate::prompt::canonicalize_prompt_body;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,6 +77,16 @@ pub struct InstructionDiscoveryWarning {
     pub message: String,
 }
 
+struct DiscoveredInstructionFile {
+    canonical_path: PathBuf,
+    file: InstructionFile,
+}
+
+struct DiscoveredInstructionFiles {
+    files: Vec<DiscoveredInstructionFile>,
+    warnings: Vec<InstructionDiscoveryWarning>,
+}
+
 impl InstructionSet {
     pub fn new(files: Vec<InstructionFile>) -> Self {
         let mut files = files;
@@ -108,6 +119,72 @@ pub fn discover_global_instruction_files(config_path: &Path) -> InstructionDisco
     discover_instruction_files_in_scope(config_root, config_root, InstructionScope::Global)
 }
 
+pub fn discover_project_instruction_files(cwd: &Path) -> InstructionDiscovery {
+    let startup_cwd = absolute_startup_path(cwd);
+    let canonical_cwd = match startup_cwd.canonicalize() {
+        Ok(cwd) => cwd,
+        Err(err) => {
+            return InstructionDiscovery {
+                instructions: InstructionSet::default(),
+                warnings: vec![InstructionDiscoveryWarning {
+                    path_label: startup_cwd.display().to_string(),
+                    message: format!("failed to resolve current working directory: {err}"),
+                }],
+            };
+        }
+    };
+
+    let mut warnings = Vec::new();
+    let repo_root = match crate::project::resolve_git_repo_root(&canonical_cwd) {
+        Ok(repo_root) => repo_root,
+        Err(err) => {
+            warnings.push(InstructionDiscoveryWarning {
+                path_label: startup_cwd.display().to_string(),
+                message: format!("failed to resolve git root: {err}"),
+            });
+            None
+        }
+    };
+    let nearest_dir = nearest_instruction_dir(&startup_cwd);
+    let label_root = repo_root
+        .as_deref()
+        .or(nearest_dir.as_deref())
+        .unwrap_or(&startup_cwd);
+
+    let mut files = Vec::new();
+    let mut seen_paths = BTreeSet::new();
+    if let Some(repo_root) = repo_root.as_deref() {
+        let discovery = discover_instruction_files_at_dir_with_paths(
+            label_root,
+            repo_root,
+            repo_root,
+            InstructionScope::RepositoryRoot,
+            "instruction root",
+        );
+        append_unique_files(&mut files, &mut seen_paths, discovery.files);
+        warnings.extend(discovery.warnings);
+    }
+
+    if let Some(nearest_dir) = nearest_dir.as_deref()
+        && Some(nearest_dir) != repo_root.as_deref()
+    {
+        let discovery = discover_instruction_files_at_dir_with_paths(
+            label_root,
+            nearest_dir,
+            nearest_dir,
+            InstructionScope::Local,
+            "instruction root",
+        );
+        append_unique_files(&mut files, &mut seen_paths, discovery.files);
+        warnings.extend(discovery.warnings);
+    }
+
+    InstructionDiscovery {
+        instructions: InstructionSet::new(files),
+        warnings,
+    }
+}
+
 pub(crate) fn filename_rank(path: &str) -> usize {
     let filename = Path::new(path)
         .file_name()
@@ -124,12 +201,44 @@ fn discover_instruction_files_in_scope(
     boundary_root: &Path,
     scope: InstructionScope,
 ) -> InstructionDiscovery {
+    discover_instruction_files_at_dir(root, root, boundary_root, scope, "config root")
+}
+
+fn discover_instruction_files_at_dir(
+    label_root: &Path,
+    root: &Path,
+    boundary_root: &Path,
+    scope: InstructionScope,
+    boundary_label: &str,
+) -> InstructionDiscovery {
+    let discovered = discover_instruction_files_at_dir_with_paths(
+        label_root,
+        root,
+        boundary_root,
+        scope,
+        boundary_label,
+    );
+    InstructionDiscovery {
+        instructions: InstructionSet::new(
+            discovered.files.into_iter().map(|discovered| discovered.file).collect(),
+        ),
+        warnings: discovered.warnings,
+    }
+}
+
+fn discover_instruction_files_at_dir_with_paths(
+    label_root: &Path,
+    root: &Path,
+    boundary_root: &Path,
+    scope: InstructionScope,
+    boundary_label: &str,
+) -> DiscoveredInstructionFiles {
     let mut files = Vec::new();
     let mut warnings = Vec::new();
 
     for filename in INSTRUCTION_FILENAMES {
         let path = root.join(filename);
-        let path_label = label_path(root, &path);
+        let path_label = label_path(label_root, &path);
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
@@ -143,7 +252,7 @@ fn discover_instruction_files_in_scope(
         };
 
         let read_path = if metadata.file_type().is_symlink() {
-            match canonical_path_within_boundary(&path, boundary_root) {
+            match canonical_path_within_boundary(&path, boundary_root, boundary_label) {
                 Ok(canonical_path) => canonical_path,
                 Err(message) => {
                     warnings.push(InstructionDiscoveryWarning {
@@ -154,11 +263,23 @@ fn discover_instruction_files_in_scope(
                 }
             }
         } else {
-            path.clone()
+            match path.canonicalize() {
+                Ok(canonical_path) => canonical_path,
+                Err(err) => {
+                    warnings.push(InstructionDiscoveryWarning {
+                        path_label,
+                        message: format!("failed to resolve instruction file: {err}"),
+                    });
+                    continue;
+                }
+            }
         };
 
         match std::fs::read_to_string(&read_path) {
-            Ok(body) => files.push(InstructionFile::new(scope, path_label, &body)),
+            Ok(body) => files.push(DiscoveredInstructionFile {
+                canonical_path: read_path,
+                file: InstructionFile::new(scope, path_label, &body),
+            }),
             Err(err) => warnings.push(InstructionDiscoveryWarning {
                 path_label,
                 message: format!("failed to read instruction file: {err}"),
@@ -166,13 +287,17 @@ fn discover_instruction_files_in_scope(
         }
     }
 
-    InstructionDiscovery {
-        instructions: InstructionSet::new(files),
+    DiscoveredInstructionFiles {
+        files,
         warnings,
     }
 }
 
-fn canonical_path_within_boundary(path: &Path, boundary_root: &Path) -> Result<PathBuf, String> {
+fn canonical_path_within_boundary(
+    path: &Path,
+    boundary_root: &Path,
+    boundary_label: &str,
+) -> Result<PathBuf, String> {
     let canonical_root = boundary_root
         .canonicalize()
         .map_err(|err| format!("failed to resolve instruction root: {err}"))?;
@@ -180,7 +305,9 @@ fn canonical_path_within_boundary(path: &Path, boundary_root: &Path) -> Result<P
         .canonicalize()
         .map_err(|err| format!("failed to resolve instruction file: {err}"))?;
     if !canonical_path.starts_with(&canonical_root) {
-        return Err("instruction file symlink points outside config root".to_string());
+        return Err(format!(
+            "instruction file symlink points outside {boundary_label}"
+        ));
     }
     Ok(canonical_path)
 }
@@ -190,6 +317,37 @@ fn label_path(root: &Path, path: &Path) -> String {
         .unwrap_or(path)
         .display()
         .to_string()
+}
+
+fn nearest_instruction_dir(cwd: &Path) -> Option<PathBuf> {
+    cwd.ancestors()
+        .find(|ancestor| {
+            INSTRUCTION_FILENAMES
+                .iter()
+                .any(|filename| ancestor.join(filename).exists())
+        })
+        .map(Path::to_path_buf)
+}
+
+fn absolute_startup_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn append_unique_files(
+    files: &mut Vec<InstructionFile>,
+    seen_paths: &mut BTreeSet<PathBuf>,
+    discovered_files: Vec<DiscoveredInstructionFile>,
+) {
+    for discovered in discovered_files {
+        if seen_paths.insert(discovered.canonical_path) {
+            files.push(discovered.file);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -299,5 +457,125 @@ mod tests {
         assert!(discovery.instructions.files().is_empty());
         assert_eq!(discovery.warnings.len(), 1);
         assert!(discovery.warnings[0].message.contains("outside config root"));
+    }
+
+    #[test]
+    fn project_discovery_finds_cwd_local_instruction_files_outside_git() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let nested = tempdir.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(tempdir.path().join("AGENTS.md"), "local").unwrap();
+
+        let discovery = discover_project_instruction_files(&nested);
+
+        assert_eq!(discovery.instructions.files().len(), 1);
+        assert_eq!(discovery.instructions.files()[0].scope(), InstructionScope::Local);
+        assert_eq!(discovery.instructions.files()[0].body(), "local\n");
+    }
+
+    #[test]
+    fn project_discovery_finds_git_root_instruction_files() {
+        let tempdir = tempfile::tempdir().unwrap();
+        init_git_repo(tempdir.path());
+        let nested = tempdir.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(tempdir.path().join("AGENTS.md"), "repo").unwrap();
+
+        let discovery = discover_project_instruction_files(&nested);
+
+        assert_eq!(discovery.instructions.files().len(), 1);
+        assert_eq!(
+            discovery.instructions.files()[0].scope(),
+            InstructionScope::RepositoryRoot
+        );
+        assert_eq!(discovery.instructions.files()[0].body(), "repo\n");
+    }
+
+    #[test]
+    fn project_discovery_finds_deeper_nearest_ancestor_in_addition_to_git_root() {
+        let tempdir = tempfile::tempdir().unwrap();
+        init_git_repo(tempdir.path());
+        let src = tempdir.path().join("src");
+        let nested = src.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(tempdir.path().join("AGENTS.md"), "repo").unwrap();
+        std::fs::write(src.join("AGENTS.md"), "local").unwrap();
+
+        let discovery = discover_project_instruction_files(&nested);
+        let scopes: Vec<InstructionScope> = discovery
+            .instructions
+            .files()
+            .iter()
+            .map(InstructionFile::scope)
+            .collect();
+
+        assert_eq!(
+            scopes,
+            vec![InstructionScope::RepositoryRoot, InstructionScope::Local]
+        );
+    }
+
+    #[test]
+    fn project_discovery_deduplicates_when_nearest_ancestor_is_git_root() {
+        let tempdir = tempfile::tempdir().unwrap();
+        init_git_repo(tempdir.path());
+        std::fs::write(tempdir.path().join("AGENTS.md"), "repo").unwrap();
+
+        let discovery = discover_project_instruction_files(tempdir.path());
+
+        assert_eq!(discovery.instructions.files().len(), 1);
+        assert_eq!(
+            discovery.instructions.files()[0].scope(),
+            InstructionScope::RepositoryRoot
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_discovery_uses_startup_path_ancestry_for_local_files() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let work = tempdir.path().join("work");
+        let actual = tempdir.path().join("actual");
+        let nested = actual.join("nested");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(work.join("AGENTS.md"), "startup-path").unwrap();
+        std::os::unix::fs::symlink(&actual, work.join("link")).unwrap();
+
+        let discovery = discover_project_instruction_files(&work.join("link").join("nested"));
+
+        assert_eq!(discovery.instructions.files().len(), 1);
+        assert_eq!(discovery.instructions.files()[0].body(), "startup-path\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_discovery_deduplicates_canonical_instruction_paths() {
+        let tempdir = tempfile::tempdir().unwrap();
+        init_git_repo(tempdir.path());
+        let src = tempdir.path().join("src");
+        let nested = src.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(src.join("AGENTS.md"), "shared").unwrap();
+        std::os::unix::fs::symlink(src.join("AGENTS.md"), tempdir.path().join("AGENTS.md"))
+            .unwrap();
+
+        let discovery = discover_project_instruction_files(&nested);
+
+        assert_eq!(discovery.instructions.files().len(), 1);
+        assert_eq!(
+            discovery.instructions.files()[0].scope(),
+            InstructionScope::RepositoryRoot
+        );
+        assert_eq!(discovery.instructions.files()[0].body(), "shared\n");
+    }
+
+    fn init_git_repo(path: &Path) {
+        let output = std::process::Command::new("git")
+            .args(["init"])
+            .current_dir(path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
     }
 }

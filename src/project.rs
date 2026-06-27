@@ -40,14 +40,10 @@ impl Project {
 
     pub fn resolve() -> Result<Self, ProjectError> {
         let cwd = std::env::current_dir()?.canonicalize()?;
-        let repo_root = git_output(&cwd, &["rev-parse", "--show-toplevel"]).and_then(|path| {
-            PathBuf::from(path)
-                .canonicalize()
-                .map_err(ProjectError::from)
-        });
+        let repo_root = resolve_git_repo_root(&cwd);
 
         match repo_root {
-            Ok(repo_root) => {
+            Ok(Some(repo_root)) => {
                 let git_common_dir = PathBuf::from(git_output(
                     &cwd,
                     &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -58,6 +54,7 @@ impl Project {
                     .and_then(|branch| (branch != "HEAD").then_some(branch));
                 Self::from_git_paths(&repo_root, &git_common_dir, branch)
             }
+            Ok(None) => Self::from_cwd(&cwd),
             Err(ProjectError::Git(_)) | Err(ProjectError::Io(_)) if !has_git_ancestor(&cwd) => {
                 Self::from_cwd(&cwd)
             }
@@ -71,6 +68,17 @@ impl Project {
 
     pub fn branch(&self) -> Option<&str> {
         self.branch.as_deref()
+    }
+}
+
+pub fn resolve_git_repo_root(cwd: &Path) -> Result<Option<PathBuf>, ProjectError> {
+    match git_output(cwd, &["rev-parse", "--show-toplevel"]) {
+        Ok(path) => PathBuf::from(path)
+            .canonicalize()
+            .map(Some)
+            .map_err(ProjectError::from),
+        Err(ProjectError::Git(_)) | Err(ProjectError::Io(_)) if !has_git_ancestor(cwd) => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
