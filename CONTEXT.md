@@ -52,6 +52,10 @@ _Avoid_: Session mode, Provider Profile, Model.
 The System Context text body associated with a Mode, loaded from a built-in definition or configured prompt file.
 _Avoid_: User Turn, Session history, Provider request.
 
+**Instruction File**:
+A Markdown file discovered from global or Project locations whose contents are appended to the active Mode Prompt to form provider-facing System Context.
+_Avoid_: Prompt, Session Turn, durable history.
+
 **Config**:
 The user-controlled startup configuration that selects product behavior such as Provider, Model, Mode, Theme, and log level.
 _Avoid_: Session state, auth state.
