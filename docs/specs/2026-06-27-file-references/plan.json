@@ -1,6 +1,6 @@
 {
   "feature": "file-references",
-  "spec": "docs/specs/2026-06-27-file-references-design.md",
+  "spec": "docs/specs/2026-06-27-file-references/design.md",
   "goal": "Add Composer-local File References that let users type @ at a token boundary, fuzzy-pick cwd-relative regular files, and insert @path tokens as plain user-authored text.",
   "phases": [
     {
@@ -12,7 +12,7 @@
           "name": "Add File Reference search module",
           "depends_on": [],
           "inputs": [
-            "File Reference behavior from docs/specs/2026-06-27-file-references-design.md",
+            "File Reference behavior from docs/specs/2026-06-27-file-references/design.md",
             "UI vocabulary from src/ui/CONTEXT.md",
             "Runtime cwd source from StartupSelectionMetadata.current_working_directory",
             "Current dependency list in Cargo.toml"
@@ -53,7 +53,7 @@
           "inputs": [
             "nucleo fuzzy matching requirement from design.md",
             "V1 caps: 10 visible rows and up to 50 ranked matches internally",
-            "Basename boost requirement from docs/specs/2026-06-27-file-references-design.md"
+            "Basename boost requirement from docs/specs/2026-06-27-file-references/design.md"
           ],
           "description": "Add ranking logic over discovered cwd-relative file paths. Matching should consider the full relative path and boost basename matches above weaker directory-only matches while still allowing path-based disambiguation between files with the same name.",
           "files": {
@@ -315,7 +315,7 @@
           ],
           "inputs": [
             "Existing unit test style in composer.rs, picker.rs, render.rs, and model.rs",
-            "File Reference acceptance criteria from docs/specs/2026-06-27-file-references-design.md",
+            "File Reference acceptance criteria from docs/specs/2026-06-27-file-references/design.md",
             "Discovery and ranking behavior from src/ui/realm/file_reference.rs"
           ],
           "description": "Add regression coverage at the smallest useful boundaries: file discovery and ranking, Composer trigger behavior, Model picker lifecycle, token replacement, rendering, and async stale-result handling. Avoid brittle full-terminal integration tests beyond existing patterns unless required to verify behavior.",
@@ -353,7 +353,7 @@
           "inputs": [
             "cargo run",
             "A working directory with visible files, hidden files, and ignored files",
-            "Keyboard conventions from docs/specs/2026-06-27-file-references-design.md"
+            "Keyboard conventions from docs/specs/2026-06-27-file-references/design.md"
           ],
           "description": "Manually verify the feature in the terminal UI. Confirm the picker opens, filters, navigates, inserts references, and leaves submitted user text as plain text containing visible @path tokens.",
           "files": {
