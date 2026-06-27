@@ -626,16 +626,21 @@ async fn handle_stream_event(
             }
             StreamEventAction::Continue
         }
-        Some(ProviderEvent::ThinkingDelta(delta)) => {
+        Some(ProviderEvent::ReasoningSummaryDelta { provider_id, delta }) => {
             accept_submitting_turn_on_first_provider_event(session);
-            session.append_thinking_text(&delta);
+            session.append_reasoning_summary_delta(provider_id, &delta);
             if !send_snapshot(event_tx, session).await {
                 return StreamEventAction::Shutdown;
             }
             StreamEventAction::Continue
         }
-        Some(ProviderEvent::ThinkingDone) => {
-            session.complete_thinking_item();
+        Some(ProviderEvent::ReasoningDone(reasoning)) => {
+            session.complete_reasoning_item(
+                reasoning.provider_id,
+                reasoning.summaries,
+                reasoning.content,
+                reasoning.encrypted_content,
+            );
             if !send_snapshot(event_tx, session).await {
                 return StreamEventAction::Shutdown;
             }

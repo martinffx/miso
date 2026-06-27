@@ -2,7 +2,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::{Item, Session, ThinkingItemStatus, UserMessage};
+use crate::agent::types::{Item, ReasoningItemStatus, Session, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
@@ -471,8 +471,8 @@ impl<T: MisoTerminal> Model<T> {
                     assistant.items.iter().any(|item| {
                         matches!(
                             item,
-                            Item::Thinking(thinking)
-                                if thinking.status == ThinkingItemStatus::Running
+                            Item::Reasoning(thinking)
+                                if thinking.status == ReasoningItemStatus::Running
                         )
                     })
                 }
@@ -1164,8 +1164,8 @@ mod tests {
     use super::*;
     use crate::agent::protocol::Command;
     use crate::agent::types::{
-        AssistantTurn, CallSettings, Item, ResponseItem, Session, ThinkingItem, ThinkingItemStatus,
-        ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage, UserTurn,
+        AssistantTurn, CallSettings, Item, ReasoningItem, ReasoningItemStatus, ResponseItem,
+        Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage, UserTurn,
         UserTurnStatus,
     };
     use crate::ui::realm::projection::render_session_lines_with_style;
@@ -1531,7 +1531,7 @@ mod tests {
         assistant_turn_with_items(
             status,
             vec![
-                Item::Thinking(ThinkingItem::new(thinking, ThinkingItemStatus::Running)),
+                Item::Reasoning(ReasoningItem::new(thinking, ReasoningItemStatus::Running)),
                 Item::Response(ResponseItem {
                     id: uuid::Uuid::new_v4(),
                     text: response.to_string(),
@@ -1784,9 +1784,9 @@ mod tests {
         let mut session = Session::default();
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Streaming,
-            vec![Item::Thinking(ThinkingItem::new(
+            vec![Item::Reasoning(ReasoningItem::new(
                 "checking files",
-                ThinkingItemStatus::Running,
+                ReasoningItemStatus::Running,
             ))],
         ));
         let mut model = Model::new_test(
@@ -1863,9 +1863,9 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![
-                Item::Thinking(ThinkingItem::new(
+                Item::Reasoning(ReasoningItem::new(
                     "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix",
-                    ThinkingItemStatus::Completed,
+                    ReasoningItemStatus::Completed,
                 )),
                 Item::Tool(ToolItem {
                     id: uuid::Uuid::new_v4(),

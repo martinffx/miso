@@ -1,6 +1,8 @@
 use crate::agent::projection::PromptProjection;
 use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
+#[cfg(test)]
+use crate::prompt::SystemContext;
 use crate::provider::responses_client::{
     self, ResponsesBackendPolicy, ResponsesClient, SseDecoder,
 };
@@ -97,7 +99,7 @@ impl Provider for OpenRouterProvider {
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
         let client = self.client.clone();
         let responses_client = self.responses_client;
-        let request = responses_client.build_request(projection.turns(), settings);
+        let request = responses_client.build_request(projection, settings);
 
         let model = request.model.clone();
         tracing::info!(
@@ -174,9 +176,18 @@ impl Provider for OpenRouterProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::projection::PromptTurn;
+    use crate::agent::projection::{PromptProjection, PromptTurn};
     use crate::provider::responses_client::ResponsesContentPart;
     use crate::provider::types::StopReason;
+
+    fn input_message(
+        item: &responses_client::ResponsesInputItem,
+    ) -> &responses_client::ResponsesInputMessage {
+        let responses_client::ResponsesInputItem::Message(message) = item else {
+            panic!("expected message input item");
+        };
+        message
+    }
 
     #[test]
     fn openrouter_provider_targets_openrouter_responses_url() {
@@ -186,15 +197,16 @@ mod tests {
     #[test]
     fn openrouter_model_ids_pass_through_unchanged() {
         let client = responses_client();
+        let projection = PromptProjection::new(SystemContext::from_prompt_body(""), Vec::new());
         let request = client.build_request(
-            &[],
+            &projection,
             &CallSettings {
                 model: "moonshotai/kimi-k2.6".to_string(),
                 reasoning_effort: None,
             },
         );
         let prefixed_request = client.build_request(
-            &[],
+            &projection,
             &CallSettings {
                 model: "openai/gpt-5.5".to_string(),
                 reasoning_effort: None,
@@ -215,8 +227,9 @@ mod tests {
     #[test]
     fn openrouter_request_builder_maps_prompt_turns() {
         let client = responses_client();
-        let request = client.build_request(
-            &[
+        let projection = PromptProjection::new(
+            SystemContext::from_prompt_body("mode instructions"),
+            vec![
                 PromptTurn::User {
                     content: "hello".to_string(),
                 },
@@ -224,18 +237,19 @@ mod tests {
                     content: "hi".to_string(),
                 },
             ],
-            &CallSettings::default(),
         );
+        let request = client.build_request(&projection, &CallSettings::default());
 
         assert_eq!(request.input.len(), 2);
+        assert_eq!(request.instructions, Some("mode instructions".to_string()));
         assert_eq!(
-            request.input[0].content,
+            input_message(&request.input[0]).content,
             vec![ResponsesContentPart::InputText {
                 text: "hello".to_string(),
             }]
         );
         assert_eq!(
-            request.input[1].content,
+            input_message(&request.input[1]).content,
             vec![ResponsesContentPart::OutputText {
                 text: "hi".to_string(),
             }]

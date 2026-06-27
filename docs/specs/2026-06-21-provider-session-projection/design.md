@@ -4,7 +4,7 @@ Status: draft for review
 
 ## Problem
 
-Miso has an Agent-owned `Session` model and an OpenAI Responses transport, but the provider-facing projection is still too thin. It maps Session Turns into provider messages without representing the stable System Context prefix, runtime Mode selection, prompt-cache controls, or visible reasoning summaries.
+Miso has an Agent-owned `Session` model and an OpenAI Responses transport, but the provider-facing projection is still too thin. It maps Session Turns into provider messages without representing the stable System Context prefix, runtime Mode selection, or Responses-native reasoning continuity items.
 
 Users need to switch agent behavior at runtime between task-focused Modes, starting with `code` and `plan`, without manually managing Skills. Provider requests also need to use the Responses API shape correctly: stable System Context must stay byte-identical at the front, while volatile Session Turns stay at the tail.
 
@@ -19,14 +19,13 @@ The first version should keep the model simple and provider-consistent. It shoul
 - Add `/mode` picker UX, similar to `/model`.
 - Add `Shift-Tab` Mode cycling.
 - Keep active Mode runtime-only, not persisted in the durable Session.
-- Expand provider-facing Prompt Projection to include System Context, Session Turns, and prompt-cache metadata.
+- Expand provider-facing Prompt Projection to include System Context, Session Turns, and Responses-native reasoning items.
 - Keep cache-stable ordering: stable System Context first, dynamic Session Turns last.
-- Add OpenAI Responses request fields needed for cache stability and visible reasoning summaries:
+- Add OpenAI Responses request fields needed for System Context and reasoning continuity:
   - `instructions`
-  - `prompt_cache_key`
-  - `prompt_cache_retention` when applicable
-  - `reasoning.summary = "auto"`
-- Parse visible reasoning summaries into `ThinkingItem`s when OpenAI emits them.
+  - `include = ["reasoning.encrypted_content"]` when reasoning is enabled
+- Parse visible reasoning summaries into durable Reasoning Items displayed as Thinking in the UI.
+- Persist and replay Responses reasoning items, including encrypted content, for future provider calls.
 - Preserve deterministic serialization constraints for future tools and agents.
 
 **Out of scope:**
@@ -34,7 +33,7 @@ The first version should keep the model simple and provider-consistent. It shoul
 - OpenAI `previous_response_id` continuation.
 - Provider Continuation ID metadata.
 - Raw hidden chain-of-thought.
-- Encrypted reasoning item continuity.
+- Raw readable chain-of-thought.
 - Tool execution.
 - Tool schema design.
 - Agent definitions as separate runtime entities.
@@ -58,9 +57,9 @@ The first version should keep the model simple and provider-consistent. It shoul
 - Given the active Mode is `code`, when I press `Shift-Tab`, then the next configured Mode becomes active for future provider calls.
 - Priority: must.
 
-**US-3: Keep prompt caches stable**
+**US-3: Keep provider context stable**
 
-- As a user, I want repeated provider calls to preserve stable request prefixes, so that OpenAI prompt caching can reduce latency and cost.
+- As a user, I want repeated provider calls to preserve stable request prefixes, so that request behavior is deterministic across turns.
 - Given the active Prompt body has not changed, when I send another turn, then the OpenAI request keeps the rendered System Context byte-identical in `instructions` and sends Session Turns after it in `input`.
 - Priority: must.
 
@@ -73,7 +72,7 @@ The first version should keep the model simple and provider-consistent. It shoul
 **US-5: Show visible thinking summaries**
 
 - As a user, I want provider-visible reasoning summaries to appear live when available, so that I can see useful planning context without exposing hidden chain-of-thought.
-- Given OpenAI streams or returns a reasoning summary, when Miso receives it, then the active Assistant Turn contains a `ThinkingItem` updated in the UI.
+- Given OpenAI streams or returns a reasoning summary, when Miso receives it, then the active Assistant Turn contains a Reasoning Item displayed as Thinking in the UI.
 - Priority: should.
 
 ## Constraints
@@ -92,10 +91,8 @@ The first version should keep the model simple and provider-consistent. It shoul
 - If volatile runtime context is added later, it must be appended after the stable Prompt body behind a fixed byte-identical delimiter.
 - The OpenAI Responses request is effectively assembled as `instructions -> tools -> input`; Miso controls contents and deterministic serialization inside those buckets.
 - Tools and agents are not implemented in this slice, but future definitions must be sorted and serialized deterministically because they sit in the hot prefix after `instructions`.
-- `prompt_cache_key` is provider-facing projection state, not durable Session state.
-- `prompt_cache_key` is a routing/shard hint, not content identity and not a way to avoid resending content.
-- Any byte-level rendered System Context change invalidates cache expectations for that prefix. Miso does not attempt partial reuse for System Context edits.
-- Provider switching does not invalidate cache expectations if rendered System Context bytes are unchanged.
+- Reasoning encrypted content is provider-facing continuity state and may be durable Session state.
+- Raw readable reasoning tokens are not exposed by OpenAI Responses and must not be modeled as ordinary text.
 
 ## Domain Language
 
@@ -106,32 +103,31 @@ The runtime selection that chooses which Prompt Miso uses as System Context for 
 The System Context text body associated with a Mode, loaded from a built-in definition or configured prompt file.
 
 **Rendered System Context**:
-The exact normalized System Context bytes sent to the provider in a request. This is the string Miso fingerprints for prompt-cache metadata.
+The exact normalized System Context bytes sent to the provider in a request.
 
-**Prompt Cache Key**:
-A provider-facing cache routing key computed fresh per request from rendered System Context. It is not persisted in the Session.
+**Reasoning Item**:
+A durable assistant Item that stores visible reasoning summaries plus the provider-native encrypted content needed for OpenAI Responses continuity.
 
 ## Context
 
-### Existing session model already has a durable home for thinking output
+### Existing session model already has a durable home for reasoning output
 
-- `src/agent/types.rs` defines `Session`, `Turn`, `UserTurn`, `AssistantTurn`, `SummaryTurn`, `Item`, `ResponseItem`, `ThinkingItem`, and `ToolItem`.
-- `ThinkingItem` currently exists as a placeholder but is not produced by the runtime.
-- `AssistantTurn::response_text()` intentionally ignores `ThinkingItem` and `ToolItem`, so provider replay and UI rendering need explicit thinking behavior rather than accidental concatenation into assistant response text.
+- `src/agent/types.rs` defines `Session`, `Turn`, `UserTurn`, `AssistantTurn`, `SummaryTurn`, `Item`, `ResponseItem`, reasoning items, and `ToolItem`.
+- `AssistantTurn::response_text()` intentionally ignores non-response Items, so provider replay and UI rendering need explicit reasoning behavior rather than accidental concatenation into assistant response text.
 
 Implication:
-- This feature can activate `ThinkingItem` without introducing another Session shape.
-- Thinking summaries should remain distinct Items, not become `ResponseItem` text.
+- This feature can activate durable reasoning items without introducing another Session shape.
+- Reasoning summaries should remain distinct Items, not become `ResponseItem` text.
 
 ### Current Prompt Projection only contains Session Turns
 
-- `src/agent/projection.rs` defines `PromptTurn::User` and `PromptTurn::Assistant`.
+- `src/agent/projection.rs` defines user, assistant, and reasoning projection items.
 - `prompt_turns_for_pending_call(...)` projects from Session Turns into provider-facing prompt history.
-- The projection excludes streaming assistant turns, Summary Turns, Thinking Items, and Tool Items.
+- The projection excludes streaming assistant turns and Summary Turns. Completed reasoning items are replayed as native Responses reasoning items.
 - Providers consume `&[PromptTurn]`, not a richer request context.
 
 Implication:
-- The provider seam should become deeper: one `PromptProjection` should carry System Context, dynamic turns, and cache metadata.
+- The provider seam should become deeper: one `PromptProjection` should carry System Context, dynamic turns, and native reasoning items.
 - Providers should not independently discover Mode or config state.
 
 ### Runtime settings already live outside durable Session data
@@ -170,7 +166,7 @@ Implication:
 
 - `src/provider/openai.rs` builds `ResponsesRequest` with `model`, `input`, `stream`, `store`, optional `instructions`, and optional `reasoning.effort`.
 - `instructions` is currently a backend-specific default for the ChatGPT Codex backend.
-- The request does not include `prompt_cache_key`, `prompt_cache_retention`, or `reasoning.summary`.
+- The request does not include active Mode System Context or encrypted reasoning continuity yet.
 - The SSE parser handles `response.output_text.delta`, `response.completed`, `response.failed`, `response.incomplete`, and `[DONE]`.
 - Lifecycle events such as `response.output_item.added`, `response.content_part.added`, and `response.output_item.done` are ignored.
 
@@ -179,30 +175,26 @@ Implication:
 - Visible reasoning summaries need new normalized provider events and Agent handling.
 - Unknown Responses lifecycle events should remain tolerated.
 
-### OpenAI prompt caching is prefix-sensitive
+### OpenAI Responses replay is prefix-sensitive
 
-- OpenAI prompt caching works on exact prefix matches and starts automatically for sufficiently long prompts.
 - For Responses, Miso does not control top-level bucket order; the practical order is `instructions -> tools -> input`.
 - Stable content belongs in `instructions` and future deterministic tool definitions.
 - Volatile Session Turns belong in `input`.
-- A single byte change in the rendered System Context changes the prefix and should be treated as a fresh cache prefix.
 
 Implication:
-- Miso must fingerprint the exact rendered System Context it sends, not raw prompt file bytes.
 - Prompt file canonicalization must be deterministic.
-- Prompt Cache Key should be per logical rendered Prompt, not global and not per Session.
+- Native reasoning items must be replayed as native reasoning items, not flattened into assistant text.
 
 ## Architecture
 
-Use deterministic replay with cache-stable System Context.
+Use deterministic replay with stable System Context and native reasoning continuity.
 
 The functional core owns:
 
 - Mode definitions and selection rules;
 - Prompt body canonicalization;
 - Prompt Projection construction;
-- Prompt Cache Key derivation;
-- Session mutation helpers for Thinking Items.
+- Session mutation helpers for Reasoning Items.
 
 The effectful edge owns:
 
@@ -274,7 +266,7 @@ Prompt body canonicalization:
 - Normalize line endings to `\n`.
 - Strip trailing whitespace-only lines.
 - End the rendered Prompt with exactly one `\n`.
-- The exact rendered System Context sent to providers is the exact byte string used for fingerprinting.
+- The exact rendered System Context sent to providers is the exact byte string used in `instructions`.
 
 ## Prompt Projection Design
 
@@ -284,21 +276,12 @@ Introduce:
 pub struct PromptProjection {
     pub system_context: SystemContext,
     pub turns: Vec<PromptTurn>,
-    pub cache: PromptCache,
 }
 
 pub struct SystemContext {
     pub rendered: String,
 }
 
-pub struct PromptCache {
-    pub key: String,
-    pub retention: Option<PromptCacheRetention>,
-}
-
-pub enum PromptCacheRetention {
-    TwentyFourHours,
-}
 ```
 
 Projection rules:
@@ -308,17 +291,8 @@ Projection rules:
 - Session Turns remain in `turns` and are sent after System Context.
 - Projection continues to exclude streaming assistant turns.
 - Projection continues to exclude Summary Turns until compaction defines placement.
-- Thinking Items are not replayed as assistant response text in this slice.
-- Provider adapters may ignore unsupported cache metadata.
-
-Prompt Cache Key rules:
-
-- Compute fresh per request.
-- Do not store in Session records.
-- Use a stable hash of the exact rendered System Context bytes.
-- Recommended shape: `miso:system:{hash}`.
-- Do not include Session id, user id, cwd, date, or model id in the key.
-- If rendered System Context bytes change, the key changes and Miso treats the cache prefix as fresh.
+- Reasoning Items are not replayed as assistant response text.
+- Completed Reasoning Items with encrypted content are replayed as native Responses reasoning input items.
 
 ## Agent Runtime Design
 
@@ -358,22 +332,21 @@ Map `PromptProjection` to Responses:
 
 - `projection.system_context.rendered` -> `instructions`
 - `projection.turns` -> `input`
-- `projection.cache.key` -> `prompt_cache_key`
-- `projection.cache.retention` -> `prompt_cache_retention`
+- completed reasoning items -> `input` reasoning items
 - `settings.reasoning_effort` -> `reasoning.effort`
-- visible reasoning summaries -> `reasoning.summary = "auto"`
+- when reasoning is enabled -> `include = ["reasoning.encrypted_content"]`
 
 Do not send `previous_response_id` in this slice.
 
 `store` remains `false` unless another provider feature requires changing it later.
 
-The existing Codex backend default instructions must be reconciled with Mode Prompts. The Mode Prompt is the user-selected System Context and must remain the stable leading instruction text. Any backend-specific static guidance must either be part of the built-in `code` Prompt or appended deterministically in a stable way that does not vary per request.
+The existing Codex backend default instructions must be reconciled with Mode Prompts. Backend default instructions are first, followed by the active Mode Prompt as System Context. OpenRouter has no backend default, so its instructions are just the active Mode Prompt.
 
 SSE handling:
 
 - Continue mapping `response.output_text.delta` to response text deltas.
-- Capture visible reasoning summary deltas when OpenAI emits them and map them to thinking deltas.
-- If reasoning summary text is only present in the completed response payload, emit the summary before `Done`.
+- Capture visible reasoning summary deltas when OpenAI emits them and map them to reasoning summary deltas.
+- Capture completed reasoning output items and persist encrypted content for replay.
 - Continue tolerating unknown lifecycle events with trace logging.
 - Continue treating malformed JSON or malformed SSE frames as parse errors.
 
@@ -383,8 +356,7 @@ OpenRouter remains replay-only:
 
 - Convert System Context into the provider-compatible system-message shape if supported by the current adapter.
 - Send projected Session Turns after System Context.
-- Ignore `PromptCache` metadata because OpenRouter does not use OpenAI Responses cache controls.
-- Do not expect reasoning summary events.
+- Send completed reasoning items as Responses reasoning input items when present.
 
 ## Provider Event Design
 
@@ -393,8 +365,8 @@ Extend normalized provider events:
 ```rust
 pub enum ProviderEvent {
     TextDelta(String),
-    ThinkingDelta(String),
-    ThinkingDone,
+    ReasoningSummaryDelta { provider_id: Option<String>, delta: String },
+    ReasoningDone(ProviderReasoningItem),
     Done { stop_reason: StopReason },
     Error(ProviderError),
 }
@@ -403,8 +375,8 @@ pub enum ProviderEvent {
 Agent handling:
 
 - `TextDelta` appends to the active Assistant Turn's `ResponseItem`.
-- `ThinkingDelta` creates or appends to the active Assistant Turn's `ThinkingItem`.
-- `ThinkingDone` finalizes thinking output for rendering purposes but does not finalize the Assistant Turn.
+- `ReasoningSummaryDelta` creates or appends to the active Assistant Turn's Reasoning Item summary.
+- `ReasoningDone` finalizes reasoning output and stores encrypted content for future provider replay.
 - `Done` finalizes the Assistant Turn.
 - `Error` interrupts the Assistant Turn and emits an Agent error as today.
 
@@ -412,7 +384,7 @@ Session mutation helpers should hide item mutation details:
 
 ```rust
 impl Session {
-    pub fn append_thinking_text(&mut self, delta: &str);
+    pub fn append_reasoning_summary_delta(&mut self, provider_id: Option<String>, delta: &str);
     pub fn append_response_text(&mut self, delta: &str);
 }
 ```
@@ -457,26 +429,29 @@ No persisted active Mode field is added to `Session`.
 
 No Provider Metadata is added in this slice.
 
-`ThinkingItem` becomes active durable data:
+Reasoning Item becomes active durable data:
 
 ```rust
-pub struct ThinkingItem {
+pub struct ReasoningItem {
     pub(crate) id: ItemId,
-    pub(crate) text: String,
+    pub(crate) provider_id: Option<String>,
+    pub(crate) summary: String,
+    pub(crate) content: Vec<String>,
+    pub(crate) encrypted_content: Option<String>,
 }
 ```
 
-Session records can already serialize `ThinkingItem` because `Item` derives serde. Existing UI and provider projection behavior must be updated deliberately:
+Session records can serialize Reasoning Items because `Item` derives serde. Existing UI and provider projection behavior must be updated deliberately:
 
-- UI projection should render Thinking Items distinctly from Response Items.
-- Provider replay should not concatenate Thinking Items into assistant response text.
+- UI projection should render Reasoning Items as Thinking cards, distinctly from Response Items.
+- Provider replay should not concatenate Reasoning Items into assistant response text.
 
 ## Trade-Offs
 
 ### Approach A: Stateless replay with stable prefix
 
 - Keep replaying the whole projected Session every call.
-- Add stable System Context and cache metadata.
+- Add stable System Context and native reasoning items.
 - Do not use `previous_response_id`.
 - Complexity: low.
 
@@ -530,30 +505,27 @@ Prompt canonicalization tests:
 - CRLF becomes LF;
 - trailing whitespace-only lines are stripped;
 - rendered Prompt ends with exactly one newline;
-- fingerprint is computed from rendered bytes, not raw file bytes.
+- rendered Prompt bytes are deterministic.
 
 Projection tests:
 
 - rendered System Context appears in `PromptProjection.system_context`;
 - dynamic Session Turns remain in `PromptProjection.turns`;
-- Prompt Cache Key is stable for identical rendered System Context;
-- Prompt Cache Key changes when rendered System Context changes;
+- completed Reasoning Items remain native reasoning projection items;
 - active Mode is not serialized into Session JSON.
 
 OpenAI request tests:
 
-- `instructions` equals rendered System Context exactly;
+- `instructions` contains backend default instructions followed by rendered System Context when both exist;
 - `input` contains projected Session Turns after System Context;
-- `prompt_cache_key` is present;
-- `prompt_cache_retention` is present when enabled for the model/provider policy;
 - `previous_response_id` is absent;
-- `reasoning.summary = "auto"` is included when thinking summaries are enabled.
+- `include = ["reasoning.encrypted_content"]` is included when reasoning effort is set.
 
 OpenRouter request tests:
 
 - System Context is represented as provider-compatible system context;
 - Session Turns still map in order;
-- OpenAI-only cache fields are not represented.
+- native reasoning input items are preserved when present.
 
 Agent loop tests:
 
@@ -573,16 +545,16 @@ UI tests:
 Provider stream tests:
 
 - text deltas still append Response Item text;
-- reasoning summary deltas append Thinking Item text;
-- completed response with summary output emits Thinking Item text before Done;
+- reasoning summary deltas append Reasoning Item summary text;
+- completed reasoning items persist encrypted content for replay;
 - unknown lifecycle events remain ignored.
 
 ## Implementation Notes
 
 - T5: Agent runtime now owns a transient active Mode id and `PromptModeRegistry`; startup passes the loaded registry plus `config.mode` through `MisoApp`/`MisoAgent` into the agent loop. `Command::SetMode` validates against the registry, emits `AgentEvent::Error` for unknown ids without changing the current Mode, and affects future `PromptProjection` construction without adding durable Session state.
-- T8: Provider events now include `ThinkingDelta` and `ThinkingDone`; the Agent appends thinking deltas into a distinct `ThinkingItem` on the active Assistant Turn while leaving `ResponseItem` text unchanged. `ThinkingDone` is currently a lifecycle marker only and does not finalize the Assistant Turn.
-- T9: OpenAI Responses SSE parsing now maps `response.reasoning_summary_text.delta` and `.done` into normalized thinking events. `response.completed` also extracts reasoning `output[].summary[].text` entries before emitting `Done`, so summaries present only in the terminal payload are preserved.
-- T10: UI Session Projection renders `ThinkingItem` content as separate `thinking: ...` lines in Assistant Item order, preserving existing adjacent response rendering and scrollback commit rules. Provider replay remains based on `AssistantTurn::response_text()`, so thinking text is not sent back as assistant response content.
+- T8: Provider events now include `ReasoningSummaryDelta` and `ReasoningDone`; the Agent appends summary deltas into a distinct Reasoning Item on the active Assistant Turn while leaving `ResponseItem` text unchanged. `ReasoningDone` stores provider-native encrypted content for future Responses replay and does not finalize the Assistant Turn.
+- T9: OpenAI Responses SSE parsing now maps `response.reasoning_summary_text.delta` and `response.output_item.done` reasoning items into normalized reasoning events.
+- T10: UI Session Projection renders Reasoning Item summaries as Thinking cards in Assistant Item order, preserving existing adjacent response rendering and scrollback commit rules. Provider replay sends reasoning items back as native Responses reasoning input items, not assistant response content.
 - T11: The UI now exposes a `/mode` Slash Command backed by startup Mode metadata from `PromptModeRegistry`. The Mode picker lists built-in and configured Modes in registry order, starts on the active Mode, and selecting a row sends `Command::SetMode`.
 - T12: Shift-Tab is represented by `tuirealm::event::Key::BackTab` and now emits a `CycleMode` UI message only when the picker is inactive. Cycling sends `Command::SetMode` for the next Mode in UI metadata order and wraps to the first Mode; plain Tab keeps the existing TextArea indentation behavior.
 - T13: Startup now passes the loaded `PromptModeRegistry` into `MisoAgent` for future-call behavior and passes stripped Mode id/label metadata plus `config.mode` into UI selection state. Successful Agent Mode changes emit `AgentEvent::ModeChanged`, letting the UI update its current Mode marker from Agent acknowledgment without storing Mode in the durable Session.

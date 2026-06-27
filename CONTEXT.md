@@ -71,16 +71,12 @@ Stable model-facing instructions and contextual guidance that are separate from 
 _Avoid_: Session turn, transcript.
 
 **Prompt Projection**:
-The provider-specific input assembled from System Context plus Session Turns.
+The provider-specific input assembled from System Context, Session Turns, and provider-native continuity items such as Responses Reasoning Items.
 _Avoid_: Transcript, request body when the domain boundary matters.
 
-**Cache Prefix**:
-The stable leading portion of Prompt Projection that should remain unchanged while new Turns append at the end.
-_Avoid_: Prompt cache key, system prompt.
-
-**Prompt Cache Key**:
-The provider-facing cache identity associated with a prompt request.
-_Avoid_: Cache Prefix.
+**Reasoning Item**:
+Provider-native reasoning continuity data plus visible summary text stored as a durable assistant Item. The UI may label the summary as Thinking.
+_Avoid_: Raw chain-of-thought, assistant response text.
 
 **Continue**:
 Open the most recent existing Session in the current `Project`.

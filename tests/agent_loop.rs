@@ -12,7 +12,7 @@ use miso::agent::types::{
 use miso::project::Project;
 use miso::prompt::{PromptMode, PromptModeRegistry};
 use miso::provider::trait_def::Provider;
-use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
+use miso::provider::types::{ProviderError, ProviderEvent, ProviderReasoningItem, StopReason};
 use miso::session_store::{SessionRecord, SessionStore};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -393,14 +393,14 @@ fn assistant_turn_text(turn: &Turn) -> Option<String> {
     }
 }
 
-fn assistant_thinking_text(turn: &Turn) -> Option<String> {
+fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
     match turn {
         Turn::Assistant(assistant) => Some(
             assistant
                 .items()
                 .iter()
                 .filter_map(|item| match item {
-                    miso::agent::types::Item::Thinking(thinking) => Some(thinking.text()),
+                    miso::agent::types::Item::Reasoning(reasoning) => Some(reasoning.text()),
                     miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => {
                         None
                     }
@@ -1370,10 +1370,21 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![
-            ProviderEvent::ThinkingDelta("I ".to_string()),
-            ProviderEvent::ThinkingDelta("think".to_string()),
+            ProviderEvent::ReasoningSummaryDelta {
+                provider_id: Some("rs_1".to_string()),
+                delta: "I ".to_string(),
+            },
+            ProviderEvent::ReasoningSummaryDelta {
+                provider_id: Some("rs_1".to_string()),
+                delta: "think".to_string(),
+            },
             ProviderEvent::TextDelta("answer".to_string()),
-            ProviderEvent::ThinkingDone,
+            ProviderEvent::ReasoningDone(ProviderReasoningItem {
+                provider_id: Some("rs_1".to_string()),
+                summaries: vec!["I think".to_string()],
+                content: Vec::new(),
+                encrypted_content: Some("encrypted".to_string()),
+            }),
             ProviderEvent::Done {
                 stop_reason: StopReason::EndTurn,
             },
@@ -1407,7 +1418,7 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
         Some("answer")
     );
     assert_eq!(
-        assistant_thinking_text(&session.turns()[1]).as_deref(),
+        assistant_reasoning_text(&session.turns()[1]).as_deref(),
         Some("I think")
     );
 }

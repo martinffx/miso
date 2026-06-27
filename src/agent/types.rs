@@ -54,7 +54,7 @@ pub struct SummaryTurn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
     Response(ResponseItem),
-    Thinking(ThinkingItem),
+    Reasoning(ReasoningItem),
     Tool(ToolItem),
 }
 
@@ -78,24 +78,28 @@ pub struct ResponseItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThinkingItem {
+pub struct ReasoningItem {
     pub(crate) id: ItemId,
-    pub(crate) text: String,
-    pub(crate) status: ThinkingItemStatus,
+    pub(crate) provider_id: Option<String>,
+    pub(crate) summary: String,
+    pub(crate) content: Vec<String>,
+    pub(crate) encrypted_content: Option<String>,
+    pub(crate) status: ReasoningItemStatus,
     pub(crate) started_at: Option<SystemTime>,
     pub(crate) ended_at: Option<SystemTime>,
 }
 
-impl ThinkingItem {
-    // Used by tests today; will be used by Agent event handling once providers
-    // emit normalized thinking-token events.
+impl ReasoningItem {
     #[allow(dead_code)]
-    pub(crate) fn new(text: impl Into<String>, status: ThinkingItemStatus) -> Self {
+    pub(crate) fn new(summary: impl Into<String>, status: ReasoningItemStatus) -> Self {
         Self {
             id: Uuid::new_v4(),
-            text: text.into(),
+            provider_id: None,
+            summary: summary.into(),
+            content: Vec::new(),
+            encrypted_content: None,
             status,
-            started_at: None,
+            started_at: Some(SystemTime::now()),
             ended_at: None,
         }
     }
@@ -120,7 +124,7 @@ pub enum ToolItemStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum ThinkingItemStatus {
+pub enum ReasoningItemStatus {
     #[default]
     Running,
     Completed,
@@ -183,15 +187,34 @@ impl AssistantTurn {
             .iter()
             .filter_map(|item| match item {
                 Item::Response(response) => Some(response.text.as_str()),
-                Item::Thinking(_) | Item::Tool(_) => None,
+                Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .collect()
     }
 }
 
-impl ThinkingItem {
+impl ReasoningItem {
     pub fn text(&self) -> &str {
-        &self.text
+        &self.summary
+    }
+
+    pub fn provider_id(&self) -> Option<&str> {
+        self.provider_id.as_deref()
+    }
+
+    pub fn summaries(&self) -> Vec<String> {
+        (!self.summary.is_empty())
+            .then(|| self.summary.clone())
+            .into_iter()
+            .collect()
+    }
+
+    pub fn content(&self) -> &[String] {
+        &self.content
+    }
+
+    pub fn encrypted_content(&self) -> Option<&str> {
+        self.encrypted_content.as_deref()
     }
 }
 
@@ -465,7 +488,7 @@ impl Session {
         if let Some(assistant) = self.streaming_assistant_turn_mut() {
             match assistant.items.last_mut() {
                 Some(Item::Response(response)) => response.text.push_str(delta),
-                Some(Item::Thinking(_)) | Some(Item::Tool(_)) | None => {
+                Some(Item::Reasoning(_)) | Some(Item::Tool(_)) | None => {
                     assistant.items.push(Item::Response(ResponseItem {
                         id: Uuid::new_v4(),
                         text: delta.to_string(),
@@ -475,38 +498,65 @@ impl Session {
         }
     }
 
-    pub fn append_thinking_text(&mut self, delta: &str) {
+    pub fn append_reasoning_summary_delta(&mut self, provider_id: Option<String>, delta: &str) {
         let Some(assistant) = self.streaming_assistant_turn_mut() else {
             return;
         };
 
         match assistant.items.last_mut() {
-            Some(Item::Thinking(thinking)) if thinking.status == ThinkingItemStatus::Running => {
-                thinking.text.push_str(delta);
+            Some(Item::Reasoning(reasoning))
+                if reasoning.status == ReasoningItemStatus::Running =>
+            {
+                if reasoning.provider_id.is_none() {
+                    reasoning.provider_id = provider_id;
+                }
+                reasoning.summary.push_str(delta);
             }
-            Some(Item::Response(_)) | Some(Item::Tool(_)) | Some(Item::Thinking(_)) | None => {
-                assistant.items.push(Item::Thinking(ThinkingItem::new(
-                    delta,
-                    ThinkingItemStatus::Running,
-                )));
+            Some(Item::Response(_)) | Some(Item::Tool(_)) | Some(Item::Reasoning(_)) | None => {
+                let mut reasoning = ReasoningItem::new(delta, ReasoningItemStatus::Running);
+                reasoning.provider_id = provider_id;
+                assistant.items.push(Item::Reasoning(reasoning));
             }
         }
     }
 
-    pub fn complete_thinking_item(&mut self) {
+    pub fn complete_reasoning_item(
+        &mut self,
+        provider_id: Option<String>,
+        summaries: Vec<String>,
+        content: Vec<String>,
+        encrypted_content: Option<String>,
+    ) {
         let Some(assistant) = self.streaming_assistant_turn_mut() else {
             return;
         };
 
-        if let Some(Item::Thinking(thinking)) = assistant
+        if let Some(Item::Reasoning(reasoning)) = assistant
             .items
             .iter_mut()
             .rev()
-            .find(|item| matches!(item, Item::Thinking(thinking) if thinking.status == ThinkingItemStatus::Running))
+            .find(|item| matches!(item, Item::Reasoning(reasoning) if reasoning.status == ReasoningItemStatus::Running))
         {
-            thinking.status = ThinkingItemStatus::Completed;
-            thinking.ended_at = Some(SystemTime::now());
+            if reasoning.provider_id.is_none() {
+                reasoning.provider_id = provider_id;
+            }
+            if !summaries.is_empty() {
+                reasoning.summary = summaries.join("\n\n");
+            }
+            reasoning.content = content;
+            reasoning.encrypted_content = encrypted_content;
+            reasoning.status = ReasoningItemStatus::Completed;
+            reasoning.ended_at = Some(SystemTime::now());
+            return;
         }
+
+        let mut reasoning =
+            ReasoningItem::new(summaries.join("\n\n"), ReasoningItemStatus::Completed);
+        reasoning.provider_id = provider_id;
+        reasoning.content = content;
+        reasoning.encrypted_content = encrypted_content;
+        reasoning.ended_at = Some(SystemTime::now());
+        assistant.items.push(Item::Reasoning(reasoning));
     }
 
     pub fn append_tool_call(
@@ -542,7 +592,7 @@ impl Session {
             .iter_mut()
             .find_map(|item| match item {
                 Item::Tool(tool) if tool.id == tool_item_id => Some(tool),
-                Item::Response(_) | Item::Thinking(_) | Item::Tool(_) => None,
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .ok_or(ToolItemUpdateError::UnknownToolItem)?;
 
@@ -599,7 +649,7 @@ impl Session {
         self.turns.iter().find_map(|turn| match turn {
             Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
                 Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status),
-                Item::Response(_) | Item::Thinking(_) | Item::Tool(_) => None,
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             }),
             Turn::User(_) | Turn::Summary(_) => None,
         })
@@ -609,7 +659,7 @@ impl Session {
         self.turns.iter().find_map(|turn| match turn {
             Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
                 Item::Tool(tool) if tool.id == tool_item_id => tool.output.as_deref(),
-                Item::Response(_) | Item::Thinking(_) | Item::Tool(_) => None,
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             }),
             Turn::User(_) | Turn::Summary(_) => None,
         })
@@ -876,8 +926,8 @@ mod tests {
         )
     }
 
-    fn thinking_item(text: &str) -> Item {
-        Item::Thinking(ThinkingItem::new(text, ThinkingItemStatus::Running))
+    fn reasoning_item(text: &str) -> Item {
+        Item::Reasoning(ReasoningItem::new(text, ReasoningItemStatus::Running))
     }
 
     #[test]
@@ -1442,54 +1492,83 @@ mod tests {
     }
 
     #[test]
-    fn append_thinking_text_creates_and_appends_distinct_thinking_item() {
+    fn append_reasoning_summary_delta_creates_and_appends_distinct_reasoning_item() {
         let mut session = Session::default();
         session.start_assistant_turn();
 
-        session.append_thinking_text("I ");
+        session.append_reasoning_summary_delta(Some("rs_1".to_string()), "I ");
         session.append_response_text("answer");
-        session.append_thinking_text("think");
+        session.append_reasoning_summary_delta(Some("rs_2".to_string()), "think");
 
         let Turn::Assistant(assistant) = &session.turns[0] else {
             panic!("expected assistant turn");
         };
         assert_eq!(assistant.response_text(), "answer");
         assert_eq!(assistant.items.len(), 3);
-        let Item::Thinking(thinking) = &assistant.items[0] else {
-            panic!("expected thinking item");
+        let Item::Reasoning(reasoning) = &assistant.items[0] else {
+            panic!("expected reasoning item");
         };
-        assert_eq!(thinking.text, "I ");
+        assert_eq!(reasoning.summary, "I ");
+        assert_eq!(reasoning.provider_id.as_deref(), Some("rs_1"));
         let Item::Response(response) = &assistant.items[1] else {
             panic!("expected response item");
         };
         assert_eq!(response.text, "answer");
-        let Item::Thinking(thinking) = &assistant.items[2] else {
-            panic!("expected thinking item");
+        let Item::Reasoning(reasoning) = &assistant.items[2] else {
+            panic!("expected reasoning item");
         };
-        assert_eq!(thinking.text, "think");
+        assert_eq!(reasoning.summary, "think");
     }
 
     #[test]
-    fn append_thinking_text_updates_streaming_assistant_before_later_user_turns() {
+    fn append_reasoning_summary_delta_updates_streaming_assistant_before_later_user_turns() {
         let mut session = Session {
             turns: vec![assistant_turn(
                 TurnStatus::Streaming,
-                vec![response_item("hello"), thinking_item("I")],
+                vec![response_item("hello"), reasoning_item("I")],
             )],
             ..Session::default()
         };
         session.append_to_pending_user_turn(UserMessage::new("follow up"));
 
-        session.append_thinking_text(" think");
+        session.append_reasoning_summary_delta(None, " think");
 
         let Turn::Assistant(assistant) = &session.turns[0] else {
             panic!("expected assistant turn");
         };
-        let Item::Thinking(thinking) = &assistant.items[1] else {
-            panic!("expected thinking item");
+        let Item::Reasoning(reasoning) = &assistant.items[1] else {
+            panic!("expected reasoning item");
         };
-        assert_eq!(thinking.text, "I think");
+        assert_eq!(reasoning.summary, "I think");
         assert_eq!(assistant.response_text(), "hello");
+    }
+
+    #[test]
+    fn complete_reasoning_item_stores_encrypted_content_for_replay() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+
+        session.complete_reasoning_item(
+            Some("rs_1".to_string()),
+            vec!["summary".to_string()],
+            vec!["visible".to_string()],
+            Some("encrypted".to_string()),
+        );
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        let Item::Reasoning(reasoning) = &assistant.items[0] else {
+            panic!("expected reasoning item");
+        };
+
+        assert_eq!(reasoning.status, ReasoningItemStatus::Completed);
+        assert_eq!(reasoning.provider_id.as_deref(), Some("rs_1"));
+        assert_eq!(reasoning.summary, "summary");
+        assert_eq!(reasoning.content, vec!["visible".to_string()]);
+        assert_eq!(reasoning.encrypted_content.as_deref(), Some("encrypted"));
+        assert!(reasoning.started_at.is_some());
+        assert!(reasoning.ended_at.is_some());
     }
 
     fn user_turn_items(turn: &Turn) -> Option<Vec<&str>> {

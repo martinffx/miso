@@ -64,9 +64,9 @@ _Avoid_: Assistant turn, system turn.
 A durable renderable unit inside a Turn.
 _Avoid_: Event when referring to persisted content.
 
-**Thinking Item**:
-A durable Item that captures provider-visible thinking content.
-_Avoid_: Hidden chain of thought, token stream.
+**Reasoning Item**:
+A durable Item that captures provider reasoning continuity metadata and visible reasoning summary text. The UI may label this as Thinking, but the durable Agent model treats it as provider reasoning, not raw chain-of-thought.
+_Avoid_: Hidden chain-of-thought, raw reasoning tokens, ordinary assistant response text.
 
 **Tool Item**:
 A durable Item that represents one tool interaction, including request, status, and result.

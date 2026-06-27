@@ -190,7 +190,7 @@
             "Existing ResponsesRequest builder in src/provider/openai.rs",
             "OpenAI request fields from design.md"
           ],
-          "description": "Update OpenAI request construction to put rendered System Context into instructions, dynamic turns into input, cache metadata into prompt_cache_key and retention fields, and reasoning summary config into reasoning.summary. Keep store = false and omit previous_response_id.",
+          "description": "Update OpenAI request construction to put backend default instructions followed by rendered System Context into instructions, dynamic turns and native reasoning items into input, and reasoning encrypted-content include fields into requests when reasoning is enabled. Keep store = false and omit previous_response_id.",
           "files": {
             "create": [],
             "modify": [
@@ -199,12 +199,12 @@
           },
           "validation": {
             "tests": [
-              "instructions equals rendered System Context exactly",
+              "instructions contain backend defaults followed by rendered System Context when both exist",
               "input contains projected turns only",
-              "prompt_cache_key is serialized",
+              "native reasoning items serialize into input",
               "previous_response_id is not serialized",
               "reasoning.effort behavior remains intact",
-              "reasoning.summary = \"auto\" is included when thinking summaries are enabled"
+              "include contains reasoning.encrypted_content when reasoning is enabled"
             ],
             "acceptance": [
               "Existing OpenAI auth and backend tests still pass"
@@ -220,7 +220,7 @@
           "inputs": [
             "Existing OpenRouter Chat Completions request builder"
           ],
-          "description": "Update OpenRouter to consume PromptProjection. Represent System Context as provider-compatible system context while preserving Session Turn ordering. Ignore OpenAI-only cache metadata.",
+          "description": "Update OpenRouter to consume PromptProjection. Represent System Context as provider-compatible instructions while preserving Session Turn ordering and native reasoning items.",
           "files": {
             "create": [],
             "modify": [
@@ -231,7 +231,7 @@
             "tests": [
               "System Context is included before user and assistant turns",
               "Session Turns still map in order",
-              "OpenAI cache fields do not affect OpenRouter request construction"
+              "native reasoning items are preserved when present"
             ],
             "acceptance": [
               "OpenRouter model pass-through and error tests still pass"
@@ -242,18 +242,18 @@
     },
     {
       "id": "P4",
-      "name": "Thinking Item Runtime",
+      "name": "Reasoning Item Runtime",
       "tasks": [
         {
           "id": "T8",
-          "name": "Add ProviderEvent thinking variants and Session mutation",
+          "name": "Add ProviderEvent reasoning variants and Session mutation",
           "depends_on": [],
           "inputs": [
             "Existing ProviderEvent enum",
-            "Existing ThinkingItem type",
+            "Existing assistant Item model",
             "Existing Session::append_response_text helper"
           ],
-          "description": "Add normalized thinking events and Session helpers for appending thinking summary text to the active Assistant Turn. Keep Thinking Items distinct from Response Items.",
+          "description": "Add normalized reasoning events and Session helpers for appending reasoning summary text and completed encrypted reasoning items to the active Assistant Turn. Keep Reasoning Items distinct from Response Items.",
           "files": {
             "create": [],
             "modify": [
@@ -264,8 +264,9 @@
           },
           "validation": {
             "tests": [
-              "ThinkingDelta creates or appends a ThinkingItem",
-              "ResponseItem text remains unchanged by thinking deltas",
+              "ReasoningSummaryDelta creates or appends a Reasoning Item",
+              "ReasoningDone stores encrypted content for replay",
+              "ResponseItem text remains unchanged by reasoning deltas",
               "Done still finalizes the Assistant Turn"
             ],
             "acceptance": [
@@ -283,7 +284,7 @@
             "OpenAI Responses SSE parser in src/provider/openai.rs",
             "Design requirement to tolerate unknown lifecycle events"
           ],
-          "description": "Extend the OpenAI event parser to map visible reasoning summary output to thinking events when present in streamed events or the completed response payload. Keep unknown lifecycle events ignored with trace logging.",
+          "description": "Extend the OpenAI event parser to map visible reasoning summary output and completed reasoning items to reasoning events. Keep unknown lifecycle events ignored with trace logging.",
           "files": {
             "create": [],
             "modify": [
@@ -292,8 +293,8 @@
           },
           "validation": {
             "tests": [
-              "summary deltas map to thinking events for known event shapes",
-              "completed response summary text emits before Done",
+              "summary deltas map to reasoning events for known event shapes",
+              "completed reasoning items preserve encrypted content",
               "text deltas still map to TextDelta",
               "unknown events remain ignored"
             ],
@@ -312,7 +313,7 @@
             "Existing UI projection in src/ui/realm/projection.rs",
             "Design requirement that Thinking Items render distinctly from Response Items"
           ],
-          "description": "Update Session Projection rendering so Thinking Items appear as separate rendered content from Response Items. Keep native scrollback stability rules intact.",
+          "description": "Update Session Projection rendering so Reasoning Items appear as separate Thinking UI content from Response Items. Keep native scrollback stability rules intact.",
           "files": {
             "create": [],
             "modify": [
@@ -322,9 +323,9 @@
           },
           "validation": {
             "tests": [
-              "Thinking Items render visibly",
+              "Reasoning Items render visibly as Thinking UI",
               "Response Items still render as before",
-              "provider replay still excludes Thinking Items from assistant response text"
+              "provider replay sends reasoning natively instead of assistant response text"
             ],
             "acceptance": [
               "Existing rendered-line stability tests still pass"

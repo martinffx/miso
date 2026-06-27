@@ -1,6 +1,6 @@
-use crate::agent::projection::PromptTurn;
+use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::types::{CallSettings, Effort};
-use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
+use crate::provider::types::{ProviderError, ProviderEvent, ProviderReasoningItem, StopReason};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use reqwest::{Response, StatusCode};
 use reqwest_middleware::ClientWithMiddleware;
@@ -51,10 +51,10 @@ impl ResponsesClient {
 
     pub(crate) fn build_request(
         &self,
-        prompt: &[PromptTurn],
+        projection: &PromptProjection,
         settings: &CallSettings,
     ) -> ResponsesRequest {
-        build_request(prompt, settings, self.policy)
+        build_request(projection, settings, self.policy)
     }
 
     pub(crate) async fn send_request(
@@ -91,13 +91,15 @@ impl ResponsesClient {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResponsesRequest {
     pub(crate) model: String,
-    pub(crate) input: Vec<ResponsesInputMessage>,
+    pub(crate) input: Vec<ResponsesInputItem>,
     pub(crate) stream: bool,
     pub(crate) store: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning: Option<ResponsesReasoning>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) include: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -114,11 +116,42 @@ pub(crate) enum ResponsesReasoningEffort {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum ResponsesInputItem {
+    Message(ResponsesInputMessage),
+    Reasoning(ResponsesReasoningItem),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResponsesInputMessage {
     #[serde(rename = "type")]
     pub(crate) kind: &'static str,
     pub(crate) role: String,
     pub(crate) content: Vec<ResponsesContentPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesReasoningItem {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) summary: Vec<ResponsesReasoningSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) content: Option<Vec<ResponsesReasoningContent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) encrypted_content: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ResponsesReasoningSummary {
+    SummaryText { text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ResponsesReasoningContent {
+    ReasoningText { text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -190,11 +223,15 @@ pub(crate) struct SseMessage {
 }
 
 pub(crate) fn build_request(
-    prompt: &[PromptTurn],
+    projection: &PromptProjection,
     settings: &CallSettings,
     policy: ResponsesBackendPolicy,
 ) -> ResponsesRequest {
-    let input = prompt.iter().map(prompt_turn_to_message).collect();
+    let input = projection
+        .turns()
+        .iter()
+        .map(prompt_turn_to_message)
+        .collect();
     let reasoning = settings.reasoning_effort.map(|effort| ResponsesReasoning {
         effort: match effort {
             Effort::Low => ResponsesReasoningEffort::Low,
@@ -202,33 +239,75 @@ pub(crate) fn build_request(
             Effort::High => ResponsesReasoningEffort::High,
         },
     });
+    let include = if reasoning.is_some() {
+        vec!["reasoning.encrypted_content".to_string()]
+    } else {
+        Vec::new()
+    };
 
     ResponsesRequest {
         model: (policy.normalize_model)(&settings.model),
         input,
         stream: true,
         store: false,
-        instructions: (policy.default_instructions)(),
+        instructions: compose_instructions(
+            (policy.default_instructions)(),
+            projection.system_context().rendered(),
+        ),
         reasoning,
+        include,
     }
 }
 
-fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> ResponsesInputMessage {
+fn compose_instructions(default: Option<String>, system_context: &str) -> Option<String> {
+    let default = default
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let system_context = system_context.trim();
+
+    match (default, system_context.is_empty()) {
+        (Some(default), false) => Some(format!("{default}\n\n{system_context}")),
+        (Some(default), true) => Some(default),
+        (None, false) => Some(system_context.to_string()),
+        (None, true) => None,
+    }
+}
+
+fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> ResponsesInputItem {
     match prompt_turn {
-        PromptTurn::User { content } => ResponsesInputMessage {
+        PromptTurn::User { content } => ResponsesInputItem::Message(ResponsesInputMessage {
             kind: "message",
             role: "user".to_string(),
             content: vec![ResponsesContentPart::InputText {
                 text: content.clone(),
             }],
-        },
-        PromptTurn::Assistant { content } => ResponsesInputMessage {
+        }),
+        PromptTurn::Assistant { content } => ResponsesInputItem::Message(ResponsesInputMessage {
             kind: "message",
             role: "assistant".to_string(),
             content: vec![ResponsesContentPart::OutputText {
                 text: content.clone(),
             }],
-        },
+        }),
+        PromptTurn::Reasoning {
+            summaries,
+            content,
+            encrypted_content,
+            ..
+        } => ResponsesInputItem::Reasoning(ResponsesReasoningItem {
+            kind: "reasoning",
+            summary: summaries
+                .iter()
+                .map(|text| ResponsesReasoningSummary::SummaryText { text: text.clone() })
+                .collect(),
+            content: (!content.is_empty()).then(|| {
+                content
+                    .iter()
+                    .map(|text| ResponsesReasoningContent::ReasoningText { text: text.clone() })
+                    .collect()
+            }),
+            encrypted_content: encrypted_content.clone(),
+        }),
     }
 }
 
@@ -278,6 +357,17 @@ pub(crate) fn parse_response_event(
             .get("delta")
             .and_then(Value::as_str)
             .map(|delta| ProviderEvent::TextDelta(delta.to_string()))),
+        "response.reasoning_summary_text.delta" => Ok(payload
+            .get("delta")
+            .and_then(Value::as_str)
+            .map(|delta| ProviderEvent::ReasoningSummaryDelta {
+                provider_id: payload
+                    .get("item_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                delta: delta.to_string(),
+            })),
+        "response.output_item.done" => Ok(parse_output_item_done(&payload)),
         "response.content_part.delta" => Ok(extract_content_part_delta(&payload)
             .map(|delta| ProviderEvent::TextDelta(delta.to_string()))),
         "response.completed" => Ok(Some(ProviderEvent::Done {
@@ -321,6 +411,46 @@ pub(crate) fn parse_response_event(
         }
         _ => Ok(None),
     }
+}
+
+fn parse_output_item_done(payload: &Value) -> Option<ProviderEvent> {
+    let item = payload.get("item")?;
+    let item_type = item.get("type").and_then(Value::as_str)?;
+    if item_type != "reasoning" {
+        return None;
+    }
+
+    Some(ProviderEvent::ReasoningDone(ProviderReasoningItem {
+        provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
+        summaries: item
+            .get("summary")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                entry
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect(),
+        content: item
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                entry
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect(),
+        encrypted_content: item
+            .get("encrypted_content")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    }))
 }
 
 fn extract_content_part_delta(payload: &Value) -> Option<&str> {
@@ -610,6 +740,7 @@ pub(crate) fn process_sse_messages(
 mod tests {
     use super::*;
     use crate::agent::types::Effort;
+    use crate::prompt::SystemContext;
     use crate::provider::types::StopReason;
 
     fn test_policy() -> ResponsesBackendPolicy {
@@ -623,16 +754,30 @@ mod tests {
         }
     }
 
+    fn projection(system_context: &str, turns: Vec<PromptTurn>) -> PromptProjection {
+        PromptProjection::new(SystemContext::from_prompt_body(system_context), turns)
+    }
+
+    fn input_message(item: &ResponsesInputItem) -> &ResponsesInputMessage {
+        let ResponsesInputItem::Message(message) = item else {
+            panic!("expected message input item");
+        };
+        message
+    }
+
     #[test]
     fn shared_request_builder_maps_prompt_turns() {
-        let prompt = vec![
-            PromptTurn::User {
-                content: "hello".to_string(),
-            },
-            PromptTurn::Assistant {
-                content: "hi".to_string(),
-            },
-        ];
+        let prompt = projection(
+            "mode instructions",
+            vec![
+                PromptTurn::User {
+                    content: "hello".to_string(),
+                },
+                PromptTurn::Assistant {
+                    content: "hi".to_string(),
+                },
+            ],
+        );
         let settings = CallSettings::default();
         let request = build_request(&prompt, &settings, test_policy());
 
@@ -640,17 +785,49 @@ mod tests {
         assert_eq!(request.model, "gpt-4o-mini");
         assert!(request.stream);
         assert!(!request.store);
+        assert_eq!(request.instructions, Some("mode instructions".to_string()));
         assert_eq!(
-            request.input[0].content,
+            input_message(&request.input[0]).content,
             vec![ResponsesContentPart::InputText {
                 text: "hello".to_string()
             }]
         );
         assert_eq!(
-            request.input[1].content,
+            input_message(&request.input[1]).content,
             vec![ResponsesContentPart::OutputText {
                 text: "hi".to_string()
             }]
+        );
+    }
+
+    #[test]
+    fn shared_request_builder_maps_reasoning_turns() {
+        let request = build_request(
+            &projection(
+                "",
+                vec![PromptTurn::Reasoning {
+                    provider_id: Some("rs_1".to_string()),
+                    summaries: vec!["summary".to_string()],
+                    content: vec!["visible".to_string()],
+                    encrypted_content: Some("encrypted".to_string()),
+                }],
+            ),
+            &CallSettings::default(),
+            test_policy(),
+        );
+
+        assert_eq!(
+            request.input,
+            vec![ResponsesInputItem::Reasoning(ResponsesReasoningItem {
+                kind: "reasoning",
+                summary: vec![ResponsesReasoningSummary::SummaryText {
+                    text: "summary".to_string()
+                }],
+                content: Some(vec![ResponsesReasoningContent::ReasoningText {
+                    text: "visible".to_string()
+                }]),
+                encrypted_content: Some("encrypted".to_string()),
+            })]
         );
     }
 
@@ -660,7 +837,7 @@ mod tests {
             model: "o3-mini".to_string(),
             reasoning_effort: Some(Effort::High),
         };
-        let request = build_request(&[], &settings, test_policy());
+        let request = build_request(&projection("", Vec::new()), &settings, test_policy());
 
         assert_eq!(
             request.reasoning,
@@ -668,13 +845,36 @@ mod tests {
                 effort: ResponsesReasoningEffort::High
             })
         );
+        assert_eq!(request.include, vec!["reasoning.encrypted_content"]);
+    }
+
+    #[test]
+    fn shared_request_builder_appends_system_context_after_default_instructions() {
+        fn default_instructions() -> Option<String> {
+            Some("default instructions".to_string())
+        }
+
+        let policy = ResponsesBackendPolicy {
+            default_instructions,
+            ..test_policy()
+        };
+        let request = build_request(
+            &projection("mode instructions", Vec::new()),
+            &CallSettings::default(),
+            policy,
+        );
+
+        assert_eq!(
+            request.instructions,
+            Some("default instructions\n\nmode instructions".to_string())
+        );
     }
 
     #[test]
     fn shared_client_build_request_uses_backend_policy() {
         let client = ResponsesClient::new(test_policy());
         let request = client.build_request(
-            &[],
+            &projection("", Vec::new()),
             &CallSettings {
                 model: "openai/gpt-5.5".to_string(),
                 reasoning_effort: None,
@@ -761,6 +961,42 @@ mod tests {
         .unwrap();
 
         assert_eq!(event, Some(ProviderEvent::TextDelta("hello".to_string())));
+    }
+
+    #[test]
+    fn parse_response_event_maps_reasoning_summary_delta() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.reasoning_summary_text.delta","item_id":"rs_1","delta":"checking"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ReasoningSummaryDelta {
+                provider_id: Some("rs_1".to_string()),
+                delta: "checking".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_response_event_maps_completed_reasoning_item() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_item.done","item":{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"checked"}],"content":[{"type":"reasoning_text","text":"visible"}],"encrypted_content":"encrypted"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ReasoningDone(ProviderReasoningItem {
+                provider_id: Some("rs_1".to_string()),
+                summaries: vec!["checked".to_string()],
+                content: vec!["visible".to_string()],
+                encrypted_content: Some("encrypted".to_string()),
+            }))
+        );
     }
 
     #[test]

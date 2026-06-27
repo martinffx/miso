@@ -1,4 +1,3 @@
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -101,22 +100,6 @@ impl SystemContext {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PromptCacheKey(String);
-
-impl PromptCacheKey {
-    pub fn from_system_context(system_context: &SystemContext) -> Self {
-        Self(format!(
-            "miso:system:{}",
-            prompt_fingerprint(system_context.rendered())
-        ))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum PromptModeError {
     #[error("mode id cannot be empty")]
@@ -164,12 +147,6 @@ fn built_in_code_mode() -> PromptMode {
 fn built_in_plan_mode() -> PromptMode {
     PromptMode::new(PLAN_MODE_ID, "Plan", include_str!("prompts/plan.md"))
         .expect("built-in plan mode is valid")
-}
-
-fn prompt_fingerprint(rendered: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(rendered.as_bytes());
-    format!("{:x}", hasher.finalize())
 }
 
 #[cfg(test)]
@@ -252,24 +229,5 @@ mod tests {
             Some("C# Review".to_string())
         );
         assert_eq!(label_from_prompt_body("## Review\nbody"), None);
-    }
-
-    #[test]
-    fn fingerprint_and_cache_key_are_computed_from_rendered_bytes() {
-        let raw = "same\r\n\r\n";
-        let context = SystemContext::from_prompt_body(raw);
-        let key = PromptCacheKey::from_system_context(&context);
-        let expected_hash = prompt_fingerprint("same\n");
-
-        assert_eq!(context.rendered(), "same\n");
-        assert_eq!(key.as_str(), format!("miso:system:{expected_hash}"));
-        assert_eq!(
-            key,
-            PromptCacheKey::from_system_context(&SystemContext::from_prompt_body("same\n"))
-        );
-        assert_ne!(
-            key,
-            PromptCacheKey::from_system_context(&SystemContext::from_prompt_body("different\n"))
-        );
     }
 }
