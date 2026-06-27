@@ -33,6 +33,7 @@ pub(crate) struct ResponsesBackendPolicy {
     pub normalize_model: fn(&str) -> String,
     pub default_instructions: fn() -> Option<String>,
     pub request_headers: fn(Uuid) -> Result<HeaderMap, ProviderError>,
+    pub auto_reasoning_continuity: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -104,7 +105,10 @@ pub(crate) struct ResponsesRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResponsesReasoning {
-    pub(crate) effort: ResponsesReasoningEffort,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) effort: Option<ResponsesReasoningEffort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) summary: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -134,6 +138,8 @@ pub(crate) struct ResponsesInputMessage {
 pub(crate) struct ResponsesReasoningItem {
     #[serde(rename = "type")]
     pub(crate) kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) summary: Vec<ResponsesReasoningSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -232,13 +238,20 @@ pub(crate) fn build_request(
         .iter()
         .map(prompt_turn_to_message)
         .collect();
-    let reasoning = settings.reasoning_effort.map(|effort| ResponsesReasoning {
-        effort: match effort {
-            Effort::Low => ResponsesReasoningEffort::Low,
-            Effort::Medium => ResponsesReasoningEffort::Medium,
-            Effort::High => ResponsesReasoningEffort::High,
-        },
-    });
+    let model = (policy.normalize_model)(&settings.model);
+    let needs_reasoning_continuity =
+        policy.auto_reasoning_continuity && is_known_reasoning_model(&model);
+    let reasoning =
+        (settings.reasoning_effort.is_some() || needs_reasoning_continuity).then(|| {
+            ResponsesReasoning {
+                effort: settings.reasoning_effort.map(|effort| match effort {
+                    Effort::Low => ResponsesReasoningEffort::Low,
+                    Effort::Medium => ResponsesReasoningEffort::Medium,
+                    Effort::High => ResponsesReasoningEffort::High,
+                }),
+                summary: Some("auto"),
+            }
+        });
     let include = if reasoning.is_some() {
         vec!["reasoning.encrypted_content".to_string()]
     } else {
@@ -246,7 +259,7 @@ pub(crate) fn build_request(
     };
 
     ResponsesRequest {
-        model: (policy.normalize_model)(&settings.model),
+        model,
         input,
         stream: true,
         store: false,
@@ -257,6 +270,11 @@ pub(crate) fn build_request(
         reasoning,
         include,
     }
+}
+
+fn is_known_reasoning_model(model: &str) -> bool {
+    let model = model.strip_prefix("openai/").unwrap_or(model);
+    model.starts_with("gpt-5") || model.starts_with('o') || model.contains("codex")
 }
 
 fn compose_instructions(default: Option<String>, system_context: &str) -> Option<String> {
@@ -290,12 +308,13 @@ fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> ResponsesInputItem {
             }],
         }),
         PromptTurn::Reasoning {
+            provider_id,
             summaries,
             content,
             encrypted_content,
-            ..
         } => ResponsesInputItem::Reasoning(ResponsesReasoningItem {
             kind: "reasoning",
+            id: provider_id.clone(),
             summary: summaries
                 .iter()
                 .map(|text| ResponsesReasoningSummary::SummaryText { text: text.clone() })
@@ -751,6 +770,7 @@ mod tests {
             normalize_model: |model| model.strip_prefix("openai/").unwrap_or(model).to_string(),
             default_instructions: || None,
             request_headers: |_session_id| Ok(HeaderMap::new()),
+            auto_reasoning_continuity: true,
         }
     }
 
@@ -820,6 +840,7 @@ mod tests {
             request.input,
             vec![ResponsesInputItem::Reasoning(ResponsesReasoningItem {
                 kind: "reasoning",
+                id: Some("rs_1".to_string()),
                 summary: vec![ResponsesReasoningSummary::SummaryText {
                     text: "summary".to_string()
                 }],
@@ -842,10 +863,50 @@ mod tests {
         assert_eq!(
             request.reasoning,
             Some(ResponsesReasoning {
-                effort: ResponsesReasoningEffort::High
+                effort: Some(ResponsesReasoningEffort::High),
+                summary: Some("auto")
             })
         );
         assert_eq!(request.include, vec!["reasoning.encrypted_content"]);
+    }
+
+    #[test]
+    fn shared_request_builder_includes_reasoning_continuity_for_known_reasoning_models() {
+        let request = build_request(
+            &projection("", Vec::new()),
+            &CallSettings {
+                model: "openai/gpt-5.5".to_string(),
+                reasoning_effort: None,
+            },
+            test_policy(),
+        );
+
+        assert_eq!(
+            request.reasoning,
+            Some(ResponsesReasoning {
+                effort: None,
+                summary: Some("auto")
+            })
+        );
+        assert_eq!(request.include, vec!["reasoning.encrypted_content"]);
+    }
+
+    #[test]
+    fn shared_request_builder_does_not_auto_enable_reasoning_when_policy_disables_it() {
+        let request = build_request(
+            &projection("", Vec::new()),
+            &CallSettings {
+                model: "orca/example".to_string(),
+                reasoning_effort: None,
+            },
+            ResponsesBackendPolicy {
+                auto_reasoning_continuity: false,
+                ..test_policy()
+            },
+        );
+
+        assert_eq!(request.reasoning, None);
+        assert!(request.include.is_empty());
     }
 
     #[test]

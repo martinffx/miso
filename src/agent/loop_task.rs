@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 ///
 /// Uses `tokio::select!` to process commands and stream events concurrently,
 /// so cancellation can be handled mid-stream.
+#[allow(clippy::too_many_arguments)]
 pub async fn agent_task_with_modes<P: Provider>(
     mut command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
@@ -138,6 +139,7 @@ enum StartupAction {
     Shutdown,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn wait_for_stream_start<P: Provider>(
     provider: &P,
     session: &mut Session,
@@ -309,6 +311,7 @@ enum IdleAction {
     Shutdown,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn process_idle_command(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -435,6 +438,7 @@ enum StreamCommandAction {
     Shutdown,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn process_stream_command(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -635,6 +639,7 @@ async fn handle_stream_event(
             StreamEventAction::Continue
         }
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
+            accept_submitting_turn_on_first_provider_event(session);
             session.complete_reasoning_item(
                 reasoning.provider_id,
                 reasoning.summaries,

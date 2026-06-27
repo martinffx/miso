@@ -398,6 +398,7 @@ fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
             normalize_model,
             default_instructions: no_default_instructions,
             request_headers: public_api_request_headers,
+            auto_reasoning_continuity: true,
         },
         OpenAiBackend::ChatGptCodex => ResponsesBackendPolicy {
             provider_label: "OpenAI",
@@ -406,6 +407,7 @@ fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
             normalize_model,
             default_instructions: codex_default_instructions,
             request_headers: codex_request_headers,
+            auto_reasoning_continuity: true,
         },
     }
 }
@@ -751,7 +753,8 @@ mod tests {
         assert_eq!(
             request.reasoning,
             Some(responses_client::ResponsesReasoning {
-                effort: responses_client::ResponsesReasoningEffort::High
+                effort: Some(responses_client::ResponsesReasoningEffort::High),
+                summary: Some("auto")
             })
         );
         assert_eq!(request.include, vec!["reasoning.encrypted_content"]);

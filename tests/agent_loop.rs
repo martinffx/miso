@@ -411,6 +411,16 @@ fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
     }
 }
 
+fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str> {
+    match turn {
+        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
+            miso::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
+            miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
+        }),
+        Turn::User(_) | Turn::Summary(_) => None,
+    }
+}
+
 fn assistant_turn_status(turn: &Turn) -> Option<TurnStatus> {
     match turn {
         Turn::Assistant(assistant) => Some(assistant.status()),
@@ -1420,6 +1430,60 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
     assert_eq!(
         assistant_reasoning_text(&session.turns()[1]).as_deref(),
         Some("I think")
+    );
+}
+
+#[tokio::test]
+async fn reasoning_done_first_creates_reasoning_item_for_replay() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            ProviderEvent::ReasoningDone(ProviderReasoningItem {
+                provider_id: Some("rs_1".to_string()),
+                summaries: vec!["checked".to_string()],
+                content: Vec::new(),
+                encrypted_content: Some("encrypted".to_string()),
+            }),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ])],
+        ProviderObservations::default(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        assistant_turn_text(&session.turns()[1]).as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        assistant_reasoning_text(&session.turns()[1]).as_deref(),
+        Some("checked")
+    );
+    assert_eq!(
+        assistant_reasoning_encrypted_content(&session.turns()[1]),
+        Some("encrypted")
     );
 }
 

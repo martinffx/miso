@@ -83,6 +83,7 @@ fn responses_policy() -> ResponsesBackendPolicy {
         normalize_model: passthrough_model,
         default_instructions: no_default_instructions,
         request_headers: no_request_headers,
+        auto_reasoning_continuity: false,
     }
 }
 
