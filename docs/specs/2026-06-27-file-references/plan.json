@@ -1,0 +1,380 @@
+{
+  "feature": "file-references",
+  "spec": "docs/specs/2026-06-27-file-references-design.md",
+  "goal": "Add Composer-local File References that let users type @ at a token boundary, fuzzy-pick cwd-relative regular files, and insert @path tokens as plain user-authored text.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "File Discovery And Matching",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Add File Reference search module",
+          "depends_on": [],
+          "inputs": [
+            "File Reference behavior from docs/specs/2026-06-27-file-references-design.md",
+            "UI vocabulary from src/ui/CONTEXT.md",
+            "Runtime cwd source from StartupSelectionMetadata.current_working_directory",
+            "Current dependency list in Cargo.toml"
+          ],
+          "description": "Create a UI-local file reference search module that scans the runtime current working directory and returns regular files as relative paths. The scanner must respect .gitignore, skip hidden files and dot-directories, not follow symlinks, and cap scan work/results to avoid pathological large-directory behavior. Add ignore and nucleo dependencies if needed for this feature slice.",
+          "files": {
+            "create": [
+              "src/ui/realm/file_reference.rs"
+            ],
+            "modify": [
+              "src/ui/realm/mod.rs",
+              "Cargo.toml",
+              "Cargo.lock"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "hidden files are excluded",
+              "files under dot-directories are excluded",
+              "gitignored files are excluded",
+              "directories are excluded",
+              "symlink traversal is not followed",
+              "returned paths are cwd-relative"
+            ],
+            "acceptance": [
+              "File discovery returns regular files only",
+              "Search root is the runtime current working directory, not the project key or repository root",
+              "Discovery has explicit caps for large working directories"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Implement fuzzy ranking with basename boost",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "nucleo fuzzy matching requirement from design.md",
+            "V1 caps: 10 visible rows and up to 50 ranked matches internally",
+            "Basename boost requirement from docs/specs/2026-06-27-file-references-design.md"
+          ],
+          "description": "Add ranking logic over discovered cwd-relative file paths. Matching should consider the full relative path and boost basename matches above weaker directory-only matches while still allowing path-based disambiguation between files with the same name.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/file_reference.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "empty query returns capped file results",
+              "filename hits outrank weaker directory-only hits",
+              "path queries can disambiguate duplicate basenames",
+              "ranked output is capped to 50 matches"
+            ],
+            "acceptance": [
+              "File matching uses fuzzy matching rather than substring-only filtering",
+              "Ranking is deterministic for stable inputs",
+              "Selection/navigation operates over the ranked result order"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Picker State Integration",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Extend picker model for File References",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Existing PickerKind, PickerState, and PickerItem in src/ui/realm/slash/picker.rs",
+            "Existing picker renderer in src/ui/realm/slash/render.rs",
+            "File Reference vocabulary from src/ui/CONTEXT.md"
+          ],
+          "description": "Add a PickerKind variant for File References and support File Reference picker items without changing existing command, model, mode, theme, or help picker behavior. File rows should render cwd-relative paths through the existing Status-area picker surface.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/slash/picker.rs",
+              "src/ui/realm/slash/render.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "file picker kind has a title and renders rows",
+              "existing picker filtering tests continue to pass",
+              "existing current-item selection behavior remains unchanged for Models, Modes, and Themes",
+              "help menu continues to show @ for file paths"
+            ],
+            "acceptance": [
+              "File Reference picker reuses the existing Status-area picker surface",
+              "File picker rows display safe sanitized relative paths",
+              "No new modal rendering system is introduced"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Add File Reference picker lifecycle to Model",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "Model::open_picker, picker_append, picker_backspace, and picker_select in src/ui/realm/model.rs",
+            "StartupSelectionMetadata.current_working_directory",
+            "No-match Enter and close behavior from design.md"
+          ],
+          "description": "Teach Model how to open and maintain a File Reference picker. The picker should use the runtime current working directory, show results immediately for a bare @, update results as the query changes, and close without submitting the Composer when no file match is selected.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "opening the file picker builds results from current_working_directory",
+              "bare @ shows file results immediately",
+              "Enter with no selected file closes only the picker",
+              "Esc and Ctrl-C close the picker and preserve Composer text",
+              "non-file picker behavior is unchanged"
+            ],
+            "acceptance": [
+              "File Reference picker state is UI-local",
+              "No Agent, Session, UserItem, or provider types are changed for v1",
+              "No-match file picker selection never submits the Composer"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Composer Token Editing",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Detect @ File Reference triggers in Composer",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "Composer key handling in src/ui/realm/components/composer.rs",
+            "Trigger rule: start of Composer text or after whitespace, including newlines",
+            "Non-trigger examples: email addresses, identifiers, and mid-token @"
+          ],
+          "description": "Add Composer detection for @ typed at a token boundary. The @ character must become real Composer text, then the File Reference picker should open. Detection must not fire inside existing tokens.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "typing @ into an empty Composer opens the File Reference picker",
+              "typing @ after a space opens the File Reference picker",
+              "typing @ after a newline opens the File Reference picker",
+              "typing a@ does not open the File Reference picker",
+              "typing name@example.com does not open the File Reference picker",
+              "the inserted @ remains visible in Composer text"
+            ],
+            "acceptance": [
+              "Only valid token-boundary @ input opens the File Reference picker",
+              "Existing / and ? picker triggers continue to behave as before",
+              "Modified Enter still inserts a newline rather than selecting a file"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Keep File Reference query in Composer text",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "Design requirement that typed file query characters remain user-authored Composer text",
+            "Current picker query lives only in PickerState for slash-style pickers",
+            "Existing Composer picker_active routing"
+          ],
+          "description": "When the File Reference picker is active, regular character input and backspace should update the Composer text as well as the file picker query. Existing slash, model, mode, and theme picker query behavior should remain picker-only.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "typing @src leaves @src visible in the Composer",
+              "file picker results update as visible query changes",
+              "backspace updates both Composer text and file picker query",
+              "slash picker query remains invisible in Composer"
+            ],
+            "acceptance": [
+              "File Reference query is plain user-authored text",
+              "Closing the File Reference picker leaves @query unchanged",
+              "Existing picker input routing remains intact for non-file pickers"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Replace active File Reference token on selection",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "Desired insertion format @src/main.rs followed by a trailing space",
+            "Quoted whitespace format @\"path with space.rs\" followed by a trailing space",
+            "Existing Composer command surface and cursor hint limitations"
+          ],
+          "description": "Add a Composer command or model-mediated helper that replaces the active @query token with the selected File Reference token and a trailing space. Paths containing whitespace should be quoted unless quoting would be unsafe due to embedded double quotes.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "selecting src/main.rs replaces @sr with @src/main.rs followed by a space",
+              "selecting a path containing whitespace inserts a quoted File Reference followed by a space",
+              "closing without selection leaves @query unchanged",
+              "selection does not submit the Composer",
+              "Composer clear, submit, and slash command behavior still work"
+            ],
+            "acceptance": [
+              "Selected File References are inserted as plain Composer text",
+              "Whitespace paths remain a single visible File Reference token",
+              "No structured file attachment or provider file part is introduced"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Async Responsiveness",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Run File Reference discovery without blocking UI",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Existing Tick and update loop in src/ui/realm/model.rs",
+            "Tokio dependency already present",
+            "Design requirement for asynchronous capped discovery",
+            "Loading-state allowance from design.md"
+          ],
+          "description": "Run file discovery asynchronously or on a blocking task so large working directories do not block Composer input or redraws. While loading, the picker may show a loading row such as scanning files. Stale search results must not overwrite newer picker state after the query changes or picker closes.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/file_reference.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/slash/picker.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "opening File Reference picker does not require synchronous scan completion",
+              "loading state is visible when scan is pending",
+              "results appear after scan completes",
+              "closing the picker ignores late scan results",
+              "changing the query ignores stale results from older query/search generations"
+            ],
+            "acceptance": [
+              "Composer input remains responsive during file discovery",
+              "Viewport redraw is not blocked by file walking",
+              "Stale async results cannot reopen or mutate a closed picker"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "End-To-End Verification",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Add focused File Reference regression tests",
+          "depends_on": [
+            "T7",
+            "T8"
+          ],
+          "inputs": [
+            "Existing unit test style in composer.rs, picker.rs, render.rs, and model.rs",
+            "File Reference acceptance criteria from docs/specs/2026-06-27-file-references-design.md",
+            "Discovery and ranking behavior from src/ui/realm/file_reference.rs"
+          ],
+          "description": "Add regression coverage at the smallest useful boundaries: file discovery and ranking, Composer trigger behavior, Model picker lifecycle, token replacement, rendering, and async stale-result handling. Avoid brittle full-terminal integration tests beyond existing patterns unless required to verify behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/file_reference.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/slash/picker.rs",
+              "src/ui/realm/slash/render.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo test passes",
+              "trigger-boundary behavior is covered",
+              "hidden, ignored, symlink, and directory exclusion are covered",
+              "bare @, no-match Enter, close preservation, and selected-file insertion are covered",
+              "whitespace path quoting is covered"
+            ],
+            "acceptance": [
+              "Tests document all v1 File Reference behavior",
+              "Existing command/model/mode/theme picker regressions are guarded",
+              "No Agent or provider behavior is asserted because v1 remains Composer-local"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Manual TUI smoke test File References",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "cargo run",
+            "A working directory with visible files, hidden files, and ignored files",
+            "Keyboard conventions from docs/specs/2026-06-27-file-references-design.md"
+          ],
+          "description": "Manually verify the feature in the terminal UI. Confirm the picker opens, filters, navigates, inserts references, and leaves submitted user text as plain text containing visible @path tokens.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "cargo run starts the TUI",
+              "@ opens the picker at valid token boundaries",
+              "Up, Down, Ctrl-P, Ctrl-N, Esc, Ctrl-C, and Enter behave as specified",
+              "submitted text contains visible @path tokens only"
+            ],
+            "acceptance": [
+              "File rows show cwd-relative regular files",
+              "Hidden and ignored files do not appear",
+              "Structured Agent/UserItem/provider file context remains out of scope"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
