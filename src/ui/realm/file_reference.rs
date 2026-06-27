@@ -1,6 +1,10 @@
 use std::path::Path;
 
 use ignore::WalkBuilder;
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher};
+
+const MAX_RANKED_MATCHES: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileReference {
@@ -44,6 +48,57 @@ pub(crate) fn discover_file_references(
     files.sort_by(|left, right| left.path.cmp(&right.path));
     files.truncate(options.max_discovered);
     files
+}
+
+pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<FileReference> {
+    let query = query.trim();
+    if query.is_empty() {
+        return files.iter().take(MAX_RANKED_MATCHES).cloned().collect();
+    }
+
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+    let paths = files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect::<Vec<_>>();
+
+    let mut ranked = pattern
+        .match_list(paths, &mut matcher)
+        .into_iter()
+        .filter_map(|(path, score)| {
+            let file = files.iter().find(|file| file.path == path)?.clone();
+            Some((file, score + basename_boost(path, query)))
+        })
+        .collect::<Vec<_>>();
+
+    ranked.sort_by(|(left_file, left_score), (right_file, right_score)| {
+        right_score
+            .cmp(left_score)
+            .then_with(|| left_file.path.cmp(&right_file.path))
+    });
+    ranked
+        .into_iter()
+        .take(MAX_RANKED_MATCHES)
+        .map(|(file, _)| file)
+        .collect()
+}
+
+fn basename_boost(path: &str, query: &str) -> u32 {
+    let basename = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let stem = basename
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(&basename);
+    let query = query.to_ascii_lowercase();
+
+    if basename == query || stem == query {
+        10_000
+    } else if basename.contains(&query) {
+        5_000
+    } else {
+        0
+    }
 }
 
 fn relative_file_reference(root: &Path, path: &Path) -> Option<FileReference> {
@@ -185,5 +240,55 @@ mod tests {
         .collect::<Vec<_>>();
 
         assert!(paths.is_empty());
+    }
+
+    fn file(path: &str) -> FileReference {
+        FileReference {
+            path: path.to_string(),
+        }
+    }
+
+    #[test]
+    fn empty_query_returns_capped_ranked_results() {
+        let files = (0..60)
+            .map(|index| file(&format!("file-{index:02}.rs")))
+            .collect::<Vec<_>>();
+
+        let ranked = rank_file_references(&files, "");
+
+        assert_eq!(ranked.len(), MAX_RANKED_MATCHES);
+        assert_eq!(ranked[0].path, "file-00.rs");
+        assert_eq!(ranked[49].path, "file-49.rs");
+    }
+
+    #[test]
+    fn basename_hits_outrank_weaker_directory_hits() {
+        let files = vec![
+            file("query/deep/unrelated.rs"),
+            file("src/query.rs"),
+            file("docs/another-query-note.md"),
+        ];
+
+        let ranked = rank_file_references(&files, "query");
+
+        assert_eq!(ranked[0].path, "src/query.rs");
+    }
+
+    #[test]
+    fn path_queries_can_disambiguate_duplicate_basenames() {
+        let files = vec![file("src/main.rs"), file("tests/main.rs")];
+
+        let ranked = rank_file_references(&files, "tests main");
+
+        assert_eq!(ranked[0].path, "tests/main.rs");
+    }
+
+    #[test]
+    fn fuzzy_query_matches_non_contiguous_path_characters() {
+        let files = vec![file("src/file_reference.rs"), file("README.md")];
+
+        let ranked = rank_file_references(&files, "frf");
+
+        assert_eq!(ranked, [file("src/file_reference.rs")]);
     }
 }
