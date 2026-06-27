@@ -17,6 +17,7 @@ pub fn dispatch(input: &str) -> Option<SlashOutcome> {
             SlashCommandId::Quit => SlashOutcome::Quit,
             SlashCommandId::Model => SlashOutcome::OpenPicker(PickerKind::Models),
             SlashCommandId::Theme => SlashOutcome::OpenPicker(PickerKind::Themes),
+            SlashCommandId::Mode => SlashOutcome::OpenPicker(PickerKind::Modes),
         }),
         RecognizedSlash::Text(_) | RecognizedSlash::Unknown(_) => None,
     }
@@ -61,6 +62,10 @@ mod tests {
         assert_eq!(
             dispatch("/theme"),
             Some(SlashOutcome::OpenPicker(PickerKind::Themes))
+        );
+        assert_eq!(
+            dispatch("/mode"),
+            Some(SlashOutcome::OpenPicker(PickerKind::Modes))
         );
     }
 

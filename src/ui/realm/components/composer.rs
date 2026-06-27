@@ -40,6 +40,7 @@ enum ComposerAction {
     DelNextWord,
     MoveWordBack,
     MoveWordForward,
+    CycleMode,
 }
 
 fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
@@ -139,6 +140,9 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
         } => Some(ComposerAction::GoTo(Position::Begin)),
         KeyEvent { code: Key::End, .. } => Some(ComposerAction::GoTo(Position::End)),
         KeyEvent { code: Key::Tab, .. } => Some(ComposerAction::Type('\t')),
+        KeyEvent {
+            code: Key::BackTab, ..
+        } => Some(ComposerAction::CycleMode),
         KeyEvent {
             code: Key::Char(ch),
             ..
@@ -306,7 +310,9 @@ impl Composer {
             | ComposerAction::DelNextWord
             | ComposerAction::MoveWordBack
             | ComposerAction::MoveWordForward => None,
-            ComposerAction::Submit | ComposerAction::Interrupt => self.cursor_column_hint,
+            ComposerAction::Submit | ComposerAction::Interrupt | ComposerAction::CycleMode => {
+                self.cursor_column_hint
+            }
         };
     }
 
@@ -514,6 +520,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             ComposerAction::MoveWordForward => {
                 self.perform(Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD))
             }
+            ComposerAction::CycleMode => return Some(UiMsg::CycleMode),
         };
 
         self.update_cursor_hint(&action, &previous_text);
@@ -658,6 +665,10 @@ mod tests {
             Some(ComposerAction::Type('\t'))
         );
         assert_eq!(
+            key_to_action(&key_event(Key::BackTab, KeyModifiers::SHIFT)),
+            Some(ComposerAction::CycleMode)
+        );
+        assert_eq!(
             key_to_action(&key_event(Key::Char('a'), KeyModifiers::NONE)),
             Some(ComposerAction::Type('a'))
         );
@@ -735,6 +746,22 @@ mod tests {
         );
 
         assert_eq!(composer_lines(&composer), vec!["hi".to_string()]);
+    }
+
+    #[test]
+    fn plain_tab_inserts_indentation_text() {
+        let mut composer = Composer::new();
+
+        assert_eq!(composer.on(&key(Key::Tab)), Some(UiMsg::ComposerChanged(1)));
+        assert_eq!(composer_text(&composer), "    ");
+    }
+
+    #[test]
+    fn backtab_cycles_mode_when_picker_is_inactive() {
+        let mut composer = Composer::new();
+
+        assert_eq!(composer.on(&key(Key::BackTab)), Some(UiMsg::CycleMode));
+        assert!(composer_text(&composer).is_empty());
     }
 
     #[test]
@@ -1091,6 +1118,7 @@ mod tests {
         );
         assert_eq!(composer.on(&key(Key::Enter)), Some(UiMsg::PickerSelect));
         assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::PickerClose));
+        assert_eq!(composer.on(&key(Key::BackTab)), None);
         assert!(composer_text(&composer).is_empty());
     }
 

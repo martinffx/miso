@@ -1,11 +1,56 @@
 use crate::agent::types::{
     AssistantTurn, Item, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurnStatus,
 };
+use crate::prompt::{PromptMode, SystemContext};
+
+const MAX_TOOL_INPUT_CHARS: usize = 8_000;
+const MAX_TOOL_OUTPUT_CHARS: usize = 24_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptTurn {
-    User { content: String },
-    Assistant { content: String },
+    User {
+        content: String,
+    },
+    Assistant {
+        content: String,
+    },
+    Reasoning {
+        provider_id: Option<String>,
+        summaries: Vec<String>,
+        content: Vec<String>,
+        encrypted_content: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptProjection {
+    system_context: SystemContext,
+    turns: Vec<PromptTurn>,
+}
+
+impl PromptProjection {
+    pub fn new(system_context: SystemContext, turns: Vec<PromptTurn>) -> Self {
+        Self {
+            system_context,
+            turns,
+        }
+    }
+
+    pub fn system_context(&self) -> &SystemContext {
+        &self.system_context
+    }
+
+    pub fn turns(&self) -> &[PromptTurn] {
+        &self.turns
+    }
+}
+
+pub fn prompt_projection_for_pending_call(
+    mode: &PromptMode,
+    session: &Session,
+) -> PromptProjection {
+    let system_context = SystemContext::from_prompt_body(mode.prompt());
+    PromptProjection::new(system_context, prompt_turns_for_pending_call(session))
 }
 
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
@@ -24,10 +69,7 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
                 }
             }
             Turn::Assistant(assistant) if assistant.status != TurnStatus::Streaming => {
-                let content = prompt_assistant_turn_text(assistant);
-                if !content.is_empty() {
-                    prompt.push(PromptTurn::Assistant { content });
-                }
+                prompt.extend(prompt_assistant_turns(assistant));
             }
             Turn::Assistant(_) | Turn::Summary(_) => {}
         }
@@ -36,18 +78,37 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     prompt
 }
 
-fn prompt_assistant_turn_text(assistant: &AssistantTurn) -> String {
-    assistant_item_texts(&assistant.items).join("\n\n")
-}
-
-fn assistant_item_texts(items: &[Item]) -> Vec<String> {
+fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
+    let mut turns = Vec::new();
     let mut blocks = Vec::new();
     let mut response = String::new();
 
-    for item in items {
+    let flush_text =
+        |turns: &mut Vec<PromptTurn>, blocks: &mut Vec<String>, response: &mut String| {
+            if !response.is_empty() {
+                blocks.push(std::mem::take(response));
+            }
+            if !blocks.is_empty() {
+                turns.push(PromptTurn::Assistant {
+                    content: std::mem::take(blocks).join("\n\n"),
+                });
+            }
+        };
+
+    for item in &assistant.items {
         match item {
             Item::Response(chunk) => response.push_str(&chunk.text),
-            Item::Thinking(_) => {}
+            Item::Reasoning(reasoning) => {
+                flush_text(&mut turns, &mut blocks, &mut response);
+                if reasoning.status == crate::agent::types::ReasoningItemStatus::Completed {
+                    turns.push(PromptTurn::Reasoning {
+                        provider_id: reasoning.provider_id().map(str::to_string),
+                        summaries: reasoning.summaries(),
+                        content: reasoning.content().to_vec(),
+                        encrypted_content: reasoning.encrypted_content().map(str::to_string),
+                    });
+                }
+            }
             Item::Tool(tool) => {
                 if !response.is_empty() {
                     blocks.push(std::mem::take(&mut response));
@@ -59,11 +120,8 @@ fn assistant_item_texts(items: &[Item]) -> Vec<String> {
         }
     }
 
-    if !response.is_empty() {
-        blocks.push(response);
-    }
-
-    blocks
+    flush_text(&mut turns, &mut blocks, &mut response);
+    turns
 }
 
 fn prompt_tool_item_text(tool: &ToolItem) -> Option<String> {
@@ -71,30 +129,49 @@ fn prompt_tool_item_text(tool: &ToolItem) -> Option<String> {
         ToolItemStatus::Completed => Some(format!(
             "[tool: {}]\ninput: {}\noutput: {}",
             tool.name,
-            tool.input,
-            tool.output.as_deref().unwrap_or("")
+            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS),
+            bounded_tool_text(tool.output.as_deref().unwrap_or(""), MAX_TOOL_OUTPUT_CHARS)
         )),
         ToolItemStatus::Failed => Some(format!(
             "[tool: {}]\ninput: {}\nerror: {}",
             tool.name,
-            tool.input,
-            tool.output.as_deref().unwrap_or("failed")
+            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS),
+            bounded_tool_text(
+                tool.output.as_deref().unwrap_or("failed"),
+                MAX_TOOL_OUTPUT_CHARS
+            )
         )),
         ToolItemStatus::Cancelled => Some(format!(
             "[tool: {}]\ninput: {}\nstatus: cancelled",
-            tool.name, tool.input
+            tool.name,
+            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS)
         )),
         ToolItemStatus::Pending | ToolItemStatus::Running => None,
     }
+}
+
+fn bounded_tool_text(text: &str, max_chars: usize) -> String {
+    let total_chars = text.chars().count();
+    if total_chars <= max_chars {
+        return text.to_string();
+    }
+
+    let visible = text.chars().take(max_chars).collect::<String>();
+    format!(
+        "{visible}\n... [truncated, {} chars omitted]",
+        total_chars - max_chars
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::types::{
-        AssistantTurn, Item, ResponseItem, Session, SummaryTurn, ThinkingItem, ToolItem,
-        ToolItemStatus, Turn, TurnStatus, UserItem, UserTurn, UserTurnStatus,
+        AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Session,
+        SummaryTurn, ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserTurn,
+        UserTurnStatus,
     };
+    use crate::prompt::PromptMode;
     use chrono::{DateTime, Utc};
     use uuid::Uuid;
 
@@ -134,6 +211,13 @@ mod tests {
             id: Uuid::new_v4(),
             text: text.to_string(),
         })
+    }
+
+    fn reasoning_item(summary: &str, encrypted_content: Option<&str>) -> Item {
+        let mut item = ReasoningItem::new(summary, ReasoningItemStatus::Completed);
+        item.provider_id = Some("rs_1".to_string());
+        item.encrypted_content = encrypted_content.map(str::to_string);
+        Item::Reasoning(item)
     }
 
     fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
@@ -315,10 +399,7 @@ mod tests {
                 assistant_turn(
                     TurnStatus::Finalized,
                     vec![
-                        Item::Thinking(ThinkingItem::new(
-                            "hidden",
-                            crate::agent::types::ThinkingItemStatus::Completed,
-                        )),
+                        reasoning_item("hidden", Some("encrypted")),
                         Item::Tool(ToolItem {
                             id: Uuid::new_v4(),
                             name: "bash".to_string(),
@@ -332,6 +413,127 @@ mod tests {
             ..Session::default()
         };
 
-        assert!(prompt_turns_for_pending_call(&session).is_empty());
+        assert_eq!(
+            prompt_turns_for_pending_call(&session),
+            vec![PromptTurn::Reasoning {
+                provider_id: Some("rs_1".to_string()),
+                summaries: vec!["hidden".to_string()],
+                content: Vec::new(),
+                encrypted_content: Some("encrypted".to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn prompt_projection_contains_rendered_system_context() {
+        let mode = PromptMode::new("review", "Review", "review prompt\r\n\r\n").unwrap();
+        let session = Session::default();
+
+        let projection = prompt_projection_for_pending_call(&mode, &session);
+
+        assert_eq!(projection.system_context().rendered(), "review prompt\n");
+    }
+
+    #[test]
+    fn prompt_projection_keeps_session_turns_dynamic_and_ordered() {
+        let session = Session {
+            turns: vec![
+                user_turn("processed", UserTurnStatus::Done),
+                assistant_turn(TurnStatus::Finalized, vec![response_item("reply")]),
+                user_turn("selected", UserTurnStatus::Submitting),
+                user_turn("future", UserTurnStatus::Pending),
+            ],
+            ..Session::default()
+        };
+        let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
+
+        let projection = prompt_projection_for_pending_call(&mode, &session);
+
+        assert_eq!(
+            projection.turns(),
+            &[
+                PromptTurn::User {
+                    content: "processed".to_string(),
+                },
+                PromptTurn::Assistant {
+                    content: "reply".to_string(),
+                },
+                PromptTurn::User {
+                    content: "selected".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn prompt_projection_preserves_turn_exclusion_rules() {
+        let session = Session {
+            turns: vec![
+                Turn::Summary(SummaryTurn {
+                    id: Uuid::new_v4(),
+                    started_at: timestamp(),
+                    ended_at: timestamp(),
+                    summary: "summary".to_string(),
+                }),
+                assistant_turn(TurnStatus::Streaming, vec![response_item("live")]),
+                assistant_turn(
+                    TurnStatus::Finalized,
+                    vec![
+                        reasoning_item("thinking", Some("encrypted")),
+                        Item::Tool(ToolItem {
+                            id: Uuid::new_v4(),
+                            name: "bash".to_string(),
+                            status: ToolItemStatus::Completed,
+                            input: "pwd".to_string(),
+                            output: Some("/tmp".to_string()),
+                        }),
+                    ],
+                ),
+            ],
+            ..Session::default()
+        };
+        let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
+
+        let projection = prompt_projection_for_pending_call(&mode, &session);
+
+        assert_eq!(
+            projection.turns(),
+            &[
+                PromptTurn::Reasoning {
+                    provider_id: Some("rs_1".to_string()),
+                    summaries: vec!["thinking".to_string()],
+                    content: Vec::new(),
+                    encrypted_content: Some("encrypted".to_string()),
+                },
+                PromptTurn::Assistant {
+                    content: "[tool: bash]\ninput: pwd\noutput: /tmp".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn prompt_projection_bounds_large_tool_input_and_output() {
+        let session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Finalized,
+                vec![Item::Tool(ToolItem {
+                    id: Uuid::new_v4(),
+                    name: "read".to_string(),
+                    status: ToolItemStatus::Completed,
+                    input: "i".repeat(MAX_TOOL_INPUT_CHARS + 2),
+                    output: Some("o".repeat(MAX_TOOL_OUTPUT_CHARS + 3)),
+                })],
+            )],
+            ..Session::default()
+        };
+
+        let prompt = prompt_turns_for_pending_call(&session);
+        let PromptTurn::Assistant { content } = &prompt[0] else {
+            panic!("expected assistant prompt turn");
+        };
+
+        assert!(content.contains("... [truncated, 2 chars omitted]"));
+        assert!(content.contains("... [truncated, 3 chars omitted]"));
     }
 }

@@ -20,6 +20,8 @@ pub enum Command {
     NewSession,
     /// Update the active session model for future provider calls.
     SetModel(String),
+    /// Update the active prompt Mode for future provider calls.
+    SetMode(String),
     /// Load a different project-scoped session as the active session.
     SwitchSession(Uuid),
     // Approve(ApprovalId, Decision) is stubbed for v2
@@ -30,6 +32,8 @@ pub enum Command {
 pub enum AgentEvent {
     /// The full session state, sent on every change.
     SessionSnapshot(Session),
+    /// The active runtime prompt Mode changed for future provider calls.
+    ModeChanged(String),
     // ApprovalRequest is stubbed for v2
     /// Something went wrong.
     Error(AgentError),
@@ -65,6 +69,7 @@ mod tests {
         let _ = Command::Shutdown;
         let _ = Command::NewSession;
         let _ = Command::SetModel("gpt-test".to_string());
+        let _ = Command::SetMode("plan".to_string());
         let _ = Command::SwitchSession(Uuid::nil());
     }
 
@@ -101,6 +106,7 @@ mod tests {
     #[test]
     fn agent_event_variants_exist() {
         let _ = AgentEvent::SessionSnapshot(Session::default());
+        let _ = AgentEvent::ModeChanged("plan".to_string());
         let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
     }
 

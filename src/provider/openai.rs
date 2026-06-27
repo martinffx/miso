@@ -1,7 +1,11 @@
+use crate::agent::projection::PromptProjection;
+#[cfg(test)]
 use crate::agent::projection::PromptTurn;
 use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
 use crate::auth::openai_oauth;
+#[cfg(test)]
+use crate::prompt::SystemContext;
 use crate::provider::responses_client::{self, ResponsesBackendPolicy, ResponsesClient};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent};
@@ -394,6 +398,7 @@ fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
             normalize_model,
             default_instructions: no_default_instructions,
             request_headers: public_api_request_headers,
+            auto_reasoning_continuity: true,
         },
         OpenAiBackend::ChatGptCodex => ResponsesBackendPolicy {
             provider_label: "OpenAI",
@@ -402,6 +407,7 @@ fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
             normalize_model,
             default_instructions: codex_default_instructions,
             request_headers: codex_request_headers,
+            auto_reasoning_continuity: true,
         },
     }
 }
@@ -412,7 +418,22 @@ fn build_request(
     settings: &CallSettings,
     backend: OpenAiBackend,
 ) -> responses_client::ResponsesRequest {
-    responses_client::build_request(prompt, settings, responses_policy(backend))
+    let projection = PromptProjection::new(SystemContext::from_prompt_body(""), prompt.to_vec());
+    responses_client::build_request(&projection, settings, responses_policy(backend))
+}
+
+#[cfg(test)]
+fn build_request_with_system_context(
+    system_context: &str,
+    prompt: &[PromptTurn],
+    settings: &CallSettings,
+    backend: OpenAiBackend,
+) -> responses_client::ResponsesRequest {
+    let projection = PromptProjection::new(
+        SystemContext::from_prompt_body(system_context),
+        prompt.to_vec(),
+    );
+    responses_client::build_request(&projection, settings, responses_policy(backend))
 }
 
 #[cfg(test)]
@@ -486,11 +507,11 @@ impl Provider for OpenAiProvider {
     fn stream(
         &self,
         session_id: Uuid,
-        prompt: &[PromptTurn],
+        projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
     {
-        let request = self.responses_client.build_request(prompt, settings);
+        let request = self.responses_client.build_request(projection, settings);
         let credentials = self.credentials.clone();
         let auth_mode = self.auth_mode;
         let responses_client = self.responses_client;
@@ -641,6 +662,15 @@ mod tests {
         SecretValue::from(value)
     }
 
+    fn input_message(
+        item: &responses_client::ResponsesInputItem,
+    ) -> &responses_client::ResponsesInputMessage {
+        let responses_client::ResponsesInputItem::Message(message) = item else {
+            panic!("expected message input item");
+        };
+        message
+    }
+
     fn collect_stream_events(chunks: Vec<Result<Vec<u8>, io::Error>>) -> Vec<ProviderEvent> {
         let mut decoder = SseDecoder::default();
         let mut events = Vec::new();
@@ -699,13 +729,13 @@ mod tests {
         assert!(request.stream);
         assert!(!request.store);
         assert_eq!(
-            request.input[0].content,
+            input_message(&request.input[0]).content,
             vec![responses_client::ResponsesContentPart::InputText {
                 text: "hello".to_string()
             }]
         );
         assert_eq!(
-            request.input[1].content,
+            input_message(&request.input[1]).content,
             vec![responses_client::ResponsesContentPart::OutputText {
                 text: "hi".to_string()
             }]
@@ -723,9 +753,11 @@ mod tests {
         assert_eq!(
             request.reasoning,
             Some(responses_client::ResponsesReasoning {
-                effort: responses_client::ResponsesReasoningEffort::High
+                effort: Some(responses_client::ResponsesReasoningEffort::High),
+                summary: Some("auto")
             })
         );
+        assert_eq!(request.include, vec!["reasoning.encrypted_content"]);
     }
 
     #[test]
@@ -839,20 +871,30 @@ mod tests {
     }
 
     #[test]
-    fn codex_requests_include_default_instructions() {
-        let request = build_request(&[], &CallSettings::default(), OpenAiBackend::ChatGptCodex);
+    fn codex_requests_include_default_instructions_before_system_context() {
+        let request = build_request_with_system_context(
+            "mode instructions",
+            &[],
+            &CallSettings::default(),
+            OpenAiBackend::ChatGptCodex,
+        );
 
         assert_eq!(
             request.instructions,
-            Some(CODEX_DEFAULT_INSTRUCTIONS.to_string())
+            Some(format!("{CODEX_DEFAULT_INSTRUCTIONS}\n\nmode instructions"))
         );
     }
 
     #[test]
-    fn public_api_requests_omit_default_instructions() {
-        let request = build_request(&[], &CallSettings::default(), OpenAiBackend::PublicApi);
+    fn public_api_requests_use_system_context_as_instructions() {
+        let request = build_request_with_system_context(
+            "mode instructions",
+            &[],
+            &CallSettings::default(),
+            OpenAiBackend::PublicApi,
+        );
 
-        assert_eq!(request.instructions, None);
+        assert_eq!(request.instructions, Some("mode instructions".to_string()));
     }
 
     #[test]

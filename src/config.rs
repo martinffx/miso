@@ -1,4 +1,5 @@
 use crate::agent::types::Effort;
+use crate::prompt::{CODE_MODE_ID, PromptMode, PromptModeRegistry, label_from_prompt_body};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,8 @@ pub struct Config {
     pub provider: String,
     #[serde(default = "default_model")]
     pub model: String,
+    #[serde(default = "default_mode")]
+    pub mode: String,
     #[serde(default)]
     pub reasoning_effort: Option<Effort>,
 }
@@ -36,6 +39,7 @@ impl Default for Config {
             log_level: default_log_level(),
             provider: default_provider(),
             model: default_model(),
+            mode: default_mode(),
             reasoning_effort: None,
         }
     }
@@ -51,6 +55,10 @@ fn default_provider() -> String {
 
 fn default_model() -> String {
     "openai/gpt-5.5".to_string()
+}
+
+fn default_mode() -> String {
+    CODE_MODE_ID.to_string()
 }
 
 pub fn models_for_provider(provider: &str) -> &'static [&'static str] {
@@ -150,8 +158,115 @@ impl Config {
             ));
         }
 
+        if self.mode.trim().is_empty() {
+            return Err(ConfigError::Validation(
+                "mode must not be empty".to_string(),
+            ));
+        }
+
         Ok(())
     }
+
+    pub fn load_prompt_mode_registry(
+        &self,
+        config_path: &Path,
+    ) -> Result<PromptModeRegistry, ConfigError> {
+        let mut configured = Vec::new();
+        for path in prompt_file_paths(config_path)? {
+            let mode_id = mode_id_from_prompt_path(&path)?;
+            let body = read_prompt_file(config_path, &mode_id, &path)?;
+            let label = label_from_prompt_body(&body).unwrap_or_else(|| mode_id.clone());
+            configured.push(
+                PromptMode::new(mode_id, label, body)
+                    .map_err(|err| ConfigError::Validation(err.to_string()))?,
+            );
+        }
+
+        let registry = PromptModeRegistry::with_configured(configured);
+        if registry.get(&self.mode).is_none() {
+            let supported_modes: Vec<&str> = registry.modes().iter().map(PromptMode::id).collect();
+            return Err(ConfigError::Validation(format!(
+                "unsupported mode '{}'; configured modes: {}",
+                self.mode,
+                supported_modes.join(", ")
+            )));
+        }
+
+        Ok(registry)
+    }
+}
+
+fn prompt_file_paths(config_path: &Path) -> Result<Vec<PathBuf>, ConfigError> {
+    let prompt_dir = prompt_dir(config_path);
+    if !prompt_dir.exists() {
+        return Ok(Vec::new());
+    }
+
+    let metadata = fs::symlink_metadata(&prompt_dir)
+        .map_err(|err| ConfigError::PromptReadError(prompt_dir.clone(), err))?;
+    if metadata.file_type().is_symlink() {
+        return Err(ConfigError::Validation(format!(
+            "prompt directory {} must not be a symlink",
+            prompt_dir.display()
+        )));
+    }
+
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(&prompt_dir)
+        .map_err(|err| ConfigError::PromptReadError(prompt_dir.clone(), err))?
+    {
+        let path = entry
+            .map_err(|err| ConfigError::PromptReadError(prompt_dir.clone(), err))?
+            .path();
+        if path.extension().and_then(|extension| extension.to_str()) == Some("md") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn prompt_dir(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("prompts")
+}
+
+fn mode_id_from_prompt_path(path: &Path) -> Result<String, ConfigError> {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return Err(ConfigError::Validation(format!(
+            "prompt file {} must have a UTF-8 filename stem",
+            path.display()
+        )));
+    };
+
+    if stem.trim().is_empty() {
+        return Err(ConfigError::Validation(format!(
+            "prompt file {} must not have an empty filename stem",
+            path.display()
+        )));
+    }
+
+    Ok(stem.to_string())
+}
+
+fn read_prompt_file(config_path: &Path, mode_id: &str, path: &Path) -> Result<String, ConfigError> {
+    let prompt_dir = prompt_dir(config_path);
+    let canonical_prompt_dir = prompt_dir
+        .canonicalize()
+        .map_err(|err| ConfigError::PromptReadError(prompt_dir, err))?;
+    let canonical_path = path
+        .canonicalize()
+        .map_err(|err| ConfigError::PromptReadError(path.to_path_buf(), err))?;
+    if !canonical_path.starts_with(canonical_prompt_dir) {
+        return Err(ConfigError::Validation(format!(
+            "prompt file for mode '{mode_id}' must stay within the prompts directory"
+        )));
+    }
+
+    std::fs::read_to_string(canonical_path)
+        .map_err(|err| ConfigError::PromptReadError(path.to_path_buf(), err))
 }
 
 fn reject_removed_keys_at_path(path: &Path, contents: &str) -> Result<(), ConfigError> {
@@ -161,6 +276,12 @@ fn reject_removed_keys_at_path(path: &Path, contents: &str) -> Result<(), Config
                 if parsed.contains_key(key) {
                     return Err(removed_config_key_error(key));
                 }
+            }
+            if parsed.contains_key("modes") {
+                return Err(ConfigError::Validation(
+                    "config key 'modes' has been removed; add custom Modes as Markdown files under `prompts/<mode-id>.md` instead"
+                        .to_string(),
+                ));
             }
             Ok(())
         }
@@ -192,6 +313,7 @@ fn default_config_toml() -> &'static str {
     concat!(
         "provider = \"openai_oauth\"\n",
         "model = \"openai/gpt-5.5\"\n",
+        "mode = \"code\"\n",
         "theme = \"\"\n",
         "log_level = \"info\"\n"
     )
@@ -215,6 +337,7 @@ fn config_path_from(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> 
 #[derive(Debug)]
 pub enum ConfigError {
     ReadError(std::path::PathBuf, std::io::Error),
+    PromptReadError(std::path::PathBuf, std::io::Error),
     ParseError(std::path::PathBuf, toml::de::Error),
     Validation(String),
 }
@@ -224,6 +347,9 @@ impl std::fmt::Display for ConfigError {
         match self {
             ConfigError::ReadError(path, e) => {
                 write!(f, "Failed to read config file {}: {}", path.display(), e)
+            }
+            ConfigError::PromptReadError(path, e) => {
+                write!(f, "Failed to read prompt file {}: {}", path.display(), e)
             }
             ConfigError::ParseError(path, e) => {
                 write!(f, "Failed to parse config file {}: {}", path.display(), e)
@@ -247,6 +373,7 @@ mod tests {
         assert_eq!(config.log_level, "info");
         assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
         assert_eq!(config.model, "openai/gpt-5.5");
+        assert_eq!(config.mode, "code");
         assert_eq!(config.reasoning_effort, None);
     }
 
@@ -276,6 +403,7 @@ mod tests {
 
         assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
         assert_eq!(config.model, "openai/gpt-5.5");
+        assert_eq!(config.mode, "code");
         assert!(path.exists());
     }
 
@@ -300,6 +428,15 @@ reasoning_effort = "high"
         assert_eq!(config.theme, "catppuccin");
         assert_eq!(config.log_level, "debug");
         assert_eq!(config.reasoning_effort, Some(Effort::High));
+    }
+
+    #[test]
+    fn mode_plan_parses_as_startup_mode() {
+        let toml_str = r#"mode = "plan""#;
+
+        let config: Config = toml::from_str(toml_str).unwrap();
+
+        assert_eq!(config.mode, "plan");
     }
 
     #[test]
@@ -349,6 +486,7 @@ reasoning_effort = "high"
         assert_eq!(config.theme, "");
         assert_eq!(config.log_level, "info");
         assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
+        assert_eq!(config.mode, "code");
     }
 
     #[test]
@@ -362,9 +500,11 @@ reasoning_effort = "high"
         let contents = std::fs::read_to_string(&path).unwrap();
         assert!(contents.contains("provider = \"openai_oauth\""));
         assert!(contents.contains("model = \"openai/gpt-5.5\""));
+        assert!(contents.contains("mode = \"code\""));
         assert!(!contents.contains("[providers."));
         assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
         assert_eq!(config.model, "openai/gpt-5.5");
+        assert_eq!(config.mode, "code");
     }
 
     #[test]
@@ -374,6 +514,7 @@ reasoning_effort = "high"
             model: "openai/gpt-5.5".to_string(),
             theme: "default".to_string(),
             log_level: "info".to_string(),
+            mode: "code".to_string(),
             reasoning_effort: Some(Effort::Low),
         };
 
@@ -392,7 +533,137 @@ reasoning_effort = "high"
         assert_eq!(config.model, "moonshotai/kimi-k2.6");
         assert_eq!(config.theme, "catppuccin");
         assert_eq!(config.log_level, "debug");
+        assert_eq!(config.mode, "code");
         assert_eq!(config.reasoning_effort, Some(Effort::High));
+    }
+
+    #[test]
+    fn unsupported_startup_mode_values_return_startup_errors() {
+        let config = Config {
+            mode: "missing".to_string(),
+            ..Config::default()
+        };
+
+        let err = config
+            .load_prompt_mode_registry(Path::new("/tmp/miso/miso.toml"))
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "unsupported mode 'missing'; configured modes: code, plan"
+        );
+    }
+
+    #[test]
+    fn empty_startup_mode_values_return_startup_errors() {
+        let config = Config {
+            mode: "   ".to_string(),
+            ..Config::default()
+        };
+
+        let err = config.validate().unwrap_err();
+
+        assert_eq!(err.to_string(), "mode must not be empty");
+    }
+
+    #[test]
+    fn prompt_markdown_files_define_configured_modes() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let config_path = tempdir.path().join("miso.toml");
+        let prompts_dir = tempdir.path().join("prompts");
+        std::fs::create_dir(&prompts_dir).unwrap();
+        std::fs::write(prompts_dir.join("review.md"), "# Review\n\nreview prompt").unwrap();
+        std::fs::write(prompts_dir.join("debug.md"), "debug prompt").unwrap();
+        std::fs::write(prompts_dir.join("notes.txt"), "ignored").unwrap();
+        std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
+
+        let config = Config::load_from(&config_path).unwrap();
+        let registry = config.load_prompt_mode_registry(&config_path).unwrap();
+
+        let ids = registry
+            .modes()
+            .iter()
+            .map(PromptMode::id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["code", "plan", "debug", "review"]);
+
+        let debug = registry.get("debug").unwrap();
+        assert_eq!(debug.label(), "debug");
+        assert_eq!(debug.prompt(), "debug prompt\n");
+
+        let review = registry.get("review").unwrap();
+        assert_eq!(review.label(), "Review");
+        assert_eq!(review.prompt(), "# Review\n\nreview prompt\n");
+    }
+
+    #[test]
+    fn startup_mode_without_matching_prompt_file_fails_startup() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let config_path = tempdir.path().join("miso.toml");
+        std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
+
+        let config = Config::load_from(&config_path).unwrap();
+        let err = config.load_prompt_mode_registry(&config_path).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "unsupported mode 'review'; configured modes: code, plan"
+        );
+    }
+
+    #[test]
+    fn removed_modes_config_returns_prompt_file_guidance() {
+        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+        writeln!(tmpfile, "[modes.review]").unwrap();
+
+        let err = Config::load_from(tmpfile.path()).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "config key 'modes' has been removed; add custom Modes as Markdown files under `prompts/<mode-id>.md` instead"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_prompt_paths_must_stay_within_prompts_directory() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let config_path = tempdir.path().join("miso.toml");
+        let prompts_dir = tempdir.path().join("prompts");
+        std::fs::create_dir(&prompts_dir).unwrap();
+        std::fs::write(tempdir.path().join("outside.md"), "outside prompt").unwrap();
+        std::os::unix::fs::symlink(
+            tempdir.path().join("outside.md"),
+            prompts_dir.join("review.md"),
+        )
+        .unwrap();
+
+        let config = Config::default();
+
+        let err = config.load_prompt_mode_registry(&config_path).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "prompt file for mode 'review' must stay within the prompts directory"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prompt_directory_must_not_be_a_symlink() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let config_path = tempdir.path().join("miso.toml");
+        let outside_dir = tempdir.path().join("outside-prompts");
+        std::fs::create_dir(&outside_dir).unwrap();
+        std::fs::write(outside_dir.join("review.md"), "# Review\n\nreview prompt").unwrap();
+        std::os::unix::fs::symlink(&outside_dir, tempdir.path().join("prompts")).unwrap();
+
+        let err = Config::default()
+            .load_prompt_mode_registry(&config_path)
+            .unwrap_err();
+
+        assert!(err.to_string().contains("prompt directory"));
+        assert!(err.to_string().contains("must not be a symlink"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use crate::agent::projection::PromptTurn;
+use crate::agent::projection::PromptProjection;
 use crate::auth::ResolvedAuth;
 use crate::config::Config;
 use crate::provider::openai::OpenAiProvider;
@@ -56,13 +56,15 @@ impl Provider for ActiveProvider {
     async fn stream(
         &self,
         session_id: Uuid,
-        prompt: &[PromptTurn],
+        projection: &PromptProjection,
         settings: &crate::agent::types::CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
         match self {
-            ActiveProvider::OpenAi(provider) => provider.stream(session_id, prompt, settings).await,
+            ActiveProvider::OpenAi(provider) => {
+                provider.stream(session_id, projection, settings).await
+            }
             ActiveProvider::OpenRouter(provider) => {
-                provider.stream(session_id, prompt, settings).await
+                provider.stream(session_id, projection, settings).await
             }
         }
     }

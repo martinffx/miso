@@ -1,5 +1,5 @@
 use crate::agent::types::{
-    Item, Session, ThinkingItemStatus, ToolItemStatus, Turn, TurnStatus, UserTurn,
+    Item, ReasoningItemStatus, Session, ToolItemStatus, Turn, TurnStatus, UserTurn,
 };
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
@@ -228,7 +228,7 @@ fn project_assistant_blocks(items: &[Item], thinking_tick: usize) -> Vec<Project
                     state.empty_response_before = false;
                 }
             }
-            Item::Thinking(_) | Item::Tool(_) => {
+            Item::Reasoning(_) | Item::Tool(_) => {
                 flush_response_buffer(&mut blocks, &mut response_buffer);
                 if let Some(block) = project_assistant_item_block(item, state, thinking_tick) {
                     blocks.push(block);
@@ -266,20 +266,20 @@ fn project_assistant_item_block(
 ) -> Option<ProjectedAssistantBlock> {
     match item {
         Item::Response(_) => None,
-        Item::Thinking(thinking) => {
-            if thinking.text.is_empty() {
+        Item::Reasoning(thinking) => {
+            if thinking.text().is_empty() {
                 return None;
             }
             let title = match thinking.status {
-                ThinkingItemStatus::Running => {
+                ReasoningItemStatus::Running => {
                     crate::ui::realm::thinking_indicator::running_thinking_title(
-                        &thinking.text,
+                        thinking.text(),
                         thinking_tick,
                     )
                 }
-                ThinkingItemStatus::Completed => {
+                ReasoningItemStatus::Completed => {
                     crate::ui::realm::thinking_indicator::completed_thinking_title(
-                        &thinking.text,
+                        thinking.text(),
                         thinking.started_at,
                         thinking.ended_at,
                     )
@@ -294,7 +294,7 @@ fn project_assistant_item_block(
                     body: Vec::new(),
                 }),
                 stable_while_streaming: !state.empty_response_before
-                    && thinking.status == ThinkingItemStatus::Completed,
+                    && thinking.status == ReasoningItemStatus::Completed,
                 response_text: None,
             })
         }
@@ -1067,8 +1067,8 @@ fn user_turn_text(user: &UserTurn) -> String {
 mod tests {
     use super::*;
     use crate::agent::types::{
-        AssistantTurn, Item, ResponseItem, SummaryTurn, ThinkingItem, ThinkingItemStatus, ToolItem,
-        ToolItemStatus, TurnId, UserItem, UserTurnStatus,
+        AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, SummaryTurn,
+        ToolItem, ToolItemStatus, TurnId, UserItem, UserTurnStatus,
     };
     use crate::ui::theme::default_theme;
     use chrono::{DateTime, Utc};
@@ -1130,8 +1130,8 @@ mod tests {
         })
     }
 
-    fn thinking_item(text: &str, status: ThinkingItemStatus) -> Item {
-        Item::Thinking(ThinkingItem::new(text, status))
+    fn thinking_item(text: &str, status: ReasoningItemStatus) -> Item {
+        Item::Reasoning(ReasoningItem::new(text, status))
     }
 
     fn summary_turn(text: &str) -> Turn {
@@ -1620,7 +1620,7 @@ mod tests {
             TurnStatus::Finalized,
             vec![thinking_item(
                 "inspect the scrollback model",
-                ThinkingItemStatus::Completed,
+                ReasoningItemStatus::Completed,
             )],
         ));
 
@@ -1645,7 +1645,7 @@ mod tests {
             TurnStatus::Streaming,
             vec![thinking_item(
                 "inspect the live turn",
-                ThinkingItemStatus::Running,
+                ReasoningItemStatus::Running,
             )],
         ));
 
@@ -1726,7 +1726,7 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![
-                thinking_item("first", ThinkingItemStatus::Completed),
+                thinking_item("first", ReasoningItemStatus::Completed),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
                     name: "read_text_file".to_string(),
@@ -1877,7 +1877,7 @@ mod tests {
             TurnStatus::Streaming,
             vec![thinking_item(
                 "done thinking",
-                ThinkingItemStatus::Completed,
+                ReasoningItemStatus::Completed,
             )],
         ));
 
@@ -1893,7 +1893,7 @@ mod tests {
             TurnStatus::Streaming,
             vec![thinking_item(
                 "inspect the live turn",
-                ThinkingItemStatus::Running,
+                ReasoningItemStatus::Running,
             )],
         ));
 
@@ -2227,9 +2227,9 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![
-                Item::Thinking(ThinkingItem::new(
+                Item::Reasoning(ReasoningItem::new(
                     "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix",
-                    ThinkingItemStatus::Completed,
+                    ReasoningItemStatus::Completed,
                 )),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),

@@ -3,11 +3,27 @@
 pub enum ProviderEvent {
     /// A chunk of text from the model.
     TextDelta(String),
+    /// A chunk of visible reasoning summary from the model.
+    ReasoningSummaryDelta {
+        provider_id: Option<String>,
+        delta: String,
+    },
+    /// The provider has finished emitting a native reasoning item.
+    ReasoningDone(ProviderReasoningItem),
     // ToolCallStarted, ToolCallArgsDelta, ToolCallComplete are stubbed for v2
     /// The model has finished generating.
     Done { stop_reason: StopReason },
     /// Something went wrong during the stream.
     Error(ProviderError),
+}
+
+/// Provider-native reasoning item used for future Responses continuity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderReasoningItem {
+    pub provider_id: Option<String>,
+    pub summaries: Vec<String>,
+    pub content: Vec<String>,
+    pub encrypted_content: Option<String>,
 }
 
 /// Why the model stopped generating.
@@ -59,6 +75,16 @@ mod tests {
     #[test]
     fn provider_event_variants_exist() {
         let _ = ProviderEvent::TextDelta("hello".to_string());
+        let _ = ProviderEvent::ReasoningSummaryDelta {
+            provider_id: None,
+            delta: "thinking".to_string(),
+        };
+        let _ = ProviderEvent::ReasoningDone(ProviderReasoningItem {
+            provider_id: Some("rs_1".to_string()),
+            summaries: vec!["summary".to_string()],
+            content: Vec::new(),
+            encrypted_content: Some("encrypted".to_string()),
+        });
         let _ = ProviderEvent::Done {
             stop_reason: StopReason::EndTurn,
         };

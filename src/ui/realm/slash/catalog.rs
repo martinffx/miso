@@ -1,6 +1,21 @@
 use crate::config::models_for_provider;
 use crate::ui::realm::slash::picker::PickerItem;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeCatalogEntry {
+    pub id: String,
+    pub label: String,
+}
+
+impl ModeCatalogEntry {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+        }
+    }
+}
+
 pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {
     let mut models = models_for_provider(provider)
         .iter()
@@ -33,6 +48,9 @@ pub fn theme_catalog(active_theme: &str) -> Vec<PickerItem> {
     [
         ("default", "Default runtime theme"),
         ("catppuccin", "Catppuccin Mocha theme"),
+        ("dracula", "Dracula theme"),
+        ("gruvbox", "Gruvbox theme"),
+        ("solarized", "Solarized theme"),
     ]
     .into_iter()
     .map(|(value, description)| {
@@ -44,6 +62,25 @@ pub fn theme_catalog(active_theme: &str) -> Vec<PickerItem> {
         PickerItem::new(value, value, description).current(is_current)
     })
     .collect()
+}
+
+pub fn mode_catalog(modes: &[ModeCatalogEntry], active_mode: &str) -> Vec<PickerItem> {
+    modes
+        .iter()
+        .map(|mode| {
+            let is_current = mode.id == active_mode;
+            PickerItem::new(
+                mode.id.clone(),
+                mode.label.clone(),
+                if is_current {
+                    "Current prompt mode"
+                } else {
+                    "Available prompt mode"
+                },
+            )
+            .current(is_current)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -80,13 +117,16 @@ mod tests {
     }
 
     #[test]
-    fn theme_catalog_contains_default_and_catppuccin() {
+    fn theme_catalog_contains_configured_themes() {
         let themes = theme_catalog("default");
         let values = themes
             .iter()
             .map(|item| item.value.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(values, vec!["default", "catppuccin"]);
+        assert_eq!(
+            values,
+            vec!["default", "catppuccin", "dracula", "gruvbox", "solarized"]
+        );
     }
 
     #[test]
@@ -94,5 +134,28 @@ mod tests {
         let themes = theme_catalog("");
         let current = themes.iter().find(|item| item.current).unwrap();
         assert_eq!(current.value, "default");
+    }
+
+    #[test]
+    fn mode_catalog_preserves_order_and_marks_current() {
+        let modes = vec![
+            ModeCatalogEntry::new("code", "Code"),
+            ModeCatalogEntry::new("plan", "Plan"),
+            ModeCatalogEntry::new("review", "Review"),
+        ];
+
+        let items = mode_catalog(&modes, "plan");
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.value.as_str())
+                .collect::<Vec<_>>(),
+            ["code", "plan", "review"]
+        );
+        assert_eq!(
+            items.iter().find(|item| item.current).unwrap().value,
+            "plan"
+        );
     }
 }

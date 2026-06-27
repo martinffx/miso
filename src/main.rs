@@ -7,6 +7,7 @@ static TRACING_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
 #[derive(Debug, PartialEq)]
 struct StartupConfig {
     config: miso::config::Config,
+    prompt_modes: miso::prompt::PromptModeRegistry,
     deferred_error: Option<String>,
 }
 
@@ -29,6 +30,13 @@ fn startup_session_mode(
     }
 }
 
+fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
+    matches!(
+        command,
+        miso::cli::Command::AuthOpenAi | miso::cli::Command::AuthOpenRouter
+    )
+}
+
 fn resolve_startup_config(
     command: &miso::cli::Command,
     config_result: Result<miso::config::Config, miso::config::ConfigError>,
@@ -36,19 +44,14 @@ fn resolve_startup_config(
     match config_result {
         Ok(config) => Ok(StartupConfig {
             config,
+            prompt_modes: miso::prompt::PromptModeRegistry::built_in(),
             deferred_error: None,
         }),
-        Err(err)
-            if matches!(
-                command,
-                miso::cli::Command::AuthOpenAi | miso::cli::Command::AuthOpenRouter
-            ) =>
-        {
-            Ok(StartupConfig {
-                config: miso::config::Config::default(),
-                deferred_error: Some(err.to_string()),
-            })
-        }
+        Err(err) if command_defers_config_errors(command) => Ok(StartupConfig {
+            config: miso::config::Config::default(),
+            prompt_modes: miso::prompt::PromptModeRegistry::built_in(),
+            deferred_error: Some(err.to_string()),
+        }),
         Err(err) => Err(err),
     }
 }
@@ -57,7 +60,18 @@ fn load_startup_config(
     command: &miso::cli::Command,
     config_path: &std::path::Path,
 ) -> Result<StartupConfig, miso::config::ConfigError> {
-    resolve_startup_config(command, miso::config::Config::load_from(config_path))
+    let mut startup =
+        resolve_startup_config(command, miso::config::Config::load_from(config_path))?;
+    if startup.deferred_error.is_none() {
+        match startup.config.load_prompt_mode_registry(config_path) {
+            Ok(prompt_modes) => startup.prompt_modes = prompt_modes,
+            Err(err) if command_defers_config_errors(command) => {
+                startup.deferred_error = Some(err.to_string());
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(startup)
 }
 
 async fn resolve_startup_state(
@@ -176,6 +190,7 @@ fn main() -> std::io::Result<()> {
         }
     }
 
+    let prompt_modes = startup_config.prompt_modes;
     let config = startup_config.config;
     let auth_path = miso::auth::auth_store_path().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve auth store path");
@@ -234,6 +249,7 @@ fn main() -> std::io::Result<()> {
             initial_settings,
             session_store,
             startup_mode,
+            prompt_modes,
         ))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
@@ -247,6 +263,7 @@ async fn run_app(
     initial_settings: miso::agent::types::CallSettings,
     session_store: miso::session_store::SessionStore,
     startup_mode: miso::agent::session_runtime::StartupSessionMode,
+    prompt_modes: miso::prompt::PromptModeRegistry,
 ) -> std::io::Result<()> {
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
@@ -259,6 +276,7 @@ async fn run_app(
         session_store,
         startup_mode,
         &config,
+        prompt_modes,
     )?;
     tracing::info!("app created, running");
     app.run().await?;
@@ -452,6 +470,37 @@ mod tests {
         assert_eq!(
             startup_session_mode(&miso::cli::Command::AuthOpenRouter),
             None
+        );
+    }
+
+    #[test]
+    fn prompt_mode_load_failures_remain_fatal_for_run_command() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let config_path = tempdir.path().join("miso.toml");
+        std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
+
+        let err = load_startup_config(&miso::cli::Command::Run, &config_path).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "unsupported mode 'review'; configured modes: code, plan"
+        );
+    }
+
+    #[test]
+    fn auth_commands_defer_prompt_load_failures() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let config_path = tempdir.path().join("miso.toml");
+        std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
+
+        let startup = load_startup_config(&miso::cli::Command::AuthOpenAi, &config_path).unwrap();
+
+        assert_eq!(startup.config.mode, "review");
+        assert!(
+            startup
+                .deferred_error
+                .unwrap()
+                .contains("unsupported mode 'review'")
         );
     }
 }

@@ -2,16 +2,17 @@ use async_stream::stream as async_stream;
 use chrono::{Duration, Utc};
 use futures::StreamExt;
 use futures::stream;
-use miso::agent::loop_task::agent_task;
-use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{AgentEvent, Command};
+use miso::agent::loop_task::agent_task_with_modes;
+use miso::agent::projection::{PromptProjection, PromptTurn};
+use miso::agent::protocol::{AgentError, AgentEvent, Command};
 use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::types::{
     CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };
 use miso::project::Project;
+use miso::prompt::{PromptMode, PromptModeRegistry};
 use miso::provider::trait_def::Provider;
-use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
+use miso::provider::types::{ProviderError, ProviderEvent, ProviderReasoningItem, StopReason};
 use miso::session_store::{SessionRecord, SessionStore};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -28,6 +29,7 @@ enum StreamScript {
 #[derive(Clone, Default)]
 struct ProviderObservations {
     prompts: Arc<Mutex<Vec<Vec<PromptTurn>>>>,
+    system_contexts: Arc<Mutex<Vec<String>>>,
     session_ids: Arc<Mutex<Vec<Uuid>>>,
     settings: Arc<Mutex<Vec<CallSettings>>>,
 }
@@ -58,7 +60,7 @@ impl Provider for BlockingStartupProvider {
     fn stream(
         &self,
         _session_id: Uuid,
-        _prompt: &[PromptTurn],
+        _projection: &PromptProjection,
         _settings: &CallSettings,
     ) -> impl std::future::Future<
         Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
@@ -77,7 +79,7 @@ impl Provider for ImmediatePendingStreamProvider {
     fn stream(
         &self,
         session_id: Uuid,
-        prompt: &[PromptTurn],
+        projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl std::future::Future<
         Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
@@ -86,7 +88,12 @@ impl Provider for ImmediatePendingStreamProvider {
             .prompts
             .lock()
             .unwrap()
-            .push(prompt.to_vec());
+            .push(projection.turns().to_vec());
+        self.observations
+            .system_contexts
+            .lock()
+            .unwrap()
+            .push(projection.system_context().rendered().to_string());
         self.observations
             .session_ids
             .lock()
@@ -112,7 +119,7 @@ impl Provider for ScriptedProvider {
     fn stream(
         &self,
         session_id: Uuid,
-        prompt: &[PromptTurn],
+        projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl std::future::Future<
         Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
@@ -121,7 +128,12 @@ impl Provider for ScriptedProvider {
             .prompts
             .lock()
             .unwrap()
-            .push(prompt.to_vec());
+            .push(projection.turns().to_vec());
+        self.observations
+            .system_contexts
+            .lock()
+            .unwrap()
+            .push(projection.system_context().rendered().to_string());
         self.observations
             .session_ids
             .lock()
@@ -152,6 +164,27 @@ impl Provider for ScriptedProvider {
             }
         }
     }
+}
+
+async fn agent_task<P: Provider + Send + 'static>(
+    command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
+    provider: P,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+) -> Result<(), AgentError> {
+    agent_task_with_modes(
+        command_rx,
+        event_tx,
+        provider,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+    )
+    .await
 }
 
 fn project() -> Project {
@@ -213,6 +246,13 @@ fn start_runtime_with_settings(
     (runtime, session)
 }
 
+fn mode_registry() -> PromptModeRegistry {
+    PromptModeRegistry::with_configured(vec![
+        PromptMode::new("code", "Code", "code system").unwrap(),
+        PromptMode::new("plan", "Plan", "plan system").unwrap(),
+    ])
+}
+
 async fn wait_for_snapshot(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
     timeout_ms: u64,
@@ -230,6 +270,7 @@ async fn wait_for_snapshot(
                     return session;
                 }
             }
+            Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
@@ -240,6 +281,9 @@ async fn wait_for_snapshot(
 async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -> Session {
     match tokio::time::timeout(tokio::time::Duration::from_millis(500), event_rx.recv()).await {
         Ok(Some(AgentEvent::SessionSnapshot(session))) => session,
+        Ok(Some(AgentEvent::ModeChanged(mode_id))) => {
+            panic!("unexpected mode change before snapshot: {mode_id}")
+        }
         Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
         Ok(None) => panic!("Event channel closed before expected snapshot"),
         Err(_) => panic!("Timed out waiting for expected snapshot"),
@@ -264,8 +308,29 @@ async fn wait_for_error(
                 }
             }
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
+            Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(None) => panic!("Event channel closed before expected error"),
             Err(_) => panic!("Timed out waiting for expected agent error"),
+        }
+    }
+}
+
+async fn wait_for_mode_changed(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+    timeout_ms: u64,
+) -> String {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            panic!("Timed out waiting for mode change");
+        }
+        match tokio::time::timeout(remaining, event_rx.recv()).await {
+            Ok(Some(AgentEvent::ModeChanged(mode_id))) => return mode_id,
+            Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
+            Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(None) => panic!("Event channel closed before expected mode change"),
+            Err(_) => panic!("Timed out waiting for mode change"),
         }
     }
 }
@@ -292,6 +357,7 @@ async fn wait_for_error_and_snapshot(
                     matching_session = Some(session);
                 }
             }
+            Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(AgentEvent::Error(_))) => saw_error = true,
             Ok(None) => panic!("Event channel closed before expected error and snapshot"),
             Err(_) => panic!("Timed out waiting for error and snapshot"),
@@ -323,6 +389,34 @@ fn user_turn_text(turn: &Turn) -> Option<String> {
 fn assistant_turn_text(turn: &Turn) -> Option<String> {
     match turn {
         Turn::Assistant(assistant) => Some(assistant.response_text()),
+        Turn::User(_) | Turn::Summary(_) => None,
+    }
+}
+
+fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
+    match turn {
+        Turn::Assistant(assistant) => Some(
+            assistant
+                .items()
+                .iter()
+                .filter_map(|item| match item {
+                    miso::agent::types::Item::Reasoning(reasoning) => Some(reasoning.text()),
+                    miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => {
+                        None
+                    }
+                })
+                .collect(),
+        ),
+        Turn::User(_) | Turn::Summary(_) => None,
+    }
+}
+
+fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str> {
+    match turn {
+        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
+            miso::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
+            miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
+        }),
         Turn::User(_) | Turn::Summary(_) => None,
     }
 }
@@ -613,7 +707,7 @@ async fn assistant_terminal_state_promotes_pending_steering() {
         fn stream(
             &self,
             session_id: Uuid,
-            prompt: &[PromptTurn],
+            projection: &PromptProjection,
             settings: &CallSettings,
         ) -> impl std::future::Future<
             Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
@@ -622,7 +716,12 @@ async fn assistant_terminal_state_promotes_pending_steering() {
                 .prompts
                 .lock()
                 .unwrap()
-                .push(prompt.to_vec());
+                .push(projection.turns().to_vec());
+            self.observations
+                .system_contexts
+                .lock()
+                .unwrap()
+                .push(projection.system_context().rendered().to_string());
             self.observations
                 .session_ids
                 .lock()
@@ -744,7 +843,7 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
         fn stream(
             &self,
             session_id: Uuid,
-            prompt: &[PromptTurn],
+            projection: &PromptProjection,
             settings: &CallSettings,
         ) -> impl std::future::Future<
             Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
@@ -753,7 +852,12 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
                 .prompts
                 .lock()
                 .unwrap()
-                .push(prompt.to_vec());
+                .push(projection.turns().to_vec());
+            self.observations
+                .system_contexts
+                .lock()
+                .unwrap()
+                .push(projection.system_context().rendered().to_string());
             self.observations
                 .session_ids
                 .lock()
@@ -1271,6 +1375,119 @@ async fn cancel_when_idle_is_no_op() {
 }
 
 #[tokio::test]
+async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            ProviderEvent::ReasoningSummaryDelta {
+                provider_id: Some("rs_1".to_string()),
+                delta: "I ".to_string(),
+            },
+            ProviderEvent::ReasoningSummaryDelta {
+                provider_id: Some("rs_1".to_string()),
+                delta: "think".to_string(),
+            },
+            ProviderEvent::TextDelta("answer".to_string()),
+            ProviderEvent::ReasoningDone(ProviderReasoningItem {
+                provider_id: Some("rs_1".to_string()),
+                summaries: vec!["I think".to_string()],
+                content: Vec::new(),
+                encrypted_content: Some("encrypted".to_string()),
+            }),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ])],
+        ProviderObservations::default(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        assistant_turn_text(&session.turns()[1]).as_deref(),
+        Some("answer")
+    );
+    assert_eq!(
+        assistant_reasoning_text(&session.turns()[1]).as_deref(),
+        Some("I think")
+    );
+}
+
+#[tokio::test]
+async fn reasoning_done_first_creates_reasoning_item_for_replay() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            ProviderEvent::ReasoningDone(ProviderReasoningItem {
+                provider_id: Some("rs_1".to_string()),
+                summaries: vec!["checked".to_string()],
+                content: Vec::new(),
+                encrypted_content: Some("encrypted".to_string()),
+            }),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ])],
+        ProviderObservations::default(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        assistant_turn_text(&session.turns()[1]).as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        assistant_reasoning_text(&session.turns()[1]).as_deref(),
+        Some("checked")
+    );
+    assert_eq!(
+        assistant_reasoning_encrypted_content(&session.turns()[1]),
+        Some("encrypted")
+    );
+}
+
+#[tokio::test]
 async fn initial_settings_are_passed_to_provider() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
@@ -1423,6 +1640,250 @@ async fn set_model_updates_session_settings_model() {
     let _ = handle.await;
 
     assert_eq!(session.settings().model, "gpt-after");
+}
+
+#[tokio::test]
+async fn startup_mode_controls_future_request_projection() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }])],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        mode_registry(),
+        "plan".to_string(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        observations.system_contexts.lock().unwrap().as_slice(),
+        &["plan system\n".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn set_mode_changes_future_projection_without_session_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }])],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        mode_registry(),
+        "code".to_string(),
+    ));
+
+    cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
+    assert_eq!(wait_for_mode_changed(&mut event_rx, 500).await, "plan");
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(session.turns().len(), 2);
+    assert_eq!(
+        observations.system_contexts.lock().unwrap().as_slice(),
+        &["plan system\n".to_string()]
+    );
+    let json = serde_json::to_string(&session).unwrap();
+    assert!(!json.contains("plan"));
+}
+
+#[tokio::test]
+async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }])],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        mode_registry(),
+        "code".to_string(),
+    ));
+
+    cmd_tx
+        .send(Command::SetMode("missing".to_string()))
+        .unwrap();
+    wait_for_error(&mut event_rx, 500, |err| {
+        err.contains("unsupported mode 'missing'")
+    })
+    .await;
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
+
+    drop(cmd_tx);
+    let result = handle.await.unwrap();
+
+    assert!(result.is_ok());
+    assert_eq!(
+        observations.system_contexts.lock().unwrap().as_slice(),
+        &["code system\n".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Hanging(vec![ProviderEvent::TextDelta("partial".to_string())]),
+            StreamScript::Finite(vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }]),
+        ],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        mode_registry(),
+        "code".to_string(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session
+            .turns()
+            .get(1)
+            .and_then(assistant_turn_text)
+            .as_deref()
+            == Some("partial")
+    })
+    .await;
+    cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("second")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
+    cmd_tx.send(Command::Cancel).unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        observations.system_contexts.lock().unwrap().as_slice(),
+        &["code system\n".to_string(), "plan system\n".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn new_session_keeps_current_runtime_mode_for_future_calls() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }])],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        mode_registry(),
+        "code".to_string(),
+    ));
+
+    cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
+    cmd_tx.send(Command::NewSession).unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().is_empty()).await;
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        observations.system_contexts.lock().unwrap().as_slice(),
+        &["plan system\n".to_string()]
+    );
 }
 
 #[tokio::test]
@@ -2146,7 +2607,7 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
         fn stream(
             &self,
             _session_id: Uuid,
-            _prompt: &[PromptTurn],
+            _projection: &PromptProjection,
             _settings: &CallSettings,
         ) -> impl std::future::Future<
             Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
@@ -2458,7 +2919,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         fn stream(
             &self,
             _session_id: Uuid,
-            _prompt: &[PromptTurn],
+            _projection: &PromptProjection,
             settings: &CallSettings,
         ) -> impl std::future::Future<
             Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,

@@ -41,8 +41,12 @@ The normalized reason a Provider finished generating output.
 _Avoid_: Session status.
 
 **Prompt Projection**:
-The provider-facing input assembled from System Context and Session Turns.
+The provider-facing input assembled from System Context, Session Turns, and native provider-continuity items such as Responses Reasoning Items.
 _Avoid_: Session history when the provider-specific mapping matters.
+
+**Responses Reasoning Item**:
+An OpenAI Responses native reasoning output item retained for future provider calls. It may carry encrypted reasoning content for continuity plus visible summary text for UI display.
+_Avoid_: Raw chain-of-thought, thinking text.
 
 ## Diagram
 
@@ -52,9 +56,8 @@ _Avoid_: Session history when the provider-specific mapping matters.
 flowchart LR
     SystemContext[System Context]
     SessionTurns[Session Turns]
+    ReasoningItems[Responses Reasoning Items]
     PromptProjection[Prompt Projection]
-    CachePrefix[Cache Prefix]
-    PromptCacheKey[Prompt Cache Key]
     ProviderRequest[Provider Request]
     Provider[Provider]
     ProviderEvents[Provider Events]
@@ -66,10 +69,8 @@ flowchart LR
 
     SystemContext --> PromptProjection
     SessionTurns --> PromptProjection
-    PromptProjection --> CachePrefix
+    ReasoningItems --> PromptProjection
     PromptProjection --> ProviderRequest
-    PromptCacheKey --> ProviderRequest
-    CachePrefix --> ProviderRequest
     ProviderRequest --> Provider
     Provider --> ProviderEvents
     ProviderEvents --> Agent

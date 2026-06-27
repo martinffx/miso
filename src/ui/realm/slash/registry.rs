@@ -1,6 +1,6 @@
 use super::parser::{ParsedSlash, SlashInvocation, parse};
 
-const BUILTIN_COMMANDS: [SlashCommand; 5] = [
+const BUILTIN_COMMANDS: [SlashCommand; 6] = [
     SlashCommand {
         id: SlashCommandId::Help,
         name: "help",
@@ -41,6 +41,14 @@ const BUILTIN_COMMANDS: [SlashCommand; 5] = [
         source: SlashCommandSource::Builtin,
         available_while_streaming: true,
     },
+    SlashCommand {
+        id: SlashCommandId::Mode,
+        name: "mode",
+        aliases: &[],
+        description: "Choose the active prompt mode",
+        source: SlashCommandSource::Builtin,
+        available_while_streaming: true,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,6 +58,7 @@ pub enum SlashCommandId {
     Quit,
     Model,
     Theme,
+    Mode,
 }
 
 #[allow(dead_code)]
@@ -137,7 +146,10 @@ mod tests {
             .iter()
             .map(|command| command.name)
             .collect::<Vec<_>>();
-        assert_eq!(names, vec!["help", "clear", "quit", "model", "theme"]);
+        assert_eq!(
+            names,
+            vec!["help", "clear", "quit", "model", "theme", "mode"]
+        );
     }
 
     #[test]
@@ -164,7 +176,7 @@ mod tests {
             .into_iter()
             .map(|command| command.name)
             .collect::<Vec<_>>();
-        assert_eq!(names, vec!["model"]);
+        assert_eq!(names, vec!["model", "mode"]);
 
         let alias_names = filter("ex")
             .into_iter()

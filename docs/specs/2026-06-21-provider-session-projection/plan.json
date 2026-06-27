@@ -1,0 +1,482 @@
+{
+  "feature": "provider-session-projection",
+  "spec": "docs/specs/2026-06-21-provider-session-projection/design.md",
+  "goal": "Implement runtime Mode selection and cache-stable provider Prompt Projection using deterministic replay across providers.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Prompt Mode Domain And Config",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Add Prompt Mode domain model",
+          "depends_on": [],
+          "inputs": [
+            "Mode and Prompt glossary in CONTEXT.md",
+            "design.md Domain Language section",
+            "design.md Config Design section",
+            "design.md Prompt Projection Design section"
+          ],
+          "description": "Create the core Prompt Mode types and pure helpers: built-in Mode definitions, Mode registry ordering, prompt body canonicalization, rendered System Context fingerprinting, and Prompt Cache Key derivation. Keep this pure and independent of provider and UI code.",
+          "files": {
+            "create": [
+              "src/prompt.rs"
+            ],
+            "modify": [
+              "src/lib.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "built-ins include code and plan",
+              "registry ordering is code, plan, then configured IDs sorted",
+              "configured code and plan override built-ins",
+              "CRLF prompt bodies normalize to LF",
+              "trailing whitespace-only lines are stripped",
+              "rendered Prompt ends with exactly one newline",
+              "fingerprint is computed from rendered bytes"
+            ],
+            "acceptance": [
+              "Prompt Cache Key contains no Session, model, cwd, or date data",
+              "No Session persistence fields are introduced"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Extend config for startup Mode and configured Modes",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "TOML shape: mode = \"code\"",
+            "Existing src/config.rs config loading and env override behavior"
+          ],
+          "description": "Extend Config to parse startup mode. Keep config file creation consistent with existing defaults. Validate that the startup Mode ID exists after registry construction. Defer MISO_MODE unless explicitly approved later.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/config.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "default config includes mode = \"code\"",
+              "mode = \"plan\" parses",
+              "unsupported startup Mode and empty Mode values fail with actionable errors"
+            ],
+            "acceptance": [
+              "Existing config tests still pass",
+              "Removed key validation remains intact"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Load Prompt files from config root",
+          "depends_on": [
+            "T1",
+            "T2"
+          ],
+          "inputs": [
+            "Configured prompt files live under config root prompts/*.md",
+            "prompt symlinks must not escape the prompt directory"
+          ],
+          "description": "Add startup-time prompt file discovery that combines built-ins with Markdown-file Modes. Prompt bodies are read once at startup. Mode ids come from filename stems, labels come from first Markdown H1 or id fallback, and prompt symlinks must stay inside the prompt directory.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/prompt.rs",
+              "src/config.rs",
+              "src/main.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "<config-root>/prompts/review.md defines Mode review",
+              "first Markdown H1 becomes picker label",
+              "non-Markdown files are ignored",
+              "prompt symlinks escaping prompts/ are rejected"
+            ],
+            "acceptance": [
+              "Config and Prompt loading failures are surfaced before TUI startup"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Prompt Projection Core",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Expand Prompt Projection type",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Existing src/agent/projection.rs",
+            "design.md Prompt Projection Design section"
+          ],
+          "description": "Replace the top-level provider prompt shape with PromptProjection carrying rendered System Context, dynamic PromptTurns, and cache metadata. Preserve existing Session Turn projection rules for user and assistant replay.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/projection.rs",
+              "src/provider/trait_def.rs",
+              "src/provider/factory.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "System Context is present in PromptProjection",
+              "Session Turns remain ordered and dynamic",
+              "streaming assistant turns remain excluded",
+              "Summary, Thinking, and Tool Items are not replayed as assistant text"
+            ],
+            "acceptance": [
+              "Providers no longer receive bare &[PromptTurn] at the public provider trait seam"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Thread active Mode through Agent runtime",
+          "depends_on": [
+            "T3",
+            "T4"
+          ],
+          "inputs": [
+            "Existing runtime settings flow in src/agent/loop_task.rs",
+            "Command::SetModel pattern"
+          ],
+          "description": "Add runtime Mode state to the Agent. Build PromptProjection from current Mode plus current Session at each provider call. Add Command::SetMode and keep it runtime-only.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "src/app.rs",
+              "src/main.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "SetMode changes future request projection",
+              "SetMode does not append a Session Turn",
+              "active Mode is not serialized in Session JSON",
+              "new sessions keep current runtime Mode",
+              "resume and continue use startup configured Mode"
+            ],
+            "acceptance": [
+              "Mode changes during an in-flight stream do not mutate that stream"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Provider Request Mapping",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Map PromptProjection into OpenAI Responses requests",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Existing ResponsesRequest builder in src/provider/openai.rs",
+            "OpenAI request fields from design.md"
+          ],
+          "description": "Update OpenAI request construction to put backend default instructions followed by rendered System Context into instructions, dynamic turns and native reasoning items into input, and reasoning encrypted-content include fields into requests when reasoning is enabled. Keep store = false and omit previous_response_id.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/openai.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "instructions contain backend defaults followed by rendered System Context when both exist",
+              "input contains projected turns only",
+              "native reasoning items serialize into input",
+              "previous_response_id is not serialized",
+              "reasoning.effort behavior remains intact",
+              "include contains reasoning.encrypted_content when reasoning is enabled"
+            ],
+            "acceptance": [
+              "Existing OpenAI auth and backend tests still pass"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Map PromptProjection into OpenRouter requests",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Existing OpenRouter Chat Completions request builder"
+          ],
+          "description": "Update OpenRouter to consume PromptProjection. Represent System Context as provider-compatible instructions while preserving Session Turn ordering and native reasoning items.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/openrouter.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "System Context is included before user and assistant turns",
+              "Session Turns still map in order",
+              "native reasoning items are preserved when present"
+            ],
+            "acceptance": [
+              "OpenRouter model pass-through and error tests still pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Reasoning Item Runtime",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Add ProviderEvent reasoning variants and Session mutation",
+          "depends_on": [],
+          "inputs": [
+            "Existing ProviderEvent enum",
+            "Existing assistant Item model",
+            "Existing Session::append_response_text helper"
+          ],
+          "description": "Add normalized reasoning events and Session helpers for appending reasoning summary text and completed encrypted reasoning items to the active Assistant Turn. Keep Reasoning Items distinct from Response Items.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/types.rs",
+              "src/agent/types.rs",
+              "src/agent/loop_task.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "ReasoningSummaryDelta creates or appends a Reasoning Item",
+              "ReasoningDone stores encrypted content for replay",
+              "ResponseItem text remains unchanged by reasoning deltas",
+              "Done still finalizes the Assistant Turn"
+            ],
+            "acceptance": [
+              "Provider errors and cancellation still interrupt correctly"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Parse OpenAI reasoning summaries",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "OpenAI Responses SSE parser in src/provider/openai.rs",
+            "Design requirement to tolerate unknown lifecycle events"
+          ],
+          "description": "Extend the OpenAI event parser to map visible reasoning summary output and completed reasoning items to reasoning events. Keep unknown lifecycle events ignored with trace logging.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/openai.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "summary deltas map to reasoning events for known event shapes",
+              "completed reasoning items preserve encrypted content",
+              "text deltas still map to TextDelta",
+              "unknown events remain ignored"
+            ],
+            "acceptance": [
+              "Malformed SSE and JSON behavior remains unchanged"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Render Thinking Items distinctly",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "Existing UI projection in src/ui/realm/projection.rs",
+            "Design requirement that Thinking Items render distinctly from Response Items"
+          ],
+          "description": "Update Session Projection rendering so Reasoning Items appear as separate Thinking UI content from Response Items. Keep native scrollback stability rules intact.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Reasoning Items render visibly as Thinking UI",
+              "Response Items still render as before",
+              "provider replay sends reasoning natively instead of assistant response text"
+            ],
+            "acceptance": [
+              "Existing rendered-line stability tests still pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "UI Mode Controls",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Add Mode catalog and picker",
+          "depends_on": [
+            "T1",
+            "T5"
+          ],
+          "inputs": [
+            "Existing slash command registry, picker, model catalog, and theme catalog patterns"
+          ],
+          "description": "Add /mode to the slash registry and dispatch. Add PickerKind::Modes, a Mode catalog, picker title/render support, and current Mode marking.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/slash/registry.rs",
+              "src/ui/realm/slash/dispatch.rs",
+              "src/ui/realm/slash/picker.rs",
+              "src/ui/realm/slash/catalog.rs",
+              "src/ui/realm/slash/render.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "/mode opens the Mode picker",
+              "Mode picker includes code, plan, and configured Modes",
+              "current Mode starts selected",
+              "selecting a Mode sends Command::SetMode"
+            ],
+            "acceptance": [
+              "/model, /theme, /help, and /clear behavior remains unchanged"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Add Shift-Tab Mode cycling",
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "Composer key handling",
+            "crossterm/tuirealm key variants for Shift-Tab"
+          ],
+          "description": "Add a UI message for cycling Mode and map Shift-Tab to it when no picker is open. Preserve plain Tab behavior as text insertion. If the terminal library exposes BackTab, use that; otherwise document the verified key mapping in tests.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "plain Tab still inserts a tab",
+              "Shift-Tab cycles to the next Mode",
+              "cycling wraps around",
+              "Shift-Tab does not submit composer text or create a Session Turn"
+            ],
+            "acceptance": [
+              "Picker navigation remains unchanged"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Startup Wiring And Metadata",
+      "tasks": [
+        {
+          "id": "T13",
+          "name": "Pass Mode metadata to UI and Agent",
+          "depends_on": [
+            "T3",
+            "T5",
+            "T11"
+          ],
+          "inputs": [
+            "StartupSelectionMetadata",
+            "MisoApp::new",
+            "MisoAgent::new",
+            "Model::new_with_io"
+          ],
+          "description": "Thread the loaded Mode registry and startup active Mode into both Agent runtime state and UI selection metadata. Keep ownership clear: Agent owns future-call behavior; UI owns picker display and sends commands.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "src/app.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "app construction passes Mode registry and current Mode to UI",
+              "agent starts with configured Mode",
+              "selected Mode is shown as current after Agent acknowledgement"
+            ],
+            "acceptance": [
+              "Startup errors happen before TUI starts"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Update docs and examples",
+          "depends_on": [
+            "T13"
+          ],
+          "inputs": [
+            "Final config shape",
+            "README config section",
+            "Documentation map"
+          ],
+          "description": "Document mode = \"code\", prompt-file Mode discovery, built-in Modes, /mode, and Shift-Tab.",
+          "files": {
+            "create": [],
+            "modify": [
+              "README.md",
+              "CONTEXT.md",
+              "src/provider/CONTEXT.md",
+              "src/ui/CONTEXT.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "docs mention startup-only loading for config and prompt files",
+              "docs mention active Mode is runtime-only and not Session history",
+              "docs mention prompt files live under config root prompts/"
+            ],
+            "acceptance": [
+              "Docs match implemented config names exactly"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -2,7 +2,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::{Item, Session, ThinkingItemStatus, UserMessage};
+use crate::agent::types::{Item, ReasoningItemStatus, Session, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
@@ -10,8 +10,8 @@ use crate::ui::realm::components::{
 };
 use crate::ui::realm::projection::{plan_line_commit, render_session_lines_with_style_and_tick};
 use crate::ui::realm::slash::{
-    PickerItem, PickerKind, PickerState, SlashOutcome, commands, dispatch, model_catalog,
-    render_picker_inline, theme_catalog,
+    ModeCatalogEntry, PickerItem, PickerKind, PickerState, SlashOutcome, commands, dispatch,
+    mode_catalog, model_catalog, render_picker_inline, theme_catalog,
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
@@ -62,6 +62,8 @@ pub struct StartupSelectionMetadata {
     pub current_model: String,
     pub current_theme: String,
     pub current_working_directory: String,
+    pub modes: Vec<ModeCatalogEntry>,
+    pub current_mode: String,
 }
 
 impl Default for StartupSelectionMetadata {
@@ -71,6 +73,11 @@ impl Default for StartupSelectionMetadata {
             current_model: "openai/gpt-5.5".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
+            modes: vec![
+                ModeCatalogEntry::new("code", "Code"),
+                ModeCatalogEntry::new("plan", "Plan"),
+            ],
+            current_mode: "code".to_string(),
         }
     }
 }
@@ -464,8 +471,8 @@ impl<T: MisoTerminal> Model<T> {
                     assistant.items.iter().any(|item| {
                         matches!(
                             item,
-                            Item::Thinking(thinking)
-                                if thinking.status == ThinkingItemStatus::Running
+                            Item::Reasoning(thinking)
+                                if thinking.status == ReasoningItemStatus::Running
                         )
                     })
                 }
@@ -567,6 +574,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::PickerMovePrevious => self.picker_move_previous(),
             UiMsg::PickerSelect => self.picker_select(),
             UiMsg::PickerClose => self.close_picker(),
+            UiMsg::CycleMode => self.cycle_mode(),
             UiMsg::Redraw => self.redraw = true,
             UiMsg::Interrupt => self.interrupt(),
             UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
@@ -574,6 +582,10 @@ impl<T: MisoTerminal> Model<T> {
                 self.apply_session_snapshot(session);
                 self.refresh_activity();
                 self.refresh_status();
+                self.redraw = true;
+            }
+            UiMsg::Agent(AgentEvent::ModeChanged(mode_id)) => {
+                self.selection_metadata.current_mode = mode_id;
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Error(err)) => {
@@ -628,6 +640,10 @@ impl<T: MisoTerminal> Model<T> {
             PickerKind::Models => model_catalog(
                 &self.selection_metadata.provider_profile,
                 self.current_model_name(),
+            ),
+            PickerKind::Modes => mode_catalog(
+                &self.selection_metadata.modes,
+                &self.selection_metadata.current_mode,
             ),
             PickerKind::Themes => theme_catalog(self.current_theme_name()),
         };
@@ -712,13 +728,40 @@ impl<T: MisoTerminal> Model<T> {
                     self.close_picker();
                 }
             }
+            (Some(PickerKind::Modes), Some(item)) => {
+                let mode = item.value;
+                if self.send_agent_command_or_error(Command::SetMode(mode)) {
+                    self.close_picker();
+                }
+            }
             (Some(PickerKind::Themes), Some(item)) => {
                 self.apply_theme(&item.value);
                 self.close_picker();
             }
             (Some(PickerKind::Help), _) => self.close_picker(),
-            (Some(PickerKind::Models), None) | (Some(PickerKind::Themes), None) | (None, _) => {}
+            (Some(PickerKind::Models), None)
+            | (Some(PickerKind::Modes), None)
+            | (Some(PickerKind::Themes), None)
+            | (None, _) => {}
         }
+        self.redraw = true;
+    }
+
+    fn cycle_mode(&mut self) {
+        if self.picker.is_some() || self.selection_metadata.modes.is_empty() {
+            return;
+        }
+
+        let current_index = self
+            .selection_metadata
+            .modes
+            .iter()
+            .position(|mode| mode.id == self.selection_metadata.current_mode);
+        let next_index =
+            current_index.map_or(0, |index| (index + 1) % self.selection_metadata.modes.len());
+        let next_mode = self.selection_metadata.modes[next_index].id.clone();
+
+        self.send_agent_command_or_error(Command::SetMode(next_mode));
         self.redraw = true;
     }
 
@@ -1121,8 +1164,8 @@ mod tests {
     use super::*;
     use crate::agent::protocol::Command;
     use crate::agent::types::{
-        AssistantTurn, CallSettings, Item, ResponseItem, Session, ThinkingItem, ThinkingItemStatus,
-        ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage, UserTurn,
+        AssistantTurn, CallSettings, Item, ReasoningItem, ReasoningItemStatus, ResponseItem,
+        Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage, UserTurn,
         UserTurnStatus,
     };
     use crate::ui::realm::projection::render_session_lines_with_style;
@@ -1484,6 +1527,19 @@ mod tests {
         })
     }
 
+    fn assistant_turn_with_thinking(thinking: &str, response: &str, status: TurnStatus) -> Turn {
+        assistant_turn_with_items(
+            status,
+            vec![
+                Item::Reasoning(ReasoningItem::new(thinking, ReasoningItemStatus::Running)),
+                Item::Response(ResponseItem {
+                    id: uuid::Uuid::new_v4(),
+                    text: response.to_string(),
+                }),
+            ],
+        )
+    }
+
     fn timestamp() -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000, 0).unwrap()
     }
@@ -1516,6 +1572,30 @@ mod tests {
                     .unwrap_string()
             ),
             "> hello\n\n⏺ partial"
+        );
+    }
+
+    #[test]
+    fn streaming_snapshot_renders_thinking_items_in_live_projection() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_thinking(
+            "I think",
+            "answer",
+            TurnStatus::Streaming,
+        ));
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.apply_session_snapshot(session);
+
+        assert_eq!(
+            model.projection.live_text.as_str(),
+            "⠋ Thought: I think\n\n⏺ answer"
+        );
+        assert_eq!(
+            model.app.state(&Id::Stream).unwrap().unwrap_single(),
+            tuirealm::state::StateValue::String("⠋ Thought: I think\n\n⏺ answer".to_string())
         );
     }
 
@@ -1704,9 +1784,9 @@ mod tests {
         let mut session = Session::default();
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Streaming,
-            vec![Item::Thinking(ThinkingItem::new(
+            vec![Item::Reasoning(ReasoningItem::new(
                 "checking files",
-                ThinkingItemStatus::Running,
+                ReasoningItemStatus::Running,
             ))],
         ));
         let mut model = Model::new_test(
@@ -1783,9 +1863,9 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![
-                Item::Thinking(ThinkingItem::new(
+                Item::Reasoning(ReasoningItem::new(
                     "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix",
-                    ThinkingItemStatus::Completed,
+                    ReasoningItemStatus::Completed,
                 )),
                 Item::Tool(ToolItem {
                     id: uuid::Uuid::new_v4(),
@@ -2572,7 +2652,7 @@ mod tests {
 
         assert_eq!(model.projection, before_projection);
         let terminal = model.terminal.as_ref().unwrap();
-        assert_eq!(terminal.last_height, 10);
+        assert_eq!(terminal.last_height, 11);
         let buffer = &terminal.terminal.backend().buffer();
         let rendered = buffer
             .content()
@@ -2595,7 +2675,7 @@ mod tests {
         model.view().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
-        assert_eq!(terminal.last_height, 7);
+        assert_eq!(terminal.last_height, 10);
         let rendered = terminal
             .terminal
             .backend()
@@ -2620,7 +2700,7 @@ mod tests {
         model.view().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
-        assert_eq!(terminal.last_height, 10);
+        assert_eq!(terminal.last_height, 11);
     }
 
     #[test]
@@ -2677,6 +2757,11 @@ mod tests {
                 current_model: "moonshotai/kimi-k2.6".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                modes: vec![
+                    ModeCatalogEntry::new("code", "Code"),
+                    ModeCatalogEntry::new("plan", "Plan"),
+                ],
+                current_mode: "code".to_string(),
             },
         })
         .unwrap();
@@ -2703,6 +2788,11 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                modes: vec![
+                    ModeCatalogEntry::new("code", "Code"),
+                    ModeCatalogEntry::new("plan", "Plan"),
+                ],
+                current_mode: "code".to_string(),
             },
         })
         .unwrap();
@@ -2838,7 +2928,7 @@ mod tests {
     }
 
     #[test]
-    fn model_and_theme_submissions_open_secondary_pickers() {
+    fn model_theme_and_mode_submissions_open_secondary_pickers() {
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
                 .unwrap();
@@ -2853,6 +2943,105 @@ mod tests {
         assert_eq!(
             model.picker.as_ref().map(PickerState::kind),
             Some(PickerKind::Themes)
+        );
+
+        model.update(UiMsg::SubmitComposer("/mode".to_string()));
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Modes)
+        );
+    }
+
+    #[test]
+    fn mode_picker_includes_modes_and_starts_on_current_mode() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        model
+            .selection_metadata
+            .modes
+            .push(ModeCatalogEntry::new("review", "Review"));
+        model.selection_metadata.current_mode = "plan".to_string();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Modes));
+
+        let picker = model.picker.as_ref().unwrap();
+        let visible = picker.visible_items();
+        assert_eq!(
+            visible
+                .iter()
+                .map(|item| item.value.as_str())
+                .collect::<Vec<_>>(),
+            ["code", "plan", "review"]
+        );
+        assert_eq!(picker.selected_item().unwrap().value, "plan");
+    }
+
+    #[test]
+    fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model.update(UiMsg::OpenPicker(PickerKind::Modes));
+        model.update(UiMsg::PickerMoveNext);
+
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
+        assert!(model.picker.is_none());
+        assert_eq!(model.selection_metadata.current_mode, "code");
+
+        model.update(UiMsg::Agent(AgentEvent::ModeChanged("plan".to_string())));
+
+        assert_eq!(model.selection_metadata.current_mode, "plan");
+    }
+
+    #[test]
+    fn cycle_mode_sends_next_mode_without_submitting_composer_text() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+
+        model.update(UiMsg::CycleMode);
+
+        assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(model.selection_metadata.current_mode, "code");
+    }
+
+    #[test]
+    fn cycle_mode_wraps_around_to_first_mode() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model.selection_metadata.current_mode = "plan".to_string();
+
+        model.update(UiMsg::CycleMode);
+
+        assert_eq!(rx.try_recv().unwrap(), Command::SetMode("code".to_string()));
+    }
+
+    #[test]
+    fn cycle_mode_is_ignored_while_picker_is_open() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model.update(UiMsg::OpenPicker(PickerKind::Modes));
+
+        model.update(UiMsg::CycleMode);
+
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Modes)
         );
     }
 
@@ -2998,6 +3187,11 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                modes: vec![
+                    ModeCatalogEntry::new("code", "Code"),
+                    ModeCatalogEntry::new("plan", "Plan"),
+                ],
+                current_mode: "code".to_string(),
             },
         })
         .unwrap();
@@ -3122,6 +3316,11 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                modes: vec![
+                    ModeCatalogEntry::new("code", "Code"),
+                    ModeCatalogEntry::new("plan", "Plan"),
+                ],
+                current_mode: "code".to_string(),
             },
         })
         .unwrap();
@@ -3161,6 +3360,11 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                modes: vec![
+                    ModeCatalogEntry::new("code", "Code"),
+                    ModeCatalogEntry::new("plan", "Plan"),
+                ],
+                current_mode: "code".to_string(),
             },
         })
         .unwrap();
@@ -3204,6 +3408,11 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                modes: vec![
+                    ModeCatalogEntry::new("code", "Code"),
+                    ModeCatalogEntry::new("plan", "Plan"),
+                ],
+                current_mode: "code".to_string(),
             },
         })
         .unwrap();
