@@ -20,6 +20,7 @@ pub fn picker_title(kind: PickerKind) -> &'static str {
     match kind {
         PickerKind::Commands => "Commands",
         PickerKind::Help => "Help",
+        PickerKind::Files => "File References",
         PickerKind::Models => "Models",
         PickerKind::Modes => "Modes",
         PickerKind::Themes => "Themes",
@@ -120,6 +121,24 @@ mod tests {
         assert_eq!(picker_title(PickerKind::Models), "Models");
         assert_eq!(picker_title(PickerKind::Modes), "Modes");
         assert_eq!(picker_title(PickerKind::Themes), "Themes");
+        assert_eq!(picker_title(PickerKind::Files), "File References");
+    }
+
+    #[test]
+    fn file_picker_rows_render_relative_paths() {
+        let picker = PickerState::new(
+            PickerKind::Files,
+            vec![PickerItem::new(
+                "src/main.rs",
+                "src/main.rs",
+                "file",
+            )],
+        );
+
+        let rows = picker_rows(&picker);
+
+        assert_eq!(rows[0].primary, "src/main.rs");
+        assert_eq!(rows[0].secondary, "file");
     }
 
     #[test]

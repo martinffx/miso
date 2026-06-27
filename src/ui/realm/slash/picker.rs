@@ -2,6 +2,7 @@
 pub enum PickerKind {
     Commands,
     Help,
+    Files,
     Models,
     Modes,
     Themes,
@@ -59,7 +60,7 @@ impl PickerState {
             PickerKind::Models | PickerKind::Modes | PickerKind::Themes => {
                 items.iter().position(|item| item.current).unwrap_or(0)
             }
-            PickerKind::Commands | PickerKind::Help => 0,
+            PickerKind::Commands | PickerKind::Help | PickerKind::Files => 0,
         }
     }
 
@@ -84,6 +85,10 @@ impl PickerState {
     }
 
     pub fn visible_items(&self) -> Vec<&PickerItem> {
+        if self.kind == PickerKind::Files {
+            return self.items.iter().collect();
+        }
+
         let query = self.query.trim().to_ascii_lowercase();
         self.items
             .iter()
@@ -223,5 +228,25 @@ mod tests {
 
         picker.pop_query();
         assert!(picker.selected() < picker.visible_items().len());
+    }
+
+    #[test]
+    fn file_picker_preserves_ranked_items_without_local_filtering() {
+        let mut picker = PickerState::new(
+            PickerKind::Files,
+            vec![
+                PickerItem::new("src/file_reference.rs", "src/file_reference.rs", "file"),
+                PickerItem::new("README.md", "README.md", "file"),
+            ],
+        );
+
+        picker.append_query('f');
+        picker.append_query('r');
+        picker.append_query('f');
+
+        let visible = picker.visible_items();
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].value, "src/file_reference.rs");
+        assert_eq!(visible[1].value, "README.md");
     }
 }
