@@ -1,5 +1,6 @@
 mod agent_events;
 mod components;
+mod file_reference;
 mod model;
 mod projection;
 mod slash;

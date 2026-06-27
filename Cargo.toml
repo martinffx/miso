@@ -32,6 +32,7 @@ uuid = { version = "1.15", features = ["v4", "serde"] }
 
 # UI / tracing
 dirs = "5"
+ignore = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
