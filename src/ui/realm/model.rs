@@ -640,6 +640,7 @@ impl<T: MisoTerminal> Model<T> {
                 })
                 .collect(),
             PickerKind::Help => Vec::new(),
+            PickerKind::Files => Vec::new(),
             PickerKind::Models => model_catalog(
                 &self.selection_metadata.provider_profile,
                 self.current_model_name(),
@@ -742,6 +743,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.close_picker();
             }
             (Some(PickerKind::Help), _) => self.close_picker(),
+            (Some(PickerKind::Files), _) => self.close_picker(),
             (Some(PickerKind::Models), None)
             | (Some(PickerKind::Modes), None)
             | (Some(PickerKind::Themes), None)
