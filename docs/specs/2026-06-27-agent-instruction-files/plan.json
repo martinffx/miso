@@ -1,0 +1,294 @@
+{
+  "feature": "agent-instruction-files",
+  "spec": "docs/specs/2026-06-27-agent-instruction-files/design.md",
+  "goal": "Load AGENTS.md and CLAUDE.md from global and project locations into provider-facing System Context without adding them to durable Session history.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Instruction File Domain",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Add Instruction File model and rendering rules",
+          "depends_on": [],
+          "inputs": [
+            "Approved spec at docs/specs/2026-06-27-agent-instruction-files/design.md",
+            "Prompt canonicalization rules in src/prompt.rs",
+            "Product glossary in CONTEXT.md"
+          ],
+          "description": "Create a runtime-only instruction file domain that represents discovered instruction files, their scope, path label, body, and deterministic rendered System Context fragment. Reuse prompt canonicalization. Enforce deterministic same-scope filename order with AGENTS.md before CLAUDE.md and explicit Markdown delimiters that identify scope and path.",
+          "files": {
+            "create": [
+              "src/instructions.rs"
+            ],
+            "modify": [
+              "src/lib.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "canonicalizes CRLF and trailing blank lines in instruction bodies",
+              "orders AGENTS.md before CLAUDE.md within one scope",
+              "renders deterministic delimiters with scope and path labels"
+            ],
+            "acceptance": [
+              "Instruction data is runtime-only and not added to Session, Turn, or persisted Session Record types",
+              "Rendered output is deterministic for the same discovered instruction files"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Discovery",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "Implement global instruction discovery",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Config root behavior in src/config.rs",
+            "Prompt file symlink-safety checks in src/config.rs",
+            "Instruction filenames and unreadable-file policy from the approved plan"
+          ],
+          "description": "Discover AGENTS.md and CLAUDE.md directly under the Miso config root. Missing files are normal. Symlinks must canonicalize within the config root. Unreadable files should be skipped with warning metadata rather than failing startup.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/instructions.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "returns an empty set when no global instruction files exist",
+              "loads one global instruction file",
+              "loads both global instruction files in deterministic order",
+              "rejects or skips symlink escapes outside the config root"
+            ],
+            "acceptance": [
+              "Discovery does not create config files or directories",
+              "Absent instruction files do not fail startup"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Implement project instruction discovery",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Project resolution behavior in src/project.rs",
+            "Current working directory at startup",
+            "Git repository root resolution requirements from the spec"
+          ],
+          "description": "Discover nearest ancestor instruction files from the current working directory and Git repository root instruction files when different. Avoid duplicate paths. Apply symlink boundary rules so local discovery cannot escape intended roots.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/instructions.rs",
+              "src/project.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "discovers cwd-local instruction files outside git",
+              "discovers Git-root instruction files",
+              "discovers deeper nearest ancestor instruction files in addition to different Git-root files",
+              "deduplicates paths when nearest ancestor is the Git root",
+              "preserves scope order: repository root before nearest local"
+            ],
+            "acceptance": [
+              "Project identity and session-store behavior remain unchanged",
+              "Local discovery is resolved from startup paths, not UI state"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Prompt Composition",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Compose instructions into System Context",
+          "depends_on": [
+            "T2",
+            "T3"
+          ],
+          "inputs": [
+            "SystemContext implementation in src/prompt.rs",
+            "PromptProjection construction in src/agent/projection.rs",
+            "Instruction rendering from T1-T3"
+          ],
+          "description": "Add a composition path that combines the active Mode Prompt plus rendered instruction files into one SystemContext. The composition order is active Mode Prompt, global Instruction Files, repository-root Instruction Files, then nearest local Instruction Files. Provider adapters must remain unchanged and continue consuming one PromptProjection.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/prompt.rs",
+              "src/agent/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "mode-only System Context output remains unchanged when the instruction set is empty",
+              "composes Mode Prompt, global, repository-root, and nearest local instructions in order",
+              "ensures composed System Context has exactly one final newline"
+            ],
+            "acceptance": [
+              "Provider trait and provider adapter APIs do not discover or read instruction files",
+              "PromptProjection remains the provider-facing seam"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Runtime Wiring",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Load instructions at startup and pass to Agent runtime",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Startup flow in src/main.rs",
+            "MisoApp and MisoAgent construction in src/app.rs",
+            "Agent loop Mode registry path in src/agent/loop_task.rs"
+          ],
+          "description": "Resolve instruction files once during startup after config path and working directory information are available. Pass the loaded instruction set through MisoApp and MisoAgent into agent_task_with_modes. Use the same loaded instructions when building each future provider call, independent of active Mode changes. Auth commands should not require instruction discovery.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "src/app.rs",
+              "src/agent/loop_task.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "MisoAgent stores and passes loaded instruction context",
+              "runtime Mode changes compose with the same loaded instruction set",
+              "auth commands do not perform or require instruction discovery"
+            ],
+            "acceptance": [
+              "Instruction files are read once at startup",
+              "Loaded instructions do not mutate Session state"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Integration Tests",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Add provider-facing behavior tests",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "Existing agent loop integration tests in tests/agent_loop.rs",
+            "Provider test doubles that capture PromptProjection",
+            "Session snapshot assertions"
+          ],
+          "description": "Add integration coverage proving the provider sees composed System Context when instruction files exist and Session snapshots remain instruction-free.",
+          "files": {
+            "create": [],
+            "modify": [
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "provider captures composed System Context containing loaded instruction files",
+              "captured System Context preserves expected order",
+              "Session snapshots contain only user and assistant Session history"
+            ],
+            "acceptance": [
+              "Provider-facing behavior is covered at the Agent boundary",
+              "No UI-specific assertions are required for instruction files"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Documentation",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Document instruction files",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "README configuration and Prompt Modes sections",
+            "Product glossary in CONTEXT.md",
+            "Agent glossary in src/agent/CONTEXT.md if Agent-specific wording is needed"
+          ],
+          "description": "Document supported filenames, global path, local discovery order, startup-only loading, and the distinction between Instruction Files, Mode Prompts, System Context, and Session history.",
+          "files": {
+            "create": [],
+            "modify": [
+              "README.md",
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md"
+            ]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "README mentions AGENTS.md and CLAUDE.md",
+              "README states global Instruction Files live beside miso.toml in the config root",
+              "Documentation clarifies Instruction Files are runtime System Context, not Session Turns"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "Quality Gates",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Run verification",
+          "depends_on": [
+            "T6",
+            "T7"
+          ],
+          "inputs": [
+            "All implementation tasks completed"
+          ],
+          "description": "Run formatting and targeted/full tests for prompt, instruction, and Agent behavior.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo test instructions",
+              "cargo test prompt",
+              "cargo test --test agent_loop",
+              "cargo test"
+            ],
+            "acceptance": [
+              "All quality gates pass before implementation is considered complete"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
