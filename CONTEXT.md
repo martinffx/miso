@@ -53,7 +53,7 @@ The System Context text body associated with a Mode, loaded from a built-in defi
 _Avoid_: User Turn, Session history, Provider request.
 
 **Instruction File**:
-A Markdown file discovered from global or Project locations whose contents are appended to the active Mode Prompt to form provider-facing System Context.
+A supported Markdown file, currently `AGENTS.md` or `CLAUDE.md`, discovered once at startup from global or Project locations. Instruction File contents are appended to the active Mode Prompt to form provider-facing System Context.
 _Avoid_: Prompt, Session Turn, durable history.
 
 **Config**:
@@ -71,7 +71,7 @@ _Avoid_: Login when the distinction from generic account access matters.
 ## Session Language
 
 **System Context**:
-Stable model-facing instructions and contextual guidance that are separate from Session history.
+Stable model-facing instructions and contextual guidance, composed from the active Mode Prompt plus loaded Instruction Files, that are separate from Session history.
 _Avoid_: Session turn, transcript.
 
 **Prompt Projection**:
