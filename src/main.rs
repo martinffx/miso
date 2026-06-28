@@ -200,6 +200,10 @@ fn main() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to load auth store");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
+    let current_working_directory = std::env::current_dir().map_err(|e| {
+        tracing::error!(error = %e, "failed to resolve current working directory");
+        startup_error(std::io::ErrorKind::InvalidData, e)
+    })?;
     let project = miso::project::Project::resolve().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve project");
         startup_error(std::io::ErrorKind::InvalidData, e)
@@ -211,6 +215,7 @@ fn main() -> std::io::Result<()> {
             .to_path_buf(),
         project,
     );
+    let instruction_set = load_startup_instruction_set(&config_path, &current_working_directory);
     let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
     miso::agent::session_runtime::SessionRuntime::validate_startup(&session_store, startup_mode)
         .map_err(|e| {
@@ -250,11 +255,37 @@ fn main() -> std::io::Result<()> {
             session_store,
             startup_mode,
             prompt_modes,
+            instruction_set,
         ))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
             e
         })
+}
+
+fn load_startup_instruction_set(
+    config_path: &std::path::Path,
+    current_working_directory: &std::path::Path,
+) -> miso::instructions::InstructionSet {
+    let global = miso::instructions::discover_global_instruction_files(config_path);
+    let project = miso::instructions::discover_project_instruction_files(current_working_directory);
+
+    for warning in global.warnings.iter().chain(project.warnings.iter()) {
+        tracing::warn!(
+            instruction_file = %warning.path_label,
+            warning = %warning.message,
+            "skipped instruction file"
+        );
+    }
+
+    let files = global
+        .instructions
+        .files()
+        .iter()
+        .chain(project.instructions.files().iter())
+        .cloned()
+        .collect();
+    miso::instructions::InstructionSet::new(files)
 }
 
 async fn run_app(
@@ -264,6 +295,7 @@ async fn run_app(
     session_store: miso::session_store::SessionStore,
     startup_mode: miso::agent::session_runtime::StartupSessionMode,
     prompt_modes: miso::prompt::PromptModeRegistry,
+    instruction_set: miso::instructions::InstructionSet,
 ) -> std::io::Result<()> {
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
@@ -277,6 +309,7 @@ async fn run_app(
         startup_mode,
         &config,
         prompt_modes,
+        instruction_set,
     )?;
     tracing::info!("app created, running");
     app.run().await?;

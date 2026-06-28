@@ -8,6 +8,7 @@ use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::types::{CallSettings, Session};
 use crate::config::Config;
+use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::ActiveProvider;
 use crate::session_store::{SessionStore, SessionStoreError};
@@ -30,6 +31,7 @@ impl MisoApp {
         startup_mode: StartupSessionMode,
         config: &Config,
         prompt_modes: PromptModeRegistry,
+        instruction_set: InstructionSet,
     ) -> io::Result<Self> {
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
@@ -63,6 +65,7 @@ impl MisoApp {
                 startup_mode,
                 prompt_modes,
                 config.mode.clone(),
+                instruction_set,
             )?,
         })
     }
@@ -134,6 +137,7 @@ pub struct MisoAgent {
     session_runtime: SessionRuntime,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
+    instruction_set: InstructionSet,
 }
 
 impl MisoAgent {
@@ -144,6 +148,7 @@ impl MisoAgent {
         startup_mode: StartupSessionMode,
         prompt_modes: PromptModeRegistry,
         initial_mode_id: String,
+        instruction_set: InstructionSet,
     ) -> io::Result<Self> {
         let (session_runtime, mut initial_session) =
             SessionRuntime::start(session_store, startup_mode)
@@ -156,6 +161,7 @@ impl MisoAgent {
             session_runtime,
             prompt_modes,
             initial_mode_id,
+            instruction_set,
         })
     }
 
@@ -173,6 +179,7 @@ impl MisoAgent {
             self.session_runtime,
             self.prompt_modes,
             self.initial_mode_id,
+            self.instruction_set,
         ))
     }
 }
@@ -230,6 +237,7 @@ mod tests {
             StartupSessionMode::New,
             &config,
             PromptModeRegistry::built_in(),
+            InstructionSet::default(),
         )
         .unwrap();
 
@@ -273,6 +281,7 @@ mod tests {
             StartupSessionMode::New,
             &config,
             PromptModeRegistry::built_in(),
+            InstructionSet::default(),
         )
         .unwrap();
 
@@ -310,6 +319,7 @@ mod tests {
             StartupSessionMode::New,
             PromptModeRegistry::built_in(),
             "code".to_string(),
+            InstructionSet::default(),
         )
         .unwrap();
 
@@ -337,10 +347,36 @@ mod tests {
             StartupSessionMode::New,
             modes,
             "review".to_string(),
+            InstructionSet::default(),
         )
         .unwrap();
 
         assert!(agent.prompt_modes.get("review").is_some());
         assert_eq!(agent.initial_mode_id, "review");
+    }
+
+    #[test]
+    fn miso_agent_stores_loaded_instruction_context() {
+        let provider = ActiveProvider::OpenAi(
+            OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+        );
+        let instructions = InstructionSet::new(vec![crate::instructions::InstructionFile::new(
+            crate::instructions::InstructionScope::Global,
+            "AGENTS.md",
+            "global",
+        )]);
+
+        let agent = MisoAgent::new(
+            provider,
+            CallSettings::default(),
+            session_store(),
+            StartupSessionMode::New,
+            PromptModeRegistry::built_in(),
+            "code".to_string(),
+            instructions.clone(),
+        )
+        .unwrap();
+
+        assert_eq!(agent.instruction_set, instructions);
     }
 }

@@ -9,6 +9,7 @@ use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::types::{
     CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };
+use miso::instructions::{InstructionFile, InstructionScope, InstructionSet};
 use miso::project::Project;
 use miso::prompt::{PromptMode, PromptModeRegistry};
 use miso::provider::trait_def::Provider;
@@ -183,6 +184,7 @@ async fn agent_task<P: Provider + Send + 'static>(
         session_runtime,
         PromptModeRegistry::built_in(),
         "code".to_string(),
+        InstructionSet::default(),
     )
     .await
 }
@@ -1668,6 +1670,7 @@ async fn startup_mode_controls_future_request_projection() {
         runtime,
         mode_registry(),
         "plan".to_string(),
+        InstructionSet::default(),
     ));
 
     cmd_tx
@@ -1700,6 +1703,11 @@ async fn set_mode_changes_future_projection_without_session_turn() {
     let store = session_store(dir.path());
     let (runtime, session) =
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let instructions = InstructionSet::new(vec![InstructionFile::new(
+        InstructionScope::Global,
+        "AGENTS.md",
+        "global instruction",
+    )]);
 
     let handle = tokio::spawn(agent_task_with_modes(
         cmd_rx,
@@ -1710,6 +1718,7 @@ async fn set_mode_changes_future_projection_without_session_turn() {
         runtime,
         mode_registry(),
         "code".to_string(),
+        instructions,
     ));
 
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
@@ -1725,10 +1734,17 @@ async fn set_mode_changes_future_projection_without_session_turn() {
     assert_eq!(session.turns().len(), 2);
     assert_eq!(
         observations.system_contexts.lock().unwrap().as_slice(),
-        &["plan system\n".to_string()]
+        &[concat!(
+            "plan system\n\n",
+            "## Instruction File: global - AGENTS.md\n\n",
+            "global instruction\n",
+            "## End Instruction File: global - AGENTS.md\n"
+        )
+        .to_string()]
     );
     let json = serde_json::to_string(&session).unwrap();
     assert!(!json.contains("plan"));
+    assert!(!json.contains("global instruction"));
 }
 
 #[tokio::test]
@@ -1757,6 +1773,7 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
         runtime,
         mode_registry(),
         "code".to_string(),
+        InstructionSet::default(),
     ));
 
     cmd_tx
@@ -1810,6 +1827,7 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
         runtime,
         mode_registry(),
         "code".to_string(),
+        InstructionSet::default(),
     ));
 
     cmd_tx
@@ -1867,6 +1885,7 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
         runtime,
         mode_registry(),
         "code".to_string(),
+        InstructionSet::default(),
     ));
 
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
