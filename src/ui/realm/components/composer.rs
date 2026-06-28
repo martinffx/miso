@@ -159,6 +159,7 @@ pub struct Composer {
     line_count: usize,
     picker_active: bool,
     cursor_column_hint: Option<usize>,
+    cursor_index_hint: Option<usize>,
 }
 
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
@@ -184,6 +185,7 @@ impl Composer {
             line_count: 1,
             picker_active: false,
             cursor_column_hint: Some(0),
+            cursor_index_hint: Some(0),
         }
     }
 
@@ -226,6 +228,7 @@ impl Composer {
         self.component = Self::textarea(self.theme.clone());
         self.line_count = 1;
         self.cursor_column_hint = Some(0);
+        self.cursor_index_hint = Some(0);
     }
 
     fn apply_theme(&mut self, theme: UiTheme) {
@@ -258,8 +261,28 @@ impl Composer {
         matches!(self.cursor_column_hint, Some(0)) && !self.current_text().contains('\n')
     }
 
+    fn is_at_file_reference_trigger_position(&self) -> bool {
+        let text = self.current_text();
+        if text.is_empty() {
+            return true;
+        }
+
+        let chars = text.chars().collect::<Vec<_>>();
+        let Some(cursor_hint) = self.cursor_index_hint.or(self.cursor_column_hint) else {
+            return chars.last().is_some_and(|ch| *ch == '\n');
+        };
+        let cursor = cursor_hint.min(chars.len());
+        cursor == 0 || chars.get(cursor.saturating_sub(1)).is_some_and(|ch| ch.is_whitespace())
+    }
+
     fn update_cursor_hint_after_paste(&mut self, previous_text: &str, inserted_text: &str) {
         let current_text = self.current_text();
+        self.cursor_index_hint = self.cursor_index_hint.map(|cursor| {
+            cursor
+                .saturating_add(inserted_text.chars().count())
+                .min(current_text.chars().count())
+        });
+
         if previous_text.contains('\n')
             || current_text.contains('\n')
             || inserted_text.contains('\n')
@@ -277,12 +300,43 @@ impl Composer {
 
     fn update_cursor_hint(&mut self, action: &ComposerAction, previous_text: &str) {
         let current_text = self.current_text();
+        let current_len = current_text.chars().count();
+        self.cursor_index_hint = match action {
+            ComposerAction::GoTo(Position::Begin) => Some(0),
+            ComposerAction::GoTo(Position::End) => Some(current_len),
+            ComposerAction::GoTo(Position::At(_)) => None,
+            ComposerAction::Type(_) | ComposerAction::Newline => self
+                .cursor_index_hint
+                .map(|cursor| cursor.saturating_add(1).min(current_len)),
+            ComposerAction::Move(Direction::Left) => self
+                .cursor_index_hint
+                .map(|cursor| cursor.saturating_sub(1)),
+            ComposerAction::Move(Direction::Right) => self
+                .cursor_index_hint
+                .map(|cursor| cursor.saturating_add(1).min(current_len)),
+            ComposerAction::Delete => self
+                .cursor_index_hint
+                .map(|cursor| cursor.saturating_sub(1).min(current_len)),
+            ComposerAction::Cancel | ComposerAction::DelLineByEnd => self
+                .cursor_index_hint
+                .map(|cursor| cursor.min(current_len)),
+            ComposerAction::DelLineByHead => Some(0),
+            ComposerAction::Move(Direction::Up)
+            | ComposerAction::Move(Direction::Down)
+            | ComposerAction::DelWord
+            | ComposerAction::DelNextWord
+            | ComposerAction::MoveWordBack
+            | ComposerAction::MoveWordForward => None,
+            ComposerAction::Submit | ComposerAction::Interrupt | ComposerAction::CycleMode => {
+                self.cursor_index_hint
+            }
+        };
+
         if previous_text.contains('\n') || current_text.contains('\n') {
             self.cursor_column_hint = None;
             return;
         }
 
-        let current_len = current_text.chars().count();
         self.cursor_column_hint = match action {
             ComposerAction::GoTo(Position::Begin) => Some(0),
             ComposerAction::GoTo(Position::End) => Some(current_len),
@@ -481,6 +535,18 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
 
         let key = ev.as_keyboard()?;
         if self.picker_active {
+            let is_modified_enter = matches!(key.code, Key::Enter)
+                && key
+                    .modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+            if is_modified_enter {
+                let previous_text = self.current_text();
+                let action = ComposerAction::Newline;
+                let result = self.perform(Cmd::Custom(TEXTAREA_CMD_NEWLINE));
+                self.update_cursor_hint(&action, &previous_text);
+                return self.changed_msg(result);
+            }
+
             return self.picker_msg(key);
         }
 
@@ -496,6 +562,18 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             && self.current_text().is_empty()
         {
             return Some(UiMsg::OpenPicker(PickerKind::Help));
+        }
+
+        if matches!(key.code, Key::Char('@'))
+            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+            && self.is_at_file_reference_trigger_position()
+        {
+            let action = ComposerAction::Type('@');
+            let previous_text = self.current_text();
+            let result = self.perform(Cmd::Type('@'));
+            let _ = self.changed_msg(result);
+            self.update_cursor_hint(&action, &previous_text);
+            return Some(UiMsg::OpenPicker(PickerKind::Files));
         }
 
         let action = key_to_action(key)?;
@@ -1034,6 +1112,95 @@ mod tests {
             Some(UiMsg::ComposerChanged(1))
         );
         assert_eq!(composer_text(&composer), "a/");
+    }
+
+    #[test]
+    fn typing_at_from_empty_opens_file_picker_and_inserts_at() {
+        let mut composer = Composer::new();
+
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::OpenPicker(PickerKind::Files))
+        );
+        assert_eq!(composer_text(&composer), "@");
+    }
+
+    #[test]
+    fn typing_at_after_space_opens_file_picker_and_inserts_at() {
+        let mut composer = Composer::new();
+        for ch in "hello ".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::OpenPicker(PickerKind::Files))
+        );
+        assert_eq!(composer_text(&composer), "hello @");
+    }
+
+    #[test]
+    fn typing_at_after_newline_opens_file_picker_and_inserts_at() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('h')));
+        composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::OpenPicker(PickerKind::Files))
+        );
+        assert_eq!(composer_text(&composer), "h\n@");
+    }
+
+    #[test]
+    fn typing_at_after_multiline_space_opens_file_picker_and_inserts_at() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('h')));
+        composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
+        composer.on(&key(Key::Char(' ')));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::OpenPicker(PickerKind::Files))
+        );
+        assert_eq!(composer_text(&composer), "h\n @");
+    }
+
+    #[test]
+    fn typing_at_inside_token_remains_normal_input() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('a')));
+
+        assert_eq!(composer.on(&key(Key::Char('@'))), Some(UiMsg::ComposerChanged(1)));
+        assert_eq!(composer_text(&composer), "a@");
+    }
+
+    #[test]
+    fn typing_email_address_does_not_open_file_picker() {
+        let mut composer = Composer::new();
+        for ch in "name".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+
+        assert_eq!(composer.on(&key(Key::Char('@'))), Some(UiMsg::ComposerChanged(1)));
+        for ch in "example.com".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+
+        assert_eq!(composer_text(&composer), "name@example.com");
+    }
+
+    #[test]
+    fn modified_enter_still_inserts_newline_instead_of_selecting_file() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('@')));
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+
+        assert_eq!(
+            composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
+            Some(UiMsg::ComposerChanged(2))
+        );
+        assert_eq!(composer_text(&composer), "@\n");
     }
 
     #[test]
