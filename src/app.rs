@@ -23,16 +23,17 @@ pub struct MisoApp {
 }
 
 impl MisoApp {
-    pub fn new(
-        theme: UiTheme,
-        provider: ActiveProvider,
-        initial_settings: CallSettings,
-        session_store: SessionStore,
-        startup_mode: StartupSessionMode,
-        config: &Config,
-        prompt_modes: PromptModeRegistry,
-        instruction_set: InstructionSet,
-    ) -> io::Result<Self> {
+    pub fn new(inputs: MisoAppInputs<'_>) -> io::Result<Self> {
+        let MisoAppInputs {
+            theme,
+            provider,
+            initial_settings,
+            session_store,
+            startup_mode,
+            config,
+            prompt_modes,
+            instruction_set,
+        } = inputs;
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
         } else {
@@ -105,6 +106,17 @@ impl MisoApp {
 
         ui_result
     }
+}
+
+pub struct MisoAppInputs<'a> {
+    pub theme: UiTheme,
+    pub provider: ActiveProvider,
+    pub initial_settings: CallSettings,
+    pub session_store: SessionStore,
+    pub startup_mode: StartupSessionMode,
+    pub config: &'a Config,
+    pub prompt_modes: PromptModeRegistry,
+    pub instruction_set: InstructionSet,
 }
 
 pub struct MisoUi {
@@ -229,16 +241,16 @@ mod tests {
             ..Config::default()
         };
 
-        let app = MisoApp::new(
-            crate::ui::theme::default_theme(),
+        let app = MisoApp::new(MisoAppInputs {
+            theme: crate::ui::theme::default_theme(),
             provider,
-            CallSettings::with_model("moonshotai/kimi-k2.6"),
-            session_store(),
-            StartupSessionMode::New,
-            &config,
-            PromptModeRegistry::built_in(),
-            InstructionSet::default(),
-        )
+            initial_settings: CallSettings::with_model("moonshotai/kimi-k2.6"),
+            session_store: session_store(),
+            startup_mode: StartupSessionMode::New,
+            config: &config,
+            prompt_modes: PromptModeRegistry::built_in(),
+            instruction_set: InstructionSet::default(),
+        })
         .unwrap();
 
         assert_eq!(
@@ -273,16 +285,16 @@ mod tests {
             ..Config::default()
         };
 
-        let app = MisoApp::new(
-            crate::ui::theme::default_theme(),
+        let app = MisoApp::new(MisoAppInputs {
+            theme: crate::ui::theme::default_theme(),
             provider,
-            CallSettings::with_model("moonshotai/kimi-k2.6"),
-            session_store(),
-            StartupSessionMode::New,
-            &config,
-            PromptModeRegistry::built_in(),
-            InstructionSet::default(),
-        )
+            initial_settings: CallSettings::with_model("moonshotai/kimi-k2.6"),
+            session_store: session_store(),
+            startup_mode: StartupSessionMode::New,
+            config: &config,
+            prompt_modes: PromptModeRegistry::built_in(),
+            instruction_set: InstructionSet::default(),
+        })
         .unwrap();
 
         assert_eq!(
