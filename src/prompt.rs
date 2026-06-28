@@ -1,4 +1,6 @@
+use crate::instructions::InstructionSet;
 use std::collections::BTreeMap;
+
 use thiserror::Error;
 
 pub const CODE_MODE_ID: &str = "code";
@@ -92,6 +94,23 @@ impl SystemContext {
     pub fn from_prompt_body(prompt_body: &str) -> Self {
         Self {
             rendered: canonicalize_prompt_body(prompt_body),
+        }
+    }
+
+    pub fn from_prompt_body_and_instructions(
+        prompt_body: &str,
+        instructions: &InstructionSet,
+    ) -> Self {
+        let prompt_body = canonicalize_prompt_body(prompt_body);
+        let rendered_instructions = instructions.rendered();
+        if rendered_instructions.is_empty() {
+            return Self {
+                rendered: prompt_body,
+            };
+        }
+
+        Self {
+            rendered: canonicalize_prompt_body(&format!("{prompt_body}\n{rendered_instructions}")),
         }
     }
 
@@ -216,6 +235,69 @@ mod tests {
         let context = SystemContext::from_prompt_body("one\n\n");
 
         assert_eq!(context.rendered(), "one\n");
+    }
+
+    #[test]
+    fn composed_system_context_matches_mode_only_when_instruction_set_is_empty() {
+        let context = SystemContext::from_prompt_body_and_instructions(
+            "mode prompt\n\n",
+            &InstructionSet::default(),
+        );
+
+        assert_eq!(context.rendered(), "mode prompt\n");
+    }
+
+    #[test]
+    fn composed_system_context_appends_rendered_instructions_after_mode_prompt() {
+        let instructions = InstructionSet::new(vec![
+            crate::instructions::InstructionFile::new(
+                crate::instructions::InstructionScope::Local,
+                "src/AGENTS.md",
+                "local",
+            ),
+            crate::instructions::InstructionFile::new(
+                crate::instructions::InstructionScope::RepositoryRoot,
+                "AGENTS.md",
+                "repo",
+            ),
+            crate::instructions::InstructionFile::new(
+                crate::instructions::InstructionScope::Global,
+                "AGENTS.md",
+                "global",
+            ),
+        ]);
+
+        let context = SystemContext::from_prompt_body_and_instructions("mode", &instructions);
+
+        assert_eq!(
+            context.rendered(),
+            concat!(
+                "mode\n\n",
+                "## Instruction File: global - AGENTS.md\n\n",
+                "global\n",
+                "## End Instruction File: global - AGENTS.md\n\n",
+                "## Instruction File: repository root - AGENTS.md\n\n",
+                "repo\n",
+                "## End Instruction File: repository root - AGENTS.md\n\n",
+                "## Instruction File: local - src/AGENTS.md\n\n",
+                "local\n",
+                "## End Instruction File: local - src/AGENTS.md\n"
+            )
+        );
+    }
+
+    #[test]
+    fn composed_system_context_has_exactly_one_final_newline() {
+        let instructions = InstructionSet::new(vec![crate::instructions::InstructionFile::new(
+            crate::instructions::InstructionScope::Global,
+            "AGENTS.md",
+            "global\n\n",
+        )]);
+
+        let context = SystemContext::from_prompt_body_and_instructions("mode\n\n", &instructions);
+
+        assert!(context.rendered().ends_with('\n'));
+        assert!(!context.rendered().ends_with("\n\n"));
     }
 
     #[test]
