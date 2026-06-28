@@ -128,11 +128,7 @@ mod tests {
     fn file_picker_rows_render_relative_paths() {
         let picker = PickerState::new(
             PickerKind::Files,
-            vec![PickerItem::new(
-                "src/main.rs",
-                "src/main.rs",
-                "file",
-            )],
+            vec![PickerItem::new("src/main.rs", "src/main.rs", "file")],
         );
 
         let rows = picker_rows(&picker);

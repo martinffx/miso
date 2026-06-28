@@ -5,8 +5,9 @@ use crate::agent::protocol::{AgentEvent, Command};
 use crate::agent::types::{Item, ReasoningItemStatus, Session, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
-    COMPOSER_CMD_CLEAR, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
-    COMPOSER_THEME_ATTR, Composer, GlobalEvents, StatusLine, StreamView,
+    COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
+    COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_THEME_ATTR, Composer, GlobalEvents, StatusLine,
+    StreamView,
 };
 use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references, rank_file_references,
@@ -579,6 +580,14 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
             UiMsg::PickerAppend(ch) => self.picker_append(ch),
             UiMsg::PickerBackspace => self.picker_backspace(),
+            UiMsg::FilePickerAppend { ch, line_count } => {
+                self.composer_changed(line_count);
+                self.picker_append(ch);
+            }
+            UiMsg::FilePickerBackspace { line_count } => {
+                self.composer_changed(line_count);
+                self.picker_backspace();
+            }
             UiMsg::PickerMoveNext => self.picker_move_next(),
             UiMsg::PickerMovePrevious => self.picker_move_previous(),
             UiMsg::PickerSelect => self.picker_select(),
@@ -665,7 +674,7 @@ impl<T: MisoTerminal> Model<T> {
         };
 
         self.picker = Some(PickerState::new(kind, items));
-        self.set_composer_picker_active(true);
+        self.set_composer_picker_active(kind);
         self.redraw = true;
     }
 
@@ -687,7 +696,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn close_picker(&mut self) {
         self.picker = None;
-        self.set_composer_picker_active(false);
+        self.set_composer_picker_inactive();
         self.redraw = true;
     }
 
@@ -844,14 +853,20 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn set_composer_picker_active(&mut self, active: bool) {
+    fn set_composer_picker_active(&mut self, kind: PickerKind) {
         if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
-            let command = if active {
-                COMPOSER_CMD_PICKER_ACTIVE
+            let command = if kind == PickerKind::Files {
+                COMPOSER_CMD_FILE_PICKER_ACTIVE
             } else {
-                COMPOSER_CMD_PICKER_INACTIVE
+                COMPOSER_CMD_PICKER_ACTIVE
             };
             let _ = composer.perform(Cmd::Custom(command));
+        }
+    }
+
+    fn set_composer_picker_inactive(&mut self) {
+        if let Some(composer) = self.app.get_component_mut(&Id::Composer) {
+            let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_INACTIVE));
         }
     }
 
@@ -2997,6 +3012,44 @@ mod tests {
         let picker = model.picker.as_ref().unwrap();
         assert_eq!(picker.query(), "tests main");
         assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+    }
+
+    #[test]
+    fn file_picker_append_message_updates_query_and_composer_line_count() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        write_file(temp.path(), "tests/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+        model.update(UiMsg::FilePickerAppend {
+            ch: 't',
+            line_count: 2,
+        });
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(model.composer_line_count(), 2);
+        assert_eq!(picker.query(), "t");
+        assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+    }
+
+    #[test]
+    fn file_picker_backspace_message_updates_query_and_composer_line_count() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+        model.update(UiMsg::FilePickerAppend {
+            ch: 's',
+            line_count: 1,
+        });
+        model.update(UiMsg::FilePickerBackspace { line_count: 1 });
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(model.composer_line_count(), 1);
+        assert_eq!(picker.query(), "");
+        assert_eq!(picker.selected_item().unwrap().value, "src/main.rs");
     }
 
     #[test]
