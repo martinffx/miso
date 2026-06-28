@@ -1,7 +1,8 @@
-use crate::agent::projection::prompt_projection_for_pending_call;
+use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::types::{CallSettings, Session};
+use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
@@ -26,6 +27,7 @@ pub async fn agent_task_with_modes<P: Provider>(
     mut session_runtime: SessionRuntime,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
+    instruction_set: InstructionSet,
 ) -> Result<(), AgentError> {
     if prompt_modes.get(&initial_mode_id).is_none() {
         return Err(AgentError::Config(format!(
@@ -59,6 +61,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                 &mut runtime_settings,
                 &prompt_modes,
                 &mut active_mode_id,
+                &instruction_set,
                 &mut allow_startup_call,
             )
             .await?
@@ -149,6 +152,7 @@ async fn wait_for_stream_start<P: Provider>(
     runtime_settings: &mut CallSettings,
     prompt_modes: &PromptModeRegistry,
     active_mode_id: &mut String,
+    instruction_set: &InstructionSet,
     allow_startup_call: &mut bool,
 ) -> Result<StartupAction, AgentError> {
     let continuation_start = session.has_assistant_continuation_ready();
@@ -159,7 +163,11 @@ async fn wait_for_stream_start<P: Provider>(
     let startup_mode = prompt_modes
         .get(active_mode_id)
         .ok_or_else(|| AgentError::Config(format!("unsupported mode '{active_mode_id}'")))?;
-    let startup_prompt = prompt_projection_for_pending_call(startup_mode, session);
+    let startup_prompt = prompt_projection_for_pending_call_with_instructions(
+        startup_mode,
+        instruction_set,
+        session,
+    );
     let startup_settings = runtime_settings.clone();
     let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
     tokio::pin!(startup);
