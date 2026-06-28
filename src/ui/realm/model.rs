@@ -8,6 +8,9 @@ use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
     COMPOSER_THEME_ATTR, Composer, GlobalEvents, StatusLine, StreamView,
 };
+use crate::ui::realm::file_reference::{
+    FileReference, FileReferenceSearchOptions, discover_file_references, rank_file_references,
+};
 use crate::ui::realm::projection::{plan_line_commit, render_session_lines_with_style_and_tick};
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, SlashOutcome, commands, dispatch,
@@ -127,6 +130,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     selection_metadata: StartupSelectionMetadata,
     pending_model: Option<String>,
     picker: Option<PickerState>,
+    file_references: Vec<FileReference>,
     startup_banner_inserted: bool,
 }
 
@@ -223,6 +227,7 @@ impl<T: MisoTerminal> Model<T> {
             selection_metadata: opts.selection_metadata,
             pending_model: None,
             picker: None,
+            file_references: Vec::new(),
             startup_banner_inserted: false,
         };
         model.refresh_themed_components();
@@ -252,6 +257,7 @@ impl<T: MisoTerminal> Model<T> {
             selection_metadata: opts.selection_metadata,
             pending_model: None,
             picker: None,
+            file_references: Vec::new(),
             startup_banner_inserted: false,
         };
         model.refresh_themed_components();
@@ -640,7 +646,13 @@ impl<T: MisoTerminal> Model<T> {
                 })
                 .collect(),
             PickerKind::Help => Vec::new(),
-            PickerKind::Files => Vec::new(),
+            PickerKind::Files => {
+                self.file_references = discover_file_references(
+                    std::path::Path::new(&self.selection_metadata.current_working_directory),
+                    FileReferenceSearchOptions::default(),
+                );
+                self.file_picker_items("")
+            }
             PickerKind::Models => model_catalog(
                 &self.selection_metadata.provider_profile,
                 self.current_model_name(),
@@ -657,6 +669,22 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
+    fn file_picker_items(&self, query: &str) -> Vec<PickerItem> {
+        rank_file_references(&self.file_references, query)
+            .into_iter()
+            .map(|file| PickerItem::new(file.path.clone(), file.path, "file"))
+            .collect()
+    }
+
+    fn refresh_file_picker(&mut self, query: String) {
+        let items = self.file_picker_items(&query);
+        let mut picker = PickerState::new(PickerKind::Files, items);
+        for ch in query.chars() {
+            picker.append_query(ch);
+        }
+        self.picker = Some(picker);
+    }
+
     fn close_picker(&mut self) {
         self.picker = None;
         self.set_composer_picker_active(false);
@@ -664,6 +692,22 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_append(&mut self, ch: char) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.kind() == PickerKind::Files)
+        {
+            let mut query = self
+                .picker
+                .as_ref()
+                .map(|picker| picker.query().to_string())
+                .unwrap_or_default();
+            query.push(ch);
+            self.refresh_file_picker(query);
+            self.redraw = true;
+            return;
+        }
+
         if let Some(picker) = self.picker.as_mut()
             && picker.kind() != PickerKind::Help
         {
@@ -673,6 +717,22 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_backspace(&mut self) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.kind() == PickerKind::Files)
+        {
+            let mut query = self
+                .picker
+                .as_ref()
+                .map(|picker| picker.query().to_string())
+                .unwrap_or_default();
+            query.pop();
+            self.refresh_file_picker(query);
+            self.redraw = true;
+            return;
+        }
+
         if let Some(picker) = self.picker.as_mut()
             && picker.kind() != PickerKind::Help
         {
@@ -1178,6 +1238,9 @@ mod tests {
     use chrono::{DateTime, Utc};
     use ratatui::Frame;
     use ratatui::text::Line;
+    use std::fs;
+    use std::path::Path;
+    use tempfile::TempDir;
 
     struct FakeTerminal {
         inserted: Vec<Vec<Line<'static>>>,
@@ -1254,6 +1317,28 @@ mod tests {
             .unwrap()
             .unwrap_single()
             .unwrap_string()
+    }
+
+    fn write_file(root: &Path, relative: &str) {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, "content").unwrap();
+    }
+
+    fn model_with_cwd(cwd: &Path) -> Model<RealmTerminal> {
+        Model::<RealmTerminal>::new_test(ModelOpts {
+            command_sink: None,
+            agent_events: None,
+            terminal: None,
+            theme: crate::ui::theme::default_theme(),
+            selection_metadata: StartupSelectionMetadata {
+                current_working_directory: cwd.display().to_string(),
+                ..StartupSelectionMetadata::default()
+            },
+        })
+        .unwrap()
     }
 
     fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
@@ -2860,6 +2945,104 @@ mod tests {
             Some(PickerKind::Help)
         );
         assert!(model.redraw);
+    }
+
+    #[test]
+    fn opening_file_picker_builds_results_from_current_working_directory() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        write_file(temp.path(), "README.md");
+        write_file(temp.path(), ".hidden.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(picker.kind(), PickerKind::Files);
+        assert_eq!(
+            picker
+                .visible_items()
+                .into_iter()
+                .map(|item| item.value.as_str())
+                .collect::<Vec<_>>(),
+            ["README.md", "src/main.rs"]
+        );
+    }
+
+    #[test]
+    fn bare_file_picker_query_shows_results_immediately() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(picker.query(), "");
+        assert_eq!(picker.selected_item().unwrap().value, "src/main.rs");
+    }
+
+    #[test]
+    fn file_picker_query_updates_ranked_results() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        write_file(temp.path(), "tests/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+        for ch in "tests main".chars() {
+            model.update(UiMsg::PickerAppend(ch));
+        }
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(picker.query(), "tests main");
+        assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+    }
+
+    #[test]
+    fn file_picker_enter_with_no_match_closes_without_submit() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            command_sink: Some(tx),
+            agent_events: None,
+            terminal: None,
+            theme: crate::ui::theme::default_theme(),
+            selection_metadata: StartupSelectionMetadata {
+                current_working_directory: temp.path().display().to_string(),
+                ..StartupSelectionMetadata::default()
+            },
+        })
+        .unwrap();
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+        for ch in "zzzz".chars() {
+            model.update(UiMsg::PickerAppend(ch));
+        }
+        assert!(model.picker.as_ref().unwrap().selected_item().is_none());
+
+        model.update(UiMsg::PickerSelect);
+
+        assert!(model.picker.is_none());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn closing_file_picker_preserves_non_file_picker_behavior() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        model.update(UiMsg::OpenPicker(PickerKind::Commands));
+        for ch in ['m', 'o', 'd'] {
+            model.update(UiMsg::PickerAppend(ch));
+        }
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Models)
+        );
     }
 
     #[test]
