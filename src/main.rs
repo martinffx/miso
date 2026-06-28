@@ -301,16 +301,16 @@ async fn run_app(
     let theme = miso::ui::theme::resolve(&config.theme);
 
     tracing::info!("creating app");
-    let app = miso::app::MisoApp::new(
+    let app = miso::app::MisoApp::new(miso::app::MisoAppInputs {
         theme,
         provider,
         initial_settings,
         session_store,
         startup_mode,
-        &config,
+        config: &config,
         prompt_modes,
         instruction_set,
-    )?;
+    })?;
     tracing::info!("app created, running");
     app.run().await?;
     tracing::info!("app finished");
