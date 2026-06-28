@@ -6,8 +6,8 @@ use crate::agent::types::{Item, ReasoningItemStatus, Session, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
-    COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_THEME_ATTR, Composer, GlobalEvents, StatusLine,
-    StreamView,
+    COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
+    Composer, GlobalEvents, StatusLine, StreamView,
 };
 use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references, rank_file_references,
@@ -812,13 +812,31 @@ impl<T: MisoTerminal> Model<T> {
                 self.close_picker();
             }
             (Some(PickerKind::Help), _) => self.close_picker(),
-            (Some(PickerKind::Files), _) => self.close_picker(),
+            (Some(PickerKind::Files), Some(item)) => {
+                self.insert_file_reference_selection(&item.value);
+                self.close_picker();
+            }
+            (Some(PickerKind::Files), None) => self.close_picker(),
             (Some(PickerKind::Models), None)
             | (Some(PickerKind::Modes), None)
             | (Some(PickerKind::Themes), None)
             | (None, _) => {}
         }
         self.redraw = true;
+    }
+
+    fn insert_file_reference_selection(&mut self, path: &str) {
+        let _ = self.app.attr(
+            &Id::Composer,
+            Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
+            AttrValue::String(path.to_string()),
+        );
+        self.composer_line_count = self
+            .app
+            .state(&Id::Composer)
+            .ok()
+            .and_then(Composer::line_count_from_state)
+            .unwrap_or(self.composer_line_count());
     }
 
     fn cycle_mode(&mut self) {
@@ -1354,6 +1372,22 @@ mod tests {
             },
         })
         .unwrap()
+    }
+
+    fn send_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
+        let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                code,
+                modifiers: tuirealm::event::KeyModifiers::NONE,
+            }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    fn type_text<T: MisoTerminal>(model: &mut Model<T>, text: &str) {
+        for ch in text.chars() {
+            send_key(model, tuirealm::event::Key::Char(ch));
+        }
     }
 
     fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
@@ -3079,6 +3113,56 @@ mod tests {
 
         assert!(model.picker.is_none());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn selecting_file_reference_replaces_active_token_without_submitting() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            command_sink: Some(tx),
+            agent_events: None,
+            terminal: None,
+            theme: crate::ui::theme::default_theme(),
+            selection_metadata: StartupSelectionMetadata {
+                current_working_directory: temp.path().display().to_string(),
+                ..StartupSelectionMetadata::default()
+            },
+        })
+        .unwrap();
+
+        type_text(&mut model, "@sr");
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(model.composer_text(), "@src/main.rs ");
+        assert!(model.picker.is_none());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn selecting_file_reference_quotes_whitespace_paths() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "path with space.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        type_text(&mut model, "@path");
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(model.composer_text(), "@\"path with space.rs\" ");
+    }
+
+    #[test]
+    fn closing_file_reference_picker_without_selection_leaves_query_unchanged() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        type_text(&mut model, "@zzzz");
+        assert!(model.picker.as_ref().unwrap().selected_item().is_none());
+        model.update(UiMsg::PickerClose);
+
+        assert_eq!(model.composer_text(), "@zzzz");
     }
 
     #[test]
