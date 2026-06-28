@@ -1,4 +1,5 @@
 use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::agent::protocol::{AgentEvent, Command};
@@ -132,6 +133,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     pending_model: Option<String>,
     picker: Option<PickerState>,
     file_references: Vec<FileReference>,
+    file_reference_search_generation: u64,
+    background_tx: tokio::sync::mpsc::UnboundedSender<UiMsg>,
+    background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
+    spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
 }
 
@@ -207,6 +212,7 @@ impl Model<RealmTerminal> {
 impl<T: MisoTerminal> Model<T> {
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
+        let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Self {
             app: Self::runtime_app_with_composer(Composer::with_theme(opts.theme.clone()))
                 .map_err(|err| io::Error::other(err.to_string()))?,
@@ -229,6 +235,10 @@ impl<T: MisoTerminal> Model<T> {
             pending_model: None,
             picker: None,
             file_references: Vec::new(),
+            file_reference_search_generation: 0,
+            background_tx,
+            background_rx,
+            spawn_file_reference_search: true,
             startup_banner_inserted: false,
         };
         model.refresh_themed_components();
@@ -238,6 +248,7 @@ impl<T: MisoTerminal> Model<T> {
     #[cfg(test)]
     fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
+        let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Self {
             app: Self::validation_app()?,
             terminal: opts.terminal,
@@ -259,6 +270,10 @@ impl<T: MisoTerminal> Model<T> {
             pending_model: None,
             picker: None,
             file_references: Vec::new(),
+            file_reference_search_generation: 0,
+            background_tx,
+            background_rx,
+            spawn_file_reference_search: false,
             startup_banner_inserted: false,
         };
         model.refresh_themed_components();
@@ -588,6 +603,9 @@ impl<T: MisoTerminal> Model<T> {
                 self.composer_changed(line_count);
                 self.picker_backspace();
             }
+            UiMsg::FileReferenceSearchFinished { generation, files } => {
+                self.finish_file_reference_search(generation, files);
+            }
             UiMsg::PickerMoveNext => self.picker_move_next(),
             UiMsg::PickerMovePrevious => self.picker_move_previous(),
             UiMsg::PickerSelect => self.picker_select(),
@@ -656,11 +674,8 @@ impl<T: MisoTerminal> Model<T> {
                 .collect(),
             PickerKind::Help => Vec::new(),
             PickerKind::Files => {
-                self.file_references = discover_file_references(
-                    std::path::Path::new(&self.selection_metadata.current_working_directory),
-                    FileReferenceSearchOptions::default(),
-                );
-                self.file_picker_items("")
+                self.start_file_reference_search();
+                vec![Self::file_picker_loading_item()]
             }
             PickerKind::Models => model_catalog(
                 &self.selection_metadata.provider_profile,
@@ -683,6 +698,54 @@ impl<T: MisoTerminal> Model<T> {
             .into_iter()
             .map(|file| PickerItem::new(file.path.clone(), file.path, "file"))
             .collect()
+    }
+
+    fn file_picker_loading_item() -> PickerItem {
+        PickerItem::new("", "scanning files", "")
+    }
+
+    fn start_file_reference_search(&mut self) {
+        self.file_reference_search_generation =
+            self.file_reference_search_generation.wrapping_add(1);
+        self.file_references.clear();
+        if !self.spawn_file_reference_search {
+            return;
+        }
+        let generation = self.file_reference_search_generation;
+        let root = PathBuf::from(&self.selection_metadata.current_working_directory);
+        let options = FileReferenceSearchOptions::default();
+        let tx = self.background_tx.clone();
+
+        std::thread::spawn(move || {
+            let files = discover_file_references(&root, options)
+                .into_iter()
+                .map(|file| file.path)
+                .collect::<Vec<_>>();
+            let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
+        });
+    }
+
+    fn finish_file_reference_search(&mut self, generation: u64, files: Vec<String>) {
+        if generation != self.file_reference_search_generation
+            || !self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.kind() == PickerKind::Files)
+        {
+            return;
+        }
+
+        self.file_references = files
+            .into_iter()
+            .map(|path| FileReference { path })
+            .collect();
+        let query = self
+            .picker
+            .as_ref()
+            .map(|picker| picker.query().to_string())
+            .unwrap_or_default();
+        self.refresh_file_picker(query);
+        self.redraw = true;
     }
 
     fn refresh_file_picker(&mut self, query: String) {
@@ -812,10 +875,11 @@ impl<T: MisoTerminal> Model<T> {
                 self.close_picker();
             }
             (Some(PickerKind::Help), _) => self.close_picker(),
-            (Some(PickerKind::Files), Some(item)) => {
+            (Some(PickerKind::Files), Some(item)) if !item.value.is_empty() => {
                 self.insert_file_reference_selection(&item.value);
                 self.close_picker();
             }
+            (Some(PickerKind::Files), Some(_)) => self.close_picker(),
             (Some(PickerKind::Files), None) => self.close_picker(),
             (Some(PickerKind::Models), None)
             | (Some(PickerKind::Modes), None)
@@ -991,6 +1055,15 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
+    fn drain_background_messages(&mut self) -> usize {
+        let mut drained = 0;
+        while let Ok(msg) = self.background_rx.try_recv() {
+            self.update(msg);
+            drained += 1;
+        }
+        drained
+    }
+
     pub fn run(&mut self) -> io::Result<()> {
         let result = self.run_loop();
         let restore_result = self.restore_terminal();
@@ -1012,6 +1085,7 @@ impl<T: MisoTerminal> Model<T> {
 
         while !self.quit {
             self.drain_agent_events();
+            self.drain_background_messages();
             let messages = self
                 .app
                 .tick(Self::poll_strategy())
@@ -1388,6 +1462,13 @@ mod tests {
         for ch in text.chars() {
             send_key(model, tuirealm::event::Key::Char(ch));
         }
+    }
+
+    fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &[&str]) {
+        model.update(UiMsg::FileReferenceSearchFinished {
+            generation: model.file_reference_search_generation,
+            files: files.iter().map(|file| (*file).to_string()).collect(),
+        });
     }
 
     fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
@@ -3005,6 +3086,7 @@ mod tests {
         let mut model = model_with_cwd(temp.path());
 
         model.update(UiMsg::OpenPicker(PickerKind::Files));
+        finish_file_search(&mut model, &["README.md", "src/main.rs"]);
 
         let picker = model.picker.as_ref().unwrap();
         assert_eq!(picker.kind(), PickerKind::Files);
@@ -3019,12 +3101,112 @@ mod tests {
     }
 
     #[test]
-    fn bare_file_picker_query_shows_results_immediately() {
+    fn opening_file_picker_shows_loading_without_scan_completion() {
         let temp = TempDir::new().unwrap();
         write_file(temp.path(), "src/main.rs");
         let mut model = model_with_cwd(temp.path());
 
         model.update(UiMsg::OpenPicker(PickerKind::Files));
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(picker.kind(), PickerKind::Files);
+        assert_eq!(picker.visible_items()[0].label, "scanning files");
+    }
+
+    #[test]
+    fn selecting_loading_file_picker_row_closes_without_inserting() {
+        let temp = TempDir::new().unwrap();
+        let mut model = model_with_cwd(temp.path());
+
+        type_text(&mut model, "@");
+        assert_eq!(
+            model.picker.as_ref().unwrap().visible_items()[0].label,
+            "scanning files"
+        );
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(model.composer_text(), "@");
+        assert!(model.picker.is_none());
+    }
+
+    #[test]
+    fn file_reference_search_completion_populates_results() {
+        let temp = TempDir::new().unwrap();
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+        model.update(UiMsg::FileReferenceSearchFinished {
+            generation: 1,
+            files: vec!["src/main.rs".to_string()],
+        });
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(picker.selected_item().unwrap().value, "src/main.rs");
+    }
+
+    #[test]
+    fn closing_file_picker_ignores_late_search_completion() {
+        let temp = TempDir::new().unwrap();
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+        model.update(UiMsg::PickerClose);
+        model.update(UiMsg::FileReferenceSearchFinished {
+            generation: 1,
+            files: vec!["src/main.rs".to_string()],
+        });
+
+        assert!(model.picker.is_none());
+    }
+
+    #[test]
+    fn search_completion_preserves_current_file_query() {
+        let temp = TempDir::new().unwrap();
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+        model.update(UiMsg::FilePickerAppend {
+            ch: 't',
+            line_count: 1,
+        });
+        model.update(UiMsg::FileReferenceSearchFinished {
+            generation: 1,
+            files: vec!["src/main.rs".to_string(), "tests/main.rs".to_string()],
+        });
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(picker.query(), "t");
+        assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+    }
+
+    #[test]
+    fn stale_file_reference_search_generation_is_ignored() {
+        let temp = TempDir::new().unwrap();
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+        model.update(UiMsg::FilePickerAppend {
+            ch: 't',
+            line_count: 1,
+        });
+        model.update(UiMsg::FileReferenceSearchFinished {
+            generation: 0,
+            files: vec!["tests/main.rs".to_string()],
+        });
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(picker.query(), "t");
+        assert!(picker.selected_item().is_none());
+    }
+
+    #[test]
+    fn bare_file_picker_query_shows_results_after_scan_completion() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        model.update(UiMsg::OpenPicker(PickerKind::Files));
+        finish_file_search(&mut model, &["src/main.rs"]);
 
         let picker = model.picker.as_ref().unwrap();
         assert_eq!(picker.query(), "");
@@ -3039,6 +3221,7 @@ mod tests {
         let mut model = model_with_cwd(temp.path());
 
         model.update(UiMsg::OpenPicker(PickerKind::Files));
+        finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
         for ch in "tests main".chars() {
             model.update(UiMsg::PickerAppend(ch));
         }
@@ -3056,6 +3239,7 @@ mod tests {
         let mut model = model_with_cwd(temp.path());
 
         model.update(UiMsg::OpenPicker(PickerKind::Files));
+        finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
         model.update(UiMsg::FilePickerAppend {
             ch: 't',
             line_count: 2,
@@ -3074,6 +3258,7 @@ mod tests {
         let mut model = model_with_cwd(temp.path());
 
         model.update(UiMsg::OpenPicker(PickerKind::Files));
+        finish_file_search(&mut model, &["src/main.rs"]);
         model.update(UiMsg::FilePickerAppend {
             ch: 's',
             line_count: 1,
@@ -3133,6 +3318,7 @@ mod tests {
         .unwrap();
 
         type_text(&mut model, "@sr");
+        finish_file_search(&mut model, &["src/main.rs"]);
         model.update(UiMsg::PickerSelect);
 
         assert_eq!(model.composer_text(), "@src/main.rs ");
@@ -3147,6 +3333,7 @@ mod tests {
         let mut model = model_with_cwd(temp.path());
 
         type_text(&mut model, "@path");
+        finish_file_search(&mut model, &["path with space.rs"]);
         model.update(UiMsg::PickerSelect);
 
         assert_eq!(model.composer_text(), "@\"path with space.rs\" ");

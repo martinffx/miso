@@ -22,6 +22,7 @@ pub enum UiMsg {
     PickerBackspace,
     FilePickerAppend { ch: char, line_count: usize },
     FilePickerBackspace { line_count: usize },
+    FileReferenceSearchFinished { generation: u64, files: Vec<String> },
     PickerMoveNext,
     PickerMovePrevious,
     PickerSelect,
