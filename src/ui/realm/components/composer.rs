@@ -158,12 +158,14 @@ pub struct Composer {
     theme: UiTheme,
     line_count: usize,
     picker_active: bool,
+    file_picker_active: bool,
     cursor_column_hint: Option<usize>,
     cursor_index_hint: Option<usize>,
 }
 
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
+pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
 pub const COMPOSER_CMD_PICKER_INACTIVE: &str = "miso.composer.picker.inactive";
 pub const COMPOSER_THEME_ATTR: &str = "miso.composer.theme";
 
@@ -184,6 +186,7 @@ impl Composer {
             theme,
             line_count: 1,
             picker_active: false,
+            file_picker_active: false,
             cursor_column_hint: Some(0),
             cursor_index_hint: Some(0),
         }
@@ -272,7 +275,10 @@ impl Composer {
             return chars.last().is_some_and(|ch| *ch == '\n');
         };
         let cursor = cursor_hint.min(chars.len());
-        cursor == 0 || chars.get(cursor.saturating_sub(1)).is_some_and(|ch| ch.is_whitespace())
+        cursor == 0
+            || chars
+                .get(cursor.saturating_sub(1))
+                .is_some_and(|ch| ch.is_whitespace())
     }
 
     fn update_cursor_hint_after_paste(&mut self, previous_text: &str, inserted_text: &str) {
@@ -317,9 +323,9 @@ impl Composer {
             ComposerAction::Delete => self
                 .cursor_index_hint
                 .map(|cursor| cursor.saturating_sub(1).min(current_len)),
-            ComposerAction::Cancel | ComposerAction::DelLineByEnd => self
-                .cursor_index_hint
-                .map(|cursor| cursor.min(current_len)),
+            ComposerAction::Cancel | ComposerAction::DelLineByEnd => {
+                self.cursor_index_hint.map(|cursor| cursor.min(current_len))
+            }
             ComposerAction::DelLineByHead => Some(0),
             ComposerAction::Move(Direction::Up)
             | ComposerAction::Move(Direction::Down)
@@ -509,11 +515,19 @@ impl Component for Composer {
 
         if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE) {
             self.picker_active = true;
+            self.file_picker_active = false;
+            return CmdResult::Changed(self.state());
+        }
+
+        if cmd == Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE) {
+            self.picker_active = true;
+            self.file_picker_active = true;
             return CmdResult::Changed(self.state());
         }
 
         if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_INACTIVE) {
             self.picker_active = false;
+            self.file_picker_active = false;
             return CmdResult::Changed(self.state());
         }
 
@@ -545,6 +559,39 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                 let result = self.perform(Cmd::Custom(TEXTAREA_CMD_NEWLINE));
                 self.update_cursor_hint(&action, &previous_text);
                 return self.changed_msg(result);
+            }
+
+            if self.file_picker_active {
+                match key {
+                    KeyEvent {
+                        code: Key::Backspace,
+                        ..
+                    } => {
+                        let previous_text = self.current_text();
+                        let action = ComposerAction::Delete;
+                        let result = self.perform(Cmd::Delete);
+                        let _ = self.changed_msg(result);
+                        self.update_cursor_hint(&action, &previous_text);
+                        return Some(UiMsg::FilePickerBackspace {
+                            line_count: self.line_count(),
+                        });
+                    }
+                    KeyEvent {
+                        code: Key::Char(ch),
+                        ..
+                    } if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
+                        let action = ComposerAction::Type(*ch);
+                        let previous_text = self.current_text();
+                        let result = self.perform(Cmd::Type(*ch));
+                        let _ = self.changed_msg(result);
+                        self.update_cursor_hint(&action, &previous_text);
+                        return Some(UiMsg::FilePickerAppend {
+                            ch: *ch,
+                            line_count: self.line_count(),
+                        });
+                    }
+                    _ => {}
+                }
             }
 
             return self.picker_msg(key);
@@ -1171,7 +1218,10 @@ mod tests {
         let mut composer = Composer::new();
         composer.on(&key(Key::Char('a')));
 
-        assert_eq!(composer.on(&key(Key::Char('@'))), Some(UiMsg::ComposerChanged(1)));
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::ComposerChanged(1))
+        );
         assert_eq!(composer_text(&composer), "a@");
     }
 
@@ -1182,7 +1232,10 @@ mod tests {
             composer.on(&key(Key::Char(ch)));
         }
 
-        assert_eq!(composer.on(&key(Key::Char('@'))), Some(UiMsg::ComposerChanged(1)));
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::ComposerChanged(1))
+        );
         for ch in "example.com".chars() {
             composer.on(&key(Key::Char(ch)));
         }
@@ -1287,6 +1340,45 @@ mod tests {
         assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::PickerClose));
         assert_eq!(composer.on(&key(Key::BackTab)), None);
         assert!(composer_text(&composer).is_empty());
+    }
+
+    #[test]
+    fn active_file_picker_keeps_query_characters_in_composer_text() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('@')));
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('s'))),
+            Some(UiMsg::FilePickerAppend {
+                ch: 's',
+                line_count: 1
+            })
+        );
+        assert_eq!(
+            composer.on(&key(Key::Char('r'))),
+            Some(UiMsg::FilePickerAppend {
+                ch: 'r',
+                line_count: 1
+            })
+        );
+
+        assert_eq!(composer_text(&composer), "@sr");
+    }
+
+    #[test]
+    fn active_file_picker_backspace_updates_composer_text() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('@')));
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
+        composer.on(&key(Key::Char('s')));
+
+        assert_eq!(
+            composer.on(&key(Key::Backspace)),
+            Some(UiMsg::FilePickerBackspace { line_count: 1 })
+        );
+
+        assert_eq!(composer_text(&composer), "@");
     }
 
     #[test]

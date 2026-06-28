@@ -41,7 +41,11 @@ pub(crate) fn discover_file_references(
         .build()
         .take(options.max_walk_entries)
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_some_and(|file_type| file_type.is_file()))
+        .filter(|entry| {
+            entry
+                .file_type()
+                .is_some_and(|file_type| file_type.is_file())
+        })
         .filter_map(|entry| relative_file_reference(root, entry.path()))
         .collect::<Vec<_>>();
 

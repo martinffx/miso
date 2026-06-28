@@ -20,6 +20,8 @@ pub enum UiMsg {
     OpenPicker(PickerKind),
     PickerAppend(char),
     PickerBackspace,
+    FilePickerAppend { ch: char, line_count: usize },
+    FilePickerBackspace { line_count: usize },
     PickerMoveNext,
     PickerMovePrevious,
     PickerSelect,

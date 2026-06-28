@@ -4,8 +4,8 @@ pub mod status;
 pub mod stream;
 
 pub use composer::{
-    COMPOSER_CMD_CLEAR, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
-    COMPOSER_THEME_ATTR, Composer,
+    COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
+    COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_THEME_ATTR, Composer,
 };
 pub use global_events::GlobalEvents;
 pub use status::StatusLine;
