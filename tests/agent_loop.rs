@@ -1748,6 +1748,96 @@ async fn set_mode_changes_future_projection_without_session_turn() {
 }
 
 #[tokio::test]
+async fn provider_receives_composed_instruction_context_without_session_history() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }])],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let instructions = InstructionSet::new(vec![
+        InstructionFile::new(
+            InstructionScope::Local,
+            "src/AGENTS.md",
+            "local instruction",
+        ),
+        InstructionFile::new(
+            InstructionScope::RepositoryRoot,
+            "AGENTS.md",
+            "repo instruction",
+        ),
+        InstructionFile::new(InstructionScope::Global, "CLAUDE.md", "global instruction"),
+    ]);
+
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        mode_registry(),
+        "code".to_string(),
+        instructions,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        assert_instruction_free_snapshot(session);
+        session.turns().len() == 2
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        observations.system_contexts.lock().unwrap().as_slice(),
+        &[concat!(
+            "code system\n\n",
+            "## Instruction File: global - CLAUDE.md\n\n",
+            "global instruction\n",
+            "## End Instruction File: global - CLAUDE.md\n\n",
+            "## Instruction File: repository root - AGENTS.md\n\n",
+            "repo instruction\n",
+            "## End Instruction File: repository root - AGENTS.md\n\n",
+            "## Instruction File: local - src/AGENTS.md\n\n",
+            "local instruction\n",
+            "## End Instruction File: local - src/AGENTS.md\n"
+        )
+        .to_string()]
+    );
+    assert_instruction_free_snapshot(&session);
+    while let Ok(event) = event_rx.try_recv() {
+        if let AgentEvent::SessionSnapshot(session) = event {
+            assert_instruction_free_snapshot(&session);
+        }
+    }
+}
+
+fn assert_instruction_free_snapshot(session: &Session) {
+    let json = serde_json::to_string(session).unwrap();
+    assert!(json.contains("first"));
+    assert!(!json.contains("global instruction"));
+    assert!(!json.contains("repo instruction"));
+    assert!(!json.contains("local instruction"));
+    assert!(!json.contains("Instruction File"));
+    assert!(!json.contains("CLAUDE.md"));
+    assert!(!json.contains("AGENTS.md"));
+    assert!(!json.contains("repository root"));
+}
+
+#[tokio::test]
 async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
