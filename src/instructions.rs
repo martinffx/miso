@@ -148,16 +148,12 @@ pub fn discover_project_instruction_files(cwd: &Path) -> InstructionDiscovery {
         }
     };
     let nearest_dir = nearest_instruction_dir(&startup_cwd);
-    let label_root = repo_root
-        .as_deref()
-        .or(nearest_dir.as_deref())
-        .unwrap_or(&startup_cwd);
 
     let mut files = Vec::new();
     let mut seen_paths = BTreeSet::new();
     if let Some(repo_root) = repo_root.as_deref() {
         let discovery = discover_instruction_files_at_dir_with_paths(
-            label_root,
+            repo_root,
             repo_root,
             repo_root,
             InstructionScope::RepositoryRoot,
@@ -171,7 +167,7 @@ pub fn discover_project_instruction_files(cwd: &Path) -> InstructionDiscovery {
         && Some(nearest_dir) != repo_root.as_deref()
     {
         let discovery = discover_instruction_files_at_dir_with_paths(
-            label_root,
+            nearest_dir,
             nearest_dir,
             nearest_dir,
             InstructionScope::Local,
@@ -507,6 +503,26 @@ mod tests {
             InstructionScope::RepositoryRoot
         );
         assert_eq!(discovery.instructions.files()[0].body(), "repo\n");
+    }
+
+    #[test]
+    fn project_discovery_labels_local_files_outside_git_relative_to_local_scope() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let repo = tempdir.path().join("repo");
+        let nested = repo.join("src");
+        std::fs::create_dir_all(&nested).unwrap();
+        init_git_repo(&repo);
+        std::fs::write(tempdir.path().join("AGENTS.md"), "local").unwrap();
+
+        let discovery = discover_project_instruction_files(&nested);
+
+        assert_eq!(discovery.instructions.files().len(), 1);
+        assert_eq!(
+            discovery.instructions.files()[0].scope(),
+            InstructionScope::Local
+        );
+        assert_eq!(discovery.instructions.files()[0].path_label(), "AGENTS.md");
+        assert_eq!(discovery.instructions.files()[0].body(), "local\n");
     }
 
     #[test]
