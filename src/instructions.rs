@@ -93,7 +93,9 @@ impl InstructionSet {
         files.sort_by(|left, right| {
             left.scope
                 .cmp(&right.scope)
-                .then_with(|| filename_rank(&left.path_label).cmp(&filename_rank(&right.path_label)))
+                .then_with(|| {
+                    filename_rank(&left.path_label).cmp(&filename_rank(&right.path_label))
+                })
                 .then_with(|| left.path_label.cmp(&right.path_label))
         });
         Self { files }
@@ -220,7 +222,11 @@ fn discover_instruction_files_at_dir(
     );
     InstructionDiscovery {
         instructions: InstructionSet::new(
-            discovered.files.into_iter().map(|discovered| discovered.file).collect(),
+            discovered
+                .files
+                .into_iter()
+                .map(|discovered| discovered.file)
+                .collect(),
         ),
         warnings: discovered.warnings,
     }
@@ -287,10 +293,7 @@ fn discover_instruction_files_at_dir_with_paths(
         }
     }
 
-    DiscoveredInstructionFiles {
-        files,
-        warnings,
-    }
+    DiscoveredInstructionFiles { files, warnings }
 }
 
 fn canonical_path_within_boundary(
@@ -356,7 +359,8 @@ mod tests {
 
     #[test]
     fn canonicalizes_instruction_bodies() {
-        let file = InstructionFile::new(InstructionScope::Global, "AGENTS.md", "one\r\ntwo\r\n  \n");
+        let file =
+            InstructionFile::new(InstructionScope::Global, "AGENTS.md", "one\r\ntwo\r\n  \n");
 
         assert_eq!(file.body(), "one\ntwo\n");
         assert_eq!(
@@ -372,7 +376,11 @@ mod tests {
             InstructionFile::new(InstructionScope::Global, "AGENTS.md", "agents"),
         ]);
 
-        let labels: Vec<&str> = set.files().iter().map(InstructionFile::path_label).collect();
+        let labels: Vec<&str> = set
+            .files()
+            .iter()
+            .map(InstructionFile::path_label)
+            .collect();
         assert_eq!(labels, vec!["AGENTS.md", "CLAUDE.md"]);
     }
 
@@ -417,7 +425,10 @@ mod tests {
         let discovery = discover_global_instruction_files(&tempdir.path().join("miso.toml"));
 
         assert_eq!(discovery.instructions.files().len(), 1);
-        assert_eq!(discovery.instructions.files()[0].scope(), InstructionScope::Global);
+        assert_eq!(
+            discovery.instructions.files()[0].scope(),
+            InstructionScope::Global
+        );
         assert_eq!(discovery.instructions.files()[0].path_label(), "AGENTS.md");
         assert_eq!(discovery.instructions.files()[0].body(), "global agents\n");
         assert!(discovery.warnings.is_empty());
@@ -456,7 +467,11 @@ mod tests {
 
         assert!(discovery.instructions.files().is_empty());
         assert_eq!(discovery.warnings.len(), 1);
-        assert!(discovery.warnings[0].message.contains("outside config root"));
+        assert!(
+            discovery.warnings[0]
+                .message
+                .contains("outside config root")
+        );
     }
 
     #[test]
@@ -469,7 +484,10 @@ mod tests {
         let discovery = discover_project_instruction_files(&nested);
 
         assert_eq!(discovery.instructions.files().len(), 1);
-        assert_eq!(discovery.instructions.files()[0].scope(), InstructionScope::Local);
+        assert_eq!(
+            discovery.instructions.files()[0].scope(),
+            InstructionScope::Local
+        );
         assert_eq!(discovery.instructions.files()[0].body(), "local\n");
     }
 

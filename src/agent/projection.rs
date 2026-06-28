@@ -1,6 +1,7 @@
 use crate::agent::types::{
     AssistantTurn, Item, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurnStatus,
 };
+use crate::instructions::InstructionSet;
 use crate::prompt::{PromptMode, SystemContext};
 
 const MAX_TOOL_INPUT_CHARS: usize = 8_000;
@@ -50,6 +51,16 @@ pub fn prompt_projection_for_pending_call(
     session: &Session,
 ) -> PromptProjection {
     let system_context = SystemContext::from_prompt_body(mode.prompt());
+    PromptProjection::new(system_context, prompt_turns_for_pending_call(session))
+}
+
+pub fn prompt_projection_for_pending_call_with_instructions(
+    mode: &PromptMode,
+    instructions: &InstructionSet,
+    session: &Session,
+) -> PromptProjection {
+    let system_context =
+        SystemContext::from_prompt_body_and_instructions(mode.prompt(), instructions);
     PromptProjection::new(system_context, prompt_turns_for_pending_call(session))
 }
 
@@ -432,6 +443,30 @@ mod tests {
         let projection = prompt_projection_for_pending_call(&mode, &session);
 
         assert_eq!(projection.system_context().rendered(), "review prompt\n");
+    }
+
+    #[test]
+    fn prompt_projection_composes_instruction_files_into_system_context() {
+        let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
+        let instructions = InstructionSet::new(vec![crate::instructions::InstructionFile::new(
+            crate::instructions::InstructionScope::Global,
+            "AGENTS.md",
+            "global instruction",
+        )]);
+        let session = Session::default();
+
+        let projection =
+            prompt_projection_for_pending_call_with_instructions(&mode, &instructions, &session);
+
+        assert_eq!(
+            projection.system_context().rendered(),
+            concat!(
+                "review prompt\n\n",
+                "## Instruction File: global - AGENTS.md\n\n",
+                "global instruction\n",
+                "## End Instruction File: global - AGENTS.md\n"
+            )
+        );
     }
 
     #[test]
