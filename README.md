@@ -81,6 +81,29 @@ Review the code for correctness, maintainability, and missing tests.
 
 In the UI, use `/mode` to open the Mode picker. Use `Shift-Tab` to cycle to the next Mode without opening the picker.
 
+## Instruction Files
+
+Miso automatically loads supported Instruction Files once at startup and appends them to the active Mode Prompt when building provider-facing System Context. Instruction Files are runtime context only; they are not stored as Session Turns or written into Session records.
+
+Supported filenames:
+
+- `AGENTS.md`
+- `CLAUDE.md`
+
+Global Instruction Files live directly beside `miso.toml` in the Miso config root. With the default config location, Miso checks:
+
+- `~/.config/miso/AGENTS.md`
+- `~/.config/miso/CLAUDE.md`
+
+Project Instruction Files are discovered from the current working directory at startup. Miso includes Git repository-root files, then the nearest ancestor files when they are different from the repository root. Within each scope, `AGENTS.md` is ordered before `CLAUDE.md`.
+
+System Context order is deterministic:
+
+1. Active Mode Prompt
+2. Global Instruction Files
+3. Git repository-root Instruction Files
+4. Nearest local Instruction Files
+
 ## Providers
 
 Current provider profiles:

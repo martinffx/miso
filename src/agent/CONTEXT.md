@@ -20,6 +20,10 @@ _Avoid_: Auth store, config file.
 The serialized durable representation of one Session in the Session Store.
 _Avoid_: Session when the stored form matters.
 
+**Instruction File**:
+Runtime-only context loaded before Agent startup and appended to provider-facing System Context for future calls. Instruction Files do not become Turns, Items, or Session Record content.
+_Avoid_: User Turn, System Turn, durable Session history.
+
 **Turn**:
 The canonical ordered unit inside a Session.
 _Avoid_: Entry, message.
