@@ -167,6 +167,8 @@ pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
 pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
 pub const COMPOSER_CMD_PICKER_INACTIVE: &str = "miso.composer.picker.inactive";
+pub const COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR: &str =
+    "miso.composer.file_reference.replacement";
 pub const COMPOSER_THEME_ATTR: &str = "miso.composer.theme";
 
 impl Default for Composer {
@@ -232,6 +234,53 @@ impl Composer {
         self.line_count = 1;
         self.cursor_column_hint = Some(0);
         self.cursor_index_hint = Some(0);
+    }
+
+    fn replace_active_file_reference_token(&mut self, path: &str) {
+        let text = self.current_text();
+        let chars = text.chars().collect::<Vec<_>>();
+        let cursor = self
+            .cursor_index_hint
+            .or(self.cursor_column_hint)
+            .unwrap_or(chars.len())
+            .min(chars.len());
+        let token_start = chars[..cursor]
+            .iter()
+            .rposition(|ch| ch.is_whitespace())
+            .map_or(0, |index| index + 1);
+
+        if chars.get(token_start) != Some(&'@') {
+            return;
+        }
+
+        let replacement = Self::format_file_reference_token(path);
+        let suffix_len = chars.len().saturating_sub(cursor);
+        let prefix = chars[..token_start].iter().collect::<String>();
+        let suffix = chars[cursor..].iter().collect::<String>();
+        let next_text = format!("{prefix}{replacement} {suffix}");
+
+        self.component = Self::textarea(self.theme.clone());
+        self.component.paste(&next_text);
+        for _ in 0..suffix_len {
+            let _ = self.component.perform(Cmd::Move(Direction::Left));
+        }
+        self.line_count = Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
+
+        let next_cursor = token_start + replacement.chars().count() + 1;
+        self.cursor_index_hint = Some(next_cursor);
+        if next_text.contains('\n') {
+            self.cursor_column_hint = None;
+        } else {
+            self.cursor_column_hint = Some(next_cursor);
+        }
+    }
+
+    fn format_file_reference_token(path: &str) -> String {
+        if path.chars().any(char::is_whitespace) && !path.contains('"') {
+            format!("@\"{path}\"")
+        } else {
+            format!("@{path}")
+        }
     }
 
     fn apply_theme(&mut self, theme: UiTheme) {
@@ -497,6 +546,13 @@ impl Component for Composer {
             && let AttrValue::String(theme_name) = value
         {
             self.apply_theme(resolve(&theme_name));
+            return;
+        }
+
+        if attr == Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR)
+            && let AttrValue::String(path) = value
+        {
+            self.replace_active_file_reference_token(&path);
             return;
         }
 
