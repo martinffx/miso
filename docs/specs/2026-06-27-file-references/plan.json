@@ -17,7 +17,7 @@
             "Runtime cwd source from StartupSelectionMetadata.current_working_directory",
             "Current dependency list in Cargo.toml"
           ],
-          "description": "Create a UI-local file reference search module that scans the runtime current working directory and returns regular files as relative paths. The scanner must respect .gitignore, skip hidden files and dot-directories, not follow symlinks, and cap scan work/results to avoid pathological large-directory behavior. Add ignore and nucleo dependencies if needed for this feature slice.",
+          "description": "Create a UI-local file reference search module that scans the runtime current working directory and returns regular files as relative paths. The scanner must respect .gitignore, include hidden files and dot-directories except VCS metadata directories, not follow symlinks, and cap scan work/results to avoid pathological large-directory behavior. Add ignore and nucleo dependencies if needed for this feature slice.",
           "files": {
             "create": [
               "src/ui/realm/file_reference.rs"
@@ -30,8 +30,8 @@
           },
           "validation": {
             "tests": [
-              "hidden files are excluded",
-              "files under dot-directories are excluded",
+              "hidden files are included",
+              "files under dot-directories are included",
               "gitignored files are excluded",
               "directories are excluded",
               "symlink traversal is not followed",
@@ -333,7 +333,7 @@
             "tests": [
               "cargo test passes",
               "trigger-boundary behavior is covered",
-              "hidden, ignored, symlink, and directory exclusion are covered",
+              "hidden inclusion plus ignored, symlink, and directory exclusion are covered",
               "bare @, no-match Enter, close preservation, and selected-file insertion are covered",
               "whitespace path quoting is covered"
             ],
@@ -369,7 +369,7 @@
             ],
             "acceptance": [
               "File rows show cwd-relative regular files",
-              "Hidden and ignored files do not appear",
+              "Hidden files appear and ignored files do not appear",
               "Structured Agent/UserItem/provider file context remains out of scope"
             ]
           }
