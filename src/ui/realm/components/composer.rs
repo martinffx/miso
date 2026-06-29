@@ -330,6 +330,17 @@ impl Composer {
                 .is_some_and(|ch| ch.is_whitespace())
     }
 
+    fn char_before_cursor(&self) -> Option<char> {
+        let text = self.current_text();
+        let chars = text.chars().collect::<Vec<_>>();
+        let cursor_hint = self.cursor_index_hint.or(self.cursor_column_hint)?;
+        let cursor = cursor_hint.min(chars.len());
+        cursor
+            .checked_sub(1)
+            .and_then(|index| chars.get(index))
+            .copied()
+    }
+
     fn update_cursor_hint_after_paste(&mut self, previous_text: &str, inserted_text: &str) {
         let current_text = self.current_text();
         self.cursor_index_hint = self.cursor_index_hint.map(|cursor| {
@@ -623,13 +634,26 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                         code: Key::Backspace,
                         ..
                     } => {
+                        let deleted_char = self.char_before_cursor();
                         let previous_text = self.current_text();
                         let action = ComposerAction::Delete;
                         let result = self.perform(Cmd::Delete);
                         let _ = self.changed_msg(result);
                         self.update_cursor_hint(&action, &previous_text);
+                        tracing::debug!(
+                            target: "miso::file_reference",
+                            deleted_char = ?deleted_char,
+                            trigger_removed = deleted_char == Some('@'),
+                            query_changed = deleted_char
+                                .is_some_and(|ch| ch != '@' && ch != '\n' && ch != '\r'),
+                            composer_text = %self.current_text(),
+                            "[DEBUG-file-ref] composer file picker backspace"
+                        );
                         return Some(UiMsg::FilePickerBackspace {
                             line_count: self.line_count(),
+                            trigger_removed: deleted_char == Some('@'),
+                            query_changed: deleted_char
+                                .is_some_and(|ch| ch != '@' && ch != '\n' && ch != '\r'),
                         });
                     }
                     KeyEvent {
@@ -641,6 +665,12 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                         let result = self.perform(Cmd::Type(*ch));
                         let _ = self.changed_msg(result);
                         self.update_cursor_hint(&action, &previous_text);
+                        tracing::debug!(
+                            target: "miso::file_reference",
+                            ch = %*ch,
+                            composer_text = %self.current_text(),
+                            "[DEBUG-file-ref] composer file picker char"
+                        );
                         return Some(UiMsg::FilePickerAppend {
                             ch: *ch,
                             line_count: self.line_count(),
@@ -676,6 +706,12 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             let result = self.perform(Cmd::Type('@'));
             let _ = self.changed_msg(result);
             self.update_cursor_hint(&action, &previous_text);
+            tracing::debug!(
+                target: "miso::file_reference",
+                previous_text,
+                composer_text = %self.current_text(),
+                "[DEBUG-file-ref] composer opened file picker trigger"
+            );
             return Some(UiMsg::OpenPicker(PickerKind::Files));
         }
 
@@ -1431,7 +1467,11 @@ mod tests {
 
         assert_eq!(
             composer.on(&key(Key::Backspace)),
-            Some(UiMsg::FilePickerBackspace { line_count: 1 })
+            Some(UiMsg::FilePickerBackspace {
+                line_count: 1,
+                trigger_removed: false,
+                query_changed: true,
+            })
         );
 
         assert_eq!(composer_text(&composer), "@");

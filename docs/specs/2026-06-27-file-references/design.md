@@ -105,6 +105,6 @@ The first version should follow the agreed direction from Codex/OpenCode/Zerosta
 - File matching should use `nucleo` rather than the current `PickerState::visible_items()` substring filter.
 - File matching should consider the full relative path and apply a basename boost so filename hits outrank weaker directory-only matches while still allowing path-based disambiguation.
 - Walking should respect `.gitignore`; `ignore::WalkBuilder` is the obvious dependency if Miso wants Codex/Zerostack-like behavior.
-- V1 should skip hidden files and files under dot-directories in addition to respecting `.gitignore`.
+- V1 should include hidden files and files under dot-directories while still respecting `.gitignore`.
 - V1 should not follow symlinks while scanning; symlink traversal risks leaving the working-directory scope and introducing cycles.
 - Structured file context, line ranges, directories-as-expandable nodes, MCP resources, and agent mentions should remain out of scope for the first file-reference design unless explicitly pulled in later.

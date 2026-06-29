@@ -20,9 +20,19 @@ pub enum UiMsg {
     OpenPicker(PickerKind),
     PickerAppend(char),
     PickerBackspace,
-    FilePickerAppend { ch: char, line_count: usize },
-    FilePickerBackspace { line_count: usize },
-    FileReferenceSearchFinished { generation: u64, files: Vec<String> },
+    FilePickerAppend {
+        ch: char,
+        line_count: usize,
+    },
+    FilePickerBackspace {
+        line_count: usize,
+        trigger_removed: bool,
+        query_changed: bool,
+    },
+    FileReferenceSearchFinished {
+        generation: u64,
+        files: Vec<String>,
+    },
     PickerMoveNext,
     PickerMovePrevious,
     PickerSelect,

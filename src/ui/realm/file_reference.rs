@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher};
 
@@ -30,34 +30,134 @@ pub(crate) fn discover_file_references(
     root: &Path,
     options: FileReferenceSearchOptions,
 ) -> Vec<FileReference> {
+    tracing::debug!(
+        target: "miso::file_reference",
+        root = %root.display(),
+        max_walk_entries = options.max_walk_entries,
+        max_discovered = options.max_discovered,
+        parent_ignore_rules_enabled = false,
+        parent_ignore_files = ?parent_ignore_files(root),
+        "[DEBUG-file-ref] scan start"
+    );
+
     if options.max_walk_entries == 0 || options.max_discovered == 0 {
+        tracing::debug!(
+            target: "miso::file_reference",
+            root = %root.display(),
+            "[DEBUG-file-ref] scan skipped because a limit is zero"
+        );
         return Vec::new();
     }
 
-    let mut files = WalkBuilder::new(root)
-        .hidden(true)
+    let walker = WalkBuilder::new(root)
+        .hidden(false)
         .follow_links(false)
+        .parents(false)
         .require_git(false)
-        .build()
-        .take(options.max_walk_entries)
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_type()
-                .is_some_and(|file_type| file_type.is_file())
-        })
-        .filter_map(|entry| relative_file_reference(root, entry.path()))
-        .collect::<Vec<_>>();
+        .filter_entry(|entry| !is_vcs_metadata_dir(entry))
+        .build();
+
+    let mut walked_entries = 0usize;
+    let mut walk_errors = 0usize;
+    let mut non_files = 0usize;
+    let mut rejected_relative_paths = 0usize;
+    let mut files = Vec::new();
+
+    for result in walker.take(options.max_walk_entries) {
+        walked_entries += 1;
+        let entry = match result {
+            Ok(entry) => entry,
+            Err(error) => {
+                walk_errors += 1;
+                tracing::trace!(
+                    target: "miso::file_reference",
+                    root = %root.display(),
+                    error = %error,
+                    "[DEBUG-file-ref] walk error"
+                );
+                continue;
+            }
+        };
+
+        let file_type = entry.file_type();
+        tracing::trace!(
+            target: "miso::file_reference",
+            root = %root.display(),
+            path = %entry.path().display(),
+            is_file = file_type.is_some_and(|file_type| file_type.is_file()),
+            is_dir = file_type.is_some_and(|file_type| file_type.is_dir()),
+            is_symlink = file_type.is_some_and(|file_type| file_type.is_symlink()),
+            "[DEBUG-file-ref] walked entry"
+        );
+
+        if !file_type.is_some_and(|file_type| file_type.is_file()) {
+            non_files += 1;
+            continue;
+        }
+
+        let Some(file) = relative_file_reference(root, entry.path()) else {
+            rejected_relative_paths += 1;
+            tracing::trace!(
+                target: "miso::file_reference",
+                root = %root.display(),
+                path = %entry.path().display(),
+                "[DEBUG-file-ref] rejected file after relative path conversion"
+            );
+            continue;
+        };
+
+        tracing::trace!(
+            target: "miso::file_reference",
+            root = %root.display(),
+            path = %file.path,
+            "[DEBUG-file-ref] accepted file"
+        );
+        files.push(file);
+    }
 
     files.sort_by(|left, right| left.path.cmp(&right.path));
+    let discovered_before_truncate = files.len();
     files.truncate(options.max_discovered);
+
+    tracing::debug!(
+        target: "miso::file_reference",
+        root = %root.display(),
+        walked_entries,
+        walk_errors,
+        non_files,
+        rejected_relative_paths,
+        discovered_before_truncate,
+        returned = files.len(),
+        sample = ?files.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
+        "[DEBUG-file-ref] scan complete"
+    );
+
     files
 }
 
 pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<FileReference> {
     let query = query.trim();
+    tracing::trace!(
+        target: "miso::file_reference",
+        query,
+        input_count = files.len(),
+        sample = ?files.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
+        "[DEBUG-file-ref] rank start"
+    );
     if query.is_empty() {
-        return files.iter().take(MAX_RANKED_MATCHES).cloned().collect();
+        let ranked = files
+            .iter()
+            .take(MAX_RANKED_MATCHES)
+            .cloned()
+            .collect::<Vec<_>>();
+        tracing::trace!(
+            target: "miso::file_reference",
+            query,
+            output_count = ranked.len(),
+            sample = ?ranked.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
+            "[DEBUG-file-ref] rank complete for empty query"
+        );
+        return ranked;
     }
 
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
@@ -81,11 +181,21 @@ pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<
             .cmp(left_score)
             .then_with(|| left_file.path.cmp(&right_file.path))
     });
-    ranked
+    let ranked = ranked
         .into_iter()
         .take(MAX_RANKED_MATCHES)
         .map(|(file, _)| file)
-        .collect()
+        .collect::<Vec<_>>();
+
+    tracing::trace!(
+        target: "miso::file_reference",
+        query,
+        output_count = ranked.len(),
+        sample = ?ranked.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
+        "[DEBUG-file-ref] rank complete"
+    );
+
+    ranked
 }
 
 fn basename_boost(path: &str, query: &str) -> u32 {
@@ -107,17 +217,51 @@ fn basename_boost(path: &str, query: &str) -> u32 {
 
 fn relative_file_reference(root: &Path, path: &Path) -> Option<FileReference> {
     let relative = path.strip_prefix(root).ok()?;
-    let path = relative
+    let components = relative
         .components()
         .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
+        .collect::<Vec<_>>();
+
+    if components
+        .iter()
+        .any(|component| is_vcs_metadata_component(component.as_ref()))
+    {
+        return None;
+    }
+
+    let path = components.join("/");
 
     if path.is_empty() {
         return None;
     }
 
     Some(FileReference { path })
+}
+
+fn is_vcs_metadata_dir(entry: &DirEntry) -> bool {
+    entry
+        .file_type()
+        .is_some_and(|file_type| file_type.is_dir())
+        && entry
+            .file_name()
+            .to_str()
+            .is_some_and(is_vcs_metadata_component)
+}
+
+fn is_vcs_metadata_component(component: &str) -> bool {
+    matches!(component, ".git" | ".jj" | ".hg" | ".svn")
+}
+
+fn parent_ignore_files(root: &Path) -> Vec<String> {
+    root.ancestors()
+        .skip(1)
+        .filter_map(|ancestor| {
+            let ignore_file = ancestor.join(".gitignore");
+            ignore_file
+                .exists()
+                .then(|| ignore_file.display().to_string())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -154,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn excludes_hidden_files_and_files_under_dot_directories() {
+    fn discovers_hidden_files_and_files_under_dot_directories() {
         let temp = TempDir::new().unwrap();
         write_file(temp.path(), ".env");
         write_file(temp.path(), ".config/secret.toml");
@@ -162,7 +306,7 @@ mod tests {
 
         let paths = discovered_paths(temp.path());
 
-        assert_eq!(paths, ["visible.txt"]);
+        assert_eq!(paths, [".config/secret.toml", ".env", "visible.txt"]);
     }
 
     #[test]
@@ -176,7 +320,36 @@ mod tests {
 
         let paths = discovered_paths(temp.path());
 
-        assert_eq!(paths, ["src/main.rs"]);
+        assert_eq!(paths, [".gitignore", "src/main.rs"]);
+    }
+
+    #[test]
+    fn ignores_parent_gitignore_rules_that_exclude_the_scan_root() {
+        let temp = TempDir::new().unwrap();
+        fs::write(temp.path().join(".gitignore"), ".worktrees/\n").unwrap();
+        let root = temp.path().join(".worktrees/file-references");
+        write_file(&root, ".gitignore");
+        fs::write(root.join(".gitignore"), "target\n").unwrap();
+        write_file(&root, "Cargo.toml");
+        write_file(&root, "src/main.rs");
+        write_file(&root, "target/debug/miso");
+
+        let paths = discovered_paths(&root);
+
+        assert_eq!(paths, [".gitignore", "Cargo.toml", "src/main.rs"]);
+    }
+
+    #[test]
+    fn excludes_vcs_metadata_directories_while_including_other_hidden_files() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), ".env");
+        write_file(temp.path(), ".git/config");
+        write_file(temp.path(), ".jj/repo/store/git_target");
+        write_file(temp.path(), "src/main.rs");
+
+        let paths = discovered_paths(temp.path());
+
+        assert_eq!(paths, [".env", "src/main.rs"]);
     }
 
     #[test]

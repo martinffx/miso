@@ -40,7 +40,7 @@ const ACTIVITY_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
-const MAX_PICKER_STATUS_HEIGHT: u16 = 8;
+const MAX_PICKER_STATUS_HEIGHT: u16 = 10;
 const AGENT_COMMAND_CHANNEL_CLOSED_ERROR: &str = "agent command channel closed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -599,9 +599,19 @@ impl<T: MisoTerminal> Model<T> {
                 self.composer_changed(line_count);
                 self.picker_append(ch);
             }
-            UiMsg::FilePickerBackspace { line_count } => {
+            UiMsg::FilePickerBackspace {
+                line_count,
+                trigger_removed,
+                query_changed,
+            } => {
                 self.composer_changed(line_count);
-                self.picker_backspace();
+                if trigger_removed {
+                    self.close_picker();
+                } else if query_changed {
+                    self.picker_backspace();
+                } else {
+                    self.redraw = true;
+                }
             }
             UiMsg::FileReferenceSearchFinished { generation, files } => {
                 self.finish_file_reference_search(generation, files);
@@ -661,6 +671,13 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn open_picker(&mut self, kind: PickerKind) {
+        tracing::debug!(
+            target: "miso::file_reference",
+            kind = ?kind,
+            cwd = %self.selection_metadata.current_working_directory,
+            generation = self.file_reference_search_generation,
+            "[DEBUG-file-ref] open picker requested"
+        );
         let items = match kind {
             PickerKind::Commands => commands()
                 .iter()
@@ -689,15 +706,45 @@ impl<T: MisoTerminal> Model<T> {
         };
 
         self.picker = Some(PickerState::new(kind, items));
+        tracing::debug!(
+            target: "miso::file_reference",
+            kind = ?kind,
+            picker_query = self.picker.as_ref().map(|picker| picker.query()).unwrap_or(""),
+            visible_count = self
+                .picker
+                .as_ref()
+                .map(|picker| picker.visible_items().len())
+                .unwrap_or_default(),
+            visible_sample = ?self
+                .picker
+                .as_ref()
+                .map(|picker| picker
+                    .visible_items()
+                    .into_iter()
+                    .take(20)
+                    .map(|item| item.value.as_str())
+                    .collect::<Vec<_>>())
+                .unwrap_or_default(),
+            "[DEBUG-file-ref] picker opened"
+        );
         self.set_composer_picker_active(kind);
         self.redraw = true;
     }
 
     fn file_picker_items(&self, query: &str) -> Vec<PickerItem> {
-        rank_file_references(&self.file_references, query)
+        let ranked = rank_file_references(&self.file_references, query)
             .into_iter()
             .map(|file| PickerItem::new(file.path.clone(), file.path, "file"))
-            .collect()
+            .collect::<Vec<_>>();
+        tracing::debug!(
+            target: "miso::file_reference",
+            query,
+            discovered_count = self.file_references.len(),
+            ranked_count = ranked.len(),
+            ranked_sample = ?ranked.iter().take(20).map(|item| item.value.as_str()).collect::<Vec<_>>(),
+            "[DEBUG-file-ref] built file picker items"
+        );
+        ranked
     }
 
     fn file_picker_loading_item() -> PickerItem {
@@ -708,6 +755,13 @@ impl<T: MisoTerminal> Model<T> {
         self.file_reference_search_generation =
             self.file_reference_search_generation.wrapping_add(1);
         self.file_references.clear();
+        tracing::debug!(
+            target: "miso::file_reference",
+            generation = self.file_reference_search_generation,
+            cwd = %self.selection_metadata.current_working_directory,
+            spawn_file_reference_search = self.spawn_file_reference_search,
+            "[DEBUG-file-ref] start file reference search"
+        );
         if !self.spawn_file_reference_search {
             return;
         }
@@ -717,21 +771,59 @@ impl<T: MisoTerminal> Model<T> {
         let tx = self.background_tx.clone();
 
         std::thread::spawn(move || {
+            tracing::debug!(
+                target: "miso::file_reference",
+                generation,
+                root = %root.display(),
+                "[DEBUG-file-ref] background scan thread started"
+            );
             let files = discover_file_references(&root, options)
                 .into_iter()
                 .map(|file| file.path)
                 .collect::<Vec<_>>();
+            tracing::debug!(
+                target: "miso::file_reference",
+                generation,
+                root = %root.display(),
+                file_count = files.len(),
+                sample = ?files.iter().take(20).map(String::as_str).collect::<Vec<_>>(),
+                "[DEBUG-file-ref] background scan thread finished"
+            );
             let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
         });
     }
 
     fn finish_file_reference_search(&mut self, generation: u64, files: Vec<String>) {
+        let current_generation = self.file_reference_search_generation;
+        let picker_kind = self.picker.as_ref().map(PickerState::kind);
+        let picker_query = self
+            .picker
+            .as_ref()
+            .map(|picker| picker.query().to_string())
+            .unwrap_or_default();
+        tracing::debug!(
+            target: "miso::file_reference",
+            generation,
+            current_generation,
+            picker_kind = ?picker_kind,
+            picker_query,
+            file_count = files.len(),
+            sample = ?files.iter().take(20).map(String::as_str).collect::<Vec<_>>(),
+            "[DEBUG-file-ref] search completion received"
+        );
         if generation != self.file_reference_search_generation
             || !self
                 .picker
                 .as_ref()
                 .is_some_and(|picker| picker.kind() == PickerKind::Files)
         {
+            tracing::debug!(
+                target: "miso::file_reference",
+                generation,
+                current_generation = self.file_reference_search_generation,
+                picker_kind = ?self.picker.as_ref().map(PickerState::kind),
+                "[DEBUG-file-ref] search completion ignored"
+            );
             return;
         }
 
@@ -749,11 +841,30 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn refresh_file_picker(&mut self, query: String) {
+        tracing::debug!(
+            target: "miso::file_reference",
+            query,
+            discovered_count = self.file_references.len(),
+            discovered_sample = ?self.file_references.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
+            "[DEBUG-file-ref] refresh file picker start"
+        );
         let items = self.file_picker_items(&query);
         let mut picker = PickerState::new(PickerKind::Files, items);
         for ch in query.chars() {
             picker.append_query(ch);
         }
+        tracing::debug!(
+            target: "miso::file_reference",
+            query = picker.query(),
+            visible_count = picker.visible_items().len(),
+            visible_sample = ?picker
+                .visible_items()
+                .into_iter()
+                .take(20)
+                .map(|item| item.value.as_str())
+                .collect::<Vec<_>>(),
+            "[DEBUG-file-ref] refresh file picker complete"
+        );
         self.picker = Some(picker);
     }
 
@@ -775,6 +886,12 @@ impl<T: MisoTerminal> Model<T> {
                 .map(|picker| picker.query().to_string())
                 .unwrap_or_default();
             query.push(ch);
+            tracing::debug!(
+                target: "miso::file_reference",
+                ch = %ch,
+                query,
+                "[DEBUG-file-ref] file picker append"
+            );
             self.refresh_file_picker(query);
             self.redraw = true;
             return;
@@ -800,6 +917,11 @@ impl<T: MisoTerminal> Model<T> {
                 .map(|picker| picker.query().to_string())
                 .unwrap_or_default();
             query.pop();
+            tracing::debug!(
+                target: "miso::file_reference",
+                query,
+                "[DEBUG-file-ref] file picker backspace"
+            );
             self.refresh_file_picker(query);
             self.redraw = true;
             return;
@@ -1454,6 +1576,17 @@ mod tests {
                 code,
                 modifiers: tuirealm::event::KeyModifiers::NONE,
             }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    fn send_key_with_modifiers<T: MisoTerminal>(
+        model: &mut Model<T>,
+        code: tuirealm::event::Key,
+        modifiers: tuirealm::event::KeyModifiers,
+    ) {
+        let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent { code, modifiers }),
         );
         model.process_realm_messages(msg.into_iter().collect());
     }
@@ -2948,7 +3081,7 @@ mod tests {
 
         assert_eq!(
             Model::<RealmTerminal>::picker_status_height(24, Some(&picker)),
-            8
+            10
         );
         assert_eq!(
             Model::<RealmTerminal>::picker_status_height(5, Some(&picker)),
@@ -3263,12 +3396,97 @@ mod tests {
             ch: 's',
             line_count: 1,
         });
-        model.update(UiMsg::FilePickerBackspace { line_count: 1 });
+        model.update(UiMsg::FilePickerBackspace {
+            line_count: 1,
+            trigger_removed: false,
+            query_changed: true,
+        });
 
         let picker = model.picker.as_ref().unwrap();
         assert_eq!(model.composer_line_count(), 1);
         assert_eq!(picker.query(), "");
         assert_eq!(picker.selected_item().unwrap().value, "src/main.rs");
+    }
+
+    #[test]
+    fn deleting_bare_file_reference_trigger_closes_picker() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        type_text(&mut model, "@");
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Files)
+        );
+
+        send_key(&mut model, tuirealm::event::Key::Backspace);
+
+        assert_eq!(model.composer_text(), "");
+        assert!(model.picker.is_none());
+    }
+
+    #[test]
+    fn deleting_newline_after_bare_file_reference_keeps_picker_open() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        type_text(&mut model, "@");
+        send_key_with_modifiers(
+            &mut model,
+            tuirealm::event::Key::Enter,
+            tuirealm::event::KeyModifiers::SHIFT,
+        );
+        assert_eq!(model.composer_text(), "@\n");
+
+        send_key(&mut model, tuirealm::event::Key::Backspace);
+
+        assert_eq!(model.composer_text(), "@");
+        assert_eq!(
+            model.picker.as_ref().map(PickerState::kind),
+            Some(PickerKind::Files)
+        );
+    }
+
+    #[test]
+    fn deleting_newline_after_file_reference_query_preserves_picker_query() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/foo.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        type_text(&mut model, "@foo");
+        finish_file_search(&mut model, &["src/foo.rs"]);
+        send_key_with_modifiers(
+            &mut model,
+            tuirealm::event::Key::Enter,
+            tuirealm::event::KeyModifiers::SHIFT,
+        );
+        assert_eq!(model.composer_text(), "@foo\n");
+
+        send_key(&mut model, tuirealm::event::Key::Backspace);
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(model.composer_text(), "@foo");
+        assert_eq!(picker.query(), "foo");
+        assert_eq!(picker.selected_item().unwrap().value, "src/foo.rs");
+    }
+
+    #[test]
+    fn backspacing_file_reference_query_with_spaces_updates_query_without_closing() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "tests/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        type_text(&mut model, "@tests main");
+        finish_file_search(&mut model, &["tests/main.rs"]);
+
+        send_key(&mut model, tuirealm::event::Key::Backspace);
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(model.composer_text(), "@tests mai");
+        assert_eq!(picker.query(), "tests mai");
+        assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
     }
 
     #[test]
