@@ -208,6 +208,7 @@ fn main() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to resolve project");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
+    let project_repo_root = project.repo_root().map(std::path::Path::to_path_buf);
     let session_store = miso::session_store::SessionStore::from_config_root(
         config_path
             .parent()
@@ -215,7 +216,11 @@ fn main() -> std::io::Result<()> {
             .to_path_buf(),
         project,
     );
-    let instruction_set = load_startup_instruction_set(&config_path, &current_working_directory);
+    let instruction_set = load_startup_instruction_set(
+        &config_path,
+        &current_working_directory,
+        project_repo_root.as_deref(),
+    );
     let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
     miso::agent::session_runtime::SessionRuntime::validate_startup(&session_store, startup_mode)
         .map_err(|e| {
@@ -266,9 +271,13 @@ fn main() -> std::io::Result<()> {
 fn load_startup_instruction_set(
     config_path: &std::path::Path,
     current_working_directory: &std::path::Path,
+    project_repo_root: Option<&std::path::Path>,
 ) -> miso::instructions::InstructionSet {
     let global = miso::instructions::discover_global_instruction_files(config_path);
-    let project = miso::instructions::discover_project_instruction_files(current_working_directory);
+    let project = miso::instructions::discover_project_instruction_files(
+        current_working_directory,
+        project_repo_root,
+    );
 
     for warning in global.warnings.iter().chain(project.warnings.iter()) {
         tracing::warn!(

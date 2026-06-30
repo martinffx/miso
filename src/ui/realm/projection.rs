@@ -267,10 +267,15 @@ fn project_assistant_item_block(
     match item {
         Item::Response(_) => None,
         Item::Reasoning(thinking) => {
-            if thinking.text().is_empty() {
+            if thinking.text().is_empty() && thinking.status == ReasoningItemStatus::Completed {
                 return None;
             }
             let title = match thinking.status {
+                ReasoningItemStatus::Running if thinking.text().is_empty() => {
+                    crate::ui::realm::thinking_indicator::running_thinking_placeholder_title(
+                        thinking_tick,
+                    )
+                }
                 ReasoningItemStatus::Running => {
                     crate::ui::realm::thinking_indicator::running_thinking_title(
                         thinking.text(),
@@ -1661,6 +1666,41 @@ mod tests {
                 body: Vec::new(),
             })]
         );
+    }
+
+    #[test]
+    fn running_empty_thinking_items_use_status_placeholder() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![thinking_item("", ReasoningItemStatus::Running)],
+        ));
+
+        let projected = project_session_blocks(&session);
+
+        assert_eq!(
+            projected.blocks,
+            vec![RenderBlock::ItemCard(ItemCard {
+                kind: ItemKind::Thinking,
+                title: "⠋ thinking...".to_string(),
+                summary: None,
+                badge: None,
+                body: Vec::new(),
+            })]
+        );
+    }
+
+    #[test]
+    fn completed_empty_thinking_items_are_hidden() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![thinking_item("", ReasoningItemStatus::Completed)],
+        ));
+
+        let projected = project_session_blocks(&session);
+
+        assert!(projected.blocks.is_empty());
     }
 
     #[test]

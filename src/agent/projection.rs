@@ -46,14 +46,6 @@ impl PromptProjection {
     }
 }
 
-pub fn prompt_projection_for_pending_call(
-    mode: &PromptMode,
-    session: &Session,
-) -> PromptProjection {
-    let system_context = SystemContext::from_prompt_body(mode.prompt());
-    PromptProjection::new(system_context, prompt_turns_for_pending_call(session))
-}
-
 pub fn prompt_projection_for_pending_call_with_instructions(
     mode: &PromptMode,
     instructions: &InstructionSet,
@@ -440,7 +432,9 @@ mod tests {
         let mode = PromptMode::new("review", "Review", "review prompt\r\n\r\n").unwrap();
         let session = Session::default();
 
-        let projection = prompt_projection_for_pending_call(&mode, &session);
+        let instructions = InstructionSet::default();
+        let projection =
+            prompt_projection_for_pending_call_with_instructions(&mode, &instructions, &session);
 
         assert_eq!(projection.system_context().rendered(), "review prompt\n");
     }
@@ -482,7 +476,9 @@ mod tests {
         };
         let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
 
-        let projection = prompt_projection_for_pending_call(&mode, &session);
+        let instructions = InstructionSet::default();
+        let projection =
+            prompt_projection_for_pending_call_with_instructions(&mode, &instructions, &session);
 
         assert_eq!(
             projection.turns(),
@@ -529,7 +525,9 @@ mod tests {
         };
         let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
 
-        let projection = prompt_projection_for_pending_call(&mode, &session);
+        let instructions = InstructionSet::default();
+        let projection =
+            prompt_projection_for_pending_call_with_instructions(&mode, &instructions, &session);
 
         assert_eq!(
             projection.turns(),

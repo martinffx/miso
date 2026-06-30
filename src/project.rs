@@ -10,6 +10,7 @@ pub struct ProjectKey(String);
 pub struct Project {
     key: ProjectKey,
     branch: Option<String>,
+    repo_root: Option<PathBuf>,
 }
 
 impl ProjectKey {
@@ -28,6 +29,7 @@ impl Project {
         Ok(Self {
             key: ProjectKey(project_key(name_source, git_common_dir)),
             branch,
+            repo_root: Some(repo_root.to_path_buf()),
         })
     }
 
@@ -35,6 +37,7 @@ impl Project {
         Ok(Self {
             key: ProjectKey(project_key(cwd, cwd)),
             branch: None,
+            repo_root: None,
         })
     }
 
@@ -68,6 +71,10 @@ impl Project {
 
     pub fn branch(&self) -> Option<&str> {
         self.branch.as_deref()
+    }
+
+    pub fn repo_root(&self) -> Option<&Path> {
+        self.repo_root.as_deref()
     }
 }
 

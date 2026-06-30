@@ -646,6 +646,14 @@ async fn handle_stream_event(
             }
             StreamEventAction::Continue
         }
+        Some(ProviderEvent::ReasoningStarted { provider_id }) => {
+            accept_submitting_turn_on_first_provider_event(session);
+            session.start_reasoning_item(provider_id);
+            if !send_snapshot(event_tx, session).await {
+                return StreamEventAction::Shutdown;
+            }
+            StreamEventAction::Continue
+        }
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
             accept_submitting_turn_on_first_provider_event(session);
             session.complete_reasoning_item(

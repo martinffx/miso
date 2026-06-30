@@ -503,6 +503,18 @@ impl Session {
             return;
         };
 
+        if let Some(Item::Reasoning(reasoning)) = assistant.items.iter_mut().rev().find(|item| {
+            matches!(
+                item,
+                Item::Reasoning(reasoning)
+                    if reasoning.status == ReasoningItemStatus::Running
+                        && reasoning.provider_id == provider_id
+            )
+        }) {
+            reasoning.summary.push_str(delta);
+            return;
+        }
+
         match assistant.items.last_mut() {
             Some(Item::Reasoning(reasoning))
                 if reasoning.status == ReasoningItemStatus::Running =>
@@ -520,6 +532,27 @@ impl Session {
         }
     }
 
+    pub fn start_reasoning_item(&mut self, provider_id: Option<String>) {
+        let Some(assistant) = self.streaming_assistant_turn_mut() else {
+            return;
+        };
+
+        if assistant.items.iter().any(|item| {
+            matches!(
+                item,
+                Item::Reasoning(reasoning)
+                    if reasoning.status == ReasoningItemStatus::Running
+                        && reasoning.provider_id == provider_id
+            )
+        }) {
+            return;
+        }
+
+        let mut reasoning = ReasoningItem::new("", ReasoningItemStatus::Running);
+        reasoning.provider_id = provider_id;
+        assistant.items.push(Item::Reasoning(reasoning));
+    }
+
     pub fn complete_reasoning_item(
         &mut self,
         provider_id: Option<String>,
@@ -531,12 +564,27 @@ impl Session {
             return;
         };
 
-        if let Some(Item::Reasoning(reasoning)) = assistant
-            .items
-            .iter_mut()
-            .rev()
-            .find(|item| matches!(item, Item::Reasoning(reasoning) if reasoning.status == ReasoningItemStatus::Running))
-        {
+        if let Some(Item::Reasoning(reasoning)) = assistant.items.iter_mut().rev().find(|item| {
+            matches!(
+                item,
+                Item::Reasoning(reasoning)
+                    if reasoning.status == ReasoningItemStatus::Running
+                        && reasoning.provider_id == provider_id
+            )
+        }) {
+            if !summaries.is_empty() {
+                reasoning.summary = summaries.join("\n\n");
+            }
+            reasoning.content = content;
+            reasoning.encrypted_content = encrypted_content;
+            reasoning.status = ReasoningItemStatus::Completed;
+            reasoning.ended_at = Some(SystemTime::now());
+            return;
+        }
+
+        if let Some(Item::Reasoning(reasoning)) = assistant.items.iter_mut().rev().find(|item| {
+            matches!(item, Item::Reasoning(reasoning) if reasoning.status == ReasoningItemStatus::Running)
+        }) {
             if reasoning.provider_id.is_none() {
                 reasoning.provider_id = provider_id;
             }
@@ -1541,6 +1589,60 @@ mod tests {
         };
         assert_eq!(reasoning.summary, "I think");
         assert_eq!(assistant.response_text(), "hello");
+    }
+
+    #[test]
+    fn start_reasoning_item_creates_empty_running_reasoning_item() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+
+        session.start_reasoning_item(Some("rs_1".to_string()));
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        let Item::Reasoning(reasoning) = &assistant.items[0] else {
+            panic!("expected reasoning item");
+        };
+
+        assert_eq!(reasoning.status, ReasoningItemStatus::Running);
+        assert_eq!(reasoning.provider_id.as_deref(), Some("rs_1"));
+        assert!(reasoning.summary.is_empty());
+    }
+
+    #[test]
+    fn start_reasoning_item_deduplicates_running_provider_id() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+
+        session.start_reasoning_item(Some("rs_1".to_string()));
+        session.start_reasoning_item(Some("rs_1".to_string()));
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+
+        assert_eq!(assistant.items.len(), 1);
+    }
+
+    #[test]
+    fn append_reasoning_summary_delta_updates_started_reasoning_by_provider_id() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+
+        session.start_reasoning_item(Some("rs_1".to_string()));
+        session.append_response_text("answer");
+        session.append_reasoning_summary_delta(Some("rs_1".to_string()), "checked");
+
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            panic!("expected assistant turn");
+        };
+        let Item::Reasoning(reasoning) = &assistant.items[0] else {
+            panic!("expected reasoning item");
+        };
+
+        assert_eq!(assistant.items.len(), 2);
+        assert_eq!(reasoning.summary, "checked");
     }
 
     #[test]
