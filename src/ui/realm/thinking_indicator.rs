@@ -15,6 +15,10 @@ pub(crate) fn running_thinking_title(text: &str, tick: usize) -> String {
     format!("{} Thought: {}", thinking_spinner_frame(tick), text)
 }
 
+pub(crate) fn running_thinking_placeholder_title(tick: usize) -> String {
+    format!("{} thinking...", thinking_spinner_frame(tick))
+}
+
 pub(crate) fn completed_thinking_title(
     text: &str,
     started_at: Option<SystemTime>,
@@ -62,6 +66,12 @@ mod tests {
             running_thinking_title("Determining the next steps", 5),
             "⠴ Thought: Determining the next steps"
         );
+    }
+
+    #[test]
+    fn running_thinking_placeholder_title_uses_braille_spinner_and_lowercase_label() {
+        assert_eq!(running_thinking_placeholder_title(0), "⠋ thinking...");
+        assert_eq!(running_thinking_placeholder_title(5), "⠴ thinking...");
     }
 
     #[test]

@@ -110,7 +110,7 @@ impl SystemContext {
         }
 
         Self {
-            rendered: canonicalize_prompt_body(&format!("{prompt_body}\n{rendered_instructions}")),
+            rendered: format!("{prompt_body}\n{rendered_instructions}"),
         }
     }
 

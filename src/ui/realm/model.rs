@@ -326,7 +326,10 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn turn_from_session(session: &Session) -> TurnSummary {
-        if session.is_in_flight() || session.has_pending_user_turn() {
+        if session.is_in_flight()
+            || session.has_pending_user_turn()
+            || session.has_submitting_user_turn()
+        {
             TurnSummary::Streaming
         } else if session.has_active_assistant_turn() {
             TurnSummary::AwaitingToolResponse
@@ -2037,6 +2040,22 @@ mod tests {
     fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
         let mut session = Session::default();
         session.append_to_pending_user_turn(UserMessage::new("hello"));
+
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+        assert_eq!(model.turn, TurnSummary::Streaming);
+        assert_eq!(activity_text(&model), "⠋ working...");
+        assert_eq!(status_text(&model), "");
+    }
+
+    #[test]
+    fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
+        let mut session = Session::default();
+        session.create_submitting_user_turn(UserMessage::new("hello"));
 
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))

@@ -8,6 +8,8 @@ pub enum ProviderEvent {
         provider_id: Option<String>,
         delta: String,
     },
+    /// The provider has started a native reasoning item.
+    ReasoningStarted { provider_id: Option<String> },
     /// The provider has finished emitting a native reasoning item.
     ReasoningDone(ProviderReasoningItem),
     // ToolCallStarted, ToolCallArgsDelta, ToolCallComplete are stubbed for v2
@@ -78,6 +80,9 @@ mod tests {
         let _ = ProviderEvent::ReasoningSummaryDelta {
             provider_id: None,
             delta: "thinking".to_string(),
+        };
+        let _ = ProviderEvent::ReasoningStarted {
+            provider_id: Some("rs_1".to_string()),
         };
         let _ = ProviderEvent::ReasoningDone(ProviderReasoningItem {
             provider_id: Some("rs_1".to_string()),

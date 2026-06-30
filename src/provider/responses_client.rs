@@ -140,7 +140,6 @@ pub(crate) struct ResponsesReasoningItem {
     pub(crate) kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) id: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) summary: Vec<ResponsesReasoningSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) content: Option<Vec<ResponsesReasoningContent>>,
@@ -379,13 +378,10 @@ pub(crate) fn parse_response_event(
         "response.reasoning_summary_text.delta" => Ok(payload
             .get("delta")
             .and_then(Value::as_str)
-            .map(|delta| ProviderEvent::ReasoningSummaryDelta {
-                provider_id: payload
-                    .get("item_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                delta: delta.to_string(),
-            })),
+            .map(|delta| reasoning_summary_delta_event(&payload, delta))),
+        "response.reasoning_summary_text.done" => Ok(reasoning_summary_text(&payload)
+            .map(|text| reasoning_summary_delta_event(&payload, text))),
+        "response.output_item.added" => Ok(parse_output_item_added(&payload)),
         "response.output_item.done" => Ok(parse_output_item_done(&payload)),
         "response.content_part.delta" => Ok(extract_content_part_delta(&payload)
             .map(|delta| ProviderEvent::TextDelta(delta.to_string()))),
@@ -430,6 +426,53 @@ pub(crate) fn parse_response_event(
         }
         _ => Ok(None),
     }
+}
+
+fn reasoning_summary_delta_event(payload: &Value, delta: &str) -> ProviderEvent {
+    let item_id = payload
+        .get("item_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let output_index = payload.get("output_index").and_then(|value| value.as_u64());
+    let summary_index = payload
+        .get("summary_index")
+        .and_then(|value| value.as_u64());
+    let text_preview = error_body_preview(delta).unwrap_or_default();
+
+    tracing::trace!(
+        item_id = item_id,
+        output_index = output_index,
+        summary_index = summary_index,
+        text_preview = text_preview,
+        "parsed Responses reasoning summary text"
+    );
+
+    ProviderEvent::ReasoningSummaryDelta {
+        provider_id: payload
+            .get("item_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        delta: delta.to_string(),
+    }
+}
+
+fn reasoning_summary_text(payload: &Value) -> Option<&str> {
+    payload
+        .get("text")
+        .and_then(Value::as_str)
+        .or_else(|| payload.get("delta").and_then(Value::as_str))
+}
+
+fn parse_output_item_added(payload: &Value) -> Option<ProviderEvent> {
+    let item = payload.get("item")?;
+    let item_type = item.get("type").and_then(Value::as_str)?;
+    if item_type != "reasoning" {
+        return None;
+    }
+
+    Some(ProviderEvent::ReasoningStarted {
+        provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
+    })
 }
 
 fn parse_output_item_done(payload: &Value) -> Option<ProviderEvent> {
@@ -732,6 +775,7 @@ pub(crate) fn process_sse_messages(
                     provider = policy.provider_label,
                     backend = policy.backend_label,
                     event_type = message.event.as_deref().unwrap_or("message"),
+                    body_preview = error_body_preview(&message.data).unwrap_or_default(),
                     "ignoring Responses event"
                 );
             }
@@ -850,6 +894,30 @@ mod tests {
                 encrypted_content: Some("encrypted".to_string()),
             })]
         );
+    }
+
+    #[test]
+    fn shared_request_builder_keeps_empty_reasoning_summary_field() {
+        let request = build_request(
+            &projection(
+                "",
+                vec![PromptTurn::Reasoning {
+                    provider_id: Some("rs_1".to_string()),
+                    summaries: Vec::new(),
+                    content: Vec::new(),
+                    encrypted_content: Some("encrypted".to_string()),
+                }],
+            ),
+            &CallSettings::default(),
+            test_policy(),
+        );
+
+        let json = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(json["input"][0]["type"], "reasoning");
+        assert_eq!(json["input"][0]["summary"], serde_json::json!([]));
+        assert_eq!(json["input"][0]["encrypted_content"], "encrypted");
+        assert!(json["input"][0].get("content").is_none());
     }
 
     #[test]
@@ -1037,6 +1105,56 @@ mod tests {
             Some(ProviderEvent::ReasoningSummaryDelta {
                 provider_id: Some("rs_1".to_string()),
                 delta: "checking".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_response_event_maps_reasoning_summary_text_done() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.reasoning_summary_text.done","item_id":"rs_1","output_index":0,"summary_index":0,"text":"checked"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ReasoningSummaryDelta {
+                provider_id: Some("rs_1".to_string()),
+                delta: "checked".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_response_event_maps_reasoning_summary_text_done_delta_fallback() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.reasoning_summary_text.done","item_id":"rs_1","delta":"checked"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ReasoningSummaryDelta {
+                provider_id: Some("rs_1".to_string()),
+                delta: "checked".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_response_event_maps_started_reasoning_item() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_item.added","item":{"id":"rs_1","type":"reasoning","summary":[],"content":[]}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ReasoningStarted {
+                provider_id: Some("rs_1".to_string()),
             })
         );
     }

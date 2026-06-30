@@ -63,6 +63,7 @@ impl InstructionScope {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstructionSet {
     files: Vec<InstructionFile>,
+    rendered: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,19 +99,20 @@ impl InstructionSet {
                 })
                 .then_with(|| left.path_label.cmp(&right.path_label))
         });
-        Self { files }
+        let rendered = files
+            .iter()
+            .map(InstructionFile::rendered)
+            .collect::<Vec<_>>()
+            .join("\n");
+        Self { files, rendered }
     }
 
     pub fn files(&self) -> &[InstructionFile] {
         &self.files
     }
 
-    pub fn rendered(&self) -> String {
-        self.files
-            .iter()
-            .map(InstructionFile::rendered)
-            .collect::<Vec<_>>()
-            .join("\n")
+    pub fn rendered(&self) -> &str {
+        &self.rendered
     }
 }
 
@@ -121,32 +123,38 @@ pub fn discover_global_instruction_files(config_path: &Path) -> InstructionDisco
     discover_instruction_files_in_scope(config_root, config_root, InstructionScope::Global)
 }
 
-pub fn discover_project_instruction_files(cwd: &Path) -> InstructionDiscovery {
+pub fn discover_project_instruction_files(
+    cwd: &Path,
+    repo_root: Option<&Path>,
+) -> InstructionDiscovery {
     let startup_cwd = absolute_startup_path(cwd);
-    let canonical_cwd = match startup_cwd.canonicalize() {
-        Ok(cwd) => cwd,
-        Err(err) => {
-            return InstructionDiscovery {
-                instructions: InstructionSet::default(),
-                warnings: vec![InstructionDiscoveryWarning {
-                    path_label: startup_cwd.display().to_string(),
-                    message: format!("failed to resolve current working directory: {err}"),
-                }],
-            };
-        }
+    if let Err(err) = startup_cwd.canonicalize() {
+        return InstructionDiscovery {
+            instructions: InstructionSet::default(),
+            warnings: vec![InstructionDiscoveryWarning {
+                path_label: startup_cwd.display().to_string(),
+                message: format!("failed to resolve current working directory: {err}"),
+            }],
+        };
+    }
+
+    let repo_root = match repo_root {
+        Some(repo_root) => match repo_root.canonicalize() {
+            Ok(repo_root) => Some(repo_root),
+            Err(err) => {
+                return InstructionDiscovery {
+                    instructions: InstructionSet::default(),
+                    warnings: vec![InstructionDiscoveryWarning {
+                        path_label: repo_root.display().to_string(),
+                        message: format!("failed to resolve git root: {err}"),
+                    }],
+                };
+            }
+        },
+        None => None,
     };
 
     let mut warnings = Vec::new();
-    let repo_root = match crate::project::resolve_git_repo_root(&canonical_cwd) {
-        Ok(repo_root) => repo_root,
-        Err(err) => {
-            warnings.push(InstructionDiscoveryWarning {
-                path_label: startup_cwd.display().to_string(),
-                message: format!("failed to resolve git root: {err}"),
-            });
-            None
-        }
-    };
     let nearest_dir = nearest_instruction_dir(&startup_cwd);
 
     let mut files = Vec::new();
@@ -477,7 +485,7 @@ mod tests {
         std::fs::create_dir(&nested).unwrap();
         std::fs::write(tempdir.path().join("AGENTS.md"), "local").unwrap();
 
-        let discovery = discover_project_instruction_files(&nested);
+        let discovery = discover_project_instruction_files(&nested, None);
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
@@ -495,7 +503,7 @@ mod tests {
         std::fs::create_dir(&nested).unwrap();
         std::fs::write(tempdir.path().join("AGENTS.md"), "repo").unwrap();
 
-        let discovery = discover_project_instruction_files(&nested);
+        let discovery = discover_project_instruction_files(&nested, Some(tempdir.path()));
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
@@ -514,7 +522,7 @@ mod tests {
         init_git_repo(&repo);
         std::fs::write(tempdir.path().join("AGENTS.md"), "local").unwrap();
 
-        let discovery = discover_project_instruction_files(&nested);
+        let discovery = discover_project_instruction_files(&nested, Some(&repo));
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
@@ -535,7 +543,7 @@ mod tests {
         std::fs::write(tempdir.path().join("AGENTS.md"), "repo").unwrap();
         std::fs::write(src.join("AGENTS.md"), "local").unwrap();
 
-        let discovery = discover_project_instruction_files(&nested);
+        let discovery = discover_project_instruction_files(&nested, Some(tempdir.path()));
         let scopes: Vec<InstructionScope> = discovery
             .instructions
             .files()
@@ -555,7 +563,7 @@ mod tests {
         init_git_repo(tempdir.path());
         std::fs::write(tempdir.path().join("AGENTS.md"), "repo").unwrap();
 
-        let discovery = discover_project_instruction_files(tempdir.path());
+        let discovery = discover_project_instruction_files(tempdir.path(), Some(tempdir.path()));
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
@@ -576,7 +584,7 @@ mod tests {
         std::fs::write(work.join("AGENTS.md"), "startup-path").unwrap();
         std::os::unix::fs::symlink(&actual, work.join("link")).unwrap();
 
-        let discovery = discover_project_instruction_files(&work.join("link").join("nested"));
+        let discovery = discover_project_instruction_files(&work.join("link").join("nested"), None);
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(discovery.instructions.files()[0].body(), "startup-path\n");
@@ -594,7 +602,7 @@ mod tests {
         std::os::unix::fs::symlink(src.join("AGENTS.md"), tempdir.path().join("AGENTS.md"))
             .unwrap();
 
-        let discovery = discover_project_instruction_files(&nested);
+        let discovery = discover_project_instruction_files(&nested, Some(tempdir.path()));
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
