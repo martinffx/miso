@@ -53,7 +53,7 @@
             "Current parse_response_event implementation in src/provider/responses_client.rs",
             "OpenRouter and OpenAI Responses reasoning event shapes"
           ],
-          "description": "Extend the shared Responses parser to recognize documented reasoning delta events and emit ProviderEvent::ReasoningDelta. Keep extraction conservative by supporting documented/common text fields only. Treat malformed known reasoning events as ProviderError::Parse.",
+          "description": "Extend the shared Responses parser to recognize documented reasoning delta events and emit the existing ProviderEvent::ReasoningSummaryDelta lifecycle event. Keep extraction conservative by supporting documented/common text fields only. Treat malformed known reasoning events as ProviderError::Parse.",
           "files": {
             "create": [],
             "modify": [
