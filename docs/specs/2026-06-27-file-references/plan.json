@@ -447,6 +447,40 @@
               "Terminal-control sanitization is preserved"
             ]
           }
+        },
+        {
+          "id": "T13",
+          "name": "Cancel stale scans and preserve File Reference cursor boundaries",
+          "depends_on": [
+            "T12"
+          ],
+          "inputs": [
+            "File scan lifecycle in src/ui/realm/model.rs and src/ui/realm/file_reference.rs",
+            "Composer cursor-hint and @ trigger behavior in src/ui/realm/components/composer.rs",
+            "Validated review findings from the File References review"
+          ],
+          "description": "Cooperatively cancel a file scan when its picker is closed or superseded, while retaining generation checks for stale results. Preserve enough cursor information through supported word, deletion, and vertical navigation commands for @ to open at valid token boundaries and for selected paths to replace the active token.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/file_reference.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/composer.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "an obsolete discovery walk stops before its configured work limit",
+              "typing @ at a valid boundary opens the picker after word navigation or deletion",
+              "typing @ at a valid boundary opens the picker after multiline vertical navigation",
+              "cargo test passes"
+            ],
+            "acceptance": [
+              "Closing or reopening the picker does not leave redundant scans running to completion",
+              "Cursor-sensitive File Reference behavior uses the actual cursor position after supported Composer editing commands",
+              "Existing File Reference selection and picker behavior remain unchanged"
+            ]
+          }
         }
       ]
     }
