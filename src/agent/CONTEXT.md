@@ -76,6 +76,14 @@ _Avoid_: Hidden chain-of-thought, raw reasoning tokens, ordinary assistant respo
 A durable Item that represents one tool interaction, including request, status, and result.
 _Avoid_: Tool call event, tool result event as separate durable units.
 
+**Shell Call**:
+One Provider-requested Shell Tool invocation, represented by a Tool Item and correlated by its Provider call identity.
+_Avoid_: Shell session, background job.
+
+**Approval Batch**:
+The Shell Calls emitted by one Provider response that the user reviews before approved calls execute.
+_Avoid_: Provider stream, permission policy.
+
 **Tool Answer**:
 A user-authored or tool-produced response recorded on the matching Tool Item inside the current Assistant Turn.
 _Avoid_: Pending User Turn, steering input, standalone item.

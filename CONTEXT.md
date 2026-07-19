@@ -32,6 +32,14 @@ _Avoid_: Worktree, clone when the storage scope matters.
 The storage-safe identifier derived from a `Project` and used in session-store paths.
 _Avoid_: Project, branch name.
 
+**Workspace Root**:
+The canonical directory where Miso executes a Shell Call: the Git worktree top-level, or canonical launch directory outside Git.
+_Avoid_: Project when referring to command execution.
+
+**Shell Tool**:
+The model-facing tool that requests an approved one-shot Shell Call from the Workspace Root.
+_Avoid_: Bash mode, interactive shell.
+
 **Turn**:
 The canonical ordered unit inside a Session.
 _Avoid_: Entry, message when referring to the product-level session model.

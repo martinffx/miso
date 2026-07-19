@@ -36,6 +36,10 @@ _Avoid_: Provider, Agent, session.
 The normalized stream output emitted by the Provider boundary.
 _Avoid_: Durable Session item.
 
+**Tool Call Event**:
+A ProviderEvent that carries the Provider-issued call identity, tool name, and arguments for Agent-owned execution.
+_Avoid_: Tool Item, which is the durable Agent record.
+
 **Stop Reason**:
 The normalized reason a Provider finished generating output.
 _Avoid_: Session status.
