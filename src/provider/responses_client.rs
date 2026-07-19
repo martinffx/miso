@@ -389,15 +389,15 @@ pub(crate) fn parse_response_event(
         "response.reasoning_summary_text.done" => Ok(reasoning_summary_text(&payload)
             .map(|text| reasoning_summary_delta_event(&payload, text))),
         "response.output_item.added" => parse_output_item_added(provider_label, &payload),
-        "response.output_item.done" => Ok(parse_output_item_done(&payload)),
+        "response.output_item.done" => parse_output_item_done(provider_label, &payload),
         "response.function_call_arguments.delta" => {
             Ok(Some(ProviderEvent::ToolCallArgumentsDelta {
-                item_id: required_string(provider_label, &payload, "item_id")?,
+                item_id: required_non_empty_string(provider_label, &payload, "item_id")?,
                 delta: required_string(provider_label, &payload, "delta")?,
             }))
         }
         "response.function_call_arguments.done" => Ok(Some(ProviderEvent::ToolCallArgumentsDone {
-            item_id: required_string(provider_label, &payload, "item_id")?,
+            item_id: required_non_empty_string(provider_label, &payload, "item_id")?,
             arguments: required_string(provider_label, &payload, "arguments")?,
         })),
         "response.content_part.delta" => Ok(extract_content_part_delta(&payload)
@@ -493,8 +493,8 @@ fn parse_output_item_added(
             provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
         })),
         Some("function_call") => Ok(Some(ProviderEvent::ToolCallStarted {
-            item_id: required_string(provider_label, item, "id")?,
-            call_id: required_string(provider_label, item, "call_id")?,
+            item_id: required_non_empty_string(provider_label, item, "id")?,
+            call_id: required_non_empty_string(provider_label, item, "call_id")?,
             name: required_string(provider_label, item, "name")?,
         })),
         _ => Ok(None),
@@ -515,44 +515,66 @@ fn required_string(
         })
 }
 
-fn parse_output_item_done(payload: &Value) -> Option<ProviderEvent> {
-    let item = payload.get("item")?;
-    let item_type = item.get("type").and_then(Value::as_str)?;
-    if item_type != "reasoning" {
-        return None;
-    }
+fn required_non_empty_string(
+    provider_label: &str,
+    payload: &Value,
+    field: &str,
+) -> Result<String, ProviderError> {
+    required_string(provider_label, payload, field).and_then(|value| {
+        (!value.is_empty()).then_some(value).ok_or_else(|| {
+            ProviderError::Parse(format!(
+                "{provider_label} Responses event has empty {field}"
+            ))
+        })
+    })
+}
 
-    Some(ProviderEvent::ReasoningDone(ProviderReasoningItem {
-        provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
-        summaries: item
-            .get("summary")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-                entry
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .collect(),
-        content: item
-            .get("content")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-                entry
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .collect(),
-        encrypted_content: item
-            .get("encrypted_content")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-    }))
+fn parse_output_item_done(
+    provider_label: &str,
+    payload: &Value,
+) -> Result<Option<ProviderEvent>, ProviderError> {
+    let Some(item) = payload.get("item") else {
+        return Ok(None);
+    };
+
+    match item.get("type").and_then(Value::as_str) {
+        Some("reasoning") => Ok(Some(ProviderEvent::ReasoningDone(ProviderReasoningItem {
+            provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
+            summaries: item
+                .get("summary")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    entry
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect(),
+            content: item
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    entry
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect(),
+            encrypted_content: item
+                .get("encrypted_content")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        }))),
+        Some("function_call") => Ok(Some(ProviderEvent::ToolCallArgumentsDone {
+            item_id: required_non_empty_string(provider_label, item, "id")?,
+            arguments: required_string(provider_label, item, "arguments")?,
+        })),
+        _ => Ok(None),
+    }
 }
 
 fn extract_content_part_delta(payload: &Value) -> Option<&str> {
@@ -1247,6 +1269,23 @@ mod tests {
     }
 
     #[test]
+    fn parse_response_event_maps_completed_function_call_item() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call","arguments":"{\"path\":\"README.md\"}"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ToolCallArgumentsDone {
+                item_id: "fc_1".to_string(),
+                arguments: "{\"path\":\"README.md\"}".to_string(),
+            })
+        );
+    }
+
+    #[test]
     fn parse_response_event_maps_function_call_start() {
         let event = parse_response_event(
             test_policy().provider_label,
@@ -1320,6 +1359,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_response_event_rejects_function_call_start_with_empty_correlation_ids() {
+        for event in [
+            r#"{"type":"response.output_item.added","item":{"id":"","type":"function_call","call_id":"call_1","name":"read_file"}}"#,
+            r#"{"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"","name":"read_file"}}"#,
+        ] {
+            let err = parse_response_event(test_policy().provider_label, event).unwrap_err();
+
+            assert!(matches!(err, ProviderError::Parse(_)));
+        }
+    }
+
+    #[test]
     fn parse_response_event_maps_function_call_arguments_delta() {
         let event = parse_response_event(
             test_policy().provider_label,
@@ -1359,6 +1410,17 @@ mod tests {
     }
 
     #[test]
+    fn parse_response_event_rejects_function_call_arguments_delta_with_empty_item_id() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.function_call_arguments.delta","item_id":"","delta":"{}"}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
     fn parse_response_event_maps_function_call_arguments_done() {
         let event = parse_response_event(
             test_policy().provider_label,
@@ -1391,6 +1453,17 @@ mod tests {
         let err = parse_response_event(
             test_policy().provider_label,
             r#"{"type":"response.function_call_arguments.done","item_id":"fc_1"}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
+    fn parse_response_event_rejects_function_call_arguments_done_with_empty_item_id() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.function_call_arguments.done","item_id":"","arguments":"{}"}"#,
         )
         .unwrap_err();
 
@@ -1536,7 +1609,7 @@ mod tests {
         let mut decoder = SseDecoder::default();
         let events = process_sse_messages(
             &mut decoder,
-            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.reasoning.delta\",\"item_id\":\"rs_1\",\"delta\":\"raw reasoning\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
+            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.reasoning.delta\",\"item_id\":\"rs_1\",\"delta\":\"raw reasoning\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}}\n\ndata: {\"type\":\"response.completed\"}\n\n",
             test_policy(),
         )
         .unwrap();
@@ -1560,6 +1633,10 @@ mod tests {
                 ProviderEvent::ToolCallArgumentsDelta {
                     item_id: "fc_1".to_string(),
                     delta: "{\"path\":\"".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "fc_1".to_string(),
+                    arguments: "{\"path\":\"README.md\"}".to_string(),
                 },
                 ProviderEvent::ToolCallArgumentsDone {
                     item_id: "fc_1".to_string(),

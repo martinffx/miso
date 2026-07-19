@@ -673,6 +673,7 @@ async fn handle_stream_event(
             | ProviderEvent::ToolCallArgumentsDelta { .. }
             | ProviderEvent::ToolCallArgumentsDone { .. },
         ) => {
+            // Provider-only event support is intentionally ahead of Agent persistence and rendering.
             accept_submitting_turn_on_first_provider_event(session);
             StreamEventAction::Continue
         }

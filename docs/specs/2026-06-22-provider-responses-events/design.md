@@ -54,7 +54,7 @@ The immediate problem is provider-boundary correctness: `src/provider/` should p
 - `Provider` remains the seam consumed by the Agent.
 - `ProviderEvent` remains the only provider stream output type.
 - No tool execution or tool policy belongs in this slice.
-- Unknown Responses event types remain ignored unless they represent parse errors for a known supported event.
+- Existing event shapes retain their tolerant parsing behavior. Unknown event types and unsupported item types remain ignored; malformed newly supported reasoning and function-call event shapes return `ProviderError::Parse`.
 - Existing terminal behavior must not change because the Agent will ignore or fail to compile on new variants until a later Agent slice handles them. Implementation should update any provider-only tests, but full Agent handling is intentionally deferred.
 
 ## Context
@@ -133,7 +133,7 @@ Notes:
 - `ReasoningStarted` and `ReasoningDone` model Responses reasoning lifecycle items.
 - `ToolCallStarted` is emitted from `response.output_item.added` when `item.type == "function_call"` and carries `item.id`, `item.call_id`, and `item.name`.
 - `ToolCallArgumentsDelta` is emitted from `response.function_call_arguments.delta` and correlates with `item_id`.
-- `ToolCallArgumentsDone` is emitted from `response.function_call_arguments.done` and correlates with `item_id`.
+- `ToolCallArgumentsDone` is emitted from `response.function_call_arguments.done` and `response.output_item.done` for function-call items, and correlates with `item_id`. Consumers must tolerate duplicate completion events when a provider emits both shapes.
 
 Alternative naming if preferred:
 - `ToolCallDelta` instead of `ToolCallArgumentsDelta`
@@ -210,6 +210,8 @@ Cons:
 Why it loses:
 - it adds abstraction pressure without a current consumer inside the provider boundary
 
-## Open Questions
+## Parser Compatibility
 
-- Malformed known Responses events return `ProviderError::Parse`; unknown event types remain ignored.
+- Existing Responses event shapes preserve their lenient handling of malformed payloads.
+- Newly supported reasoning and function-call event shapes return `ProviderError::Parse` when required fields are missing or tool-call correlation IDs are empty.
+- Unknown event types and unsupported output item types remain ignored.
