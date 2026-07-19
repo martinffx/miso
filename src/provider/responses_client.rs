@@ -1471,4 +1471,64 @@ mod tests {
             ] if delta == "hi"
         ));
     }
+
+    #[test]
+    fn mixed_events_preserve_order_until_completion() {
+        let mut decoder = SseDecoder::default();
+        let events = process_sse_messages(
+            &mut decoder,
+            b"data: {\"type\":\"response.reasoning.delta\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"call_id\":\"call_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"call_1\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
+            test_policy(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            events,
+            vec![
+                ProviderEvent::ReasoningDelta("checking inputs".to_string()),
+                ProviderEvent::ToolCallStarted {
+                    call_id: "call_1".to_string(),
+                    name: "read_file".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDelta {
+                    call_id: "call_1".to_string(),
+                    delta: "{\"path\":\"".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    call_id: "call_1".to_string(),
+                    arguments: "{\"path\":\"README.md\"}".to_string(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_events_before_failure_are_preserved() {
+        let mut decoder = SseDecoder::default();
+        let events = process_sse_messages(
+            &mut decoder,
+            b"data: {\"type\":\"response.reasoning.delta\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\"}}}\n\n",
+            test_policy(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            events,
+            vec![
+                ProviderEvent::ReasoningDelta("checking inputs".to_string()),
+                ProviderEvent::ToolCallStarted {
+                    call_id: "call_1".to_string(),
+                    name: "read_file".to_string(),
+                },
+                ProviderEvent::Error(ProviderError::Api {
+                    message: "denied".to_string(),
+                    status_code: None,
+                    error_code: None,
+                }),
+            ]
+        );
+    }
 }
