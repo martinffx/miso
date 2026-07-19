@@ -1027,6 +1027,49 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
 }
 
 #[tokio::test]
+async fn raw_reasoning_first_event_marks_submitting_user_turn_done() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            ProviderEvent::ReasoningTextDelta {
+                provider_id: Some("rs_1".to_string()),
+                delta: "raw reasoning".to_string(),
+            },
+            ProviderEvent::Error(ProviderError::Api {
+                message: "model error".to_string(),
+                status_code: Some(500),
+                error_code: None,
+            }),
+        ])],
+        ProviderObservations::default(),
+    );
+
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("test")))
+        .unwrap();
+
+    let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert!(session.pending_user_turn_id().is_none());
+}
+
+#[tokio::test]
 async fn tool_response_completes_the_matching_tool_item_output() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);

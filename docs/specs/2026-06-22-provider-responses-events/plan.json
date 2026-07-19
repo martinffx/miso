@@ -17,7 +17,7 @@
             "Current ProviderEvent definition in src/provider/types.rs",
             "Provider glossary in src/provider/CONTEXT.md"
           ],
-          "description": "Extend ProviderEvent with provider-neutral tool-call variants: ToolCallStarted with item_id, call_id, and name; ToolCallArgumentsDelta with item_id and delta; and ToolCallArgumentsDone with item_id and arguments. Existing reasoning lifecycle, text, done, and error variants remain unchanged.",
+          "description": "Extend ProviderEvent with a provider-neutral ReasoningTextDelta variant for raw reasoning content, plus tool-call variants: ToolCallStarted with item_id, call_id, and name; ToolCallArgumentsDelta with item_id and delta; and ToolCallArgumentsDone with item_id and arguments. Existing reasoning lifecycle, text, done, and error variants remain unchanged.",
           "files": {
             "create": [],
             "modify": [
@@ -53,7 +53,7 @@
             "Current parse_response_event implementation in src/provider/responses_client.rs",
             "OpenRouter and OpenAI Responses reasoning event shapes"
           ],
-          "description": "Extend the shared Responses parser to recognize documented reasoning delta events and emit the existing ProviderEvent::ReasoningSummaryDelta lifecycle event. Keep extraction conservative by supporting documented/common text fields only. Treat malformed known reasoning events as ProviderError::Parse.",
+          "description": "Extend the shared Responses parser to recognize raw OpenRouter response.reasoning.delta events as ProviderEvent::ReasoningTextDelta and visible reasoning summary delta events as ProviderEvent::ReasoningSummaryDelta. Keep extraction conservative by supporting documented/common text fields only. Treat malformed known reasoning events as ProviderError::Parse.",
           "files": {
             "create": [],
             "modify": [
@@ -62,7 +62,8 @@
           },
           "validation": {
             "tests": [
-              "reasoning delta events map to the existing reasoning lifecycle variants",
+              "raw reasoning deltas map to ReasoningTextDelta without being conflated with visible summary deltas",
+              "visible reasoning summary delta events map to the existing reasoning lifecycle variants",
               "a malformed known reasoning event returns ProviderError::Parse",
               "unknown non-reasoning events still return Ok(None)"
             ],
@@ -254,7 +255,7 @@
             "Provider-only scope constraints from the approved design",
             "The expanded ProviderEvent contract from T1"
           ],
-          "description": "Update downstream exhaustive matches only as needed to keep the project compiling after the ProviderEvent expansion. Ignore the new reasoning and tool-call events without persisting items, appending response text, finalizing turns, or changing runtime behavior. This task is compile compatibility only and not Agent feature work.",
+          "description": "Update downstream exhaustive matches only as needed to keep the project compiling after the ProviderEvent expansion. Ignore raw reasoning, reasoning lifecycle, and tool-call events without persisting items, appending response text, finalizing turns, or changing runtime behavior. This task is compile compatibility only and not Agent feature work.",
           "files": {
             "create": [],
             "modify": [

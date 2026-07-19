@@ -8,6 +8,11 @@ pub enum ProviderEvent {
         provider_id: Option<String>,
         delta: String,
     },
+    /// A chunk of provider reasoning content that is not a visible summary.
+    ReasoningTextDelta {
+        provider_id: Option<String>,
+        delta: String,
+    },
     /// The provider has started a native reasoning item.
     ReasoningStarted { provider_id: Option<String> },
     /// The provider has finished emitting a native reasoning item.
@@ -89,6 +94,10 @@ mod tests {
         let _ = ProviderEvent::ReasoningSummaryDelta {
             provider_id: None,
             delta: "thinking".to_string(),
+        };
+        let _ = ProviderEvent::ReasoningTextDelta {
+            provider_id: Some("rs_1".to_string()),
+            delta: "raw reasoning".to_string(),
         };
         let _ = ProviderEvent::ReasoningStarted {
             provider_id: Some("rs_1".to_string()),
