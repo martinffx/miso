@@ -35,7 +35,7 @@ The immediate problem is provider-boundary correctness: `src/provider/` should p
 
 **US-2: Surface reasoning activity**
 - As an Agent implementer, I want provider reasoning output normalized into events, so that future Agent work can update `ThinkingItem`s without parsing provider JSON.
-- Given a Responses stream emits reasoning deltas or final reasoning summaries, when the provider parses it, then it emits normalized reasoning events.
+- Given a Responses stream emits raw reasoning deltas, visible reasoning summary deltas, or final reasoning summaries, when the provider parses it, then it emits normalized reasoning events.
 - Priority: must.
 
 **US-3: Surface tool-call activity**
@@ -64,6 +64,7 @@ The immediate problem is provider-boundary correctness: `src/provider/` should p
 ```rust
 ProviderEvent::TextDelta(String)
 ProviderEvent::ReasoningSummaryDelta { provider_id, delta }
+ProviderEvent::ReasoningTextDelta { provider_id, delta }
 ProviderEvent::ReasoningStarted { provider_id }
 ProviderEvent::ReasoningDone(ProviderReasoningItem)
 ProviderEvent::Done { stop_reason }
@@ -88,6 +89,8 @@ OpenRouter docs show relevant streaming event types:
 - `response.output_item.added` with `item.type == "function_call"`
 - `response.function_call_arguments.done`
 
+Raw `response.reasoning.delta` content is distinct from visible reasoning summaries and is normalized as `ReasoningTextDelta`.
+
 OpenAI docs show the same high-level Responses item model:
 - `reasoning` output items
 - `function_call` output items
@@ -106,6 +109,10 @@ The provider layer remains an effectful adapter. It does not own Agent state or 
 Recommended `ProviderEvent` additions:
 
 ```rust
+ReasoningTextDelta {
+    provider_id: Option<String>,
+    delta: String,
+},
 ToolCallStarted {
     item_id: String,
     call_id: String,
@@ -122,7 +129,8 @@ ToolCallArgumentsDone {
 ```
 
 Notes:
-- Existing `ReasoningSummaryDelta`, `ReasoningStarted`, and `ReasoningDone` model the Responses reasoning lifecycle.
+- `ReasoningTextDelta` preserves raw provider reasoning separately from visible `ReasoningSummaryDelta` content.
+- `ReasoningStarted` and `ReasoningDone` model Responses reasoning lifecycle items.
 - `ToolCallStarted` is emitted from `response.output_item.added` when `item.type == "function_call"` and carries `item.id`, `item.call_id`, and `item.name`.
 - `ToolCallArgumentsDelta` is emitted from `response.function_call_arguments.delta` and correlates with `item_id`.
 - `ToolCallArgumentsDone` is emitted from `response.function_call_arguments.done` and correlates with `item_id`.
@@ -141,6 +149,7 @@ Provider stream contract expands from text-only to event-rich:
 pub enum ProviderEvent {
     TextDelta(String),
     ReasoningSummaryDelta { provider_id: Option<String>, delta: String },
+    ReasoningTextDelta { provider_id: Option<String>, delta: String },
     ReasoningStarted { provider_id: Option<String> },
     ReasoningDone(ProviderReasoningItem),
     ToolCallStarted { item_id: String, call_id: String, name: String },

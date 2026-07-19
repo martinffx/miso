@@ -379,6 +379,13 @@ pub(crate) fn parse_response_event(
             .get("delta")
             .and_then(Value::as_str)
             .map(|delta| reasoning_summary_delta_event(&payload, delta))),
+        "response.reasoning.delta" => Ok(Some(ProviderEvent::ReasoningTextDelta {
+            provider_id: payload
+                .get("item_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            delta: required_string(provider_label, &payload, "delta")?,
+        })),
         "response.reasoning_summary_text.done" => Ok(reasoning_summary_text(&payload)
             .map(|text| reasoning_summary_delta_event(&payload, text))),
         "response.output_item.added" => parse_output_item_added(provider_label, &payload),
@@ -1143,6 +1150,34 @@ mod tests {
     }
 
     #[test]
+    fn parse_response_event_maps_raw_reasoning_delta() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.reasoning.delta","item_id":"rs_1","delta":"checking inputs"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ReasoningTextDelta {
+                provider_id: Some("rs_1".to_string()),
+                delta: "checking inputs".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_response_event_rejects_raw_reasoning_delta_without_delta() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.reasoning.delta","item_id":"rs_1"}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
     fn parse_response_event_maps_reasoning_summary_text_done() {
         let event = parse_response_event(
             test_policy().provider_label,
@@ -1501,7 +1536,7 @@ mod tests {
         let mut decoder = SseDecoder::default();
         let events = process_sse_messages(
             &mut decoder,
-            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
+            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.reasoning.delta\",\"item_id\":\"rs_1\",\"delta\":\"raw reasoning\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
             test_policy(),
         )
         .unwrap();
@@ -1512,6 +1547,10 @@ mod tests {
                 ProviderEvent::ReasoningSummaryDelta {
                     provider_id: Some("rs_1".to_string()),
                     delta: "checking inputs".to_string(),
+                },
+                ProviderEvent::ReasoningTextDelta {
+                    provider_id: Some("rs_1".to_string()),
+                    delta: "raw reasoning".to_string(),
                 },
                 ProviderEvent::ToolCallStarted {
                     item_id: "fc_1".to_string(),
