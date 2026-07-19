@@ -432,6 +432,55 @@ mod tests {
     }
 
     #[test]
+    fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let shell_id = Uuid::new_v4();
+        let other_id = Uuid::new_v4();
+        let session = Session {
+            turns: vec![Turn::Assistant(AssistantTurn {
+                id: Uuid::new_v4(),
+                started_at: Utc::now(),
+                ended_at: None,
+                items: vec![
+                    Item::Tool(ToolItem {
+                        id: shell_id,
+                        call_id: Some("call_shell".to_string()),
+                        name: "shell".to_string(),
+                        status: ToolItemStatus::AwaitingApproval,
+                        input: "pwd".to_string(),
+                        output: None,
+                    }),
+                    Item::Tool(ToolItem {
+                        id: other_id,
+                        call_id: None,
+                        name: "approval".to_string(),
+                        status: ToolItemStatus::Pending,
+                        input: "Need approval?".to_string(),
+                        output: None,
+                    }),
+                ],
+                status: TurnStatus::AwaitingToolResponse,
+            })],
+            ..Session::default()
+        };
+        let record = record_for(session, Utc::now());
+        store.write(&record).unwrap();
+
+        let (_runtime, resumed) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(record.id)).unwrap();
+
+        assert_eq!(
+            resumed.tool_item_status(shell_id),
+            Some(ToolItemStatus::Interrupted)
+        );
+        assert_eq!(
+            resumed.tool_item_status(other_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+    }
+
+    #[test]
     fn switch_to_interrupts_stored_awaiting_tool_response_turn() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());

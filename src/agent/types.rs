@@ -148,10 +148,13 @@ impl ToolItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToolItemStatus {
     Pending,
+    AwaitingApproval,
     Running,
     Completed,
     Failed,
     Cancelled,
+    Denied,
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -398,7 +401,12 @@ impl Session {
                     matches!(
                         item,
                         Item::Tool(tool)
-                            if matches!(tool.status, ToolItemStatus::Pending | ToolItemStatus::Running)
+                            if matches!(
+                                tool.status,
+                                ToolItemStatus::Pending
+                                    | ToolItemStatus::AwaitingApproval
+                                    | ToolItemStatus::Running
+                            )
                     )
                 })
             })
@@ -828,11 +836,15 @@ impl Session {
             .ok_or(ToolItemUpdateError::UnknownToolItem)?;
 
         match tool.status {
-            ToolItemStatus::Completed | ToolItemStatus::Failed | ToolItemStatus::Cancelled => {
+            ToolItemStatus::Completed
+            | ToolItemStatus::Failed
+            | ToolItemStatus::Cancelled
+            | ToolItemStatus::Denied
+            | ToolItemStatus::Interrupted => {
                 return Err(ToolItemUpdateError::TerminalToolItem);
             }
             ToolItemStatus::Running => return Err(ToolItemUpdateError::RunningToolItem),
-            ToolItemStatus::Pending => {}
+            ToolItemStatus::Pending | ToolItemStatus::AwaitingApproval => {}
         }
 
         tool.status = ToolItemStatus::Completed;
@@ -866,7 +878,9 @@ impl Session {
             if let Item::Tool(tool) = item
                 && matches!(
                     tool.status,
-                    ToolItemStatus::Pending | ToolItemStatus::Running
+                    ToolItemStatus::Pending
+                        | ToolItemStatus::AwaitingApproval
+                        | ToolItemStatus::Running
                 )
             {
                 tool.status = ToolItemStatus::Cancelled;
@@ -929,10 +943,20 @@ impl Session {
                 if let Item::Tool(tool) = item
                     && matches!(
                         tool.status,
-                        ToolItemStatus::Pending | ToolItemStatus::Running
+                        ToolItemStatus::Pending
+                            | ToolItemStatus::AwaitingApproval
+                            | ToolItemStatus::Running
                     )
                 {
-                    tool.status = ToolItemStatus::Cancelled;
+                    tool.status = if tool.name == "shell"
+                        && matches!(
+                            tool.status,
+                            ToolItemStatus::AwaitingApproval | ToolItemStatus::Running
+                        ) {
+                        ToolItemStatus::Interrupted
+                    } else {
+                        ToolItemStatus::Cancelled
+                    };
                 }
             }
             assistant.status = TurnStatus::Interrupted;
@@ -1211,6 +1235,38 @@ mod tests {
                 output: output.map(str::to_string),
             }),
         )
+    }
+
+    #[test]
+    fn tool_items_serialize_provider_call_ids_and_shell_lifecycle_states() {
+        let item = ToolItem {
+            id: Uuid::nil(),
+            call_id: Some("call_123".to_string()),
+            name: "shell".to_string(),
+            status: ToolItemStatus::AwaitingApproval,
+            input: "pwd".to_string(),
+            output: None,
+        };
+
+        let json = serde_json::to_string(&item).unwrap();
+        let round_trip: ToolItem = serde_json::from_str(&json).unwrap();
+
+        assert!(json.contains("call_123"));
+        assert_eq!(round_trip, item);
+    }
+
+    #[test]
+    fn tool_items_without_call_ids_deserialize_as_legacy_records() {
+        let item: ToolItem = serde_json::from_value(serde_json::json!({
+            "id": Uuid::nil(),
+            "name": "shell",
+            "status": "Completed",
+            "input": "pwd",
+            "output": null
+        }))
+        .unwrap();
+
+        assert_eq!(item.call_id, None);
     }
 
     fn reasoning_item(text: &str) -> Item {

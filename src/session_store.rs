@@ -3,8 +3,7 @@ use crate::project::Project;
 use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
 use std::fs;
-use std::io;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
@@ -51,12 +50,15 @@ impl SessionStore {
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("session path has no parent"))?;
-        fs::create_dir_all(parent)?;
+        create_private_directory(parent)?;
+        repair_private_directory(parent)?;
         let json = serde_json::to_string_pretty(record)?;
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
         temporary.write_all(json.as_bytes())?;
+        repair_private_file(temporary.path())?;
         temporary.as_file().sync_all()?;
         temporary.persist(&path).map_err(|error| error.error)?;
+        repair_private_file(&path)?;
         #[cfg(unix)]
         fs::File::open(parent)?.sync_all()?;
         Ok(())
@@ -64,6 +66,9 @@ impl SessionStore {
 
     pub fn read(&self, session_id: Uuid) -> Result<SessionRecord, SessionStoreError> {
         let path = self.session_path(session_id);
+        if let Some(parent) = path.parent() {
+            repair_private_directory(parent)?;
+        }
         let contents = fs::read_to_string(&path).map_err(|err| match err.kind() {
             io::ErrorKind::NotFound => SessionStoreError::NotFound {
                 session_id,
@@ -71,6 +76,7 @@ impl SessionStore {
             },
             _ => SessionStoreError::Io(err),
         })?;
+        repair_private_file(&path)?;
         let record = serde_json::from_str::<SessionRecord>(&contents)?;
         if record.id != session_id {
             return Err(SessionStoreError::Validation(
@@ -86,6 +92,7 @@ impl SessionStore {
         if !dir.exists() {
             return Ok(None);
         }
+        repair_private_directory(&dir)?;
 
         let mut latest: Option<SessionRecord> = None;
         for entry in fs::read_dir(dir)? {
@@ -101,6 +108,7 @@ impl SessionStore {
             else {
                 continue;
             };
+            repair_private_file(&entry.path())?;
             let contents = fs::read_to_string(entry.path())?;
             let record = serde_json::from_str::<SessionRecord>(&contents)?;
             if record.id != expected_id {
@@ -123,6 +131,43 @@ impl SessionStore {
     fn project_dir(&self) -> PathBuf {
         self.root.join("sessions").join(self.project.key().as_str())
     }
+}
+
+#[cfg(unix)]
+fn create_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
+    fs::create_dir_all(path)
+}
+
+#[cfg(unix)]
+fn repair_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn repair_private_directory(_path: &std::path::Path) -> Result<(), io::Error> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn repair_private_file(path: &std::path::Path) -> Result<(), io::Error> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn repair_private_file(_path: &std::path::Path) -> Result<(), io::Error> {
+    Ok(())
 }
 
 #[derive(Debug, Error)]
@@ -253,6 +298,51 @@ mod tests {
         store.write(&record).unwrap();
 
         assert!(store.session_path(record.id).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_store_repairs_private_unix_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("root"), project());
+        let record = session_record(Utc::now());
+
+        store.write(&record).unwrap();
+
+        let path = store.session_path(record.id);
+        let project_dir = path.parent().unwrap();
+        assert_eq!(
+            fs::metadata(project_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        fs::set_permissions(project_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(
+            store.session_path(record.id),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+
+        store.read(record.id).unwrap();
+
+        assert_eq!(
+            fs::metadata(project_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(store.session_path(record.id))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 
     #[test]

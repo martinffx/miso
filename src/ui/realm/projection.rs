@@ -175,10 +175,13 @@ impl BadgeRender {
     fn from_status(status: ToolItemStatus) -> Self {
         match status {
             ToolItemStatus::Pending => Self::new("pending", BadgeTone::Warn),
+            ToolItemStatus::AwaitingApproval => Self::new("awaiting approval", BadgeTone::Warn),
             ToolItemStatus::Running => Self::new("running", BadgeTone::Info),
             ToolItemStatus::Completed => Self::new("completed", BadgeTone::Ok),
             ToolItemStatus::Failed => Self::new("failed", BadgeTone::Bad),
             ToolItemStatus::Cancelled => Self::new("cancelled", BadgeTone::Warn),
+            ToolItemStatus::Denied => Self::new("denied", BadgeTone::Warn),
+            ToolItemStatus::Interrupted => Self::new("interrupted", BadgeTone::Warn),
         }
     }
 }

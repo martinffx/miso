@@ -204,7 +204,15 @@ fn prompt_tool_item_text(tool: &ToolItem) -> Option<String> {
             tool.name,
             bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS)
         )),
-        ToolItemStatus::Pending | ToolItemStatus::Running => None,
+        ToolItemStatus::Denied => Some(format!(
+            "[tool: {}]\ninput: {}\nstatus: denied",
+            tool.name,
+            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS)
+        )),
+        ToolItemStatus::Pending
+        | ToolItemStatus::AwaitingApproval
+        | ToolItemStatus::Running
+        | ToolItemStatus::Interrupted => None,
     }
 }
 
@@ -483,6 +491,23 @@ mod tests {
                 content: Vec::new(),
                 encrypted_content: Some("encrypted".to_string()),
             }]
+        );
+    }
+
+    #[test]
+    fn denied_tool_items_project_their_denial_status() {
+        let tool = ToolItem {
+            id: Uuid::nil(),
+            call_id: Some("call_123".to_string()),
+            name: "shell".to_string(),
+            status: ToolItemStatus::Denied,
+            input: "pwd".to_string(),
+            output: Some("denied by user".to_string()),
+        };
+
+        assert_eq!(
+            prompt_tool_item_text(&tool),
+            Some("[tool: shell]\ninput: pwd\nstatus: denied".to_string())
         );
     }
 
