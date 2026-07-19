@@ -1477,7 +1477,7 @@ mod tests {
         let mut decoder = SseDecoder::default();
         let events = process_sse_messages(
             &mut decoder,
-            b"data: {\"type\":\"response.reasoning.delta\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"call_id\":\"call_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"call_1\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
+            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"call_id\":\"call_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"call_1\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
             test_policy(),
         )
         .unwrap();
@@ -1485,7 +1485,10 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                ProviderEvent::ReasoningDelta("checking inputs".to_string()),
+                ProviderEvent::ReasoningSummaryDelta {
+                    provider_id: Some("rs_1".to_string()),
+                    delta: "checking inputs".to_string(),
+                },
                 ProviderEvent::ToolCallStarted {
                     call_id: "call_1".to_string(),
                     name: "read_file".to_string(),
@@ -1510,7 +1513,7 @@ mod tests {
         let mut decoder = SseDecoder::default();
         let events = process_sse_messages(
             &mut decoder,
-            b"data: {\"type\":\"response.reasoning.delta\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\"}}}\n\n",
+            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\"}}}\n\n",
             test_policy(),
         )
         .unwrap();
@@ -1518,7 +1521,10 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                ProviderEvent::ReasoningDelta("checking inputs".to_string()),
+                ProviderEvent::ReasoningSummaryDelta {
+                    provider_id: Some("rs_1".to_string()),
+                    delta: "checking inputs".to_string(),
+                },
                 ProviderEvent::ToolCallStarted {
                     call_id: "call_1".to_string(),
                     name: "read_file".to_string(),
