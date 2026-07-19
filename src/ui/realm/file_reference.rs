@@ -203,12 +203,12 @@ pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<
 }
 
 fn basename_boost(path: &str, query: &str) -> u32 {
-    let basename = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let basename = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     let stem = basename
         .rsplit_once('.')
         .map(|(stem, _)| stem)
         .unwrap_or(&basename);
-    let query = query.to_ascii_lowercase();
+    let query = query.to_lowercase();
 
     if basename == query || stem == query {
         10_000
@@ -486,6 +486,15 @@ mod tests {
         let ranked = rank_file_references(&files, "query");
 
         assert_eq!(ranked[0].path, "src/query.rs");
+    }
+
+    #[test]
+    fn unicode_basename_hits_outrank_weaker_directory_hits() {
+        let files = vec![file("src/Über.rs"), file("über/deep/unrelated.rs")];
+
+        let ranked = rank_file_references(&files, "über");
+
+        assert_eq!(ranked[0].path, "src/Über.rs");
     }
 
     #[test]

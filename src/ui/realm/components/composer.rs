@@ -224,17 +224,18 @@ fn move_cursor_by_word(text: &str, cursor: usize, forward: bool) -> usize {
             })
             .unwrap_or(chars.len())
     } else {
-        let Some(first) = cursor.checked_sub(1).and_then(|index| chars.get(index)) else {
+        let mut index = cursor.min(chars.len());
+        while index > 0 && word_kind(chars[index - 1]) == WordKind::Space {
+            index -= 1;
+        }
+        let Some(first) = index.checked_sub(1).and_then(|index| chars.get(index)) else {
             return 0;
         };
         let kind = word_kind(*first);
-        (0..cursor.saturating_sub(1))
-            .rev()
-            .find(|&index| {
-                let next_kind = word_kind(chars[index]);
-                kind != WordKind::Space && next_kind != kind
-            })
-            .map_or(0, |index| index + 1)
+        while index > 0 && word_kind(chars[index - 1]) == kind {
+            index -= 1;
+        }
+        index
     }
 }
 
@@ -478,12 +479,12 @@ impl Composer {
                 self.cursor_index_hint.map(|cursor| cursor.min(current_len))
             }
             ComposerAction::DelLineByHead => Some(0),
-            ComposerAction::Move(Direction::Up) => {
-                previous_cursor.and_then(|cursor| move_cursor_vertically(previous_text, cursor, -1))
-            }
-            ComposerAction::Move(Direction::Down) => {
-                previous_cursor.and_then(|cursor| move_cursor_vertically(previous_text, cursor, 1))
-            }
+            ComposerAction::Move(Direction::Up) => previous_cursor.and_then(|cursor| {
+                move_cursor_vertically(previous_text, cursor, -1).or(Some(cursor))
+            }),
+            ComposerAction::Move(Direction::Down) => previous_cursor.and_then(|cursor| {
+                move_cursor_vertically(previous_text, cursor, 1).or(Some(cursor))
+            }),
             ComposerAction::DelWord => changed_text_cursor(previous_text, &current_text),
             ComposerAction::DelNextWord => previous_cursor.map(|cursor| cursor.min(current_len)),
             ComposerAction::MoveWordBack => {
@@ -1470,6 +1471,37 @@ mod tests {
             Some(UiMsg::OpenPicker(PickerKind::Files))
         );
         assert_eq!(composer_text(&composer), "top @\nword");
+    }
+
+    #[test]
+    fn rejected_vertical_move_preserves_file_reference_trigger_position() {
+        let mut composer = Composer::new();
+        for ch in "top \nword".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        composer.on(&ctrl_key(Key::Char('a')));
+        composer.on(&key(Key::Down));
+        composer.on(&key(Key::Down));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::OpenPicker(PickerKind::Files))
+        );
+
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
+        assert_eq!(
+            composer.on(&key(Key::Backspace)),
+            Some(UiMsg::FilePickerBackspace {
+                line_count: 2,
+                trigger_removed: true,
+                query_changed: false,
+            })
+        );
+    }
+
+    #[test]
+    fn backward_word_hint_skips_trailing_whitespace() {
+        assert_eq!(move_cursor_by_word("one two ", 8, false), 4);
     }
 
     #[test]
