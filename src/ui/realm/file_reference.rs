@@ -26,9 +26,10 @@ impl Default for FileReferenceSearchOptions {
     }
 }
 
-pub(crate) fn discover_file_references(
+pub(crate) fn discover_file_references_until(
     root: &Path,
     options: FileReferenceSearchOptions,
+    mut is_cancelled: impl FnMut() -> bool,
 ) -> Vec<FileReference> {
     tracing::debug!(
         target: "miso::file_reference",
@@ -64,6 +65,9 @@ pub(crate) fn discover_file_references(
     let mut files = Vec::new();
 
     for result in walker.take(options.max_walk_entries) {
+        if is_cancelled() {
+            break;
+        }
         walked_entries += 1;
         let entry = match result {
             Ok(entry) => entry,
@@ -280,7 +284,7 @@ mod tests {
     }
 
     fn discovered_paths(root: &Path) -> Vec<String> {
-        discover_file_references(root, FileReferenceSearchOptions::default())
+        discover_file_references_until(root, FileReferenceSearchOptions::default(), || false)
             .into_iter()
             .map(|file| file.path)
             .collect()
@@ -386,12 +390,13 @@ mod tests {
         write_file(temp.path(), "b.txt");
         write_file(temp.path(), "c.txt");
 
-        let paths = discover_file_references(
+        let paths = discover_file_references_until(
             temp.path(),
             FileReferenceSearchOptions {
                 max_walk_entries: 10_000,
                 max_discovered: 2,
             },
+            || false,
         )
         .into_iter()
         .map(|file| file.path)
@@ -405,18 +410,39 @@ mod tests {
         let temp = TempDir::new().unwrap();
         write_file(temp.path(), "a.txt");
 
-        let paths = discover_file_references(
+        let paths = discover_file_references_until(
             temp.path(),
             FileReferenceSearchOptions {
                 max_walk_entries: 1,
                 max_discovered: 200,
             },
+            || false,
         )
         .into_iter()
         .map(|file| file.path)
         .collect::<Vec<_>>();
 
         assert!(paths.is_empty());
+    }
+
+    #[test]
+    fn stops_walking_when_search_is_cancelled() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "a.txt");
+        write_file(temp.path(), "b.txt");
+        write_file(temp.path(), "c.txt");
+        let mut cancellation_checks = 0;
+
+        let paths = discover_file_references_until(
+            temp.path(),
+            FileReferenceSearchOptions::default(),
+            || {
+                cancellation_checks += 1;
+                cancellation_checks > 2
+            },
+        );
+
+        assert!(paths.len() < 3);
     }
 
     fn file(path: &str) -> FileReference {

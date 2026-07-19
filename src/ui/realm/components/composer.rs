@@ -171,6 +171,90 @@ pub const COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR: &str =
     "miso.composer.file_reference.replacement";
 pub const COMPOSER_THEME_ATTR: &str = "miso.composer.theme";
 
+fn changed_text_cursor(previous: &str, current: &str) -> Option<usize> {
+    let prefix = previous
+        .chars()
+        .zip(current.chars())
+        .take_while(|(left, right)| left == right)
+        .count();
+    (previous != current).then_some(prefix)
+}
+
+fn move_cursor_vertically(text: &str, cursor: usize, direction: isize) -> Option<usize> {
+    let lines = text.split('\n').collect::<Vec<_>>();
+    let mut remaining = cursor;
+    let (row, column) = lines.iter().enumerate().find_map(|(row, line)| {
+        let line_len = line.chars().count();
+        if remaining <= line_len {
+            Some((row, remaining))
+        } else {
+            remaining = remaining.saturating_sub(line_len + 1);
+            None
+        }
+    })?;
+    let target_row = row.checked_add_signed(direction)?;
+    let target = lines.get(target_row)?;
+    let target_column = column.min(target.chars().count());
+    Some(
+        lines[..target_row]
+            .iter()
+            .map(|line| line.chars().count() + 1)
+            .sum::<usize>()
+            + target_column,
+    )
+}
+
+fn move_cursor_by_word(text: &str, cursor: usize, forward: bool) -> usize {
+    let chars = text.chars().collect::<Vec<_>>();
+    if forward {
+        let Some(first) = chars.get(cursor) else {
+            return chars.len();
+        };
+        let mut previous_kind = word_kind(*first);
+        chars
+            .iter()
+            .enumerate()
+            .skip(cursor + 1)
+            .find_map(|(index, ch)| {
+                let current_kind = word_kind(*ch);
+                let found = (current_kind != WordKind::Space && current_kind != previous_kind)
+                    .then_some(index);
+                previous_kind = current_kind;
+                found
+            })
+            .unwrap_or(chars.len())
+    } else {
+        let Some(first) = cursor.checked_sub(1).and_then(|index| chars.get(index)) else {
+            return 0;
+        };
+        let kind = word_kind(*first);
+        (0..cursor.saturating_sub(1))
+            .rev()
+            .find(|&index| {
+                let next_kind = word_kind(chars[index]);
+                kind != WordKind::Space && next_kind != kind
+            })
+            .map_or(0, |index| index + 1)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordKind {
+    Space,
+    Punct,
+    Other,
+}
+
+fn word_kind(ch: char) -> WordKind {
+    if ch.is_whitespace() {
+        WordKind::Space
+    } else if ch != '_' && ch.is_ascii_punctuation() {
+        WordKind::Punct
+    } else {
+        WordKind::Other
+    }
+}
+
 impl Default for Composer {
     fn default() -> Self {
         Self::new()
@@ -373,6 +457,7 @@ impl Composer {
     fn update_cursor_hint(&mut self, action: &ComposerAction, previous_text: &str) {
         let current_text = self.current_text();
         let current_len = current_text.chars().count();
+        let previous_cursor = self.cursor_index_hint;
         self.cursor_index_hint = match action {
             ComposerAction::GoTo(Position::Begin) => Some(0),
             ComposerAction::GoTo(Position::End) => Some(current_len),
@@ -393,12 +478,20 @@ impl Composer {
                 self.cursor_index_hint.map(|cursor| cursor.min(current_len))
             }
             ComposerAction::DelLineByHead => Some(0),
-            ComposerAction::Move(Direction::Up)
-            | ComposerAction::Move(Direction::Down)
-            | ComposerAction::DelWord
-            | ComposerAction::DelNextWord
-            | ComposerAction::MoveWordBack
-            | ComposerAction::MoveWordForward => None,
+            ComposerAction::Move(Direction::Up) => {
+                previous_cursor.and_then(|cursor| move_cursor_vertically(previous_text, cursor, -1))
+            }
+            ComposerAction::Move(Direction::Down) => {
+                previous_cursor.and_then(|cursor| move_cursor_vertically(previous_text, cursor, 1))
+            }
+            ComposerAction::DelWord => changed_text_cursor(previous_text, &current_text),
+            ComposerAction::DelNextWord => previous_cursor.map(|cursor| cursor.min(current_len)),
+            ComposerAction::MoveWordBack => {
+                previous_cursor.map(|cursor| move_cursor_by_word(previous_text, cursor, false))
+            }
+            ComposerAction::MoveWordForward => {
+                previous_cursor.map(|cursor| move_cursor_by_word(previous_text, cursor, true))
+            }
             ComposerAction::Submit | ComposerAction::Interrupt | ComposerAction::CycleMode => {
                 self.cursor_index_hint
             }
@@ -429,13 +522,13 @@ impl Composer {
                 .cursor_column_hint
                 .map(|cursor| cursor.min(current_len)),
             ComposerAction::DelLineByHead => Some(0),
+            ComposerAction::Newline => None,
             ComposerAction::Move(Direction::Up)
             | ComposerAction::Move(Direction::Down)
-            | ComposerAction::Newline
             | ComposerAction::DelWord
             | ComposerAction::DelNextWord
             | ComposerAction::MoveWordBack
-            | ComposerAction::MoveWordForward => None,
+            | ComposerAction::MoveWordForward => self.cursor_index_hint,
             ComposerAction::Submit | ComposerAction::Interrupt | ComposerAction::CycleMode => {
                 self.cursor_column_hint
             }
@@ -1327,6 +1420,56 @@ mod tests {
             Some(UiMsg::OpenPicker(PickerKind::Files))
         );
         assert_eq!(composer_text(&composer), "h\n @");
+    }
+
+    #[test]
+    fn typing_at_after_word_deletion_opens_file_picker() {
+        let mut composer = Composer::new();
+        for ch in "hello world".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        composer.on(&ctrl_key(Key::Char('w')));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::OpenPicker(PickerKind::Files))
+        );
+        assert_eq!(composer_text(&composer), "hello @");
+    }
+
+    #[test]
+    fn typing_at_after_word_forward_navigation_opens_file_picker() {
+        let mut composer = Composer::new();
+        for ch in "hello world".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        composer.on(&ctrl_key(Key::Char('a')));
+        composer.on(&alt_key(Key::Char('f')));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::OpenPicker(PickerKind::Files))
+        );
+        assert_eq!(composer_text(&composer), "hello @world");
+    }
+
+    #[test]
+    fn typing_at_after_vertical_navigation_opens_file_picker() {
+        let mut composer = Composer::new();
+        for ch in "top ".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
+        for ch in "word".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        composer.on(&key(Key::Up));
+
+        assert_eq!(
+            composer.on(&key(Key::Char('@'))),
+            Some(UiMsg::OpenPicker(PickerKind::Files))
+        );
+        assert_eq!(composer_text(&composer), "top @\nword");
     }
 
     #[test]

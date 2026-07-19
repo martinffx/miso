@@ -1,5 +1,9 @@
 use std::io;
 use std::path::PathBuf;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use crate::agent::protocol::{AgentEvent, Command};
@@ -11,7 +15,7 @@ use crate::ui::realm::components::{
     Composer, GlobalEvents, StatusLine, StreamView,
 };
 use crate::ui::realm::file_reference::{
-    FileReference, FileReferenceSearchOptions, discover_file_references, rank_file_references,
+    FileReference, FileReferenceSearchOptions, discover_file_references_until, rank_file_references,
 };
 use crate::ui::realm::projection::{plan_line_commit, render_session_lines_with_style_and_tick};
 use crate::ui::realm::slash::{
@@ -134,6 +138,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     picker: Option<PickerState>,
     file_references: Vec<FileReference>,
     file_reference_search_generation: u64,
+    active_file_reference_search_generation: Arc<AtomicU64>,
+    pending_file_reference_search: Arc<Mutex<Option<(u64, PathBuf)>>>,
+    file_reference_search_running: Arc<AtomicBool>,
     background_tx: tokio::sync::mpsc::UnboundedSender<UiMsg>,
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     spawn_file_reference_search: bool,
@@ -213,6 +220,9 @@ impl<T: MisoTerminal> Model<T> {
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
+        let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
+        let pending_file_reference_search = Arc::new(Mutex::new(None));
+        let file_reference_search_running = Arc::new(AtomicBool::new(false));
         let mut model = Self {
             app: Self::runtime_app_with_composer(Composer::with_theme(opts.theme.clone()))
                 .map_err(|err| io::Error::other(err.to_string()))?,
@@ -236,6 +246,9 @@ impl<T: MisoTerminal> Model<T> {
             picker: None,
             file_references: Vec::new(),
             file_reference_search_generation: 0,
+            active_file_reference_search_generation,
+            pending_file_reference_search,
+            file_reference_search_running,
             background_tx,
             background_rx,
             spawn_file_reference_search: true,
@@ -249,6 +262,9 @@ impl<T: MisoTerminal> Model<T> {
     fn new_test(opts: ModelOpts<T>) -> ApplicationResult<Self> {
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
+        let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
+        let pending_file_reference_search = Arc::new(Mutex::new(None));
+        let file_reference_search_running = Arc::new(AtomicBool::new(false));
         let mut model = Self {
             app: Self::validation_app()?,
             terminal: opts.terminal,
@@ -271,6 +287,9 @@ impl<T: MisoTerminal> Model<T> {
             picker: None,
             file_references: Vec::new(),
             file_reference_search_generation: 0,
+            active_file_reference_search_generation,
+            pending_file_reference_search,
+            file_reference_search_running,
             background_tx,
             background_rx,
             spawn_file_reference_search: false,
@@ -758,6 +777,8 @@ impl<T: MisoTerminal> Model<T> {
     fn start_file_reference_search(&mut self) {
         self.file_reference_search_generation =
             self.file_reference_search_generation.wrapping_add(1);
+        self.active_file_reference_search_generation
+            .store(self.file_reference_search_generation, Ordering::Release);
         self.file_references.clear();
         tracing::debug!(
             target: "miso::file_reference",
@@ -771,29 +792,62 @@ impl<T: MisoTerminal> Model<T> {
         }
         let generation = self.file_reference_search_generation;
         let root = PathBuf::from(&self.selection_metadata.current_working_directory);
-        let options = FileReferenceSearchOptions::default();
+        let should_spawn = {
+            let mut pending = self
+                .pending_file_reference_search
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            *pending = Some((generation, root));
+            !self
+                .file_reference_search_running
+                .swap(true, Ordering::AcqRel)
+        };
+
+        if !should_spawn {
+            return;
+        }
+
         let tx = self.background_tx.clone();
+        let active_generation = self.active_file_reference_search_generation.clone();
+        let pending_search = self.pending_file_reference_search.clone();
+        let search_running = self.file_reference_search_running.clone();
 
         std::thread::spawn(move || {
-            tracing::debug!(
-                target: "miso::file_reference",
-                generation,
-                root = %root.display(),
-                "[DEBUG-file-ref] background scan thread started"
-            );
-            let files = discover_file_references(&root, options)
+            loop {
+                let Some((generation, root)) = pending_search
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .take()
+                else {
+                    search_running.store(false, Ordering::Release);
+                    break;
+                };
+                tracing::debug!(
+                    target: "miso::file_reference",
+                    generation,
+                    root = %root.display(),
+                    "[DEBUG-file-ref] background scan thread started"
+                );
+                let files = discover_file_references_until(
+                    &root,
+                    FileReferenceSearchOptions::default(),
+                    || active_generation.load(Ordering::Acquire) != generation,
+                )
                 .into_iter()
                 .map(|file| file.path)
                 .collect::<Vec<_>>();
-            tracing::debug!(
-                target: "miso::file_reference",
-                generation,
-                root = %root.display(),
-                file_count = files.len(),
-                sample = ?files.iter().take(20).map(String::as_str).collect::<Vec<_>>(),
-                "[DEBUG-file-ref] background scan thread finished"
-            );
-            let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
+                if active_generation.load(Ordering::Acquire) == generation {
+                    tracing::debug!(
+                        target: "miso::file_reference",
+                        generation,
+                        root = %root.display(),
+                        file_count = files.len(),
+                        sample = ?files.iter().take(20).map(String::as_str).collect::<Vec<_>>(),
+                        "[DEBUG-file-ref] background scan thread finished"
+                    );
+                    let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
+                }
+            }
         });
     }
 
@@ -873,6 +927,14 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn close_picker(&mut self) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.kind() == PickerKind::Files)
+        {
+            self.active_file_reference_search_generation
+                .store(0, Ordering::Release);
+        }
         self.picker = None;
         self.set_composer_picker_inactive();
         self.redraw = true;
@@ -3311,6 +3373,12 @@ mod tests {
 
         model.update(UiMsg::OpenPicker(PickerKind::Files));
         model.update(UiMsg::PickerClose);
+        assert_eq!(
+            model
+                .active_file_reference_search_generation
+                .load(Ordering::Acquire),
+            0
+        );
         model.update(UiMsg::FileReferenceSearchFinished {
             generation: 1,
             files: vec!["src/main.rs".to_string()],
