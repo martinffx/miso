@@ -1774,7 +1774,7 @@ async fn provider_receives_composed_instruction_context_without_session_history(
             "AGENTS.md",
             "repo instruction",
         ),
-        InstructionFile::new(InstructionScope::Global, "CLAUDE.md", "global instruction"),
+        InstructionFile::new(InstructionScope::Global, "AGENTS.md", "global instruction"),
     ]);
 
     let handle = tokio::spawn(agent_task_with_modes(
@@ -1805,9 +1805,9 @@ async fn provider_receives_composed_instruction_context_without_session_history(
         observations.system_contexts.lock().unwrap().as_slice(),
         &[concat!(
             "code system\n\n",
-            "## Instruction File: global - CLAUDE.md\n\n",
+            "## Instruction File: global - AGENTS.md\n\n",
             "global instruction\n",
-            "## End Instruction File: global - CLAUDE.md\n\n",
+            "## End Instruction File: global - AGENTS.md\n\n",
             "## Instruction File: repository root - AGENTS.md\n\n",
             "repo instruction\n",
             "## End Instruction File: repository root - AGENTS.md\n\n",
@@ -1832,7 +1832,6 @@ fn assert_instruction_free_snapshot(session: &Session) {
     assert!(!json.contains("repo instruction"));
     assert!(!json.contains("local instruction"));
     assert!(!json.contains("Instruction File"));
-    assert!(!json.contains("CLAUDE.md"));
     assert!(!json.contains("AGENTS.md"));
     assert!(!json.contains("repository root"));
 }

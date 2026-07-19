@@ -1,7 +1,7 @@
 {
   "feature": "agent-instruction-files",
   "spec": "docs/specs/2026-06-27-agent-instruction-files/design.md",
-  "goal": "Load AGENTS.md and CLAUDE.md from global and project locations into provider-facing System Context without adding them to durable Session history.",
+  "goal": "Load AGENTS.md from global and project locations into provider-facing System Context without adding it to durable Session history.",
   "phases": [
     {
       "id": "P1",
@@ -16,7 +16,7 @@
             "Prompt canonicalization rules in src/prompt.rs",
             "Product glossary in CONTEXT.md"
           ],
-          "description": "Create a runtime-only instruction file domain that represents discovered instruction files, their scope, path label, body, and deterministic rendered System Context fragment. Reuse prompt canonicalization. Enforce deterministic same-scope filename order with AGENTS.md before CLAUDE.md and explicit Markdown delimiters that identify scope and path.",
+          "description": "Create a runtime-only instruction file domain that represents discovered AGENTS.md files, their scope, path label, body, and deterministic rendered System Context fragment. Reuse prompt canonicalization and explicit Markdown delimiters that identify scope and path.",
           "files": {
             "create": [
               "src/instructions.rs"
@@ -28,7 +28,6 @@
           "validation": {
             "tests": [
               "canonicalizes CRLF and trailing blank lines in instruction bodies",
-              "orders AGENTS.md before CLAUDE.md within one scope",
               "renders deterministic delimiters with scope and path labels"
             ],
             "acceptance": [
@@ -54,7 +53,7 @@
             "Prompt file symlink-safety checks in src/config.rs",
             "Instruction filenames and unreadable-file policy from the approved plan"
           ],
-          "description": "Discover AGENTS.md and CLAUDE.md directly under the Miso config root. Missing files are normal. Symlinks must canonicalize within the config root. Unreadable files should be skipped with warning metadata rather than failing startup.",
+          "description": "Discover AGENTS.md directly under the Miso config root. Missing files are normal. Symlinks must canonicalize within the config root. Unreadable files should be skipped with warning metadata rather than failing startup.",
           "files": {
             "create": [],
             "modify": [
@@ -65,7 +64,7 @@
             "tests": [
               "returns an empty set when no global instruction files exist",
               "loads one global instruction file",
-              "loads both global instruction files in deterministic order",
+              "ignores CLAUDE.md when AGENTS.md is also present",
               "rejects or skips symlink escapes outside the config root"
             ],
             "acceptance": [
@@ -248,7 +247,7 @@
           "validation": {
             "tests": [],
             "acceptance": [
-              "README mentions AGENTS.md and CLAUDE.md",
+              "README states that AGENTS.md is the supported Instruction File",
               "README states global Instruction Files live beside miso.toml in the config root",
               "Documentation clarifies Instruction Files are runtime System Context, not Session Turns"
             ]

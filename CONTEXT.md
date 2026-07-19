@@ -53,7 +53,7 @@ The System Context text body associated with a Mode, loaded from a built-in defi
 _Avoid_: User Turn, Session history, Provider request.
 
 **Instruction File**:
-A supported Markdown file, currently `AGENTS.md` or `CLAUDE.md`, discovered once at startup from global or Project locations. Instruction File contents are appended to the active Mode Prompt to form provider-facing System Context.
+A supported `AGENTS.md` file, discovered once at startup from global or Project locations. Instruction File contents are appended to the active Mode Prompt to form provider-facing System Context.
 _Avoid_: Prompt, Session Turn, durable history.
 
 **Config**:

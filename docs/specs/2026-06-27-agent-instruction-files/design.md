@@ -4,9 +4,9 @@ Status: approved
 
 ## Problem
 
-Miso currently builds provider System Context from the active Mode Prompt only. Users who already maintain repository or global instruction files for coding agents, such as `AGENTS.md` and `CLAUDE.md`, need Miso to include those instructions automatically so they do not have to duplicate project guidance into every Mode Prompt.
+Miso currently builds provider System Context from the active Mode Prompt only. Users who already maintain repository or global `AGENTS.md` instruction files for coding agents need Miso to include those instructions automatically so they do not have to duplicate project guidance into every Mode Prompt.
 
-The first version should support known instruction filenames rather than a fully configurable discovery system. The selected filenames are `AGENTS.md` and `CLAUDE.md`.
+The first version supports `AGENTS.md` only rather than a fully configurable discovery system.
 
 ## Scope
 
@@ -27,7 +27,7 @@ The first version should support known instruction filenames rather than a fully
 - UI for viewing or editing loaded instructions.
 - Per-provider prompt behavior for instruction files.
 - Automatic conflict resolution between contradictory instruction files.
-- Loading tool-owned global files such as `~/.claude/CLAUDE.md`.
+- Loading tool-owned global instruction files.
 - Loading other compatibility files such as `GEMINI.md` or `.cursorrules`.
 
 ## User Stories
@@ -44,10 +44,10 @@ The first version should support known instruction filenames rather than a fully
 - Given a global instruction file exists in the Miso config area, when I start Miso in any project, then the provider System Context includes the global instructions as a stable prefix component.
 - Priority: must.
 
-**US-3: Support common instruction filenames**
+**US-3: Support AGENTS.md**
 
-- As a user migrating from other coding-agent tools, I want Miso to understand `AGENTS.md` and `CLAUDE.md`, so that existing repo guidance works without renaming files.
-- Given both filenames exist, when Miso builds System Context, then both files are included in deterministic order with clear delimiters.
+- As a user with existing `AGENTS.md` guidance, I want Miso to use it without renaming it.
+- Given an `AGENTS.md` file exists, when Miso builds System Context, then its contents are included with clear delimiters.
 - Priority: must.
 
 ## Constraints
@@ -134,7 +134,7 @@ Implication:
 
 ### Current documentation already has repo-level instruction files
 
-- The repository contains both `AGENTS.md` and `CLAUDE.md` at the workspace root.
+- The repository contains `AGENTS.md` at the workspace root.
 - `README.md` currently documents Modes and custom prompt files, but not automatic instruction files.
 - Product context defines `System Context` and `Prompt`, but does not yet name instruction files as a first-class runtime context source.
 
@@ -144,10 +144,10 @@ Implication:
 
 ## Research Questions To Resolve In Design
 
-- Resolved: the first version includes exactly `AGENTS.md` and `CLAUDE.md`.
+- Resolved: the first version includes `AGENTS.md` only.
 - Resolved: global Instruction Files live directly in the Miso config root, alongside `miso.toml`.
 - Resolved: local discovery includes the nearest ancestor Instruction File(s) from the current working directory and the Git repository root Instruction File(s) when different.
-- If both `AGENTS.md` and `CLAUDE.md` exist at the same scope, what is the precedence and delimiter format?
+- Resolved: each discovered `AGENTS.md` uses explicit Markdown delimiters that identify its scope and path.
 - Resolved: System Context composition order is active Mode Prompt, global Instruction Files, repository-root Instruction Files, then nearest local Instruction Files.
-- Should unreadable files fail startup or be skipped with an Agent-visible warning?
-- Should local instruction files be resolved once at startup, or re-read for each provider call in a later slice?
+- Resolved: unreadable files are skipped with an Agent-visible warning.
+- Resolved: local instruction files are resolved once at startup.
