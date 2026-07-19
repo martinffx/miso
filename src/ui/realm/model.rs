@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,32 @@ struct LayoutAreas {
     activity: ratatui::layout::Rect,
     composer: ratatui::layout::Rect,
     status: ratatui::layout::Rect,
+}
+
+#[derive(Default)]
+struct FileReferenceSearchState {
+    pending: Option<(u64, PathBuf)>,
+    running: bool,
+}
+
+impl FileReferenceSearchState {
+    fn enqueue(&mut self, generation: u64, root: PathBuf) -> bool {
+        self.pending = Some((generation, root));
+        if self.running {
+            false
+        } else {
+            self.running = true;
+            true
+        }
+    }
+
+    fn take_or_stop(&mut self) -> Option<(u64, PathBuf)> {
+        let pending = self.pending.take();
+        if pending.is_none() {
+            self.running = false;
+        }
+        pending
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,8 +165,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     file_references: Vec<FileReference>,
     file_reference_search_generation: u64,
     active_file_reference_search_generation: Arc<AtomicU64>,
-    pending_file_reference_search: Arc<Mutex<Option<(u64, PathBuf)>>>,
-    file_reference_search_running: Arc<AtomicBool>,
+    file_reference_search_state: Arc<Mutex<FileReferenceSearchState>>,
     background_tx: tokio::sync::mpsc::UnboundedSender<UiMsg>,
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     spawn_file_reference_search: bool,
@@ -221,8 +246,7 @@ impl<T: MisoTerminal> Model<T> {
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
-        let pending_file_reference_search = Arc::new(Mutex::new(None));
-        let file_reference_search_running = Arc::new(AtomicBool::new(false));
+        let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
         let mut model = Self {
             app: Self::runtime_app_with_composer(Composer::with_theme(opts.theme.clone()))
                 .map_err(|err| io::Error::other(err.to_string()))?,
@@ -247,8 +271,7 @@ impl<T: MisoTerminal> Model<T> {
             file_references: Vec::new(),
             file_reference_search_generation: 0,
             active_file_reference_search_generation,
-            pending_file_reference_search,
-            file_reference_search_running,
+            file_reference_search_state,
             background_tx,
             background_rx,
             spawn_file_reference_search: true,
@@ -263,8 +286,7 @@ impl<T: MisoTerminal> Model<T> {
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let active_file_reference_search_generation = Arc::new(AtomicU64::new(0));
-        let pending_file_reference_search = Arc::new(Mutex::new(None));
-        let file_reference_search_running = Arc::new(AtomicBool::new(false));
+        let file_reference_search_state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
         let mut model = Self {
             app: Self::validation_app()?,
             terminal: opts.terminal,
@@ -288,8 +310,7 @@ impl<T: MisoTerminal> Model<T> {
             file_references: Vec::new(),
             file_reference_search_generation: 0,
             active_file_reference_search_generation,
-            pending_file_reference_search,
-            file_reference_search_running,
+            file_reference_search_state,
             background_tx,
             background_rx,
             spawn_file_reference_search: false,
@@ -792,16 +813,11 @@ impl<T: MisoTerminal> Model<T> {
         }
         let generation = self.file_reference_search_generation;
         let root = PathBuf::from(&self.selection_metadata.current_working_directory);
-        let should_spawn = {
-            let mut pending = self
-                .pending_file_reference_search
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            *pending = Some((generation, root));
-            !self
-                .file_reference_search_running
-                .swap(true, Ordering::AcqRel)
-        };
+        let should_spawn = self
+            .file_reference_search_state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .enqueue(generation, root);
 
         if !should_spawn {
             return;
@@ -809,17 +825,15 @@ impl<T: MisoTerminal> Model<T> {
 
         let tx = self.background_tx.clone();
         let active_generation = self.active_file_reference_search_generation.clone();
-        let pending_search = self.pending_file_reference_search.clone();
-        let search_running = self.file_reference_search_running.clone();
+        let search_state = self.file_reference_search_state.clone();
 
         std::thread::spawn(move || {
             loop {
-                let Some((generation, root)) = pending_search
+                let Some((generation, root)) = search_state
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
-                    .take()
+                    .take_or_stop()
                 else {
-                    search_running.store(false, Ordering::Release);
                     break;
                 };
                 tracing::debug!(
@@ -3936,6 +3950,22 @@ mod tests {
             model.picker.as_ref().map(PickerState::kind),
             Some(PickerKind::Models)
         );
+    }
+
+    #[test]
+    fn file_reference_search_state_starts_a_new_worker_after_idle_shutdown() {
+        let mut state = FileReferenceSearchState::default();
+
+        assert!(state.enqueue(1, PathBuf::from("first")));
+        assert!(state.running);
+        assert!(!state.enqueue(2, PathBuf::from("latest")));
+        assert_eq!(state.take_or_stop(), Some((2, PathBuf::from("latest"))));
+        assert!(state.running);
+        assert_eq!(state.take_or_stop(), None);
+        assert!(!state.running);
+
+        assert!(state.enqueue(3, PathBuf::from("next")));
+        assert_eq!(state.take_or_stop(), Some((3, PathBuf::from("next"))));
     }
 
     #[test]
