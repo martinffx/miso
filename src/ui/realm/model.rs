@@ -599,6 +599,10 @@ impl<T: MisoTerminal> Model<T> {
                 self.composer_changed(line_count);
                 self.picker_append(ch);
             }
+            UiMsg::FilePickerPaste { text, line_count } => {
+                self.composer_changed(line_count);
+                self.file_picker_paste(text);
+            }
             UiMsg::FilePickerBackspace {
                 line_count,
                 trigger_removed,
@@ -932,6 +936,20 @@ impl<T: MisoTerminal> Model<T> {
         {
             picker.pop_query();
         }
+        self.redraw = true;
+    }
+
+    fn file_picker_paste(&mut self, text: String) {
+        let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|picker| picker.kind() == PickerKind::Files)
+        else {
+            return;
+        };
+        let mut query = picker.query().to_string();
+        query.push_str(&text);
+        self.refresh_file_picker(query);
         self.redraw = true;
     }
 
@@ -1595,6 +1613,15 @@ mod tests {
         for ch in text.chars() {
             send_key(model, tuirealm::event::Key::Char(ch));
         }
+    }
+
+    fn paste_text<T: MisoTerminal>(model: &mut Model<T>, text: &str) {
+        let msg = model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste(text.to_string()));
+        model.process_realm_messages(msg.into_iter().collect());
     }
 
     fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &[&str]) {
@@ -3365,6 +3392,27 @@ mod tests {
     }
 
     #[test]
+    fn pasting_file_reference_query_updates_picker_query_and_results() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "src/main.rs");
+        write_file(temp.path(), "tests/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        type_text(&mut model, "@");
+        finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
+        paste_text(&mut model, "tests main");
+
+        let picker = model.picker.as_ref().unwrap();
+        assert_eq!(model.composer_text(), "@tests main");
+        assert_eq!(picker.query(), "tests main");
+        assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(model.composer_text(), "@tests/main.rs ");
+    }
+
+    #[test]
     fn file_picker_append_message_updates_query_and_composer_line_count() {
         let temp = TempDir::new().unwrap();
         write_file(temp.path(), "src/main.rs");
@@ -3542,6 +3590,19 @@ mod tests {
         assert_eq!(model.composer_text(), "@src/main.rs ");
         assert!(model.picker.is_none());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn selecting_file_reference_replaces_complete_multi_word_query() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "tests/main.rs");
+        let mut model = model_with_cwd(temp.path());
+
+        type_text(&mut model, "open @tests main");
+        finish_file_search(&mut model, &["tests/main.rs"]);
+        model.update(UiMsg::PickerSelect);
+
+        assert_eq!(model.composer_text(), "open @tests/main.rs ");
     }
 
     #[test]
