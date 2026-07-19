@@ -91,14 +91,7 @@ struct DiscoveredInstructionFiles {
 impl InstructionSet {
     pub fn new(files: Vec<InstructionFile>) -> Self {
         let mut files = files;
-        files.sort_by(|left, right| {
-            left.scope
-                .cmp(&right.scope)
-                .then_with(|| {
-                    filename_rank(&left.path_label).cmp(&filename_rank(&right.path_label))
-                })
-                .then_with(|| left.path_label.cmp(&right.path_label))
-        });
+        files.sort_by_key(InstructionFile::scope);
         let rendered = files
             .iter()
             .map(InstructionFile::rendered)
@@ -116,7 +109,7 @@ impl InstructionSet {
     }
 }
 
-pub const INSTRUCTION_FILENAMES: &[&str] = &["AGENTS.md", "CLAUDE.md"];
+pub const INSTRUCTION_FILENAMES: &[&str] = &["AGENTS.md"];
 
 pub fn discover_global_instruction_files(config_path: &Path) -> InstructionDiscovery {
     let config_root = config_path.parent().unwrap_or_else(|| Path::new("."));
@@ -189,17 +182,6 @@ pub fn discover_project_instruction_files(
         instructions: InstructionSet::new(files),
         warnings,
     }
-}
-
-pub(crate) fn filename_rank(path: &str) -> usize {
-    let filename = Path::new(path)
-        .file_name()
-        .and_then(|filename| filename.to_str())
-        .unwrap_or(path);
-    INSTRUCTION_FILENAMES
-        .iter()
-        .position(|known_filename| *known_filename == filename)
-        .unwrap_or(INSTRUCTION_FILENAMES.len())
 }
 
 fn discover_instruction_files_in_scope(
@@ -374,21 +356,6 @@ mod tests {
     }
 
     #[test]
-    fn orders_agents_before_claude_within_one_scope() {
-        let set = InstructionSet::new(vec![
-            InstructionFile::new(InstructionScope::Global, "CLAUDE.md", "claude"),
-            InstructionFile::new(InstructionScope::Global, "AGENTS.md", "agents"),
-        ]);
-
-        let labels: Vec<&str> = set
-            .files()
-            .iter()
-            .map(InstructionFile::path_label)
-            .collect();
-        assert_eq!(labels, vec!["AGENTS.md", "CLAUDE.md"]);
-    }
-
-    #[test]
     fn renders_deterministic_delimiters_with_scope_and_path_labels() {
         let set = InstructionSet::new(vec![
             InstructionFile::new(InstructionScope::Local, "src/AGENTS.md", "local"),
@@ -439,20 +406,17 @@ mod tests {
     }
 
     #[test]
-    fn global_discovery_loads_both_instruction_files_in_deterministic_order() {
+    fn global_discovery_ignores_claude_instruction_files() {
         let tempdir = tempfile::tempdir().unwrap();
-        std::fs::write(tempdir.path().join("CLAUDE.md"), "claude").unwrap();
         std::fs::write(tempdir.path().join("AGENTS.md"), "agents").unwrap();
+        std::fs::write(tempdir.path().join("CLAUDE.md"), "claude").unwrap();
 
         let discovery = discover_global_instruction_files(&tempdir.path().join("miso.toml"));
-        let labels: Vec<&str> = discovery
-            .instructions
-            .files()
-            .iter()
-            .map(InstructionFile::path_label)
-            .collect();
 
-        assert_eq!(labels, vec!["AGENTS.md", "CLAUDE.md"]);
+        assert_eq!(discovery.instructions.files().len(), 1);
+        assert_eq!(discovery.instructions.files()[0].path_label(), "AGENTS.md");
+        assert_eq!(discovery.instructions.files()[0].body(), "agents\n");
+        assert!(discovery.warnings.is_empty());
     }
 
     #[cfg(unix)]
