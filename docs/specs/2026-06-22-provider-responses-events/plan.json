@@ -1,0 +1,275 @@
+{
+  "feature": "provider-responses-events",
+  "spec": "docs/specs/2026-06-22-provider-responses-events/design.md",
+  "goal": "Extend the provider stream contract so OpenAI and OpenRouter Responses reasoning and function-call events are normalized into ProviderEvents while preserving existing text streaming behavior.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Provider Event Contract",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Add reasoning and tool-call ProviderEvent variants",
+          "status": "completed",
+          "depends_on": [],
+          "inputs": [
+            "Approved design at docs/specs/2026-06-22-provider-responses-events/design.md",
+            "Current ProviderEvent definition in src/provider/types.rs",
+            "Provider glossary in src/provider/CONTEXT.md"
+          ],
+          "description": "Extend ProviderEvent with the normalized provider-neutral variants selected in the design: ReasoningDelta, ToolCallStarted, ToolCallArgumentsDelta, and ToolCallArgumentsDone. Remove the stale stub comment while keeping TextDelta, Done, and Error unchanged.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "provider_event_variants_exist covers the new reasoning and tool-call variants",
+              "existing StopReason and ProviderError tests continue passing"
+            ],
+            "acceptance": [
+              "New variants carry only provider-neutral strings and do not expose raw Responses JSON types",
+              "Existing text, done, and error provider event variants remain unchanged"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Responses Event Parsing",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "Parse reasoning delta events",
+          "status": "completed",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Reasoning event requirements from the approved design",
+            "Current parse_response_event implementation in src/provider/responses_client.rs",
+            "OpenRouter and OpenAI Responses reasoning event shapes"
+          ],
+          "description": "Extend the shared Responses parser to recognize documented reasoning delta events and emit ProviderEvent::ReasoningDelta. Keep extraction conservative by supporting documented/common text fields only. Treat malformed known reasoning events as ProviderError::Parse.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/responses_client.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "reasoning delta events map to ProviderEvent::ReasoningDelta",
+              "a malformed known reasoning event returns ProviderError::Parse",
+              "unknown non-reasoning events still return Ok(None)"
+            ],
+            "acceptance": [
+              "Reasoning parsing adds no new terminal stream behavior",
+              "The parser remains provider-neutral across OpenAI and OpenRouter"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Parse function-call start events",
+          "status": "completed",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Approved function-call start mapping from the design",
+            "Responses output item event shape for response.output_item.added",
+            "Current shared parser tests in src/provider/responses_client.rs"
+          ],
+          "description": "Extend the shared Responses parser to inspect response.output_item.added and emit ToolCallStarted when the nested item type is function_call. Extract call_id and function name from documented/common fields. Ignore non-function-call output items. Treat function-call start events missing required fields as ProviderError::Parse.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/responses_client.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "function-call item added maps to ToolCallStarted",
+              "non-function-call output items are ignored",
+              "missing call_id or function name on a known function-call start event returns ProviderError::Parse"
+            ],
+            "acceptance": [
+              "Function-call start parsing does not terminate the provider stream",
+              "ToolCallStarted includes call_id and name only"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Parse function-call argument delta events",
+          "status": "completed",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Approved function-call delta mapping from the design",
+            "Documented/common Responses argument delta event names",
+            "Existing parse_response_event branching style"
+          ],
+          "description": "Add shared parser support for documented/common function-call argument delta event shapes and emit ToolCallArgumentsDelta. Keep supported event names and field extraction explicit and narrow. Treat malformed known argument delta events as ProviderError::Parse.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/responses_client.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "a supported argument delta event maps to ToolCallArgumentsDelta",
+              "missing call_id on a known argument delta event returns ProviderError::Parse",
+              "missing delta text on a known argument delta event returns ProviderError::Parse"
+            ],
+            "acceptance": [
+              "Argument delta parsing remains non-terminal",
+              "The implementation does not add broad fuzzy parsing across unrelated event shapes"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Parse function-call argument completion events",
+          "status": "completed",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Approved function-call completion mapping from the design",
+            "OpenRouter documented response.function_call_arguments.done shape",
+            "Current shared parser completion tests"
+          ],
+          "description": "Add shared parser support for response.function_call_arguments.done and emit ToolCallArgumentsDone with call_id and final arguments. Keep this as a non-terminal stream event and preserve existing Done handling for provider-level completion.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/responses_client.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "function-call arguments done maps to ToolCallArgumentsDone",
+              "missing call_id on a known completion event returns ProviderError::Parse",
+              "missing final arguments on a known completion event returns ProviderError::Parse"
+            ],
+            "acceptance": [
+              "Function-call argument completion does not terminate the stream",
+              "Existing response.completed, response.done, response.incomplete, and [DONE] behavior remains unchanged"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Stream Integration And Regression Coverage",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Verify mixed-event stream ordering and terminal behavior",
+          "depends_on": [
+            "T2",
+            "T3",
+            "T4",
+            "T5"
+          ],
+          "inputs": [
+            "Current process_sse_messages behavior in src/provider/responses_client.rs",
+            "Existing partial-output preservation tests for same-chunk delta plus terminal events",
+            "Approved provider-only scope from the design"
+          ],
+          "description": "Add stream-level tests proving the new reasoning and tool-call events flow through process_sse_messages in order and remain non-terminal, while existing terminal error and completion semantics are preserved. Cover mixed chunks, partial output before terminal errors, and [DONE] fallback behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/responses_client.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "mixed chunks with reasoning and tool-call events preserve event order",
+              "tool-call or reasoning events before response.failed are preserved before the error event",
+              "existing [DONE] and stream-end behaviors continue passing"
+            ],
+            "acceptance": [
+              "New non-terminal provider events do not cause early stream termination",
+              "Existing text-streaming regression coverage remains intact"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Update provider wrapper tests after the shared parser expansion",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "OpenAI parser wrapper tests in src/provider/openai.rs",
+            "OpenRouter shared Responses client tests in src/provider/openrouter.rs",
+            "Shared parser changes from T2 through T6"
+          ],
+          "description": "Adjust provider-specific tests only where the expanded ProviderEvent enum or shared parser behavior requires updates. Keep shared parser logic tested primarily in src/provider/responses_client.rs and avoid duplicating those assertions in provider wrapper modules.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "OpenAI provider tests still pass against the shared parser wrappers",
+              "OpenRouter provider tests still pass against the shared Responses client usage"
+            ],
+            "acceptance": [
+              "Provider-specific tests continue focusing on provider-specific behavior rather than duplicating shared parser coverage",
+              "The shared parser remains the single source of truth for reasoning and tool-call event normalization"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Compile Compatibility",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Add minimal downstream ignore handling for new provider events",
+          "status": "completed",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Existing exhaustive ProviderEvent matches in src/agent/loop_task.rs",
+            "Provider-only scope constraints from the approved design",
+            "The expanded ProviderEvent contract from T1"
+          ],
+          "description": "Update downstream exhaustive matches only as needed to keep the project compiling after the ProviderEvent expansion. Ignore the new reasoning and tool-call events without persisting items, appending response text, finalizing turns, or changing runtime behavior. This task is compile compatibility only and not Agent feature work.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "existing agent loop tests continue passing after the new ProviderEvent variants are added"
+            ],
+            "acceptance": [
+              "The project compiles with the expanded ProviderEvent enum",
+              "The Agent still treats only text, done, and error as active runtime behaviors"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
