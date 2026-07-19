@@ -13,11 +13,15 @@ pub enum ProviderEvent {
     /// The provider has finished emitting a native reasoning item.
     ReasoningDone(ProviderReasoningItem),
     /// The model started a function call.
-    ToolCallStarted { call_id: String, name: String },
+    ToolCallStarted {
+        item_id: String,
+        call_id: String,
+        name: String,
+    },
     /// A chunk of a function call's JSON arguments.
-    ToolCallArgumentsDelta { call_id: String, delta: String },
+    ToolCallArgumentsDelta { item_id: String, delta: String },
     /// The model finished emitting a function call's arguments.
-    ToolCallArgumentsDone { call_id: String, arguments: String },
+    ToolCallArgumentsDone { item_id: String, arguments: String },
     /// The model has finished generating.
     Done { stop_reason: StopReason },
     /// Something went wrong during the stream.
@@ -96,15 +100,16 @@ mod tests {
             encrypted_content: Some("encrypted".to_string()),
         });
         let _ = ProviderEvent::ToolCallStarted {
+            item_id: "fc_1".to_string(),
             call_id: "call_1".to_string(),
             name: "read_file".to_string(),
         };
         let _ = ProviderEvent::ToolCallArgumentsDelta {
-            call_id: "call_1".to_string(),
+            item_id: "fc_1".to_string(),
             delta: "{\"path\":\"".to_string(),
         };
         let _ = ProviderEvent::ToolCallArgumentsDone {
-            call_id: "call_1".to_string(),
+            item_id: "fc_1".to_string(),
             arguments: "{\"path\":\"README.md\"}".to_string(),
         };
         let _ = ProviderEvent::Done {

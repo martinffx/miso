@@ -40,7 +40,7 @@ The immediate problem is provider-boundary correctness: `src/provider/` should p
 
 **US-3: Surface tool-call activity**
 - As an Agent implementer, I want provider function-call activity normalized into events, so that future Agent work can create and update `ToolItem`s.
-- Given a Responses stream emits function-call item creation and argument deltas/completion, when the provider parses it, then it emits normalized tool-call events carrying call id, function name, and arguments.
+- Given a Responses stream emits function-call item creation and argument deltas/completion, when the provider parses it, then it emits normalized tool-call events carrying the item id, call id where available, function name, and arguments.
 - Priority: must.
 
 **US-4: Keep provider-neutral boundary**
@@ -59,15 +59,18 @@ The immediate problem is provider-boundary correctness: `src/provider/` should p
 
 ## Context
 
-`src/provider/types.rs` currently defines:
+`src/provider/types.rs` defines reasoning lifecycle events:
 
 ```rust
 ProviderEvent::TextDelta(String)
+ProviderEvent::ReasoningSummaryDelta { provider_id, delta }
+ProviderEvent::ReasoningStarted { provider_id }
+ProviderEvent::ReasoningDone(ProviderReasoningItem)
 ProviderEvent::Done { stop_reason }
 ProviderEvent::Error(ProviderError)
 ```
 
-There is a comment noting tool-call variants are stubbed for v2, but no actual variants exist.
+The tool-call additions use the Responses output item's `item_id` for streaming lifecycle correlation. `call_id` is preserved on `ToolCallStarted` because it correlates a later `function_call_output` input item with the original function call.
 
 `src/provider/responses_client.rs` owns the shared Responses stream parser used by both `openai.rs` and `openrouter.rs`. It currently parses:
 - `response.output_text.delta`
@@ -103,26 +106,26 @@ The provider layer remains an effectful adapter. It does not own Agent state or 
 Recommended `ProviderEvent` additions:
 
 ```rust
-ReasoningDelta(String),
 ToolCallStarted {
+    item_id: String,
     call_id: String,
     name: String,
 },
 ToolCallArgumentsDelta {
-    call_id: String,
+    item_id: String,
     delta: String,
 },
 ToolCallArgumentsDone {
-    call_id: String,
+    item_id: String,
     arguments: String,
 }
 ```
 
 Notes:
-- `ReasoningDelta` represents streamed reasoning text or summary text, if exposed by the provider.
-- `ToolCallStarted` should be emitted from `response.output_item.added` when `item.type == "function_call"` and required fields are present.
-- `ToolCallArgumentsDelta` should be emitted from any argument delta event shape the docs expose.
-- `ToolCallArgumentsDone` should be emitted from `response.function_call_arguments.done`.
+- Existing `ReasoningSummaryDelta`, `ReasoningStarted`, and `ReasoningDone` model the Responses reasoning lifecycle.
+- `ToolCallStarted` is emitted from `response.output_item.added` when `item.type == "function_call"` and carries `item.id`, `item.call_id`, and `item.name`.
+- `ToolCallArgumentsDelta` is emitted from `response.function_call_arguments.delta` and correlates with `item_id`.
+- `ToolCallArgumentsDone` is emitted from `response.function_call_arguments.done` and correlates with `item_id`.
 
 Alternative naming if preferred:
 - `ToolCallDelta` instead of `ToolCallArgumentsDelta`
@@ -137,11 +140,13 @@ Provider stream contract expands from text-only to event-rich:
 ```rust
 pub enum ProviderEvent {
     TextDelta(String),
-    ReasoningDelta(String),
-    ToolCallStarted { call_id: String, name: String },
-    ToolCallArgumentsDelta { call_id: String, delta: String },
+    ReasoningSummaryDelta { provider_id: Option<String>, delta: String },
+    ReasoningStarted { provider_id: Option<String> },
+    ReasoningDone(ProviderReasoningItem),
+    ToolCallStarted { item_id: String, call_id: String, name: String },
+    ToolCallArgumentsDelta { item_id: String, delta: String },
     ToolCallArgumentsDone {
-        call_id: String,
+        item_id: String,
         arguments: String,
     },
     Done { stop_reason: StopReason },
@@ -198,4 +203,4 @@ Why it loses:
 
 ## Open Questions
 
-- Should malformed known tool events produce `ProviderError::Parse`, or be ignored like unknown events? Recommendation: parse error for known event types with missing required fields, ignored for unknown event types.
+- Malformed known Responses events return `ProviderError::Parse`; unknown event types remain ignored.
