@@ -942,12 +942,14 @@ pub(crate) fn render_session_lines_with_style_and_tick(
                                     continue;
                                 }
 
+                                let stable_response_line_count =
+                                    streaming_stable_response_line_count(&response_text, width);
                                 let stable_line_count = if stable_prefix_open {
-                                    block_separator_count
-                                        + streaming_stable_response_line_count(
-                                            &response_text,
-                                            width,
-                                        )
+                                    if stable_response_line_count == 0 {
+                                        0
+                                    } else {
+                                        block_separator_count + stable_response_line_count
+                                    }
                                 } else {
                                     0
                                 };
@@ -1188,6 +1190,37 @@ mod tests {
     }
 
     #[test]
+    fn finalized_exchanges_are_separated_by_blank_lines() {
+        let mut session = Session::default();
+        session.turns.push(user_turn(Uuid::new_v4(), "hello"));
+        session.turns.push(assistant_turn(
+            TurnStatus::Finalized,
+            &["Hello! How can I help?"],
+        ));
+        session.turns.push(user_turn(Uuid::new_v4(), "hi!"));
+        session.turns.push(assistant_turn(
+            TurnStatus::Finalized,
+            &["Hi! What would you like to work on?"],
+        ));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(
+            line_texts(&rendered.lines),
+            [
+                "> hello",
+                "",
+                "⏺ Hello! How can I help?",
+                "",
+                "> hi!",
+                "",
+                "⏺ Hi! What would you like to work on?",
+            ]
+        );
+        assert_eq!(rendered.stable_line_count, 7);
+    }
+
+    #[test]
     fn multi_item_user_turns_render_in_submission_order() {
         let mut session = Session::default();
         session.turns.push(user_turn_with_items(
@@ -1220,6 +1253,32 @@ mod tests {
             ["⏺ complete one", "  complete two", "  partial"]
         );
         assert_eq!(rendered.stable_line_count, 2);
+    }
+
+    #[test]
+    fn streaming_response_separator_stays_with_unstable_partial() {
+        let mut session = Session::default();
+        session.turns.push(user_turn(Uuid::new_v4(), "hello"));
+        session.turns.push(assistant_turn(
+            TurnStatus::Streaming,
+            &["Hello! How can I help?"],
+        ));
+
+        let rendered = render_session_lines(&session);
+
+        assert_eq!(
+            line_texts(&rendered.lines),
+            ["> hello", "", "⏺ Hello! How can I help?"]
+        );
+        assert_eq!(rendered.stable_line_count, 1);
+
+        let plan = plan_line_commit(&rendered, 0, 1);
+
+        assert_eq!(line_texts(&plan.newly_committed), ["> hello"]);
+        assert_eq!(
+            line_texts(&plan.visible_tail),
+            ["", "⏺ Hello! How can I help?"]
+        );
     }
 
     #[test]
