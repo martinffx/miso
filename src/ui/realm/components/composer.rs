@@ -244,10 +244,16 @@ impl Composer {
             .or(self.cursor_column_hint)
             .unwrap_or(chars.len())
             .min(chars.len());
-        let token_start = chars[..cursor]
+        let Some(token_start) = chars[..cursor]
             .iter()
-            .rposition(|ch| ch.is_whitespace())
-            .map_or(0, |index| index + 1);
+            .enumerate()
+            .rev()
+            .find_map(|(index, ch)| {
+                (*ch == '@' && (index == 0 || chars[index - 1].is_whitespace())).then_some(index)
+            })
+        else {
+            return;
+        };
 
         if chars.get(token_start) != Some(&'@') {
             return;
@@ -611,6 +617,12 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             self.update_cursor_hint_after_paste(&previous_text, &sanitized);
             self.line_count =
                 Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
+            if self.file_picker_active {
+                return Some(UiMsg::FilePickerPaste {
+                    text: sanitized,
+                    line_count: self.line_count(),
+                });
+            }
             return Some(UiMsg::ComposerChanged(self.line_count()));
         }
 
@@ -1231,6 +1243,18 @@ mod tests {
     }
 
     #[test]
+    fn active_non_file_picker_paste_remains_composer_only() {
+        let mut composer = Composer::new();
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+
+        assert_eq!(
+            composer.on(&Event::Paste("model".to_string())),
+            Some(UiMsg::ComposerChanged(1))
+        );
+        assert_eq!(composer_text(&composer), "model");
+    }
+
+    #[test]
     fn typing_slash_from_empty_opens_command_picker() {
         let mut composer = Composer::new();
 
@@ -1456,6 +1480,37 @@ mod tests {
         );
 
         assert_eq!(composer_text(&composer), "@sr");
+    }
+
+    #[test]
+    fn active_file_picker_paste_keeps_sanitized_query_in_composer_text() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('@')));
+        let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
+
+        assert_eq!(
+            composer.on(&Event::Paste("tests\u{1b}[31m main".to_string())),
+            Some(UiMsg::FilePickerPaste {
+                text: "tests main".to_string(),
+                line_count: 1,
+            })
+        );
+        assert_eq!(composer_text(&composer), "@tests main");
+    }
+
+    #[test]
+    fn file_reference_replacement_spans_multi_word_query() {
+        let mut composer = Composer::new();
+        for ch in "@tests main".chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+
+        composer.attr(
+            Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
+            AttrValue::String("tests/main.rs".to_string()),
+        );
+
+        assert_eq!(composer_text(&composer), "@tests/main.rs ");
     }
 
     #[test]

@@ -24,6 +24,10 @@ pub enum UiMsg {
         ch: char,
         line_count: usize,
     },
+    FilePickerPaste {
+        text: String,
+        line_count: usize,
+    },
     FilePickerBackspace {
         line_count: usize,
         trigger_removed: bool,

@@ -375,6 +375,80 @@
           }
         }
       ]
+    },
+    {
+      "id": "P6",
+      "name": "File Reference Follow-Up Fixes",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Replace multi-word File Reference queries",
+          "beads_issue": "miso-7no.14",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "Active File Reference replacement in src/ui/realm/components/composer.rs",
+            "File picker selection flow in src/ui/realm/model.rs",
+            "Multi-word query bug description in Beads miso-7no.14"
+          ],
+          "description": "Replace the complete active File Reference query by locating its @ trigger rather than splitting at whitespace. Preserve surrounding Composer text, existing whitespace quoting behavior, and the no-submit selection behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "selecting a result replaces @tests main with @tests/main.rs followed by a space",
+              "text before the active File Reference remains unchanged",
+              "selection does not submit the Composer"
+            ],
+            "acceptance": [
+              "Active File References may have whitespace-containing queries",
+              "The full active query is replaced rather than leaving a partial suffix",
+              "Existing single-word replacement and whitespace-path quoting remain intact"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Synchronize pasted File Reference queries",
+          "beads_issue": "miso-7no.15",
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "Composer paste handling in src/ui/realm/components/composer.rs",
+            "File picker query maintenance in src/ui/realm/model.rs",
+            "Paste synchronization bug description in Beads miso-7no.15"
+          ],
+          "description": "When the File Reference picker is active, keep sanitized pasted Composer text, the picker query, and ranked results synchronized. Preserve existing paste behavior for inactive and non-file pickers.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "pasting a file query updates the Composer and File Reference picker query",
+              "ranked results update after paste",
+              "selecting after a pasted multi-word query replaces the full query",
+              "pasting with non-file pickers retains existing behavior"
+            ],
+            "acceptance": [
+              "Pasted File Reference queries are plain user-authored Composer text",
+              "File picker state cannot be stale after paste",
+              "Terminal-control sanitization is preserved"
+            ]
+          }
+        }
+      ]
     }
   ]
 }
