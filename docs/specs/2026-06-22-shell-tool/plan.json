@@ -37,7 +37,7 @@
           "depends_on": ["T1", "T2"],
           "inputs": ["Tool contract and result requirements in design.md", "Provider request and Tool Item serialization patterns"],
           "description": "Create the `shell` input validation, resolved-shell description, and stable JSON envelopes for completed, denied, error, and interrupted outcomes. Enforce 4 KiB commands and timeout range before approval.",
-          "files": {"create": ["src/agent/shell_tool.rs"], "modify": ["src/agent/mod.rs", "src/lib.rs"]},
+          "files": {"create": ["src/agent/tools/mod.rs", "src/agent/tools/shell.rs"], "modify": ["src/agent/mod.rs", "src/lib.rs"]},
           "validation": {"tests": ["schema requires command and constrains timeout", "invalid arguments produce coded error envelopes", "result envelopes serialize deterministically", "tool description names the resolved shell"], "acceptance": ["Provider and durable Tool Items use one result representation", "invalid calls never reach approval or process spawning"]}
         },
         {
@@ -46,7 +46,7 @@
           "depends_on": ["T3"],
           "inputs": ["Shell runtime rules in design.md", "Workspace Root from T1", "Shell schemas from T3"],
           "description": "Run the user's SHELL with non-login `-c`, falling back to /bin/sh. Capture separate lossy UTF-8 streams with the 4 KiB shared head-and-tail budget, map exits/signals/timeouts, and manage POSIX process groups through controlled cleanup.",
-          "files": {"create": [], "modify": ["src/agent/shell_tool.rs", "Cargo.toml", "Cargo.lock"]},
+          "files": {"create": [], "modify": ["src/agent/tools/shell.rs", "Cargo.toml", "Cargo.lock"]},
           "validation": {"tests": ["uses Workspace Root", "falls back to /bin/sh", "non-zero and signal exits remain completed outcomes", "timeout reports null signal and exit code", "stream budgeting, borrowing, markers, and truncation flags are correct", "timeout/cancellation terminate process-group descendants"], "acceptance": ["No call can outlive controlled runtime cancellation", "runtime never merges stdout and stderr"]}
         }
       ]
@@ -61,7 +61,7 @@
           "depends_on": ["T3"],
           "inputs": ["Responses Endpoint wire format", "ProviderEvent contract", "shell schema from T3"],
           "description": "Advertise the resolved `shell` definition on all supported Responses requests. Normalize completed function calls, retaining Provider call IDs and raw arguments, and convert malformed arguments into Agent-handleable calls rather than terminating the stream.",
-          "files": {"create": [], "modify": ["src/provider/types.rs", "src/provider/responses_client.rs", "src/provider/openai.rs", "src/provider/openrouter.rs"]},
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/provider/types.rs", "src/provider/responses_client.rs", "src/provider/openai.rs", "src/provider/openrouter.rs"]},
           "validation": {"tests": ["requests include shell definition", "SSE function calls normalize with call ID", "malformed shell arguments remain recoverable", "text, done, and error events retain current behavior"], "acceptance": ["Agent never parses Provider wire JSON", "both Responses backends share one tool protocol"]}
         },
         {
@@ -85,7 +85,7 @@
           "depends_on": ["T2", "T4", "T5", "T6"],
           "inputs": ["Approval Batch decisions in design.md", "Agent protocol and loop", "Shell runtime from T4"],
           "description": "Create durable AwaitingApproval Tool Items from Provider calls, accept per-call approve/deny decisions plus explicit batch execution confirmation, run approved calls in waves of 20, and continue Provider interaction only after all settled results are persisted.",
-          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/agent/protocol.rs", "src/agent/types.rs", "src/agent/shell_tool.rs"]},
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/agent/protocol.rs", "src/agent/types.rs", "src/agent/tools/shell.rs"]},
           "validation": {"tests": ["denial returns result and continues", "all decisions precede execution", "approved calls run concurrently in waves", "calls are independent", "malformed calls become failed Tool Items", "result continuation waits for the batch"], "acceptance": ["No model-generated command runs before explicit final approval", "Provider call order remains durable even when completion order differs"]}
         },
         {
@@ -94,7 +94,7 @@
           "depends_on": ["T7"],
           "inputs": ["Cancellation rules in design.md", "existing Agent interruption boundaries", "process lifecycle from T4"],
           "description": "Interrupt approval batches on Agent cancellation, cancel all process groups for a running batch, persist bounded partial outputs, mark affected Tool Items Interrupted, and persist the enclosing Assistant Turn at the correct boundary.",
-          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/agent/shell_tool.rs", "src/agent/session_runtime.rs"]},
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/agent/tools/shell.rs", "src/agent/session_runtime.rs"]},
           "validation": {"tests": ["cancelling approval interrupts undecided calls", "cancelling execution terminates every batch member", "partial output persists but is excluded from Prompt Projection", "shutdown leaves no stale running items"], "acceptance": ["Controlled cancellation never leaves a Session permanently in-flight", "abrupt-crash reconciliation remains safe on next load"]}
         }
       ]
