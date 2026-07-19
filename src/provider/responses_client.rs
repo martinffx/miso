@@ -984,6 +984,8 @@ mod tests {
                 text: "hello".to_string()
             }]
         );
+        assert_eq!(request.tools.len(), 1);
+        assert_eq!(request.tools[0]["name"], "shell");
         assert_eq!(
             input_message(&request.input[1]).content,
             vec![ResponsesContentPart::OutputText {
@@ -1585,7 +1587,6 @@ mod tests {
         assert!(matches!(err, ProviderError::Parse(_)));
     }
 
-    #[test]
     fn parse_response_event_maps_completed() {
         let event = parse_response_event(
             test_policy().provider_label,
