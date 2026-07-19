@@ -12,7 +12,12 @@ pub enum ProviderEvent {
     ReasoningStarted { provider_id: Option<String> },
     /// The provider has finished emitting a native reasoning item.
     ReasoningDone(ProviderReasoningItem),
-    // ToolCallStarted, ToolCallArgsDelta, ToolCallComplete are stubbed for v2
+    /// The model started a function call.
+    ToolCallStarted { call_id: String, name: String },
+    /// A chunk of a function call's JSON arguments.
+    ToolCallArgumentsDelta { call_id: String, delta: String },
+    /// The model finished emitting a function call's arguments.
+    ToolCallArgumentsDone { call_id: String, arguments: String },
     /// The model has finished generating.
     Done { stop_reason: StopReason },
     /// Something went wrong during the stream.
@@ -90,6 +95,18 @@ mod tests {
             content: Vec::new(),
             encrypted_content: Some("encrypted".to_string()),
         });
+        let _ = ProviderEvent::ToolCallStarted {
+            call_id: "call_1".to_string(),
+            name: "read_file".to_string(),
+        };
+        let _ = ProviderEvent::ToolCallArgumentsDelta {
+            call_id: "call_1".to_string(),
+            delta: "{\"path\":\"".to_string(),
+        };
+        let _ = ProviderEvent::ToolCallArgumentsDone {
+            call_id: "call_1".to_string(),
+            arguments: "{\"path\":\"README.md\"}".to_string(),
+        };
         let _ = ProviderEvent::Done {
             stop_reason: StopReason::EndTurn,
         };
