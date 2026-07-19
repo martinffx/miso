@@ -667,6 +667,11 @@ async fn handle_stream_event(
             }
             StreamEventAction::Continue
         }
+        Some(
+            ProviderEvent::ToolCallStarted { .. }
+            | ProviderEvent::ToolCallArgumentsDelta { .. }
+            | ProviderEvent::ToolCallArgumentsDone { .. },
+        ) => StreamEventAction::Continue,
         Some(ProviderEvent::Done { stop_reason }) => {
             accept_submitting_turn_on_first_provider_event(session);
             let _ = session.finalize_assistant_turn();

@@ -381,8 +381,18 @@ pub(crate) fn parse_response_event(
             .map(|delta| reasoning_summary_delta_event(&payload, delta))),
         "response.reasoning_summary_text.done" => Ok(reasoning_summary_text(&payload)
             .map(|text| reasoning_summary_delta_event(&payload, text))),
-        "response.output_item.added" => Ok(parse_output_item_added(&payload)),
+        "response.output_item.added" => parse_output_item_added(provider_label, &payload),
         "response.output_item.done" => Ok(parse_output_item_done(&payload)),
+        "response.function_call_arguments.delta" => {
+            Ok(Some(ProviderEvent::ToolCallArgumentsDelta {
+                call_id: required_string(provider_label, &payload, "call_id")?,
+                delta: required_string(provider_label, &payload, "delta")?,
+            }))
+        }
+        "response.function_call_arguments.done" => Ok(Some(ProviderEvent::ToolCallArgumentsDone {
+            call_id: required_string(provider_label, &payload, "call_id")?,
+            arguments: required_string(provider_label, &payload, "arguments")?,
+        })),
         "response.content_part.delta" => Ok(extract_content_part_delta(&payload)
             .map(|delta| ProviderEvent::TextDelta(delta.to_string()))),
         "response.completed" => Ok(Some(ProviderEvent::Done {
@@ -463,16 +473,38 @@ fn reasoning_summary_text(payload: &Value) -> Option<&str> {
         .or_else(|| payload.get("delta").and_then(Value::as_str))
 }
 
-fn parse_output_item_added(payload: &Value) -> Option<ProviderEvent> {
-    let item = payload.get("item")?;
-    let item_type = item.get("type").and_then(Value::as_str)?;
-    if item_type != "reasoning" {
-        return None;
-    }
+fn parse_output_item_added(
+    provider_label: &str,
+    payload: &Value,
+) -> Result<Option<ProviderEvent>, ProviderError> {
+    let Some(item) = payload.get("item") else {
+        return Ok(None);
+    };
 
-    Some(ProviderEvent::ReasoningStarted {
-        provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
-    })
+    match item.get("type").and_then(Value::as_str) {
+        Some("reasoning") => Ok(Some(ProviderEvent::ReasoningStarted {
+            provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
+        })),
+        Some("function_call") => Ok(Some(ProviderEvent::ToolCallStarted {
+            call_id: required_string(provider_label, item, "call_id")?,
+            name: required_string(provider_label, item, "name")?,
+        })),
+        _ => Ok(None),
+    }
+}
+
+fn required_string(
+    provider_label: &str,
+    payload: &Value,
+    field: &str,
+) -> Result<String, ProviderError> {
+    payload
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            ProviderError::Parse(format!("{provider_label} Responses event missing {field}"))
+        })
 }
 
 fn parse_output_item_done(payload: &Value) -> Option<ProviderEvent> {
@@ -1176,6 +1208,134 @@ mod tests {
                 encrypted_content: Some("encrypted".to_string()),
             }))
         );
+    }
+
+    #[test]
+    fn parse_response_event_maps_function_call_start() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","name":"read_file"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ToolCallStarted {
+                call_id: "call_1".to_string(),
+                name: "read_file".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_response_event_ignores_non_function_call_output_item() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_item.added","item":{"type":"message"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(event, None);
+    }
+
+    #[test]
+    fn parse_response_event_rejects_function_call_start_without_call_id() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_item.added","item":{"type":"function_call","name":"read_file"}}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
+    fn parse_response_event_rejects_function_call_start_without_name() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1"}}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
+    fn parse_response_event_maps_function_call_arguments_delta() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.function_call_arguments.delta","call_id":"call_1","delta":"{\"path\":\""}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ToolCallArgumentsDelta {
+                call_id: "call_1".to_string(),
+                delta: "{\"path\":\"".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_response_event_rejects_function_call_arguments_delta_without_call_id() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.function_call_arguments.delta","delta":"{}"}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
+    fn parse_response_event_rejects_function_call_arguments_delta_without_delta() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.function_call_arguments.delta","call_id":"call_1"}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
+    fn parse_response_event_maps_function_call_arguments_done() {
+        let event = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.function_call_arguments.done","call_id":"call_1","arguments":"{\"path\":\"README.md\"}"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            event,
+            Some(ProviderEvent::ToolCallArgumentsDone {
+                call_id: "call_1".to_string(),
+                arguments: "{\"path\":\"README.md\"}".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_response_event_rejects_function_call_arguments_done_without_call_id() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.function_call_arguments.done","arguments":"{}"}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
+    fn parse_response_event_rejects_function_call_arguments_done_without_arguments() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.function_call_arguments.done","call_id":"call_1"}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
     }
 
     #[test]
