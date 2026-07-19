@@ -433,9 +433,20 @@ mod tests {
 
         let ranked = rank_file_references(&files, "");
 
-        assert_eq!(ranked.len(), MAX_RANKED_MATCHES);
+        assert_eq!(ranked.len(), 50);
         assert_eq!(ranked[0].path, "file-00.rs");
         assert_eq!(ranked[49].path, "file-49.rs");
+    }
+
+    #[test]
+    fn fuzzy_query_returns_capped_ranked_results() {
+        let files = (0..60)
+            .map(|index| file(&format!("file-{index:02}.rs")))
+            .collect::<Vec<_>>();
+
+        let ranked = rank_file_references(&files, "file");
+
+        assert_eq!(ranked.len(), 50);
     }
 
     #[test]
