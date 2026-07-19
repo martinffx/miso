@@ -385,12 +385,12 @@ pub(crate) fn parse_response_event(
         "response.output_item.done" => Ok(parse_output_item_done(&payload)),
         "response.function_call_arguments.delta" => {
             Ok(Some(ProviderEvent::ToolCallArgumentsDelta {
-                call_id: required_string(provider_label, &payload, "call_id")?,
+                item_id: required_string(provider_label, &payload, "item_id")?,
                 delta: required_string(provider_label, &payload, "delta")?,
             }))
         }
         "response.function_call_arguments.done" => Ok(Some(ProviderEvent::ToolCallArgumentsDone {
-            call_id: required_string(provider_label, &payload, "call_id")?,
+            item_id: required_string(provider_label, &payload, "item_id")?,
             arguments: required_string(provider_label, &payload, "arguments")?,
         })),
         "response.content_part.delta" => Ok(extract_content_part_delta(&payload)
@@ -477,15 +477,16 @@ fn parse_output_item_added(
     provider_label: &str,
     payload: &Value,
 ) -> Result<Option<ProviderEvent>, ProviderError> {
-    let Some(item) = payload.get("item") else {
-        return Ok(None);
-    };
+    let item = payload.get("item").ok_or_else(|| {
+        ProviderError::Parse(format!("{provider_label} Responses event missing item"))
+    })?;
 
     match item.get("type").and_then(Value::as_str) {
         Some("reasoning") => Ok(Some(ProviderEvent::ReasoningStarted {
             provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
         })),
         Some("function_call") => Ok(Some(ProviderEvent::ToolCallStarted {
+            item_id: required_string(provider_label, item, "id")?,
             call_id: required_string(provider_label, item, "call_id")?,
             name: required_string(provider_label, item, "name")?,
         })),
@@ -1214,13 +1215,14 @@ mod tests {
     fn parse_response_event_maps_function_call_start() {
         let event = parse_response_event(
             test_policy().provider_label,
-            r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","name":"read_file"}}"#,
+            r#"{"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"read_file"}}"#,
         )
         .unwrap();
 
         assert_eq!(
             event,
             Some(ProviderEvent::ToolCallStarted {
+                item_id: "fc_1".to_string(),
                 call_id: "call_1".to_string(),
                 name: "read_file".to_string(),
             })
@@ -1239,10 +1241,32 @@ mod tests {
     }
 
     #[test]
+    fn parse_response_event_rejects_output_item_added_without_item() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_item.added"}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
     fn parse_response_event_rejects_function_call_start_without_call_id() {
         let err = parse_response_event(
             test_policy().provider_label,
-            r#"{"type":"response.output_item.added","item":{"type":"function_call","name":"read_file"}}"#,
+            r#"{"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","name":"read_file"}}"#,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, ProviderError::Parse(_)));
+    }
+
+    #[test]
+    fn parse_response_event_rejects_function_call_start_without_item_id() {
+        let err = parse_response_event(
+            test_policy().provider_label,
+            r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","name":"read_file"}}"#,
         )
         .unwrap_err();
 
@@ -1253,7 +1277,7 @@ mod tests {
     fn parse_response_event_rejects_function_call_start_without_name() {
         let err = parse_response_event(
             test_policy().provider_label,
-            r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1"}}"#,
+            r#"{"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1"}}"#,
         )
         .unwrap_err();
 
@@ -1264,21 +1288,21 @@ mod tests {
     fn parse_response_event_maps_function_call_arguments_delta() {
         let event = parse_response_event(
             test_policy().provider_label,
-            r#"{"type":"response.function_call_arguments.delta","call_id":"call_1","delta":"{\"path\":\""}"#,
+            r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"path\":\""}"#,
         )
         .unwrap();
 
         assert_eq!(
             event,
             Some(ProviderEvent::ToolCallArgumentsDelta {
-                call_id: "call_1".to_string(),
+                item_id: "fc_1".to_string(),
                 delta: "{\"path\":\"".to_string(),
             })
         );
     }
 
     #[test]
-    fn parse_response_event_rejects_function_call_arguments_delta_without_call_id() {
+    fn parse_response_event_rejects_function_call_arguments_delta_without_item_id() {
         let err = parse_response_event(
             test_policy().provider_label,
             r#"{"type":"response.function_call_arguments.delta","delta":"{}"}"#,
@@ -1292,7 +1316,7 @@ mod tests {
     fn parse_response_event_rejects_function_call_arguments_delta_without_delta() {
         let err = parse_response_event(
             test_policy().provider_label,
-            r#"{"type":"response.function_call_arguments.delta","call_id":"call_1"}"#,
+            r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1"}"#,
         )
         .unwrap_err();
 
@@ -1303,21 +1327,21 @@ mod tests {
     fn parse_response_event_maps_function_call_arguments_done() {
         let event = parse_response_event(
             test_policy().provider_label,
-            r#"{"type":"response.function_call_arguments.done","call_id":"call_1","arguments":"{\"path\":\"README.md\"}"}"#,
+            r#"{"type":"response.function_call_arguments.done","item_id":"fc_1","name":"read_file","arguments":"{\"path\":\"README.md\"}"}"#,
         )
         .unwrap();
 
         assert_eq!(
             event,
             Some(ProviderEvent::ToolCallArgumentsDone {
-                call_id: "call_1".to_string(),
+                item_id: "fc_1".to_string(),
                 arguments: "{\"path\":\"README.md\"}".to_string(),
             })
         );
     }
 
     #[test]
-    fn parse_response_event_rejects_function_call_arguments_done_without_call_id() {
+    fn parse_response_event_rejects_function_call_arguments_done_without_item_id() {
         let err = parse_response_event(
             test_policy().provider_label,
             r#"{"type":"response.function_call_arguments.done","arguments":"{}"}"#,
@@ -1331,7 +1355,7 @@ mod tests {
     fn parse_response_event_rejects_function_call_arguments_done_without_arguments() {
         let err = parse_response_event(
             test_policy().provider_label,
-            r#"{"type":"response.function_call_arguments.done","call_id":"call_1"}"#,
+            r#"{"type":"response.function_call_arguments.done","item_id":"fc_1"}"#,
         )
         .unwrap_err();
 
@@ -1477,7 +1501,7 @@ mod tests {
         let mut decoder = SseDecoder::default();
         let events = process_sse_messages(
             &mut decoder,
-            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"call_id\":\"call_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"call_1\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
+            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
             test_policy(),
         )
         .unwrap();
@@ -1490,15 +1514,16 @@ mod tests {
                     delta: "checking inputs".to_string(),
                 },
                 ProviderEvent::ToolCallStarted {
+                    item_id: "fc_1".to_string(),
                     call_id: "call_1".to_string(),
                     name: "read_file".to_string(),
                 },
                 ProviderEvent::ToolCallArgumentsDelta {
-                    call_id: "call_1".to_string(),
+                    item_id: "fc_1".to_string(),
                     delta: "{\"path\":\"".to_string(),
                 },
                 ProviderEvent::ToolCallArgumentsDone {
-                    call_id: "call_1".to_string(),
+                    item_id: "fc_1".to_string(),
                     arguments: "{\"path\":\"README.md\"}".to_string(),
                 },
                 ProviderEvent::Done {
@@ -1513,7 +1538,7 @@ mod tests {
         let mut decoder = SseDecoder::default();
         let events = process_sse_messages(
             &mut decoder,
-            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\"}}}\n\n",
+            b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\"}}}\n\n",
             test_policy(),
         )
         .unwrap();
@@ -1526,6 +1551,7 @@ mod tests {
                     delta: "checking inputs".to_string(),
                 },
                 ProviderEvent::ToolCallStarted {
+                    item_id: "fc_1".to_string(),
                     call_id: "call_1".to_string(),
                     name: "read_file".to_string(),
                 },

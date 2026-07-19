@@ -17,7 +17,7 @@
             "Current ProviderEvent definition in src/provider/types.rs",
             "Provider glossary in src/provider/CONTEXT.md"
           ],
-          "description": "Extend ProviderEvent with the normalized provider-neutral variants selected in the design: ReasoningDelta, ToolCallStarted, ToolCallArgumentsDelta, and ToolCallArgumentsDone. Remove the stale stub comment while keeping TextDelta, Done, and Error unchanged.",
+          "description": "Extend ProviderEvent with provider-neutral tool-call variants: ToolCallStarted with item_id, call_id, and name; ToolCallArgumentsDelta with item_id and delta; and ToolCallArgumentsDone with item_id and arguments. Existing reasoning lifecycle, text, done, and error variants remain unchanged.",
           "files": {
             "create": [],
             "modify": [
@@ -62,7 +62,7 @@
           },
           "validation": {
             "tests": [
-              "reasoning delta events map to ProviderEvent::ReasoningDelta",
+              "reasoning delta events map to the existing reasoning lifecycle variants",
               "a malformed known reasoning event returns ProviderError::Parse",
               "unknown non-reasoning events still return Ok(None)"
             ],
@@ -84,7 +84,7 @@
             "Responses output item event shape for response.output_item.added",
             "Current shared parser tests in src/provider/responses_client.rs"
           ],
-          "description": "Extend the shared Responses parser to inspect response.output_item.added and emit ToolCallStarted when the nested item type is function_call. Extract call_id and function name from documented/common fields. Ignore non-function-call output items. Treat function-call start events missing required fields as ProviderError::Parse.",
+          "description": "Extend the shared Responses parser to inspect response.output_item.added and emit ToolCallStarted when the nested item type is function_call. Extract item id, call id, and function name from documented fields. Ignore non-function-call output items. Treat function-call start events missing required fields as ProviderError::Parse.",
           "files": {
             "create": [],
             "modify": [
@@ -95,11 +95,11 @@
             "tests": [
               "function-call item added maps to ToolCallStarted",
               "non-function-call output items are ignored",
-              "missing call_id or function name on a known function-call start event returns ProviderError::Parse"
+              "missing item id, call_id, or function name on a known function-call start event returns ProviderError::Parse"
             ],
             "acceptance": [
               "Function-call start parsing does not terminate the provider stream",
-              "ToolCallStarted includes call_id and name only"
+              "ToolCallStarted includes item_id, call_id, and name"
             ]
           }
         },
@@ -125,7 +125,7 @@
           "validation": {
             "tests": [
               "a supported argument delta event maps to ToolCallArgumentsDelta",
-              "missing call_id on a known argument delta event returns ProviderError::Parse",
+              "missing item_id on a known argument delta event returns ProviderError::Parse",
               "missing delta text on a known argument delta event returns ProviderError::Parse"
             ],
             "acceptance": [
@@ -146,7 +146,7 @@
             "OpenRouter documented response.function_call_arguments.done shape",
             "Current shared parser completion tests"
           ],
-          "description": "Add shared parser support for response.function_call_arguments.done and emit ToolCallArgumentsDone with call_id and final arguments. Keep this as a non-terminal stream event and preserve existing Done handling for provider-level completion.",
+          "description": "Add shared parser support for response.function_call_arguments.done and emit ToolCallArgumentsDone with item_id and final arguments. Keep this as a non-terminal stream event and preserve existing Done handling for provider-level completion.",
           "files": {
             "create": [],
             "modify": [
@@ -156,7 +156,7 @@
           "validation": {
             "tests": [
               "function-call arguments done maps to ToolCallArgumentsDone",
-              "missing call_id on a known completion event returns ProviderError::Parse",
+              "missing item_id on a known completion event returns ProviderError::Parse",
               "missing final arguments on a known completion event returns ProviderError::Parse"
             ],
             "acceptance": [
@@ -174,6 +174,7 @@
         {
           "id": "T6",
           "name": "Verify mixed-event stream ordering and terminal behavior",
+          "status": "completed",
           "depends_on": [
             "T2",
             "T3",
@@ -207,6 +208,7 @@
         {
           "id": "T7",
           "name": "Update provider wrapper tests after the shared parser expansion",
+          "status": "completed",
           "depends_on": [
             "T6"
           ],
@@ -215,7 +217,7 @@
             "OpenRouter shared Responses client tests in src/provider/openrouter.rs",
             "Shared parser changes from T2 through T6"
           ],
-          "description": "Adjust provider-specific tests only where the expanded ProviderEvent enum or shared parser behavior requires updates. Keep shared parser logic tested primarily in src/provider/responses_client.rs and avoid duplicating those assertions in provider wrapper modules.",
+          "description": "Verified OpenAI and OpenRouter provider wrapper tests after the shared parser expansion. No wrapper source or test changes were required because shared parser coverage is sufficient and the wrappers preserve ProviderEvents unchanged.",
           "files": {
             "create": [],
             "modify": [
