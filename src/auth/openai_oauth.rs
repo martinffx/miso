@@ -610,6 +610,9 @@ fn wait_for_callback(
                 }
             }
         };
+        stream.set_nonblocking(false).map_err(|err| {
+            AuthError::OAuth(format!("failed to configure OAuth callback stream: {err}"))
+        })?;
         stream
             .set_read_timeout(Some(Duration::from_secs(CALLBACK_TIMEOUT_SECS)))
             .map_err(|err| {
@@ -1173,6 +1176,7 @@ mod tests {
             let state = state.clone();
             move || {
                 let mut invalid = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                std::thread::sleep(Duration::from_millis(100));
                 invalid
                     .write_all(
                         b"POST /auth/callback?code=bad&state=wrong HTTP/1.1\r\nHost: localhost\r\n\r\n",
