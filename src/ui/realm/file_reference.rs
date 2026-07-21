@@ -1,4 +1,7 @@
+use std::collections::HashSet;
 use std::path::Path;
+use std::process::Command;
+use std::time::SystemTime;
 
 use ignore::{DirEntry, WalkBuilder};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -7,8 +10,26 @@ use nucleo_matcher::{Config, Matcher};
 const MAX_RANKED_MATCHES: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FileReference {
+pub struct FileReference {
     pub(crate) path: String,
+    modified: Option<SystemTime>,
+    depth: usize,
+    hidden: bool,
+    git_changed: bool,
+}
+
+impl FileReference {
+    #[cfg(test)]
+    pub(crate) fn from_path(path: impl Into<String>) -> Self {
+        let path = path.into();
+        Self {
+            depth: path.split('/').count(),
+            hidden: path.split('/').any(|component| component.starts_with('.')),
+            path,
+            modified: None,
+            git_changed: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +87,7 @@ pub(crate) fn discover_file_references_until(
 
     for result in walker.take(options.max_walk_entries) {
         if is_cancelled() {
-            break;
+            return Vec::new();
         }
         walked_entries += 1;
         let entry = match result {
@@ -99,7 +120,7 @@ pub(crate) fn discover_file_references_until(
             continue;
         }
 
-        let Some(file) = relative_file_reference(root, entry.path()) else {
+        let Some(file) = relative_file_reference(root, &entry) else {
             rejected_relative_paths += 1;
             tracing::trace!(
                 target: "miso::file_reference",
@@ -119,7 +140,17 @@ pub(crate) fn discover_file_references_until(
         files.push(file);
     }
 
-    files.sort_by(|left, right| left.path.cmp(&right.path));
+    if is_cancelled() {
+        return Vec::new();
+    }
+    let git_changed = git_changed_paths(root);
+    if is_cancelled() {
+        return Vec::new();
+    }
+    for file in &mut files {
+        file.git_changed = git_changed.contains(&file.path);
+    }
+    files.sort_by(compare_bare_file_references);
     let discovered_before_truncate = files.len();
     files.truncate(options.max_discovered);
 
@@ -149,11 +180,9 @@ pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<
         "[DEBUG-file-ref] rank start"
     );
     if query.is_empty() {
-        let ranked = files
-            .iter()
-            .take(MAX_RANKED_MATCHES)
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut ranked = files.to_vec();
+        ranked.sort_by(compare_bare_file_references);
+        ranked.truncate(MAX_RANKED_MATCHES);
         tracing::trace!(
             target: "miso::file_reference",
             query,
@@ -171,6 +200,7 @@ pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<
         .map(|file| file.path.as_str())
         .collect::<Vec<_>>();
 
+    let hide_hidden_paths = !query.starts_with('.');
     let mut ranked = pattern
         .match_list(paths, &mut matcher)
         .into_iter()
@@ -181,9 +211,10 @@ pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<
         .collect::<Vec<_>>();
 
     ranked.sort_by(|(left_file, left_score), (right_file, right_score)| {
-        right_score
-            .cmp(left_score)
-            .then_with(|| left_file.path.cmp(&right_file.path))
+        hidden_rank(left_file, hide_hidden_paths)
+            .cmp(&hidden_rank(right_file, hide_hidden_paths))
+            .then_with(|| right_score.cmp(left_score))
+            .then_with(|| compare_file_reference_metadata(left_file, right_file))
     });
     let ranked = ranked
         .into_iter()
@@ -219,8 +250,30 @@ fn basename_boost(path: &str, query: &str) -> u32 {
     }
 }
 
-fn relative_file_reference(root: &Path, path: &Path) -> Option<FileReference> {
-    let relative = path.strip_prefix(root).ok()?;
+fn compare_bare_file_references(left: &FileReference, right: &FileReference) -> std::cmp::Ordering {
+    hidden_rank(left, true)
+        .cmp(&hidden_rank(right, true))
+        .then_with(|| compare_file_reference_metadata(left, right))
+}
+
+fn compare_file_reference_metadata(
+    left: &FileReference,
+    right: &FileReference,
+) -> std::cmp::Ordering {
+    right
+        .git_changed
+        .cmp(&left.git_changed)
+        .then_with(|| right.modified.cmp(&left.modified))
+        .then_with(|| left.depth.cmp(&right.depth))
+        .then_with(|| left.path.cmp(&right.path))
+}
+
+fn hidden_rank(file: &FileReference, hide_hidden_paths: bool) -> usize {
+    usize::from(hide_hidden_paths && file.hidden)
+}
+
+fn relative_file_reference(root: &Path, entry: &DirEntry) -> Option<FileReference> {
+    let relative = entry.path().strip_prefix(root).ok()?;
     let components = relative
         .components()
         .map(|component| component.as_os_str().to_string_lossy())
@@ -239,7 +292,68 @@ fn relative_file_reference(root: &Path, path: &Path) -> Option<FileReference> {
         return None;
     }
 
-    Some(FileReference { path })
+    Some(FileReference {
+        hidden: components
+            .iter()
+            .any(|component| component.starts_with('.') && component.as_ref() != "."),
+        depth: components.len(),
+        modified: entry
+            .metadata()
+            .ok()
+            .and_then(|metadata| metadata.modified().ok()),
+        git_changed: false,
+        path,
+    })
+}
+
+fn git_changed_paths(root: &Path) -> HashSet<String> {
+    let Ok(output) = Command::new("git")
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .current_dir(root)
+        .output()
+    else {
+        return HashSet::new();
+    };
+
+    if output.status.success() {
+        parse_git_changed_paths(&output.stdout, git_path_prefix(root).as_deref())
+    } else {
+        HashSet::new()
+    }
+}
+
+fn git_path_prefix(root: &Path) -> Option<String> {
+    let repo_root = root
+        .ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())?;
+    let relative = root.strip_prefix(repo_root).ok()?;
+    (!relative.as_os_str().is_empty()).then(|| {
+        let mut prefix = relative.to_string_lossy().replace('\\', "/");
+        prefix.push('/');
+        prefix
+    })
+}
+
+fn parse_git_changed_paths(output: &[u8], prefix: Option<&str>) -> HashSet<String> {
+    let mut records = output.split(|byte| *byte == b'\0');
+    let mut paths = HashSet::new();
+
+    while let Some(record) = records.next() {
+        if record.len() < 4 {
+            continue;
+        }
+        let status = &record[..2];
+        let path = String::from_utf8_lossy(&record[3..]);
+        let path = prefix
+            .and_then(|prefix| path.strip_prefix(prefix))
+            .unwrap_or(&path);
+        paths.insert(path.to_string());
+        if status.iter().any(|byte| matches!(*byte, b'R' | b'C')) {
+            let _ = records.next();
+        }
+    }
+
+    paths
 }
 
 fn is_vcs_metadata_dir(entry: &DirEntry) -> bool {
@@ -310,7 +424,8 @@ mod tests {
 
         let paths = discovered_paths(temp.path());
 
-        assert_eq!(paths, [".config/secret.toml", ".env", "visible.txt"]);
+        assert_eq!(paths[0], "visible.txt");
+        assert!(paths.ends_with(&[".config/secret.toml".to_string(), ".env".to_string()]));
     }
 
     #[test]
@@ -324,7 +439,7 @@ mod tests {
 
         let paths = discovered_paths(temp.path());
 
-        assert_eq!(paths, [".gitignore", "src/main.rs"]);
+        assert_eq!(paths, ["src/main.rs", ".gitignore"]);
     }
 
     #[test]
@@ -340,7 +455,10 @@ mod tests {
 
         let paths = discovered_paths(&root);
 
-        assert_eq!(paths, [".gitignore", "Cargo.toml", "src/main.rs"]);
+        assert_eq!(paths.len(), 3);
+        assert!(paths.contains(&".gitignore".to_string()));
+        assert!(paths.contains(&"Cargo.toml".to_string()));
+        assert!(paths.contains(&"src/main.rs".to_string()));
     }
 
     #[test]
@@ -353,7 +471,7 @@ mod tests {
 
         let paths = discovered_paths(temp.path());
 
-        assert_eq!(paths, [".env", "src/main.rs"]);
+        assert_eq!(paths, ["src/main.rs", ".env"]);
     }
 
     #[test]
@@ -402,7 +520,7 @@ mod tests {
         .map(|file| file.path)
         .collect::<Vec<_>>();
 
-        assert_eq!(paths, ["a.txt", "b.txt"]);
+        assert_eq!(paths.len(), 2);
     }
 
     #[test]
@@ -442,13 +560,84 @@ mod tests {
             },
         );
 
-        assert!(paths.len() < 3);
+        assert!(paths.is_empty());
     }
 
     fn file(path: &str) -> FileReference {
-        FileReference {
-            path: path.to_string(),
-        }
+        FileReference::from_path(path)
+    }
+
+    fn file_with_metadata(
+        path: &str,
+        modified: Option<SystemTime>,
+        git_changed: bool,
+    ) -> FileReference {
+        let mut file = file(path);
+        file.modified = modified;
+        file.git_changed = git_changed;
+        file
+    }
+
+    #[test]
+    fn parses_changed_and_untracked_git_status_paths() {
+        let paths =
+            parse_git_changed_paths(b" M src/main.rs\0?? new file.rs\0R  new.rs\0old.rs\0", None);
+
+        assert_eq!(
+            paths,
+            HashSet::from([
+                "src/main.rs".to_string(),
+                "new file.rs".to_string(),
+                "new.rs".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn parses_git_status_relative_to_the_scan_root() {
+        let paths = parse_git_changed_paths(b" M nested/src/main.rs\0", Some("nested/"));
+
+        assert_eq!(paths, HashSet::from(["src/main.rs".to_string()]));
+    }
+
+    #[test]
+    fn bare_ranking_prefers_visible_changed_recent_shallow_files() {
+        let epoch = SystemTime::UNIX_EPOCH;
+        let files = vec![
+            file_with_metadata(
+                ".env",
+                Some(epoch + std::time::Duration::from_secs(99)),
+                true,
+            ),
+            file_with_metadata("src/deep/old.rs", Some(epoch), true),
+            file_with_metadata(
+                "README.md",
+                Some(epoch + std::time::Duration::from_secs(1)),
+                false,
+            ),
+            file_with_metadata(
+                "src/new.rs",
+                Some(epoch + std::time::Duration::from_secs(2)),
+                true,
+            ),
+        ];
+
+        let ranked = rank_file_references(&files, "");
+
+        assert_eq!(
+            ranked.into_iter().map(|file| file.path).collect::<Vec<_>>(),
+            ["src/new.rs", "src/deep/old.rs", "README.md", ".env"]
+        );
+    }
+
+    #[test]
+    fn dot_prefixed_query_does_not_demote_hidden_paths() {
+        let files = vec![file(".env"), file("src/env.rs")];
+
+        let ranked = rank_file_references(&files, ".env");
+
+        assert_eq!(hidden_rank(&files[0], false), 0);
+        assert_eq!(ranked[0].path, ".env");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use crate::agent::protocol::{AgentEvent, Command};
+use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::SafeText;
 use tokio::sync::mpsc;
@@ -35,7 +36,7 @@ pub enum UiMsg {
     },
     FileReferenceSearchFinished {
         generation: u64,
-        files: Vec<String>,
+        files: Vec<FileReference>,
     },
     PickerMoveNext,
     PickerMovePrevious,

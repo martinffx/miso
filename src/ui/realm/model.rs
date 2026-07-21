@@ -89,6 +89,23 @@ impl FileReferenceSearchState {
         }
         pending
     }
+
+    fn stop(&mut self) {
+        self.running = false;
+    }
+}
+
+struct FileReferenceSearchWorker {
+    state: Arc<Mutex<FileReferenceSearchState>>,
+}
+
+impl Drop for FileReferenceSearchWorker {
+    fn drop(&mut self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .stop();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -828,6 +845,9 @@ impl<T: MisoTerminal> Model<T> {
         let search_state = self.file_reference_search_state.clone();
 
         std::thread::spawn(move || {
+            let _worker = FileReferenceSearchWorker {
+                state: search_state.clone(),
+            };
             loop {
                 let Some((generation, root)) = search_state
                     .lock()
@@ -842,21 +862,29 @@ impl<T: MisoTerminal> Model<T> {
                     root = %root.display(),
                     "[DEBUG-file-ref] background scan thread started"
                 );
-                let files = discover_file_references_until(
-                    &root,
-                    FileReferenceSearchOptions::default(),
-                    || active_generation.load(Ordering::Acquire) != generation,
-                )
-                .into_iter()
-                .map(|file| file.path)
-                .collect::<Vec<_>>();
+                let files = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    discover_file_references_until(
+                        &root,
+                        FileReferenceSearchOptions::default(),
+                        || active_generation.load(Ordering::Acquire) != generation,
+                    )
+                }));
+                let Ok(files) = files else {
+                    tracing::error!(
+                        target: "miso::file_reference",
+                        generation,
+                        root = %root.display(),
+                        "file reference scan panicked"
+                    );
+                    continue;
+                };
                 if active_generation.load(Ordering::Acquire) == generation {
                     tracing::debug!(
                         target: "miso::file_reference",
                         generation,
                         root = %root.display(),
                         file_count = files.len(),
-                        sample = ?files.iter().take(20).map(String::as_str).collect::<Vec<_>>(),
+                        sample = ?files.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
                         "[DEBUG-file-ref] background scan thread finished"
                     );
                     let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
@@ -865,7 +893,7 @@ impl<T: MisoTerminal> Model<T> {
         });
     }
 
-    fn finish_file_reference_search(&mut self, generation: u64, files: Vec<String>) {
+    fn finish_file_reference_search(&mut self, generation: u64, files: Vec<FileReference>) {
         let current_generation = self.file_reference_search_generation;
         let picker_kind = self.picker.as_ref().map(PickerState::kind);
         let picker_query = self
@@ -880,7 +908,7 @@ impl<T: MisoTerminal> Model<T> {
             picker_kind = ?picker_kind,
             picker_query,
             file_count = files.len(),
-            sample = ?files.iter().take(20).map(String::as_str).collect::<Vec<_>>(),
+            sample = ?files.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
             "[DEBUG-file-ref] search completion received"
         );
         if generation != self.file_reference_search_generation
@@ -899,10 +927,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        self.file_references = files
-            .into_iter()
-            .map(|path| FileReference { path })
-            .collect();
+        self.file_references = files;
         let query = self
             .picker
             .as_ref()
@@ -1703,7 +1728,11 @@ mod tests {
     fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &[&str]) {
         model.update(UiMsg::FileReferenceSearchFinished {
             generation: model.file_reference_search_generation,
-            files: files.iter().map(|file| (*file).to_string()).collect(),
+            files: files
+                .iter()
+                .copied()
+                .map(FileReference::from_path)
+                .collect(),
         });
     }
 
@@ -3373,7 +3402,7 @@ mod tests {
         model.update(UiMsg::OpenPicker(PickerKind::Files));
         model.update(UiMsg::FileReferenceSearchFinished {
             generation: 1,
-            files: vec!["src/main.rs".to_string()],
+            files: vec![FileReference::from_path("src/main.rs")],
         });
 
         let picker = model.picker.as_ref().unwrap();
@@ -3395,7 +3424,7 @@ mod tests {
         );
         model.update(UiMsg::FileReferenceSearchFinished {
             generation: 1,
-            files: vec!["src/main.rs".to_string()],
+            files: vec![FileReference::from_path("src/main.rs")],
         });
 
         assert!(model.picker.is_none());
@@ -3413,7 +3442,10 @@ mod tests {
         });
         model.update(UiMsg::FileReferenceSearchFinished {
             generation: 1,
-            files: vec!["src/main.rs".to_string(), "tests/main.rs".to_string()],
+            files: vec![
+                FileReference::from_path("src/main.rs"),
+                FileReference::from_path("tests/main.rs"),
+            ],
         });
 
         let picker = model.picker.as_ref().unwrap();
@@ -3433,7 +3465,7 @@ mod tests {
         });
         model.update(UiMsg::FileReferenceSearchFinished {
             generation: 0,
-            files: vec!["tests/main.rs".to_string()],
+            files: vec![FileReference::from_path("tests/main.rs")],
         });
 
         let picker = model.picker.as_ref().unwrap();
@@ -3966,6 +3998,25 @@ mod tests {
 
         assert!(state.enqueue(3, PathBuf::from("next")));
         assert_eq!(state.take_or_stop(), Some((3, PathBuf::from("next"))));
+    }
+
+    #[test]
+    fn file_reference_search_worker_releases_liveness_after_panic() {
+        let state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
+        assert!(state.lock().unwrap().enqueue(1, PathBuf::from("first")));
+
+        let worker_state = state.clone();
+        let result = std::panic::catch_unwind(move || {
+            let _worker = FileReferenceSearchWorker {
+                state: worker_state,
+            };
+            panic!("simulated file reference scanner panic");
+        });
+
+        assert!(result.is_err());
+        let mut state = state.lock().unwrap();
+        assert!(!state.running);
+        assert!(state.enqueue(2, PathBuf::from("replacement")));
     }
 
     #[test]
