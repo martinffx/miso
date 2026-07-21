@@ -1,0 +1,211 @@
+{
+  "feature": "read-write-edit-tools",
+  "spec": "docs/specs/2026-07-21-read-write-edit-tools/design.md",
+  "goal": "Add safe, durable read, write, and edit tools with native Provider replay and automatic Assistant Continuations.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Tool Domain",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Define Tool Catalog and argument validation",
+          "depends_on": [],
+          "inputs": ["Approved tool schemas and failure categories", "Mode visibility policy", "Existing Provider request types"],
+          "description": "Introduce deterministic read, write, and edit definitions; compile their advertised JSON Schemas for runtime validation; decode typed arguments; enforce semantic limits; and classify each tool as Read or Mutation. Do not introduce a plugin registry.",
+          "files": {"create": ["src/tool/mod.rs", "src/tool/catalog.rs"], "modify": ["src/lib.rs", "Cargo.toml", "Cargo.lock"]},
+          "validation": {"tests": ["Reject missing, unknown, incorrectly typed, and out-of-range properties", "Reject empty paths, excessive content, empty edit searches, and no-op edits"], "acceptance": ["Definitions are deterministic and ordered read, write, edit", "The exact advertised schema is used for local validation"]}
+        },
+        {
+          "id": "T2",
+          "name": "Implement workspace path confinement",
+          "depends_on": ["T1"],
+          "inputs": ["Canonical startup workspace contract", "Prospective target resolution rules", "Traversal and symlink restrictions"],
+          "description": "Add a Workspace Resolver accepting an explicit canonical root and returning confined execution paths and mutation keys for existing and prospective targets.",
+          "files": {"create": ["src/tool/workspace.rs"], "modify": ["src/tool/mod.rs"]},
+          "validation": {"tests": ["Accept confined relative and absolute paths", "Reject traversal, outside absolute paths, and escaping symlinks", "Resolve missing descendants through a confined ancestor"], "acceptance": ["Mutation keys are stable and canonical", "No runtime operation consults process-global current directory"]}
+        },
+        {
+          "id": "T3",
+          "name": "Implement bounded UTF-8 reads",
+          "depends_on": ["T1", "T2"],
+          "inputs": ["Read argument contract", "Read output limits", "Workspace Resolver result"],
+          "description": "Implement file-only UTF-8 reads with 1-based offsets, bounded lines and bytes, long-line truncation, continuation metadata, and explicit empty-file output.",
+          "files": {"create": ["src/tool/read.rs"], "modify": ["src/tool/mod.rs"]},
+          "validation": {"tests": ["Cover defaults, offsets, line and byte truncation, long lines, and empty files", "Reject directories, missing files, invalid UTF-8, oversized files, and unconfined paths"], "acceptance": ["Output is limited to 2,000 lines and 50 KiB", "Read failures expose no file content"]}
+        },
+        {
+          "id": "T4",
+          "name": "Implement atomic file writes",
+          "depends_on": ["T1", "T2"],
+          "inputs": ["Write argument contract", "Atomic replacement requirement", "Permission and symlink behavior"],
+          "description": "Implement exact-content writes that create missing parents and atomically create or replace canonical targets using same-directory temporary files while preserving existing permissions.",
+          "files": {"create": ["src/tool/write.rs"], "modify": ["src/tool/mod.rs"]},
+          "validation": {"tests": ["Cover creation, parent creation, replacement, exact bytes, permissions, and symlink targets", "Cover cancellation before commit and cleanup after failure"], "acceptance": ["Rejected paths leave no changes", "Success reports relative path, byte count, and created versus replaced"]}
+        },
+        {
+          "id": "T5",
+          "name": "Implement conditional exact edits",
+          "depends_on": ["T1", "T2", "T4"],
+          "inputs": ["Edit argument contract", "Exact-match semantics", "Conditional atomic replacement requirement"],
+          "description": "Implement exact non-overlapping replacement with single-match and replace_all behavior, stale-source detection before commit, and unchanged files on every validation or stale-content failure.",
+          "files": {"create": ["src/tool/edit.rs"], "modify": ["src/tool/mod.rs"]},
+          "validation": {"tests": ["Cover one, zero, ambiguous, and all-match replacement", "Cover non-overlap, deletion, permission preservation, stale source, and cancellation"], "acceptance": ["Without replace_all exactly one match is required", "No failed edit changes its file"]}
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Scheduling",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Implement arrival-ordered execution phases",
+          "depends_on": ["T1", "T2", "T3", "T4", "T5"],
+          "inputs": ["Tool effects", "Resolved mutation keys", "Provider-order sequence numbers"],
+          "description": "Add an independently testable Scheduler that eagerly groups contiguous reads and mutations, permits concurrent reads and distinct-target mutations, and serializes same-target mutations in Provider order.",
+          "files": {"create": ["src/tool/scheduler.rs"], "modify": ["src/tool/mod.rs"]},
+          "validation": {"tests": ["Verify homogeneous phases, barriers, concurrency, same-target ordering, and fairness", "Verify original sequence numbers survive concurrent settlement"], "acceptance": ["Read and mutation phases never overlap", "Successor phases begin immediately after predecessors drain"]}
+        },
+        {
+          "id": "T7",
+          "name": "Add scheduler cancellation and settlement",
+          "depends_on": ["T6"],
+          "inputs": ["Agent interruption semantics", "Mutation commit-section guarantee", "Stable cancelled failure"],
+          "description": "Emit Started and Finished events and cancel queued or active work. Mutations already in their commit section must finish; every admitted invocation must settle exactly once.",
+          "files": {"create": [], "modify": ["src/tool/scheduler.rs", "src/tool/write.rs", "src/tool/edit.rs"]},
+          "validation": {"tests": ["Cover queued cancellation, active read cancellation, and mutation cancellation before commit", "Cover mutation completion after commit begins and full phase drainage"], "acceptance": ["Cancelled work never starts a continuation", "Each admitted invocation has one terminal event"]}
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Durable Session Model",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Add Provider correlation and Tool lifecycle APIs",
+          "depends_on": ["T1"],
+          "inputs": ["Existing ToolItem and Session lifecycle", "Correlation and status invariants"],
+          "description": "Add optional Provider item and call IDs with Serde defaults and Session APIs for Provider-created Pending items, arguments, lifecycle transitions, duplicate detection, and ordered lookup without changing user Tool Answer behavior.",
+          "files": {"create": [], "modify": ["src/agent/types.rs", "src/agent/projection.rs", "src/agent/session_runtime.rs", "src/ui/realm/model.rs"]},
+          "validation": {"tests": ["Cover old-record deserialization, paired IDs, uniqueness, legal transitions, status/output invariants, and stable Item order"], "acceptance": ["Existing manually created Tool Items remain valid", "Provider-created calls have both correlation IDs or neither"]}
+        },
+        {
+          "id": "T9",
+          "name": "Persist tool lifecycle checkpoints and recover safely",
+          "depends_on": ["T8"],
+          "inputs": ["Lifecycle checkpoint requirements", "Existing durable-session filtering and recovery"],
+          "description": "Persist explicit Tool Item checkpoints in Streaming Assistant Turns while excluding ordinary token-only streaming state. Recover stored Streaming and Awaiting Tool Response turns as Interrupted, cancel open tools only, and never retry recovered mutations.",
+          "files": {"create": [], "modify": ["src/agent/session_runtime.rs", "src/session_store.rs", "src/agent/types.rs", "src/agent/CONTEXT.md"]},
+          "validation": {"tests": ["Round-trip checkpointed Streaming turns", "Recover Pending and Running as Cancelled while preserving Completed and Failed"], "acceptance": ["Invalid ordinary streaming records remain rejected", "Recovered calls are never scheduled"]}
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Provider Contract",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Project native Tool calls and outputs",
+          "depends_on": ["T8"],
+          "inputs": ["PromptProjection", "Responses correlation contract", "Item ordering rules"],
+          "description": "Replace flattened Provider-created Tool Item prose with native ordered ToolCall and ToolOutput Prompt items while preserving legacy uncorrelated Tool Item, reasoning, text, summary, and open-item projection behavior.",
+          "files": {"create": [], "modify": ["src/agent/projection.rs", "src/provider/CONTEXT.md"]},
+          "validation": {"tests": ["Verify call/output order and correlation", "Verify successful and failed outputs, multiple calls, interleaving, and omitted open calls"], "acceptance": ["Native replay retains Provider order", "Legacy Tool Items remain compatible"]}
+        },
+        {
+          "id": "T11",
+          "name": "Serialize Tool definitions and native Responses inputs",
+          "depends_on": ["T1", "T10"],
+          "inputs": ["Tool Catalog definitions", "Prompt native items", "Shared Responses adapter"],
+          "description": "Include deterministic definitions in Responses requests and serialize function_call and function_call_output inputs for both supported Providers without deduplicating stream events in the adapter.",
+          "files": {"create": [], "modify": ["src/provider/types.rs", "src/provider/responses_client.rs", "src/provider/openai.rs", "src/provider/openrouter.rs"]},
+          "validation": {"tests": ["Verify schemas and available-tool request contents", "Verify native item JSON shape, call-ID correlation, and shared backend behavior"], "acceptance": ["Definitions retain read, write, edit order", "Existing duplicate completion parsing remains unchanged"]}
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Agent Integration",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Assemble and validate streamed Tool calls",
+          "depends_on": ["T1", "T8", "T11"],
+          "inputs": ["Provider Tool events", "Validation pipeline", "Durable Tool lifecycle"],
+          "description": "Track calls by Provider item ID, persist Pending items on starts, accumulate deltas, accept one authoritative completion, and persist failures for malformed, unknown, incomplete, or conflicting calls without filesystem admission.",
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["Cover valid assembly, missing starts, unknown IDs, malformed JSON, unknown tools, incomplete calls, and duplicate completions"], "acceptance": ["Rejected arguments have no filesystem effects", "Provider call IDs are unique within an Assistant Turn"]}
+        },
+        {
+          "id": "T13",
+          "name": "Connect Scheduler events to durable checkpoints",
+          "depends_on": ["T7", "T9", "T12"],
+          "inputs": ["Scheduler Started and Finished events", "Persistence helpers", "Agent event loop"],
+          "description": "Process Scheduler events alongside Agent Commands and Provider events. Persist Running before execution and terminal status before continuation eligibility; retain tool failures as local failures.",
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["Verify eager execution while streaming, checkpoint order, snapshots, concurrent settlement, and failed-tool survival"], "acceptance": ["Concurrent settlement never reorders Tool Items", "No Tool failure aborts the Agent loop"]}
+        },
+        {
+          "id": "T14",
+          "name": "Implement automatic Assistant Continuations",
+          "depends_on": ["T10", "T11", "T13"],
+          "inputs": ["Provider completion", "Sibling Tool settlement", "Continuation and Steering behavior"],
+          "description": "Await all sibling Tool Items after a Provider response completes, then issue one continuation with every native call/output pair in Provider order. Preserve the Assistant Turn and let pending Steering interrupt rather than continue.",
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/agent/types.rs", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["Cover one and multiple continuation rounds, failed outputs, result timing, final response, and Steering precedence"], "acceptance": ["Exactly one continuation starts per settled Provider response", "No User Turn is created for a continuation"]}
+        },
+        {
+          "id": "T15",
+          "name": "Integrate cancellation, switching, errors, and shutdown",
+          "depends_on": ["T7", "T9", "T13", "T14"],
+          "inputs": ["Existing Agent control paths", "Scheduler cancellation contract"],
+          "description": "Cancel Scheduler work consistently for cancellation, session switching, new sessions, shutdown, channel closure, and Provider errors. Persist terminal state and prevent abandoned work from continuing.",
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["Cover each control path with queued and active calls", "Cover no retries, no post-cancellation continuation, mutation commit ambiguity, and Steering promotion"], "acceptance": ["Existing lifecycle behavior remains intact", "Recovered or cancelled calls never execute"]}
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Runtime and UI",
+      "tasks": [
+        {
+          "id": "T16",
+          "name": "Pass startup workspace and Mode Tool policy",
+          "depends_on": ["T1", "T2", "T11", "T14"],
+          "inputs": ["Startup working directory", "PLAN_MODE_ID", "Active Mode selection"],
+          "description": "Canonicalize the startup working directory once and pass it to the Agent and Tool runtime. Advertise read only in Plan Mode and all tools in Code and custom Modes at every Provider-call boundary.",
+          "files": {"create": [], "modify": ["src/main.rs", "src/app.rs", "src/agent/loop_task.rs", "src/prompt.rs", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["Verify no later process current directory is consulted", "Verify Plan, Code, and custom Mode tool visibility and Mode changes"], "acceptance": ["Resumed Sessions use the current process startup workspace", "Project root is not substituted for the Tool root"]}
+        },
+        {
+          "id": "T17",
+          "name": "Finalize Tool Item UI projection",
+          "depends_on": ["T8", "T13"],
+          "inputs": ["Snapshot-driven ItemCard rendering", "Tool status badges"],
+          "description": "Render all Tool lifecycle states from Session snapshots and distinguish write from edit while preserving sanitized input/output, Item order, and streaming stability behavior.",
+          "files": {"create": [], "modify": ["src/ui/realm/projection.rs", "src/ui/CONTEXT.md"]},
+          "validation": {"tests": ["Cover all names, statuses, failures, ordering, concurrent settlement, labels, and sanitization"], "acceptance": ["Write is visibly distinct from edit", "Stable and unstable rendering rules remain correct"]}
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "End-to-End Verification",
+      "tasks": [
+        {
+          "id": "T18",
+          "name": "Verify the complete Tool loop",
+          "depends_on": ["T3", "T4", "T5", "T9", "T11", "T14", "T15", "T16", "T17"],
+          "inputs": ["Completed Tool implementation", "Existing scripted Provider harness"],
+          "description": "Add end-to-end coverage for advertisement, streamed calls, workspace effects, durable snapshots, native outputs, continuations, recovery, Mode policy, and failures. Document the shipped capability and limitations.",
+          "files": {"create": [], "modify": ["tests/agent_loop.rs", "README.md", "docs/specs/2026-07-21-read-write-edit-tools/design.md"]},
+          "validation": {"tests": ["Exercise successful read, write, and edit flows", "Exercise ordered mixed phases, same-target mutations, validation failures, path escapes, interruption, recovery, and continuations"], "acceptance": ["cargo test, formatting, and linting pass", "A final no-tool response finalizes the Assistant Turn"]}
+        }
+      ]
+    }
+  ]
+}
