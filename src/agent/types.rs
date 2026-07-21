@@ -890,6 +890,27 @@ impl Session {
         cancelled_any
     }
 
+    pub fn interrupt_shell_tool_items(&mut self) -> bool {
+        let Some(assistant) = self.open_assistant_turn_mut() else {
+            return false;
+        };
+
+        let mut interrupted_any = false;
+        for item in &mut assistant.items {
+            if let Item::Tool(tool) = item
+                && tool.name == "shell"
+                && matches!(
+                    tool.status,
+                    ToolItemStatus::AwaitingApproval | ToolItemStatus::Running
+                )
+            {
+                tool.status = ToolItemStatus::Interrupted;
+                interrupted_any = true;
+            }
+        }
+        interrupted_any
+    }
+
     pub fn tool_item_status(&self, tool_item_id: ItemId) -> Option<ToolItemStatus> {
         self.turns.iter().find_map(|turn| match turn {
             Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
