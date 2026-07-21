@@ -28,6 +28,7 @@ jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 serde_json = "1.0"
 jsonschema = { version = "0.40", default-features = false }
 thiserror = "2.0"
+tempfile = "3.14"
 url = "2.5"
 uuid = { version = "1.15", features = ["v4", "serde"] }
 
@@ -43,7 +44,6 @@ tui-realm-textarea = "4"
 unicode-width = "0.2"
 
 [dev-dependencies]
-tempfile = "3.14"
 wiremock = "0.6"
 
 [profile.release]
