@@ -166,7 +166,7 @@ impl StreamCapture {
         self.total_bytes = self.total_bytes.saturating_add(bytes.len());
         let head_len = (STREAM_CAPTURE_BYTES - self.head.len()).min(bytes.len());
         self.head.extend_from_slice(&bytes[..head_len]);
-        self.tail.extend_from_slice(&bytes[head_len..]);
+        self.tail.extend_from_slice(bytes);
         if self.tail.len() > STREAM_CAPTURE_BYTES {
             self.tail.drain(..self.tail.len() - STREAM_CAPTURE_BYTES);
         }
@@ -408,11 +408,7 @@ fn truncate_stream(capture: &StreamCapture, limit: usize) -> (String, bool) {
     }
     let head = kept / 2;
     let tail = kept - head;
-    let tail_bytes = if capture.total_bytes <= STREAM_CAPTURE_BYTES {
-        &capture.head[capture.head.len() - tail..]
-    } else {
-        &capture.tail[capture.tail.len() - tail..]
-    };
+    let tail_bytes = &capture.tail[capture.tail.len() - tail..];
     let mut output = String::from_utf8_lossy(&capture.head[..head]).into_owned();
     output.push_str(&marker);
     output.push_str(&String::from_utf8_lossy(tail_bytes));
@@ -706,5 +702,19 @@ mod tests {
         assert!(capture.stderr.starts_with('b'));
         assert!(capture.stderr.ends_with('b'));
         assert!(capture.stderr.contains("bytes omitted"));
+    }
+
+    #[test]
+    fn stream_capture_handles_single_stream_just_over_its_budget() {
+        let mut stdout = StreamCapture::default();
+        stdout.append(&[b'a'; 5_000]);
+
+        let capture = bounded_stream_capture(&stdout, &StreamCapture::default());
+
+        assert!(capture.stdout_truncated);
+        assert!(capture.stdout.starts_with('a'));
+        assert!(capture.stdout.ends_with('a'));
+        assert!(capture.stdout.contains("bytes omitted"));
+        assert!(!capture.stderr_truncated);
     }
 }
