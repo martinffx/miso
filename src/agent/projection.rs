@@ -21,6 +21,15 @@ pub enum PromptTurn {
         content: Vec<String>,
         encrypted_content: Option<String>,
     },
+    ToolCall {
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+    ToolOutput {
+        call_id: String,
+        output: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,11 +122,29 @@ fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
                 }
             }
             Item::Tool(tool) => {
-                if !response.is_empty() {
-                    blocks.push(std::mem::take(&mut response));
-                }
-                if let Some(block) = prompt_tool_item_text(tool) {
-                    blocks.push(block);
+                if let (Some(call_id), Some(output)) = (&tool.call_id, &tool.output)
+                    && matches!(
+                        tool.status,
+                        ToolItemStatus::Completed | ToolItemStatus::Failed
+                    )
+                {
+                    flush_text(&mut turns, &mut blocks, &mut response);
+                    turns.push(PromptTurn::ToolCall {
+                        call_id: call_id.clone(),
+                        name: tool.name.clone(),
+                        arguments: tool.input.clone(),
+                    });
+                    turns.push(PromptTurn::ToolOutput {
+                        call_id: call_id.clone(),
+                        output: output.clone(),
+                    });
+                } else {
+                    if !response.is_empty() {
+                        blocks.push(std::mem::take(&mut response));
+                    }
+                    if let Some(block) = prompt_tool_item_text(tool) {
+                        blocks.push(block);
+                    }
                 }
             }
         }
@@ -576,5 +603,67 @@ mod tests {
 
         assert!(content.contains("... [truncated, 2 chars omitted]"));
         assert!(content.contains("... [truncated, 3 chars omitted]"));
+    }
+
+    #[test]
+    fn provider_tool_items_project_native_call_and_output_in_item_order() {
+        let session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Finalized,
+                vec![
+                    response_item("before"),
+                    Item::Tool(ToolItem {
+                        id: Uuid::new_v4(),
+                        provider_item_id: Some("fc_1".to_string()),
+                        call_id: Some("call_1".to_string()),
+                        name: "read".to_string(),
+                        status: ToolItemStatus::Completed,
+                        input: "{\"path\":\"src/lib.rs\"}".to_string(),
+                        output: Some("Read lines 1-1 from src/lib.rs.".to_string()),
+                    }),
+                    response_item("after"),
+                    Item::Tool(ToolItem {
+                        id: Uuid::new_v4(),
+                        provider_item_id: Some("fc_2".to_string()),
+                        call_id: Some("call_2".to_string()),
+                        name: "write".to_string(),
+                        status: ToolItemStatus::Failed,
+                        input: "{\"path\":\"src/lib.rs\",\"content\":\"x\"}".to_string(),
+                        output: Some("Error [io]: failed".to_string()),
+                    }),
+                ],
+            )],
+            ..Session::default()
+        };
+
+        assert_eq!(
+            prompt_turns_for_pending_call(&session),
+            vec![
+                PromptTurn::Assistant {
+                    content: "before".to_string()
+                },
+                PromptTurn::ToolCall {
+                    call_id: "call_1".to_string(),
+                    name: "read".to_string(),
+                    arguments: "{\"path\":\"src/lib.rs\"}".to_string(),
+                },
+                PromptTurn::ToolOutput {
+                    call_id: "call_1".to_string(),
+                    output: "Read lines 1-1 from src/lib.rs.".to_string(),
+                },
+                PromptTurn::Assistant {
+                    content: "after".to_string()
+                },
+                PromptTurn::ToolCall {
+                    call_id: "call_2".to_string(),
+                    name: "write".to_string(),
+                    arguments: "{\"path\":\"src/lib.rs\",\"content\":\"x\"}".to_string(),
+                },
+                PromptTurn::ToolOutput {
+                    call_id: "call_2".to_string(),
+                    output: "Error [io]: failed".to_string(),
+                },
+            ]
+        );
     }
 }
