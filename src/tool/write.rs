@@ -1,4 +1,4 @@
-use crate::tool::{ResolvedPath, ToolFailure, WriteArguments};
+use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure, WriteArguments};
 use std::fs;
 use std::io::Write;
 
@@ -6,6 +6,15 @@ pub(crate) fn write_file(
     arguments: &WriteArguments,
     path: &ResolvedPath,
 ) -> Result<String, ToolFailure> {
+    write_file_with_cancellation(arguments, path, &ToolCancellation::new())
+}
+
+pub(crate) fn write_file_with_cancellation(
+    arguments: &WriteArguments,
+    path: &ResolvedPath,
+    cancellation: &ToolCancellation,
+) -> Result<String, ToolFailure> {
+    cancellation.check()?;
     let target = path.execution_path();
     let parent = target.parent().ok_or(ToolFailure::OutsideWorkspace)?;
     let existing_permissions = match fs::metadata(target) {
@@ -28,6 +37,7 @@ pub(crate) fn write_file(
             .set_permissions(permissions)
             .map_err(|_| ToolFailure::Io)?;
     }
+    cancellation.begin_commit()?;
     temporary.persist(target).map_err(|_| ToolFailure::Io)?;
 
     let action = if created { "Created" } else { "Replaced" };
@@ -40,8 +50,8 @@ pub(crate) fn write_file(
 
 #[cfg(test)]
 mod tests {
-    use super::write_file;
-    use crate::tool::{ToolFailure, WorkspaceResolver, WriteArguments};
+    use super::{write_file, write_file_with_cancellation};
+    use crate::tool::{ToolCancellation, ToolFailure, WorkspaceResolver, WriteArguments};
     use std::fs;
     use tempfile::tempdir;
 
@@ -154,5 +164,27 @@ mod tests {
             Err(ToolFailure::NotAFile)
         );
         assert!(workspace.path().join("directory").is_dir());
+    }
+
+    #[test]
+    fn cancellation_before_commit_leaves_the_target_unchanged() {
+        let workspace = tempdir().unwrap();
+        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let arguments = WriteArguments {
+            path: "cancelled.txt".to_string(),
+            content: "blocked".to_string(),
+        };
+        let cancellation = ToolCancellation::new();
+        cancellation.cancel();
+
+        assert_eq!(
+            write_file_with_cancellation(
+                &arguments,
+                &resolver.resolve(&arguments.path).unwrap(),
+                &cancellation,
+            ),
+            Err(ToolFailure::Cancelled)
+        );
+        assert!(!workspace.path().join("cancelled.txt").exists());
     }
 }

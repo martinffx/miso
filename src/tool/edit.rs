@@ -1,4 +1,4 @@
-use crate::tool::{EditArguments, ResolvedPath, ToolFailure};
+use crate::tool::{EditArguments, ResolvedPath, ToolCancellation, ToolFailure};
 use std::fs;
 use std::io::Write;
 
@@ -6,6 +6,15 @@ pub(crate) fn edit_file(
     arguments: &EditArguments,
     path: &ResolvedPath,
 ) -> Result<String, ToolFailure> {
+    edit_file_with_cancellation(arguments, path, &ToolCancellation::new())
+}
+
+pub(crate) fn edit_file_with_cancellation(
+    arguments: &EditArguments,
+    path: &ResolvedPath,
+    cancellation: &ToolCancellation,
+) -> Result<String, ToolFailure> {
+    cancellation.check()?;
     let target = path.execution_path();
     let source = fs::read(target).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => ToolFailure::NotFound,
@@ -40,7 +49,7 @@ pub(crate) fn edit_file(
         .as_file()
         .set_permissions(metadata.permissions())
         .map_err(|_| ToolFailure::Io)?;
-    persist_if_unchanged(temporary, target, &source)?;
+    persist_if_unchanged(temporary, target, &source, cancellation)?;
 
     Ok(format!(
         "Edited {} ({} replacement{}).",
@@ -54,10 +63,12 @@ fn persist_if_unchanged(
     temporary: tempfile::NamedTempFile,
     target: &std::path::Path,
     source: &[u8],
+    cancellation: &ToolCancellation,
 ) -> Result<(), ToolFailure> {
     if fs::read(target).map_err(|_| ToolFailure::Io)? != source {
         return Err(ToolFailure::StaleFile);
     }
+    cancellation.begin_commit()?;
     temporary.persist(target).map_err(|_| ToolFailure::Io)?;
     Ok(())
 }
@@ -65,7 +76,7 @@ fn persist_if_unchanged(
 #[cfg(test)]
 mod tests {
     use super::{edit_file, persist_if_unchanged};
-    use crate::tool::{EditArguments, ToolFailure, WorkspaceResolver};
+    use crate::tool::{EditArguments, ToolCancellation, ToolFailure, WorkspaceResolver};
     use std::fs;
     use tempfile::tempdir;
 
@@ -138,7 +149,7 @@ mod tests {
         fs::write(&path, "changed").unwrap();
 
         assert_eq!(
-            persist_if_unchanged(temporary, &path, b"before"),
+            persist_if_unchanged(temporary, &path, b"before", &ToolCancellation::new()),
             Err(ToolFailure::StaleFile)
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "changed");
