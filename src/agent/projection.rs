@@ -177,6 +177,7 @@ fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
 
 fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, PromptTurn)> {
     let call_id = tool.call_id.as_ref()?;
+    let output = tool.output.as_ref()?;
     match tool.status {
         ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed => Some((
             PromptTurn::ToolCall {
@@ -186,7 +187,7 @@ fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, Prom
             },
             PromptTurn::ToolOutput {
                 call_id: call_id.clone(),
-                output: tool.output.clone().unwrap_or_default(),
+                output: output.clone(),
             },
         )),
         ToolItemStatus::Pending
@@ -609,6 +610,7 @@ mod tests {
                 [
                     ToolItemStatus::AwaitingApproval,
                     ToolItemStatus::Running,
+                    ToolItemStatus::Cancelled,
                     ToolItemStatus::Interrupted,
                 ]
                 .into_iter()
@@ -623,6 +625,26 @@ mod tests {
                     })
                 })
                 .collect(),
+            )],
+            ..Session::default()
+        };
+
+        assert!(prompt_turns_for_pending_call(&session).is_empty());
+    }
+
+    #[test]
+    fn correlated_settled_tool_items_without_results_are_excluded() {
+        let session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Finalized,
+                vec![Item::Tool(ToolItem {
+                    id: Uuid::new_v4(),
+                    call_id: Some("call_123".to_string()),
+                    name: "shell".to_string(),
+                    status: ToolItemStatus::Failed,
+                    input: "invalid json".to_string(),
+                    output: None,
+                })],
             )],
             ..Session::default()
         };
