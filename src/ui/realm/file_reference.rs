@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::Command;
-use std::time::SystemTime;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
 
 use ignore::{DirEntry, WalkBuilder};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -47,25 +47,36 @@ impl Default for FileReferenceSearchOptions {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn discover_file_references_until(
     root: &Path,
     options: FileReferenceSearchOptions,
+    is_cancelled: impl FnMut() -> bool,
+) -> Vec<FileReference> {
+    discover_file_references_with_git_timeout_until(
+        root,
+        options,
+        Duration::from_millis(crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS),
+        is_cancelled,
+    )
+}
+
+pub(crate) fn discover_file_references_with_git_timeout_until(
+    root: &Path,
+    options: FileReferenceSearchOptions,
+    git_timeout: Duration,
     mut is_cancelled: impl FnMut() -> bool,
 ) -> Vec<FileReference> {
     tracing::debug!(
         target: "miso::file_reference",
-        root = %root.display(),
         max_walk_entries = options.max_walk_entries,
         max_discovered = options.max_discovered,
-        parent_ignore_rules_enabled = false,
-        parent_ignore_files = ?parent_ignore_files(root),
         "[DEBUG-file-ref] scan start"
     );
 
     if options.max_walk_entries == 0 || options.max_discovered == 0 {
         tracing::debug!(
             target: "miso::file_reference",
-            root = %root.display(),
             "[DEBUG-file-ref] scan skipped because a limit is zero"
         );
         return Vec::new();
@@ -96,8 +107,7 @@ pub(crate) fn discover_file_references_until(
                 walk_errors += 1;
                 tracing::trace!(
                     target: "miso::file_reference",
-                    root = %root.display(),
-                    error = %error,
+                    error_kind = ?error.io_error().map(std::io::Error::kind),
                     "[DEBUG-file-ref] walk error"
                 );
                 continue;
@@ -105,16 +115,6 @@ pub(crate) fn discover_file_references_until(
         };
 
         let file_type = entry.file_type();
-        tracing::trace!(
-            target: "miso::file_reference",
-            root = %root.display(),
-            path = %entry.path().display(),
-            is_file = file_type.is_some_and(|file_type| file_type.is_file()),
-            is_dir = file_type.is_some_and(|file_type| file_type.is_dir()),
-            is_symlink = file_type.is_some_and(|file_type| file_type.is_symlink()),
-            "[DEBUG-file-ref] walked entry"
-        );
-
         if !file_type.is_some_and(|file_type| file_type.is_file()) {
             non_files += 1;
             continue;
@@ -122,28 +122,16 @@ pub(crate) fn discover_file_references_until(
 
         let Some(file) = relative_file_reference(root, &entry) else {
             rejected_relative_paths += 1;
-            tracing::trace!(
-                target: "miso::file_reference",
-                root = %root.display(),
-                path = %entry.path().display(),
-                "[DEBUG-file-ref] rejected file after relative path conversion"
-            );
             continue;
         };
 
-        tracing::trace!(
-            target: "miso::file_reference",
-            root = %root.display(),
-            path = %file.path,
-            "[DEBUG-file-ref] accepted file"
-        );
         files.push(file);
     }
 
     if is_cancelled() {
         return Vec::new();
     }
-    let git_changed = git_changed_paths(root);
+    let git_changed = git_changed_paths(root, git_timeout);
     if is_cancelled() {
         return Vec::new();
     }
@@ -156,14 +144,12 @@ pub(crate) fn discover_file_references_until(
 
     tracing::debug!(
         target: "miso::file_reference",
-        root = %root.display(),
         walked_entries,
         walk_errors,
         non_files,
         rejected_relative_paths,
         discovered_before_truncate,
         returned = files.len(),
-        sample = ?files.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
         "[DEBUG-file-ref] scan complete"
     );
 
@@ -174,9 +160,7 @@ pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<
     let query = query.trim();
     tracing::trace!(
         target: "miso::file_reference",
-        query,
         input_count = files.len(),
-        sample = ?files.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
         "[DEBUG-file-ref] rank start"
     );
     if query.is_empty() {
@@ -185,9 +169,7 @@ pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<
         ranked.truncate(MAX_RANKED_MATCHES);
         tracing::trace!(
             target: "miso::file_reference",
-            query,
             output_count = ranked.len(),
-            sample = ?ranked.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
             "[DEBUG-file-ref] rank complete for empty query"
         );
         return ranked;
@@ -224,9 +206,7 @@ pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<
 
     tracing::trace!(
         target: "miso::file_reference",
-        query,
         output_count = ranked.len(),
-        sample = ?ranked.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
         "[DEBUG-file-ref] rank complete"
     );
 
@@ -306,12 +286,38 @@ fn relative_file_reference(root: &Path, entry: &DirEntry) -> Option<FileReferenc
     })
 }
 
-fn git_changed_paths(root: &Path) -> HashSet<String> {
-    let Ok(output) = Command::new("git")
-        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+fn git_changed_paths(root: &Path, timeout: Duration) -> HashSet<String> {
+    let Ok(mut child) = Command::new("git")
+        .args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ])
         .current_dir(root)
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
     else {
+        return HashSet::new();
+    };
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return HashSet::new();
+            }
+        }
+    }
+
+    let Ok(output) = child.wait_with_output() else {
         return HashSet::new();
     };
 
@@ -368,18 +374,6 @@ fn is_vcs_metadata_dir(entry: &DirEntry) -> bool {
 
 fn is_vcs_metadata_component(component: &str) -> bool {
     matches!(component, ".git" | ".jj" | ".hg" | ".svn")
-}
-
-fn parent_ignore_files(root: &Path) -> Vec<String> {
-    root.ancestors()
-        .skip(1)
-        .filter_map(|ancestor| {
-            let ignore_file = ancestor.join(".gitignore");
-            ignore_file
-                .exists()
-                .then(|| ignore_file.display().to_string())
-        })
-        .collect()
 }
 
 #[cfg(test)]
