@@ -1037,8 +1037,7 @@ pub(crate) fn plan_line_commit(
     stream_height: u16,
 ) -> LineCommitPlan {
     let stream_height = usize::from(stream_height);
-    let target_visible_start = rendered.lines.len().saturating_sub(stream_height);
-    let commit_until = rendered.stable_line_count.min(target_visible_start);
+    let commit_until = rendered.stable_line_count;
     let next_committed_line_count = committed_line_count.max(commit_until);
 
     let newly_committed_start = committed_line_count.min(rendered.lines.len());
@@ -1296,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn commit_plan_keeps_newest_tail_visible_and_commits_stable_overflow() {
+    fn commit_plan_commits_all_stable_lines_immediately() {
         let mut session = Session::default();
         session.turns.push(assistant_turn(
             TurnStatus::Finalized,
@@ -1306,9 +1305,12 @@ mod tests {
 
         let plan = plan_line_commit(&rendered, 0, 2);
 
-        assert_eq!(line_texts(&plan.newly_committed), ["⏺ one", "  two"]);
-        assert_eq!(plan.next_committed_line_count, 2);
-        assert_eq!(line_texts(&plan.visible_tail), ["  three", "  four"]);
+        assert_eq!(
+            line_texts(&plan.newly_committed),
+            ["⏺ one", "  two", "  three", "  four"]
+        );
+        assert_eq!(plan.next_committed_line_count, 4);
+        assert!(plan.visible_tail.is_empty());
     }
 
     #[test]

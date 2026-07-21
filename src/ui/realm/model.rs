@@ -976,6 +976,8 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.picker = None;
         self.set_composer_picker_inactive();
+        let _ = self.app.active(&Id::Composer);
+        self.refresh_cursor_style();
         self.redraw = true;
     }
 
@@ -2042,10 +2044,10 @@ mod tests {
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
 
-        assert_eq!(model.projection.committed_line_count, 0);
+        assert_eq!(model.projection.committed_line_count, 1);
         assert_eq!(
             normalize_rendered_text(model.projection.live_text.as_str()),
-            "> hello\n\n⏺ partial"
+            "\n⏺ partial"
         );
         assert_eq!(
             normalize_rendered_text(
@@ -2056,7 +2058,7 @@ mod tests {
                     .unwrap_single()
                     .unwrap_string()
             ),
-            "> hello\n\n⏺ partial"
+            "\n⏺ partial"
         );
     }
 
@@ -2104,7 +2106,7 @@ mod tests {
     }
 
     #[test]
-    fn finalized_assistant_snapshot_without_terminal_keeps_visible_projection() {
+    fn finalized_assistant_snapshot_without_terminal_commits_stable_projection() {
         let mut session = Session::default();
         session.turns.push(user_turn("hello"));
         session
@@ -2116,11 +2118,8 @@ mod tests {
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
 
-        assert_eq!(model.projection.committed_line_count, 0);
-        assert_eq!(
-            normalize_rendered_text(model.projection.live_text.as_str()),
-            "> hello\n\n⏺ hi\n  there"
-        );
+        assert_eq!(model.projection.committed_line_count, 4);
+        assert_eq!(model.projection.live_text.as_str(), "");
     }
 
     #[test]
@@ -2163,8 +2162,8 @@ mod tests {
 
         model.apply_session_snapshot(session);
 
-        assert_eq!(model.projection.committed_line_count, 0);
-        assert_eq!(model.projection.live_text.as_str(), "⏺ fresh");
+        assert_eq!(model.projection.committed_line_count, 1);
+        assert_eq!(model.projection.live_text.as_str(), "");
     }
 
     #[test]
@@ -2225,10 +2224,10 @@ mod tests {
 
         model.apply_session_snapshot(session);
 
-        assert_eq!(model.projection.live_text.as_str(), "> hello   ");
+        assert_eq!(model.projection.live_text.as_str(), "");
         assert_eq!(
             model.app.state(&Id::Stream).unwrap().unwrap_single(),
-            tuirealm::state::StateValue::String("> hello   ".to_string())
+            tuirealm::state::StateValue::String(String::new())
         );
     }
 
@@ -2312,19 +2311,11 @@ mod tests {
             Model::new_test(ModelOpts::test(theme.clone()).with_terminal(terminal)).unwrap();
 
         model.apply_session_snapshot(session);
-        let live_lines = model
-            .projection
-            .live_text
-            .as_str()
-            .split('\n')
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-
         model.restore_terminal().unwrap();
 
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
-        assert_eq!(line_texts(&terminal.inserted[0]), live_lines);
+        assert_eq!(line_texts(&terminal.inserted[0]), ["> hello   "]);
         assert_eq!(terminal.inserted[0][0].style, theme.user_block);
         assert_eq!(
             first_span_style(&terminal.inserted[0][0]),
@@ -2411,10 +2402,10 @@ mod tests {
 
         model.update(UiMsg::ComposerChanged(4));
 
-        assert_eq!(model.projection.committed_line_count, 4);
+        assert_eq!(model.projection.committed_line_count, 5);
         let terminal = model.terminal.as_ref().unwrap();
         assert_eq!(terminal.inserted.len(), 1);
-        assert_eq!(terminal.inserted[0].len(), 4);
+        assert_eq!(terminal.inserted[0].len(), 5);
     }
 
     #[test]
@@ -3703,6 +3694,15 @@ mod tests {
 
         assert_eq!(model.composer_text(), "@src/main.rs ");
         assert!(model.picker.is_none());
+        assert!(
+            model
+                .app
+                .query(&Id::Composer, Attribute::Focus)
+                .unwrap()
+                .unwrap()
+                .as_ref()
+                .unwrap_flag()
+        );
         assert!(rx.try_recv().is_err());
     }
 
