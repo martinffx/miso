@@ -419,7 +419,9 @@ mod tests {
         let paths = discovered_paths(temp.path());
 
         assert_eq!(paths[0], "visible.txt");
-        assert!(paths.ends_with(&[".config/secret.toml".to_string(), ".env".to_string()]));
+        assert_eq!(paths.len(), 3);
+        assert!(paths.contains(&".config/secret.toml".to_string()));
+        assert!(paths.contains(&".env".to_string()));
     }
 
     #[test]
