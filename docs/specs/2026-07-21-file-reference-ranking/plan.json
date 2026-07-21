@@ -1,0 +1,73 @@
+{
+  "feature": "file-reference-ranking",
+  "spec": "docs/specs/2026-07-21-file-reference-ranking/design.md",
+  "goal": "Recover File Reference scanner liveness after panic and rank discovered files by development usefulness.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Worker Recovery",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Recover worker liveness after scanner panic",
+          "depends_on": [],
+          "inputs": ["FileReferenceSearchState in src/ui/realm/model.rs", "miso-j2s acceptance criteria"],
+          "description": "Use a panic-safe worker lifecycle guard so scanner unwind releases running state, preserving normal idle shutdown and pending replacement behavior.",
+          "files": {"create": [], "modify": ["src/ui/realm/model.rs"]},
+          "validation": {
+            "tests": ["a panicking scan releases worker liveness", "a later enqueue starts a replacement worker"],
+            "acceptance": ["A panic cannot leave FileReferenceSearchState permanently marked running"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "File Ranking",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "Collect file ranking metadata",
+          "depends_on": [],
+          "inputs": ["FileReference discovery in src/ui/realm/file_reference.rs", "approved ranking design"],
+          "description": "Collect modification time, depth, hidden-path status, and best-effort NUL-delimited Git changed/untracked status without changing discovery limits or ignore behavior.",
+          "files": {"create": [], "modify": ["src/ui/realm/file_reference.rs"]},
+          "validation": {
+            "tests": ["hidden components are detected", "Git status parsing handles changed and untracked paths", "Git failure falls back cleanly"],
+            "acceptance": ["No dependency or hard-coded extension policy is added"]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Apply contextual File Reference ranking",
+          "depends_on": ["T2"],
+          "inputs": ["ranking metadata from T2", "existing fuzzy ranking and picker flow"],
+          "description": "Preserve FileReference metadata across the background message and rank bare and typed queries according to the approved deterministic ordering.",
+          "files": {"create": [], "modify": ["src/ui/realm/file_reference.rs", "src/ui/realm/model.rs", "src/ui/realm/types.rs"]},
+          "validation": {
+            "tests": ["hidden paths are last except for dot queries", "bare lists prefer changed, recent, shallow files", "typed queries preserve fuzzy relevance", "ties are deterministic"],
+            "acceptance": ["Picker display and Composer insertion remain path-only"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Verification",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Verify recovery and ranking behavior",
+          "depends_on": ["T1", "T3"],
+          "inputs": ["all prior tasks"],
+          "description": "Run focused and full Rust quality gates while confirming existing discovery, cancellation, picker, and selection behavior remains intact.",
+          "files": {"create": [], "modify": []},
+          "validation": {
+            "tests": ["cargo fmt --check", "cargo check", "cargo test"],
+            "acceptance": ["All tests pass"]
+          }
+        }
+      ]
+    }
+  ]
+}
