@@ -62,17 +62,17 @@
           "id": "T6",
           "name": "Implement arrival-ordered execution phases",
           "depends_on": ["T1", "T2", "T3", "T4", "T5"],
-          "inputs": ["Tool effects", "Resolved mutation keys", "Provider-order sequence numbers"],
-          "description": "Add an independently testable Scheduler that eagerly groups contiguous reads and mutations, permits concurrent reads and distinct-target mutations, and serializes same-target mutations in Provider order.",
+          "inputs": ["Tool effects", "Resolved mutation keys", "Provider-order sequence numbers", "Tool invocation arguments and execution results"],
+          "description": "Add an independently testable runtime Scheduler that owns execution phases, queued mutation lanes, and spawned tool executions. The Agent admits finalized invocations and consumes Scheduler lifecycle events, while retaining all Session persistence and Provider logic. An admitted invocation carries its sequence number, Tool Item ID, typed arguments, and resolved path. The Scheduler emits Started before execution and Finished with the same sequence and Item ID plus the result. It eagerly groups contiguous reads and mutations, permits concurrent reads and distinct-target mutations, serializes same-target mutations in Provider order, and starts each successor phase immediately when its predecessor drains. Events may settle concurrently, but retain their Provider-order sequence numbers.",
           "files": {"create": ["src/tool/scheduler.rs"], "modify": ["src/tool/mod.rs"]},
-          "validation": {"tests": ["Verify homogeneous phases, barriers, concurrency, same-target ordering, and fairness", "Verify original sequence numbers survive concurrent settlement"], "acceptance": ["Read and mutation phases never overlap", "Successor phases begin immediately after predecessors drain"]}
+          "validation": {"tests": ["Verify homogeneous phases, barriers, concurrency, same-target ordering, and fairness", "Verify Started and Finished event correlation", "Verify original sequence numbers survive concurrent settlement"], "acceptance": ["Read and mutation phases never overlap", "Successor phases begin immediately after predecessors drain", "The Scheduler contains no Session persistence or Provider logic"]}
         },
         {
           "id": "T7",
           "name": "Add scheduler cancellation and settlement",
           "depends_on": ["T6"],
-          "inputs": ["Agent interruption semantics", "Mutation commit-section guarantee", "Stable cancelled failure"],
-          "description": "Emit Started and Finished events and cancel queued or active work. Mutations already in their commit section must finish; every admitted invocation must settle exactly once.",
+          "inputs": ["Agent interruption semantics", "Scheduler lifecycle events from T6", "Mutation commit-section guarantee", "Stable cancelled failure"],
+          "description": "Extend the T6 Scheduler with cancellation. Cancel queued work without starting it and request cancellation for active work. Reads and mutations check cancellation at defined safe points; mutations already in their commit section must finish. Every admitted invocation must settle exactly once through the existing Finished event.",
           "files": {"create": [], "modify": ["src/tool/scheduler.rs", "src/tool/write.rs", "src/tool/edit.rs"]},
           "validation": {"tests": ["Cover queued cancellation, active read cancellation, and mutation cancellation before commit", "Cover mutation completion after commit begins and full phase drainage"], "acceptance": ["Cancelled work never starts a continuation", "Each admitted invocation has one terminal event"]}
         }
