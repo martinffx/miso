@@ -51,6 +51,10 @@ fn stale_rows_after_shrink(previous: Rect, next: Rect) -> Option<Rect> {
     ))
 }
 
+fn scroll_rows_for_viewport_growth(previous: Rect, next: Rect) -> u16 {
+    previous.y.saturating_sub(next.y)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HistoryInsertStep {
     PushViewportDown {
@@ -214,6 +218,26 @@ impl RealmTerminal {
         Ok(())
     }
 
+    fn preserve_rows_before_viewport_growth(
+        &mut self,
+        rows: u16,
+        screen_height: u16,
+    ) -> io::Result<()> {
+        if rows == 0 {
+            return Ok(());
+        }
+
+        let bottom = screen_height.saturating_sub(1);
+        for _ in 0..rows {
+            ratatui::crossterm::execute!(
+                self.terminal.backend_mut(),
+                MoveTo(0, bottom),
+                Print("\n")
+            )?;
+        }
+        Ok(())
+    }
+
     fn draw_history_lines<'a>(
         &mut self,
         y_offset: u16,
@@ -262,6 +286,10 @@ impl MisoTerminal for RealmTerminal {
         let next_area = next_viewport_area(self.viewport_area, screen_size, height);
         if self.viewport_area != next_area {
             let previous_area = self.viewport_area;
+            self.preserve_rows_before_viewport_growth(
+                scroll_rows_for_viewport_growth(previous_area, next_area),
+                screen_size.1,
+            )?;
             if let Some(stale_area) = stale_rows_after_shrink(previous_area, next_area) {
                 self.clear_rect(stale_area)?;
             }
@@ -468,6 +496,22 @@ mod tests {
         let next = next_viewport_area(previous, (80, 24), 8);
 
         assert_eq!(next, Rect::new(0, 16, 80, 8));
+    }
+
+    #[test]
+    fn viewport_growth_scrolls_displaced_rows_into_scrollback() {
+        let previous = Rect::new(0, 18, 80, 4);
+        let next = next_viewport_area(previous, (80, 24), 8);
+
+        assert_eq!(scroll_rows_for_viewport_growth(previous, next), 2);
+    }
+
+    #[test]
+    fn viewport_growth_uses_free_rows_without_scrolling_history() {
+        let previous = Rect::new(0, 10, 80, 4);
+        let next = next_viewport_area(previous, (80, 24), 8);
+
+        assert_eq!(scroll_rows_for_viewport_growth(previous, next), 0);
     }
 
     #[test]
