@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::time::SystemTime;
 use thiserror::Error;
 use uuid::Uuid;
@@ -108,6 +109,10 @@ impl ReasoningItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolItem {
     pub(crate) id: ItemId,
+    #[serde(default)]
+    pub(crate) provider_item_id: Option<String>,
+    #[serde(default)]
+    pub(crate) call_id: Option<String>,
     pub(crate) name: String,
     pub(crate) status: ToolItemStatus,
     pub(crate) input: String,
@@ -230,11 +235,13 @@ pub enum ToolItemUpdateError {
     UnknownToolItem,
     RunningToolItem,
     TerminalToolItem,
+    InvalidToolStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssistantTurnUpdateError {
     NoStreamingAssistantTurn,
+    InvalidToolCall,
 }
 
 /// A user message arriving at the agent command boundary.
@@ -619,12 +626,115 @@ impl Session {
         let id = Uuid::new_v4();
         assistant.items.push(Item::Tool(ToolItem {
             id,
+            provider_item_id: None,
+            call_id: None,
             name: name.into(),
             status,
             input: input.into(),
             output: None,
         }));
         Ok(id)
+    }
+
+    pub fn append_provider_tool_call(
+        &mut self,
+        provider_item_id: impl Into<String>,
+        call_id: impl Into<String>,
+        name: impl Into<String>,
+        input: impl Into<String>,
+    ) -> Result<ItemId, AssistantTurnUpdateError> {
+        let assistant = self
+            .streaming_assistant_turn_mut()
+            .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
+        let provider_item_id = provider_item_id.into();
+        let call_id = call_id.into();
+        if provider_item_id.is_empty() || call_id.is_empty() {
+            return Err(AssistantTurnUpdateError::InvalidToolCall);
+        }
+        if assistant.items.iter().any(|item| {
+            matches!(item, Item::Tool(tool) if tool.provider_item_id.as_deref() == Some(&provider_item_id) || tool.call_id.as_deref() == Some(&call_id))
+        }) {
+            return Err(AssistantTurnUpdateError::InvalidToolCall);
+        }
+        let id = Uuid::new_v4();
+        assistant.items.push(Item::Tool(ToolItem {
+            id,
+            provider_item_id: Some(provider_item_id),
+            call_id: Some(call_id),
+            name: name.into(),
+            status: ToolItemStatus::Pending,
+            input: input.into(),
+            output: None,
+        }));
+        Ok(id)
+    }
+
+    pub fn start_provider_tool_item(
+        &mut self,
+        tool_item_id: ItemId,
+    ) -> Result<(), ToolItemUpdateError> {
+        let tool = self.provider_tool_item_mut(tool_item_id)?;
+        match tool.status {
+            ToolItemStatus::Pending => {}
+            ToolItemStatus::Running => return Err(ToolItemUpdateError::RunningToolItem),
+            ToolItemStatus::Completed | ToolItemStatus::Failed | ToolItemStatus::Cancelled => {
+                return Err(ToolItemUpdateError::TerminalToolItem);
+            }
+        }
+        tool.status = ToolItemStatus::Running;
+        Ok(())
+    }
+
+    pub fn finish_provider_tool_item(
+        &mut self,
+        tool_item_id: ItemId,
+        status: ToolItemStatus,
+        output: impl Into<String>,
+    ) -> Result<(), ToolItemUpdateError> {
+        if !matches!(status, ToolItemStatus::Completed | ToolItemStatus::Failed) {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        let tool = self.provider_tool_item_mut(tool_item_id)?;
+        if matches!(
+            tool.status,
+            ToolItemStatus::Completed | ToolItemStatus::Failed | ToolItemStatus::Cancelled
+        ) {
+            return Err(ToolItemUpdateError::TerminalToolItem);
+        }
+        tool.status = status;
+        tool.output = Some(output.into());
+        Ok(())
+    }
+
+    pub fn provider_tool_item(&self, tool_item_id: ItemId) -> Option<&ToolItem> {
+        self.turns.iter().find_map(|turn| match turn {
+            Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
+                Item::Tool(tool) if tool.id == tool_item_id && tool.provider_item_id.is_some() => {
+                    Some(tool)
+                }
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            }),
+            Turn::User(_) | Turn::Summary(_) => None,
+        })
+    }
+
+    fn provider_tool_item_mut(
+        &mut self,
+        tool_item_id: ItemId,
+    ) -> Result<&mut ToolItem, ToolItemUpdateError> {
+        let assistant = self
+            .open_assistant_turn_mut()
+            .ok_or(ToolItemUpdateError::NoActiveAssistantTurn)?;
+        assistant
+            .items
+            .iter_mut()
+            .find_map(|item| match item {
+                Item::Tool(tool) if tool.id == tool_item_id && tool.provider_item_id.is_some() => {
+                    Some(tool)
+                }
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
+            .ok_or(ToolItemUpdateError::UnknownToolItem)
     }
 
     pub fn complete_tool_item(
@@ -887,6 +997,47 @@ impl Session {
                     {
                         return Err(SessionValidationError::InvalidTurnTimestamps);
                     }
+                    let mut provider_item_ids = HashSet::new();
+                    let mut call_ids = HashSet::new();
+                    for item in &assistant.items {
+                        let Item::Tool(tool) = item else {
+                            continue;
+                        };
+                        if tool.provider_item_id.is_some() != tool.call_id.is_some() {
+                            return Err(SessionValidationError::UnpairedToolCorrelation);
+                        }
+                        if tool.provider_item_id.as_deref() == Some("")
+                            || tool.call_id.as_deref() == Some("")
+                        {
+                            return Err(SessionValidationError::UnpairedToolCorrelation);
+                        }
+                        if let (Some(provider_item_id), Some(call_id)) =
+                            (&tool.provider_item_id, &tool.call_id)
+                            && (!provider_item_ids.insert(provider_item_id)
+                                || !call_ids.insert(call_id))
+                        {
+                            return Err(SessionValidationError::DuplicateToolCorrelation);
+                        }
+                        match tool.status {
+                            ToolItemStatus::Pending
+                            | ToolItemStatus::Running
+                            | ToolItemStatus::Cancelled
+                                if tool.output.is_some() =>
+                            {
+                                return Err(SessionValidationError::InvalidToolLifecycle);
+                            }
+                            ToolItemStatus::Completed | ToolItemStatus::Failed
+                                if tool.output.is_none() =>
+                            {
+                                return Err(SessionValidationError::InvalidToolLifecycle);
+                            }
+                            ToolItemStatus::Pending
+                            | ToolItemStatus::Running
+                            | ToolItemStatus::Completed
+                            | ToolItemStatus::Failed
+                            | ToolItemStatus::Cancelled => {}
+                        }
+                    }
                 }
                 Turn::Summary(summary) => {
                     if summary.started_at > summary.ended_at {
@@ -921,6 +1072,12 @@ pub enum SessionValidationError {
     MultipleSubmittingUserTurns,
     #[error("session contains multiple active assistant turns")]
     MultipleActiveAssistantTurns,
+    #[error("provider tool correlation IDs must be paired")]
+    UnpairedToolCorrelation,
+    #[error("provider tool correlation IDs must be unique within an assistant turn")]
+    DuplicateToolCorrelation,
+    #[error("tool status and output do not agree")]
+    InvalidToolLifecycle,
 }
 
 #[cfg(test)]
@@ -966,6 +1123,8 @@ mod tests {
             id,
             Item::Tool(ToolItem {
                 id,
+                provider_item_id: None,
+                call_id: None,
                 name: "approval".to_string(),
                 status,
                 input: "Need approval?".to_string(),
@@ -1340,6 +1499,42 @@ mod tests {
     }
 
     #[test]
+    fn provider_tool_items_retain_correlation_and_lifecycle() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+
+        let tool_id = session
+            .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
+            .unwrap();
+
+        session.start_provider_tool_item(tool_id).unwrap();
+        session
+            .finish_provider_tool_item(tool_id, ToolItemStatus::Completed, "Read lines 1-1.")
+            .unwrap();
+
+        let tool = session.provider_tool_item(tool_id).unwrap();
+        assert_eq!(tool.provider_item_id.as_deref(), Some("fc_1"));
+        assert_eq!(tool.call_id.as_deref(), Some("call_1"));
+        assert_eq!(tool.status, ToolItemStatus::Completed);
+        assert_eq!(tool.output.as_deref(), Some("Read lines 1-1."));
+    }
+
+    #[test]
+    fn old_tool_records_deserialize_without_provider_correlation() {
+        let tool: ToolItem = serde_json::from_value(serde_json::json!({
+            "id": Uuid::nil(),
+            "name": "approval",
+            "status": "Pending",
+            "input": "approve?",
+            "output": null
+        }))
+        .unwrap();
+
+        assert_eq!(tool.provider_item_id, None);
+        assert_eq!(tool.call_id, None);
+    }
+
+    #[test]
     fn append_tool_call_rejects_non_streaming_turns() {
         let mut session = Session::default();
 
@@ -1516,6 +1711,8 @@ mod tests {
                     response_item("hello"),
                     Item::Tool(ToolItem {
                         id: Uuid::new_v4(),
+                        provider_item_id: None,
+                        call_id: None,
                         name: "bash".to_string(),
                         status: ToolItemStatus::Completed,
                         input: "pwd".to_string(),

@@ -186,6 +186,8 @@ mod tests {
             ended_at: None,
             items: vec![Item::Tool(ToolItem {
                 id: tool_id,
+                provider_item_id: None,
+                call_id: None,
                 name: "approval".to_string(),
                 status: ToolItemStatus::Pending,
                 input: "Need approval?".to_string(),

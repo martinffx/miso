@@ -342,6 +342,8 @@ mod tests {
                         response_item("assistant asks: "),
                         Item::Tool(ToolItem {
                             id: Uuid::new_v4(),
+                            provider_item_id: None,
+                            call_id: None,
                             name: "approval".to_string(),
                             status: ToolItemStatus::Completed,
                             input: "Need approval?".to_string(),
@@ -405,6 +407,8 @@ mod tests {
                         reasoning_item("hidden", Some("encrypted")),
                         Item::Tool(ToolItem {
                             id: Uuid::new_v4(),
+                            provider_item_id: None,
+                            call_id: None,
                             name: "bash".to_string(),
                             status: ToolItemStatus::Running,
                             input: "pwd".to_string(),
@@ -513,6 +517,8 @@ mod tests {
                         reasoning_item("thinking", Some("encrypted")),
                         Item::Tool(ToolItem {
                             id: Uuid::new_v4(),
+                            provider_item_id: None,
+                            call_id: None,
                             name: "bash".to_string(),
                             status: ToolItemStatus::Completed,
                             input: "pwd".to_string(),
@@ -552,6 +558,8 @@ mod tests {
                 TurnStatus::Finalized,
                 vec![Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "read".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "i".repeat(MAX_TOOL_INPUT_CHARS + 2),
