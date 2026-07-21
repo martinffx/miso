@@ -90,7 +90,12 @@ fn tool_names_for_mode(mode: &PromptMode) -> Vec<String> {
 }
 
 fn all_tool_names() -> Vec<String> {
-    vec!["read".to_string(), "write".to_string(), "edit".to_string()]
+    vec![
+        "read".to_string(),
+        "write".to_string(),
+        "edit".to_string(),
+        "shell".to_string(),
+    ]
 }
 
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
@@ -150,22 +155,10 @@ fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
                 }
             }
             Item::Tool(tool) => {
-                if let (Some(call_id), Some(output)) = (&tool.call_id, &tool.output)
-                    && matches!(
-                        tool.status,
-                        ToolItemStatus::Completed | ToolItemStatus::Failed
-                    )
-                {
+                if let Some((call, result)) = prompt_tool_item_call_and_result(tool) {
                     flush_text(&mut turns, &mut blocks, &mut response);
-                    turns.push(PromptTurn::ToolCall {
-                        call_id: call_id.clone(),
-                        name: tool.name.clone(),
-                        arguments: tool.input.clone(),
-                    });
-                    turns.push(PromptTurn::ToolOutput {
-                        call_id: call_id.clone(),
-                        output: output.clone(),
-                    });
+                    turns.push(call);
+                    turns.push(result);
                 } else {
                     if !response.is_empty() {
                         blocks.push(std::mem::take(&mut response));
@@ -182,7 +175,33 @@ fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
     turns
 }
 
+fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, PromptTurn)> {
+    let call_id = tool.call_id.as_ref()?;
+    match tool.status {
+        ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed => Some((
+            PromptTurn::ToolCall {
+                call_id: call_id.clone(),
+                name: tool.name.clone(),
+                arguments: tool.input.clone(),
+            },
+            PromptTurn::ToolOutput {
+                call_id: call_id.clone(),
+                output: tool.output.clone().unwrap_or_default(),
+            },
+        )),
+        ToolItemStatus::Pending
+        | ToolItemStatus::AwaitingApproval
+        | ToolItemStatus::Running
+        | ToolItemStatus::Cancelled
+        | ToolItemStatus::Interrupted => None,
+    }
+}
+
 fn prompt_tool_item_text(tool: &ToolItem) -> Option<String> {
+    if tool.call_id.is_some() {
+        return None;
+    }
+
     match tool.status {
         ToolItemStatus::Completed => Some(format!(
             "[tool: {}]\ninput: {}\noutput: {}",
@@ -498,7 +517,7 @@ mod tests {
     fn denied_tool_items_project_their_denial_status() {
         let tool = ToolItem {
             id: Uuid::nil(),
-            call_id: Some("call_123".to_string()),
+            call_id: None,
             name: "shell".to_string(),
             status: ToolItemStatus::Denied,
             input: "pwd".to_string(),
@@ -509,6 +528,106 @@ mod tests {
             prompt_tool_item_text(&tool),
             Some("[tool: shell]\ninput: pwd\nstatus: denied".to_string())
         );
+    }
+
+    #[test]
+    fn correlated_settled_tool_items_project_native_call_and_result_pairs() {
+        let session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Finalized,
+                vec![
+                    Item::Tool(ToolItem {
+                        id: Uuid::new_v4(),
+                        call_id: Some("call_completed".to_string()),
+                        name: "shell".to_string(),
+                        status: ToolItemStatus::Completed,
+                        input: r#"{"command":"pwd"}"#.to_string(),
+                        output: Some(r#"{"status":"completed"}"#.to_string()),
+                    }),
+                    Item::Tool(ToolItem {
+                        id: Uuid::new_v4(),
+                        call_id: Some("call_denied".to_string()),
+                        name: "shell".to_string(),
+                        status: ToolItemStatus::Denied,
+                        input: r#"{"command":"rm -rf /"}"#.to_string(),
+                        output: Some(
+                            r#"{"status":"denied","message":"denied by user"}"#.to_string(),
+                        ),
+                    }),
+                    Item::Tool(ToolItem {
+                        id: Uuid::new_v4(),
+                        call_id: Some("call_failed".to_string()),
+                        name: "shell".to_string(),
+                        status: ToolItemStatus::Failed,
+                        input: "invalid json".to_string(),
+                        output: Some(r#"{"status":"error"}"#.to_string()),
+                    }),
+                ],
+            )],
+            ..Session::default()
+        };
+
+        assert_eq!(
+            prompt_turns_for_pending_call(&session),
+            vec![
+                PromptTurn::FunctionCall {
+                    call_id: "call_completed".to_string(),
+                    name: "shell".to_string(),
+                    arguments: r#"{"command":"pwd"}"#.to_string(),
+                },
+                PromptTurn::FunctionCallOutput {
+                    call_id: "call_completed".to_string(),
+                    output: r#"{"status":"completed"}"#.to_string(),
+                },
+                PromptTurn::FunctionCall {
+                    call_id: "call_denied".to_string(),
+                    name: "shell".to_string(),
+                    arguments: r#"{"command":"rm -rf /"}"#.to_string(),
+                },
+                PromptTurn::FunctionCallOutput {
+                    call_id: "call_denied".to_string(),
+                    output: r#"{"status":"denied","message":"denied by user"}"#.to_string(),
+                },
+                PromptTurn::FunctionCall {
+                    call_id: "call_failed".to_string(),
+                    name: "shell".to_string(),
+                    arguments: "invalid json".to_string(),
+                },
+                PromptTurn::FunctionCallOutput {
+                    call_id: "call_failed".to_string(),
+                    output: r#"{"status":"error"}"#.to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn correlated_in_flight_and_interrupted_tool_items_are_excluded() {
+        let session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Finalized,
+                [
+                    ToolItemStatus::AwaitingApproval,
+                    ToolItemStatus::Running,
+                    ToolItemStatus::Interrupted,
+                ]
+                .into_iter()
+                .map(|status| {
+                    Item::Tool(ToolItem {
+                        id: Uuid::new_v4(),
+                        call_id: Some("call_123".to_string()),
+                        name: "shell".to_string(),
+                        status,
+                        input: "pwd".to_string(),
+                        output: Some("partial".to_string()),
+                    })
+                })
+                .collect(),
+            )],
+            ..Session::default()
+        };
+
+        assert!(prompt_turns_for_pending_call(&session).is_empty());
     }
 
     #[test]

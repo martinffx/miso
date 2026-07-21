@@ -133,32 +133,6 @@ pub(crate) enum ResponsesInputItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct ResponsesFunctionCall {
-    #[serde(rename = "type")]
-    pub(crate) kind: &'static str,
-    pub(crate) call_id: String,
-    pub(crate) name: String,
-    pub(crate) arguments: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct ResponsesFunctionCallOutput {
-    #[serde(rename = "type")]
-    pub(crate) kind: &'static str,
-    pub(crate) call_id: String,
-    pub(crate) output: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct ResponsesToolDefinition {
-    #[serde(rename = "type")]
-    pub(crate) kind: &'static str,
-    pub(crate) name: String,
-    pub(crate) description: String,
-    pub(crate) parameters: Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResponsesInputMessage {
     #[serde(rename = "type")]
     pub(crate) kind: &'static str,
@@ -177,6 +151,23 @@ pub(crate) struct ResponsesReasoningItem {
     pub(crate) content: Option<Vec<ResponsesReasoningContent>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) encrypted_content: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesFunctionCall {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    pub(crate) call_id: String,
+    pub(crate) name: String,
+    pub(crate) arguments: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesFunctionCallOutput {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    pub(crate) call_id: String,
+    pub(crate) output: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1072,6 +1063,48 @@ mod tests {
                 }]),
                 encrypted_content: Some("encrypted".to_string()),
             })]
+        );
+    }
+
+    #[test]
+    fn shared_request_builder_maps_native_function_call_turns() {
+        let request = build_request(
+            &projection(
+                "",
+                vec![
+                    PromptTurn::FunctionCall {
+                        call_id: "call_123".to_string(),
+                        name: "shell".to_string(),
+                        arguments: r#"{"command":"pwd"}"#.to_string(),
+                    },
+                    PromptTurn::FunctionCallOutput {
+                        call_id: "call_123".to_string(),
+                        output: r#"{"status":"denied","message":"denied by user"}"#.to_string(),
+                    },
+                ],
+            ),
+            &CallSettings::default(),
+            test_policy(),
+        );
+
+        let json = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(
+            json["input"][0],
+            serde_json::json!({
+                "type": "function_call",
+                "call_id": "call_123",
+                "name": "shell",
+                "arguments": r#"{"command":"pwd"}"#,
+            })
+        );
+        assert_eq!(
+            json["input"][1],
+            serde_json::json!({
+                "type": "function_call_output",
+                "call_id": "call_123",
+                "output": r#"{"status":"denied","message":"denied by user"}"#,
+            })
         );
     }
 
