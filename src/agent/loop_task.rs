@@ -600,6 +600,9 @@ fn map_tool_item_update_error(err: crate::agent::types::ToolItemUpdateError) -> 
         crate::agent::types::ToolItemUpdateError::TerminalToolItem => {
             AgentError::Other("terminal tool item cannot accept a response".to_string())
         }
+        crate::agent::types::ToolItemUpdateError::InvalidToolStatus => {
+            AgentError::Other("tool item cannot transition to that status".to_string())
+        }
     }
 }
 

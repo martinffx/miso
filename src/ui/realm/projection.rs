@@ -1383,6 +1383,8 @@ mod tests {
                 }),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "approval".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "Need approval?".to_string(),
@@ -1572,6 +1574,8 @@ mod tests {
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
                 id: Uuid::new_v4(),
+                provider_item_id: None,
+                call_id: None,
                 name: "bash".to_string(),
                 status: ToolItemStatus::Completed,
                 input: String::new(),
@@ -1599,6 +1603,8 @@ mod tests {
             vec![
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "bash".to_string(),
                     status: ToolItemStatus::Completed,
                     input: String::new(),
@@ -1606,6 +1612,8 @@ mod tests {
                 }),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "apply_patch".to_string(),
                     status: ToolItemStatus::Completed,
                     input: String::new(),
@@ -1771,6 +1779,8 @@ mod tests {
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
                 id: Uuid::new_v4(),
+                provider_item_id: None,
+                call_id: None,
                 name: "bash".to_string(),
                 status: ToolItemStatus::Completed,
                 input: "cargo test".to_string(),
@@ -1830,6 +1840,8 @@ mod tests {
                 thinking_item("first", ReasoningItemStatus::Completed),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "read_text_file".to_string(),
                     status: ToolItemStatus::Running,
                     input: "src/ui/theme.rs".to_string(),
@@ -1959,6 +1971,8 @@ mod tests {
             TurnStatus::Streaming,
             vec![Item::Tool(ToolItem {
                 id: Uuid::new_v4(),
+                provider_item_id: None,
+                call_id: None,
                 name: "bash".to_string(),
                 status: ToolItemStatus::Running,
                 input: "ls".to_string(),
@@ -2015,6 +2029,8 @@ mod tests {
                 }),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "bash".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "ls".to_string(),
@@ -2334,6 +2350,8 @@ mod tests {
                 )),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "bash".to_string(),
                     status: ToolItemStatus::Failed,
                     input: "pnpm test auth".to_string(),
@@ -2341,6 +2359,8 @@ mod tests {
                 }),
                 Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "apply_patch".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "session guard".to_string(),

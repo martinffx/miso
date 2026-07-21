@@ -2313,6 +2313,8 @@ mod tests {
                 )),
                 Item::Tool(ToolItem {
                     id: uuid::Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "bash".to_string(),
                     status: ToolItemStatus::Failed,
                     input: "pnpm test auth".to_string(),
@@ -2320,6 +2322,8 @@ mod tests {
                 }),
                 Item::Tool(ToolItem {
                     id: uuid::Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: None,
                     name: "apply_patch".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "session guard".to_string(),
