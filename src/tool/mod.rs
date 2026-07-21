@@ -1,6 +1,7 @@
 mod catalog;
 mod read;
 mod workspace;
+mod write;
 
 pub(crate) use catalog::{
     EditArguments, ReadArguments, ToolArguments, ToolCatalog, ToolCatalogError, ToolDefinition,
