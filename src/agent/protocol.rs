@@ -12,6 +12,13 @@ pub enum Command {
         tool_item_id: ItemId,
         response: UserMessage,
     },
+    /// Decide one shell call in the current approval batch.
+    ToolApproval {
+        tool_item_id: ItemId,
+        approved: bool,
+    },
+    /// Start the approved calls after every call in the batch has a decision.
+    ExecuteApprovedTools,
     /// Abort the in-flight model call.
     Cancel,
     /// Persist state and shut the agent down gracefully.
@@ -65,6 +72,11 @@ mod tests {
             tool_item_id: Uuid::nil(),
             response: UserMessage::new("hello"),
         };
+        let _ = Command::ToolApproval {
+            tool_item_id: Uuid::nil(),
+            approved: true,
+        };
+        let _ = Command::ExecuteApprovedTools;
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
         let _ = Command::NewSession;

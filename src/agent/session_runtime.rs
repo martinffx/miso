@@ -1,6 +1,7 @@
 use crate::agent::types::{CallSettings, Session, Turn, TurnStatus};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
+use std::path::Path;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -122,6 +123,10 @@ impl SessionRuntime {
 
     pub fn store(&self) -> &SessionStore {
         &self.store
+    }
+
+    pub fn workspace_root(&self) -> &Path {
+        self.store.workspace_root()
     }
 }
 
