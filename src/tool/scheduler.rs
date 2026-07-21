@@ -1,20 +1,58 @@
 use crate::agent::types::ItemId;
 use crate::tool::{
-    ResolvedPath, ToolArguments, ToolEffect, ToolFailure, edit_file, read_file, write_file,
+    ResolvedPath, ToolArguments, ToolEffect, ToolFailure, edit_file_with_cancellation, read_file,
+    write_file_with_cancellation,
 };
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 use tokio::task::JoinSet;
 
 pub(crate) type ToolResult = Result<String, ToolFailure>;
+
+const ACTIVE: u8 = 0;
+const CANCELLED: u8 = 1;
+const COMMITTING: u8 = 2;
+
+#[derive(Clone)]
+pub(crate) struct ToolCancellation(Arc<AtomicU8>);
+
+impl ToolCancellation {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(AtomicU8::new(ACTIVE)))
+    }
+
+    pub(crate) fn cancel(&self) {
+        let _ = self
+            .0
+            .compare_exchange(ACTIVE, CANCELLED, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    pub(crate) fn check(&self) -> Result<(), ToolFailure> {
+        (self.0.load(Ordering::Acquire) != CANCELLED)
+            .then_some(())
+            .ok_or(ToolFailure::Cancelled)
+    }
+
+    pub(crate) fn begin_commit(&self) -> Result<(), ToolFailure> {
+        self.0
+            .compare_exchange(ACTIVE, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ())
+            .map_err(|_| ToolFailure::Cancelled)
+    }
+}
 
 pub(crate) struct ToolInvocation {
     sequence: usize,
     item_id: ItemId,
     effect: ToolEffect,
     mutation_key: Option<PathBuf>,
-    run: Box<dyn FnOnce() -> ToolResult + Send>,
+    cancellation: ToolCancellation,
+    run: Box<dyn FnOnce(&ToolCancellation) -> ToolResult + Send>,
 }
 
 impl ToolInvocation {
@@ -32,7 +70,8 @@ impl ToolInvocation {
             item_id,
             effect,
             mutation_key,
-            run: Box::new(move || execute_tool(arguments, path)),
+            cancellation: ToolCancellation::new(),
+            run: Box::new(move |cancellation| execute_tool(arguments, path, cancellation)),
         }
     }
 }
@@ -55,6 +94,7 @@ pub(crate) struct Scheduler {
     queued: VecDeque<ExecutionPhase>,
     tasks: JoinSet<Completion>,
     events: VecDeque<SchedulerEvent>,
+    cancelled: bool,
 }
 
 impl Scheduler {
@@ -64,10 +104,15 @@ impl Scheduler {
             queued: VecDeque::new(),
             tasks: JoinSet::new(),
             events: VecDeque::new(),
+            cancelled: false,
         }
     }
 
     pub(crate) fn admit(&mut self, invocation: ToolInvocation) {
+        if self.cancelled {
+            self.events.push_back(cancelled_event(invocation));
+            return;
+        }
         if let Some(active) = &mut self.active
             && self.queued.is_empty()
             && active.effect == invocation.effect
@@ -87,6 +132,24 @@ impl Scheduler {
         self.start_next_phase();
     }
 
+    pub(crate) fn cancel(&mut self) {
+        self.cancelled = true;
+        if let Some(active) = &mut self.active {
+            for (_, (_, cancellation)) in &active.running {
+                cancellation.cancel();
+            }
+            self.events.extend(
+                std::mem::take(&mut active.pending)
+                    .into_iter()
+                    .map(cancelled_event),
+            );
+        }
+        while let Some(mut phase) = self.queued.pop_front() {
+            self.events
+                .extend(phase.pending.drain(..).map(cancelled_event));
+        }
+    }
+
     pub(crate) async fn next_event(&mut self) -> Option<SchedulerEvent> {
         if let Some(event) = self.events.pop_front() {
             return Some(event);
@@ -97,16 +160,13 @@ impl Scheduler {
             .active
             .as_mut()
             .expect("a completed task requires an active phase");
-        active.running -= 1;
-        if let Some(mutation_key) = completion.mutation_key.as_ref() {
-            active.running_mutations.remove(mutation_key);
-        }
+        active.running.remove(&completion.item_id);
         self.events.push_back(SchedulerEvent::Finished {
             sequence: completion.sequence,
             item_id: completion.item_id,
             result: completion.result,
         });
-        if active.running == 0 && active.pending.is_empty() {
+        if active.running.is_empty() && active.pending.is_empty() {
             self.active = None;
             self.start_next_phase();
         } else {
@@ -135,19 +195,24 @@ impl Scheduler {
         };
         let mut pending = std::mem::take(&mut active.pending);
         while let Some(invocation) = pending.pop_front() {
-            let blocked = invocation
-                .mutation_key
-                .as_ref()
-                .is_some_and(|key| active.running_mutations.contains(key));
+            let blocked = invocation.mutation_key.as_ref().is_some_and(|key| {
+                active
+                    .running
+                    .values()
+                    .any(|(running_key, _)| running_key.as_ref() == Some(key))
+            });
             if blocked {
                 active.pending.push_back(invocation);
                 continue;
             }
 
-            if let Some(key) = invocation.mutation_key.clone() {
-                active.running_mutations.insert(key);
-            }
-            active.running += 1;
+            active.running.insert(
+                invocation.item_id,
+                (
+                    invocation.mutation_key.clone(),
+                    invocation.cancellation.clone(),
+                ),
+            );
             self.events.push_back(SchedulerEvent::Started {
                 sequence: invocation.sequence,
                 item_id: invocation.item_id,
@@ -158,11 +223,18 @@ impl Scheduler {
     }
 }
 
+fn cancelled_event(invocation: ToolInvocation) -> SchedulerEvent {
+    SchedulerEvent::Finished {
+        sequence: invocation.sequence,
+        item_id: invocation.item_id,
+        result: Err(ToolFailure::Cancelled),
+    }
+}
+
 struct ExecutionPhase {
     effect: ToolEffect,
     pending: VecDeque<ToolInvocation>,
-    running: usize,
-    running_mutations: HashSet<PathBuf>,
+    running: HashMap<ItemId, (Option<PathBuf>, ToolCancellation)>,
 }
 
 impl ExecutionPhase {
@@ -170,8 +242,7 @@ impl ExecutionPhase {
         Self {
             effect: invocation.effect,
             pending: VecDeque::from([invocation]),
-            running: 0,
-            running_mutations: HashSet::new(),
+            running: HashMap::new(),
         }
     }
 }
@@ -179,7 +250,6 @@ impl ExecutionPhase {
 struct Completion {
     sequence: usize,
     item_id: ItemId,
-    mutation_key: Option<PathBuf>,
     result: ToolResult,
 }
 
@@ -188,15 +258,16 @@ impl From<ToolInvocation> for Completion {
         let ToolInvocation {
             sequence,
             item_id,
-            mutation_key,
+            cancellation,
             run,
             ..
         } = invocation;
         Self {
             sequence,
             item_id,
-            mutation_key,
-            result: catch_unwind(AssertUnwindSafe(run)).unwrap_or(Err(ToolFailure::Io)),
+            result: catch_unwind(AssertUnwindSafe(|| run(&cancellation)))
+                .unwrap_or(Err(ToolFailure::Io))
+                .and_then(|result| cancellation.check().map(|_| result)),
         }
     }
 }
@@ -208,11 +279,19 @@ fn effect_for(arguments: &ToolArguments) -> ToolEffect {
     }
 }
 
-fn execute_tool(arguments: ToolArguments, path: ResolvedPath) -> ToolResult {
+fn execute_tool(
+    arguments: ToolArguments,
+    path: ResolvedPath,
+    cancellation: &ToolCancellation,
+) -> ToolResult {
     match arguments {
         ToolArguments::Read(arguments) => read_file(&arguments, &path),
-        ToolArguments::Write(arguments) => write_file(&arguments, &path),
-        ToolArguments::Edit(arguments) => edit_file(&arguments, &path),
+        ToolArguments::Write(arguments) => {
+            write_file_with_cancellation(&arguments, &path, cancellation)
+        }
+        ToolArguments::Edit(arguments) => {
+            edit_file_with_cancellation(&arguments, &path, cancellation)
+        }
     }
 }
 
@@ -233,7 +312,8 @@ mod tests {
             item_id: Uuid::new_v4(),
             effect,
             mutation_key: mutation_key.map(PathBuf::from),
-            run: Box::new(run),
+            cancellation: ToolCancellation::new(),
+            run: Box::new(move |_| run()),
         }
     }
 
@@ -242,6 +322,15 @@ mod tests {
         let scheduler = Scheduler::new();
 
         assert!(scheduler.is_idle());
+    }
+
+    #[test]
+    fn mutation_commit_section_ignores_late_cancellation() {
+        let cancellation = ToolCancellation::new();
+        cancellation.begin_commit().unwrap();
+        cancellation.cancel();
+
+        assert_eq!(cancellation.check(), Ok(()));
     }
 
     #[tokio::test]
@@ -257,6 +346,45 @@ mod tests {
         assert!(
             matches!(scheduler.next_event().await, Some(SchedulerEvent::Finished { item_id: event_item_id, .. }) if event_item_id == item_id)
         );
+    }
+
+    #[tokio::test]
+    async fn cancellation_settles_queued_and_active_work_once() {
+        let mut scheduler = Scheduler::new();
+        let (read_release, read_wait) = mpsc::channel();
+        scheduler.admit(invocation(0, ToolEffect::Read, None, move || {
+            read_wait.recv().unwrap();
+            Ok("read".to_string())
+        }));
+        scheduler.admit(invocation(
+            1,
+            ToolEffect::Mutation,
+            Some("file.txt"),
+            || Ok("write".to_string()),
+        ));
+
+        assert!(matches!(
+            scheduler.next_event().await,
+            Some(SchedulerEvent::Started { sequence: 0, .. })
+        ));
+        scheduler.cancel();
+        assert!(matches!(
+            scheduler.next_event().await,
+            Some(SchedulerEvent::Finished {
+                sequence: 1,
+                result: Err(ToolFailure::Cancelled),
+                ..
+            })
+        ));
+        read_release.send(()).unwrap();
+        assert!(matches!(
+            scheduler.next_event().await,
+            Some(SchedulerEvent::Finished {
+                sequence: 0,
+                result: Err(ToolFailure::Cancelled),
+                ..
+            })
+        ));
     }
 
     #[tokio::test]
