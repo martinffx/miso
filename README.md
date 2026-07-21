@@ -38,6 +38,7 @@ model = "openai/gpt-5.5"
 mode = "code"
 theme = "catppuccin"
 log_level = "info"
+file_reference_git_timeout_ms = 2000
 ```
 
 Environment variables can override supported scalar settings:
@@ -47,6 +48,8 @@ Environment variables can override supported scalar settings:
 - `MISO_THEME`
 - `MISO_LOG_LEVEL`
 - `MISO_REASONING_EFFORT`
+
+`file_reference_git_timeout_ms` limits the background `git status` used to rank File References. It defaults to `2000`; if Git does not finish in time, File References remain available without Git-change ranking.
 
 ## Prompt Modes
 

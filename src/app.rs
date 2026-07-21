@@ -57,6 +57,7 @@ impl MisoApp {
                         .unwrap_or_else(|_| ".".to_string()),
                     modes: mode_entries,
                     current_mode: config.mode.clone(),
+                    file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
                 },
             },
             agent: MisoAgent::new(

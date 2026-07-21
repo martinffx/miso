@@ -8,6 +8,7 @@ pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
+pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
 
 const SUPPORTED_PROVIDERS: &[&str] = &[
     OPENAI_OAUTH_PROVIDER,
@@ -30,6 +31,8 @@ pub struct Config {
     pub mode: String,
     #[serde(default)]
     pub reasoning_effort: Option<Effort>,
+    #[serde(default = "default_file_reference_git_timeout_ms")]
+    pub file_reference_git_timeout_ms: u64,
 }
 
 impl Default for Config {
@@ -41,6 +44,7 @@ impl Default for Config {
             model: default_model(),
             mode: default_mode(),
             reasoning_effort: None,
+            file_reference_git_timeout_ms: default_file_reference_git_timeout_ms(),
         }
     }
 }
@@ -59,6 +63,10 @@ fn default_model() -> String {
 
 fn default_mode() -> String {
     CODE_MODE_ID.to_string()
+}
+
+fn default_file_reference_git_timeout_ms() -> u64 {
+    DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS
 }
 
 pub fn models_for_provider(provider: &str) -> &'static [&'static str] {
@@ -161,6 +169,12 @@ impl Config {
         if self.mode.trim().is_empty() {
             return Err(ConfigError::Validation(
                 "mode must not be empty".to_string(),
+            ));
+        }
+
+        if self.file_reference_git_timeout_ms == 0 {
+            return Err(ConfigError::Validation(
+                "file_reference_git_timeout_ms must be greater than zero".to_string(),
             ));
         }
 
@@ -315,7 +329,8 @@ fn default_config_toml() -> &'static str {
         "model = \"openai/gpt-5.5\"\n",
         "mode = \"code\"\n",
         "theme = \"\"\n",
-        "log_level = \"info\"\n"
+        "log_level = \"info\"\n",
+        "file_reference_git_timeout_ms = 2000\n"
     )
 }
 
@@ -375,6 +390,7 @@ mod tests {
         assert_eq!(config.model, "openai/gpt-5.5");
         assert_eq!(config.mode, "code");
         assert_eq!(config.reasoning_effort, None);
+        assert_eq!(config.file_reference_git_timeout_ms, 2_000);
     }
 
     #[test]
@@ -418,6 +434,7 @@ model = "moonshotai/kimi-k2.6"
 theme = "catppuccin"
 log_level = "debug"
 reasoning_effort = "high"
+file_reference_git_timeout_ms = 1500
 "#
         )
         .unwrap();
@@ -428,6 +445,7 @@ reasoning_effort = "high"
         assert_eq!(config.theme, "catppuccin");
         assert_eq!(config.log_level, "debug");
         assert_eq!(config.reasoning_effort, Some(Effort::High));
+        assert_eq!(config.file_reference_git_timeout_ms, 1_500);
     }
 
     #[test]
@@ -501,6 +519,7 @@ reasoning_effort = "high"
         assert!(contents.contains("provider = \"openai_oauth\""));
         assert!(contents.contains("model = \"openai/gpt-5.5\""));
         assert!(contents.contains("mode = \"code\""));
+        assert!(contents.contains("file_reference_git_timeout_ms = 2000"));
         assert!(!contents.contains("[providers."));
         assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
         assert_eq!(config.model, "openai/gpt-5.5");
@@ -516,6 +535,7 @@ reasoning_effort = "high"
             log_level: "info".to_string(),
             mode: "code".to_string(),
             reasoning_effort: Some(Effort::Low),
+            file_reference_git_timeout_ms: DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
         };
 
         config
@@ -535,6 +555,21 @@ reasoning_effort = "high"
         assert_eq!(config.log_level, "debug");
         assert_eq!(config.mode, "code");
         assert_eq!(config.reasoning_effort, Some(Effort::High));
+    }
+
+    #[test]
+    fn file_reference_git_timeout_must_be_positive() {
+        let config: Config = toml::from_str(
+            r#"
+provider = "openai_oauth"
+model = "openai/gpt-5.5"
+mode = "code"
+file_reference_git_timeout_ms = 0
+"#,
+        )
+        .unwrap();
+
+        assert!(matches!(config.validate(), Err(ConfigError::Validation(_))));
     }
 
     #[test]

@@ -748,11 +748,9 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                         self.update_cursor_hint(&action, &previous_text);
                         tracing::debug!(
                             target: "miso::file_reference",
-                            deleted_char = ?deleted_char,
                             trigger_removed = deleted_char == Some('@'),
                             query_changed = deleted_char
                                 .is_some_and(|ch| ch != '@' && ch != '\n' && ch != '\r'),
-                            composer_text = %self.current_text(),
                             "[DEBUG-file-ref] composer file picker backspace"
                         );
                         return Some(UiMsg::FilePickerBackspace {
@@ -773,8 +771,6 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                         self.update_cursor_hint(&action, &previous_text);
                         tracing::debug!(
                             target: "miso::file_reference",
-                            ch = %*ch,
-                            composer_text = %self.current_text(),
                             "[DEBUG-file-ref] composer file picker char"
                         );
                         return Some(UiMsg::FilePickerAppend {
@@ -814,8 +810,6 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             self.update_cursor_hint(&action, &previous_text);
             tracing::debug!(
                 target: "miso::file_reference",
-                previous_text,
-                composer_text = %self.current_text(),
                 "[DEBUG-file-ref] composer opened file picker trigger"
             );
             return Some(UiMsg::OpenPicker(PickerKind::Files));

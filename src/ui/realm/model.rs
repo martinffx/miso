@@ -15,7 +15,8 @@ use crate::ui::realm::components::{
     Composer, GlobalEvents, StatusLine, StreamView,
 };
 use crate::ui::realm::file_reference::{
-    FileReference, FileReferenceSearchOptions, discover_file_references_until, rank_file_references,
+    FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
+    rank_file_references,
 };
 use crate::ui::realm::projection::{plan_line_commit, render_session_lines_with_style_and_tick};
 use crate::ui::realm::slash::{
@@ -116,6 +117,7 @@ pub struct StartupSelectionMetadata {
     pub current_working_directory: String,
     pub modes: Vec<ModeCatalogEntry>,
     pub current_mode: String,
+    pub file_reference_git_timeout_ms: u64,
 }
 
 impl Default for StartupSelectionMetadata {
@@ -130,6 +132,7 @@ impl Default for StartupSelectionMetadata {
                 ModeCatalogEntry::new("plan", "Plan"),
             ],
             current_mode: "code".to_string(),
+            file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
         }
     }
 }
@@ -735,7 +738,6 @@ impl<T: MisoTerminal> Model<T> {
         tracing::debug!(
             target: "miso::file_reference",
             kind = ?kind,
-            cwd = %self.selection_metadata.current_working_directory,
             generation = self.file_reference_search_generation,
             "[DEBUG-file-ref] open picker requested"
         );
@@ -770,21 +772,10 @@ impl<T: MisoTerminal> Model<T> {
         tracing::debug!(
             target: "miso::file_reference",
             kind = ?kind,
-            picker_query = self.picker.as_ref().map(|picker| picker.query()).unwrap_or(""),
             visible_count = self
                 .picker
                 .as_ref()
                 .map(|picker| picker.visible_items().len())
-                .unwrap_or_default(),
-            visible_sample = ?self
-                .picker
-                .as_ref()
-                .map(|picker| picker
-                    .visible_items()
-                    .into_iter()
-                    .take(20)
-                    .map(|item| item.value.as_str())
-                    .collect::<Vec<_>>())
                 .unwrap_or_default(),
             "[DEBUG-file-ref] picker opened"
         );
@@ -799,10 +790,8 @@ impl<T: MisoTerminal> Model<T> {
             .collect::<Vec<_>>();
         tracing::debug!(
             target: "miso::file_reference",
-            query,
             discovered_count = self.file_references.len(),
             ranked_count = ranked.len(),
-            ranked_sample = ?ranked.iter().take(20).map(|item| item.value.as_str()).collect::<Vec<_>>(),
             "[DEBUG-file-ref] built file picker items"
         );
         ranked
@@ -821,7 +810,6 @@ impl<T: MisoTerminal> Model<T> {
         tracing::debug!(
             target: "miso::file_reference",
             generation = self.file_reference_search_generation,
-            cwd = %self.selection_metadata.current_working_directory,
             spawn_file_reference_search = self.spawn_file_reference_search,
             "[DEBUG-file-ref] start file reference search"
         );
@@ -830,6 +818,8 @@ impl<T: MisoTerminal> Model<T> {
         }
         let generation = self.file_reference_search_generation;
         let root = PathBuf::from(&self.selection_metadata.current_working_directory);
+        let git_timeout =
+            Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms);
         let should_spawn = self
             .file_reference_search_state
             .lock()
@@ -859,13 +849,13 @@ impl<T: MisoTerminal> Model<T> {
                 tracing::debug!(
                     target: "miso::file_reference",
                     generation,
-                    root = %root.display(),
                     "[DEBUG-file-ref] background scan thread started"
                 );
                 let files = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    discover_file_references_until(
+                    discover_file_references_with_git_timeout_until(
                         &root,
                         FileReferenceSearchOptions::default(),
+                        git_timeout,
                         || active_generation.load(Ordering::Acquire) != generation,
                     )
                 }));
@@ -873,7 +863,6 @@ impl<T: MisoTerminal> Model<T> {
                     tracing::error!(
                         target: "miso::file_reference",
                         generation,
-                        root = %root.display(),
                         "file reference scan panicked"
                     );
                     continue;
@@ -882,9 +871,7 @@ impl<T: MisoTerminal> Model<T> {
                     tracing::debug!(
                         target: "miso::file_reference",
                         generation,
-                        root = %root.display(),
                         file_count = files.len(),
-                        sample = ?files.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
                         "[DEBUG-file-ref] background scan thread finished"
                     );
                     let _ = tx.send(UiMsg::FileReferenceSearchFinished { generation, files });
@@ -896,19 +883,12 @@ impl<T: MisoTerminal> Model<T> {
     fn finish_file_reference_search(&mut self, generation: u64, files: Vec<FileReference>) {
         let current_generation = self.file_reference_search_generation;
         let picker_kind = self.picker.as_ref().map(PickerState::kind);
-        let picker_query = self
-            .picker
-            .as_ref()
-            .map(|picker| picker.query().to_string())
-            .unwrap_or_default();
         tracing::debug!(
             target: "miso::file_reference",
             generation,
             current_generation,
             picker_kind = ?picker_kind,
-            picker_query,
             file_count = files.len(),
-            sample = ?files.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
             "[DEBUG-file-ref] search completion received"
         );
         if generation != self.file_reference_search_generation
@@ -940,9 +920,7 @@ impl<T: MisoTerminal> Model<T> {
     fn refresh_file_picker(&mut self, query: String) {
         tracing::debug!(
             target: "miso::file_reference",
-            query,
             discovered_count = self.file_references.len(),
-            discovered_sample = ?self.file_references.iter().take(20).map(|file| file.path.as_str()).collect::<Vec<_>>(),
             "[DEBUG-file-ref] refresh file picker start"
         );
         let items = self.file_picker_items(&query);
@@ -952,14 +930,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         tracing::debug!(
             target: "miso::file_reference",
-            query = picker.query(),
             visible_count = picker.visible_items().len(),
-            visible_sample = ?picker
-                .visible_items()
-                .into_iter()
-                .take(20)
-                .map(|item| item.value.as_str())
-                .collect::<Vec<_>>(),
             "[DEBUG-file-ref] refresh file picker complete"
         );
         self.picker = Some(picker);
@@ -995,8 +966,6 @@ impl<T: MisoTerminal> Model<T> {
             query.push(ch);
             tracing::debug!(
                 target: "miso::file_reference",
-                ch = %ch,
-                query,
                 "[DEBUG-file-ref] file picker append"
             );
             self.refresh_file_picker(query);
@@ -1026,7 +995,6 @@ impl<T: MisoTerminal> Model<T> {
             query.pop();
             tracing::debug!(
                 target: "miso::file_reference",
-                query,
                 "[DEBUG-file-ref] file picker backspace"
             );
             self.refresh_file_picker(query);
@@ -3254,6 +3222,7 @@ mod tests {
                     ModeCatalogEntry::new("plan", "Plan"),
                 ],
                 current_mode: "code".to_string(),
+                file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             },
         })
         .unwrap();
@@ -3285,6 +3254,7 @@ mod tests {
                     ModeCatalogEntry::new("plan", "Plan"),
                 ],
                 current_mode: "code".to_string(),
+                file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             },
         })
         .unwrap();
@@ -4148,6 +4118,7 @@ mod tests {
                     ModeCatalogEntry::new("plan", "Plan"),
                 ],
                 current_mode: "code".to_string(),
+                file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             },
         })
         .unwrap();
@@ -4277,6 +4248,7 @@ mod tests {
                     ModeCatalogEntry::new("plan", "Plan"),
                 ],
                 current_mode: "code".to_string(),
+                file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             },
         })
         .unwrap();
@@ -4321,6 +4293,7 @@ mod tests {
                     ModeCatalogEntry::new("plan", "Plan"),
                 ],
                 current_mode: "code".to_string(),
+                file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             },
         })
         .unwrap();
@@ -4369,6 +4342,7 @@ mod tests {
                     ModeCatalogEntry::new("plan", "Plan"),
                 ],
                 current_mode: "code".to_string(),
+                file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             },
         })
         .unwrap();
