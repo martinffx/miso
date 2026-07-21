@@ -839,13 +839,16 @@ impl Session {
         }
     }
 
-    pub fn recover_awaiting_tool_response_turns(&mut self) -> bool {
+    pub fn recover_open_tool_response_turns(&mut self) -> bool {
         let mut recovered_any = false;
         for turn in &mut self.turns {
             let Turn::Assistant(assistant) = turn else {
                 continue;
             };
-            if assistant.status != TurnStatus::AwaitingToolResponse {
+            if !matches!(
+                assistant.status,
+                TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+            ) {
                 continue;
             }
 
@@ -864,6 +867,10 @@ impl Session {
             recovered_any = true;
         }
         recovered_any
+    }
+
+    pub fn recover_awaiting_tool_response_turns(&mut self) -> bool {
+        self.recover_open_tool_response_turns()
     }
 
     pub fn is_in_flight(&self) -> bool {

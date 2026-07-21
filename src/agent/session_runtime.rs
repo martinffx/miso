@@ -136,11 +136,18 @@ impl ActiveRecord {
 
 fn durable_session(session: &Session) -> Session {
     let mut durable = session.clone();
-    durable.turns.retain(|turn| {
-        !matches!(
-            turn,
-            Turn::Assistant(assistant) if assistant.status() == TurnStatus::Streaming
-        )
+    durable.turns.retain_mut(|turn| {
+        let Turn::Assistant(assistant) = turn else {
+            return true;
+        };
+        if assistant.status() != TurnStatus::Streaming {
+            return true;
+        }
+
+        assistant
+            .items
+            .retain(|item| matches!(item, crate::agent::types::Item::Tool(_)));
+        !assistant.items.is_empty()
     });
     durable
 }
@@ -149,7 +156,7 @@ fn recover_startup_session(mut session: Session) -> Session {
     if session.has_submitting_user_turn() {
         let _ = session.revert_submitting_user_turn_to_pending();
     }
-    let _ = session.recover_awaiting_tool_response_turns();
+    let _ = session.recover_open_tool_response_turns();
     session
 }
 
@@ -445,6 +452,57 @@ mod tests {
         assert_eq!(
             switched.tool_item_status(tool_id),
             Some(ToolItemStatus::Cancelled)
+        );
+    }
+
+    #[test]
+    fn persist_and_recover_streaming_tool_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        session.start_assistant_turn();
+        let tool_id = session
+            .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
+            .unwrap();
+
+        runtime.persist(&session).unwrap();
+        let (_, resumed) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+
+        let Turn::Assistant(assistant) = resumed.turns().last().unwrap() else {
+            panic!("expected assistant turn");
+        };
+        assert_eq!(assistant.status(), TurnStatus::Interrupted);
+        assert_eq!(
+            resumed.tool_item_status(tool_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+    }
+
+    #[test]
+    fn persist_drops_streaming_text_but_retains_tool_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        session.start_assistant_turn();
+        session.append_response_text("non-durable token");
+        session
+            .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
+            .unwrap();
+
+        runtime.persist(&session).unwrap();
+        let stored = store.read(session.id()).unwrap();
+
+        let Turn::Assistant(assistant) = stored.session.turns().last().unwrap() else {
+            panic!("expected assistant turn");
+        };
+        assert!(
+            assistant
+                .items()
+                .iter()
+                .all(|item| matches!(item, Item::Tool(_)))
         );
     }
 

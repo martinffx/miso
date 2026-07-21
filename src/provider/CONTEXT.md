@@ -41,7 +41,7 @@ The normalized reason a Provider finished generating output.
 _Avoid_: Session status.
 
 **Prompt Projection**:
-The provider-facing input assembled from System Context, Session Turns, and native provider-continuity items such as Responses Reasoning Items.
+The provider-facing input assembled from System Context, Session Turns, and native provider-continuity items such as Responses Reasoning Items and function calls with correlated outputs.
 _Avoid_: Session history when the provider-specific mapping matters.
 
 **Responses Reasoning Item**:

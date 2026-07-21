@@ -1,12 +1,14 @@
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::types::{CallSettings, Effort};
 use crate::provider::types::{ProviderError, ProviderEvent, ProviderReasoningItem, StopReason};
+use crate::tool::ToolCatalog;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use reqwest::{Response, StatusCode};
 use reqwest_middleware::ClientWithMiddleware;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 const SAFE_RESPONSE_HEADERS: &[&str] = &[
@@ -101,6 +103,8 @@ pub(crate) struct ResponsesRequest {
     pub(crate) reasoning: Option<ResponsesReasoning>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) include: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tools: Vec<ResponsesToolDefinition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -124,6 +128,34 @@ pub(crate) enum ResponsesReasoningEffort {
 pub(crate) enum ResponsesInputItem {
     Message(ResponsesInputMessage),
     Reasoning(ResponsesReasoningItem),
+    FunctionCall(ResponsesFunctionCall),
+    FunctionCallOutput(ResponsesFunctionCallOutput),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesFunctionCall {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    pub(crate) call_id: String,
+    pub(crate) name: String,
+    pub(crate) arguments: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesFunctionCallOutput {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    pub(crate) call_id: String,
+    pub(crate) output: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesToolDefinition {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) parameters: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -256,6 +288,16 @@ pub(crate) fn build_request(
     } else {
         Vec::new()
     };
+    let tools = tool_catalog()
+        .definitions()
+        .iter()
+        .map(|definition| ResponsesToolDefinition {
+            kind: "function",
+            name: definition.name().to_string(),
+            description: definition.description().to_string(),
+            parameters: definition.parameters().clone(),
+        })
+        .collect();
 
     ResponsesRequest {
         model,
@@ -268,7 +310,13 @@ pub(crate) fn build_request(
         ),
         reasoning,
         include,
+        tools,
     }
+}
+
+fn tool_catalog() -> &'static ToolCatalog {
+    static CATALOG: OnceLock<ToolCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| ToolCatalog::new().expect("built-in tool schemas must compile"))
 }
 
 fn is_known_reasoning_model(model: &str) -> bool {
@@ -326,6 +374,23 @@ fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> ResponsesInputItem {
             }),
             encrypted_content: encrypted_content.clone(),
         }),
+        PromptTurn::ToolCall {
+            call_id,
+            name,
+            arguments,
+        } => ResponsesInputItem::FunctionCall(ResponsesFunctionCall {
+            kind: "function_call",
+            call_id: call_id.clone(),
+            name: name.clone(),
+            arguments: arguments.clone(),
+        }),
+        PromptTurn::ToolOutput { call_id, output } => {
+            ResponsesInputItem::FunctionCallOutput(ResponsesFunctionCallOutput {
+                kind: "function_call_output",
+                call_id: call_id.clone(),
+                output: output.clone(),
+            })
+        }
     }
 }
 
@@ -924,6 +989,37 @@ mod tests {
                 text: "hi".to_string()
             }]
         );
+    }
+
+    #[test]
+    fn shared_request_builder_serializes_native_tool_items_and_definitions() {
+        let request = build_request(
+            &projection(
+                "",
+                vec![
+                    PromptTurn::ToolCall {
+                        call_id: "call_1".to_string(),
+                        name: "read".to_string(),
+                        arguments: "{\"path\":\"README.md\"}".to_string(),
+                    },
+                    PromptTurn::ToolOutput {
+                        call_id: "call_1".to_string(),
+                        output: "Read lines 1-1 from README.md.".to_string(),
+                    },
+                ],
+            ),
+            &CallSettings::default(),
+            test_policy(),
+        );
+
+        let json = serde_json::to_value(request).unwrap();
+        assert_eq!(json["tools"][0]["name"], "read");
+        assert_eq!(json["tools"][1]["name"], "write");
+        assert_eq!(json["tools"][2]["name"], "edit");
+        assert_eq!(json["input"][0]["type"], "function_call");
+        assert_eq!(json["input"][0]["call_id"], "call_1");
+        assert_eq!(json["input"][1]["type"], "function_call_output");
+        assert_eq!(json["input"][1]["call_id"], "call_1");
     }
 
     #[test]

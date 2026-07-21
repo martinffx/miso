@@ -144,6 +144,7 @@ fn validate_record(record: &SessionRecord) -> Result<(), SessionStoreError> {
             turn,
             crate::agent::types::Turn::Assistant(assistant)
                 if assistant.status() == crate::agent::types::TurnStatus::Streaming
+                    && !assistant.items().iter().any(|item| matches!(item, crate::agent::types::Item::Tool(_)))
         )
     }) {
         return Err(SessionStoreError::Validation(
@@ -289,6 +290,27 @@ mod tests {
         let err = store.read(record.id).unwrap_err();
 
         assert!(matches!(err, SessionStoreError::Validation(_)));
+    }
+
+    #[test]
+    fn write_accepts_streaming_assistant_turn_with_a_tool_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        session
+            .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
+            .unwrap();
+        let record = SessionRecord {
+            id: session.id(),
+            branch: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            session,
+        };
+
+        store.write(&record).unwrap();
+        assert_eq!(store.read(record.id).unwrap(), record);
     }
 
     #[test]
