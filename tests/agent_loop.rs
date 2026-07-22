@@ -185,6 +185,7 @@ async fn agent_task<P: Provider + Send + 'static>(
         PromptModeRegistry::built_in(),
         "code".to_string(),
         InstructionSet::default(),
+        std::path::PathBuf::from("/tmp/projects/miso"),
     )
     .await
 }
@@ -1714,6 +1715,7 @@ async fn startup_mode_controls_future_request_projection() {
         mode_registry(),
         "plan".to_string(),
         InstructionSet::default(),
+        std::path::PathBuf::from("/tmp/projects/miso"),
     ));
 
     cmd_tx
@@ -1762,6 +1764,7 @@ async fn set_mode_changes_future_projection_without_session_turn() {
         mode_registry(),
         "code".to_string(),
         instructions,
+        std::path::PathBuf::from("/tmp/projects/miso"),
     ));
 
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
@@ -1830,6 +1833,7 @@ async fn provider_receives_composed_instruction_context_without_session_history(
         mode_registry(),
         "code".to_string(),
         instructions,
+        std::path::PathBuf::from("/tmp/projects/miso"),
     ));
 
     cmd_tx
@@ -1906,6 +1910,7 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
         mode_registry(),
         "code".to_string(),
         InstructionSet::default(),
+        std::path::PathBuf::from("/tmp/projects/miso"),
     ));
 
     cmd_tx
@@ -1960,6 +1965,7 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
         mode_registry(),
         "code".to_string(),
         InstructionSet::default(),
+        std::path::PathBuf::from("/tmp/projects/miso"),
     ));
 
     cmd_tx
@@ -2018,6 +2024,7 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
         mode_registry(),
         "code".to_string(),
         InstructionSet::default(),
+        std::path::PathBuf::from("/tmp/projects/miso"),
     ));
 
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();

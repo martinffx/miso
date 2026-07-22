@@ -204,6 +204,10 @@ fn main() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to resolve current working directory");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
+    let workspace_root = current_working_directory.canonicalize().map_err(|e| {
+        tracing::error!(error = %e, "failed to canonicalize startup working directory");
+        startup_error(std::io::ErrorKind::InvalidData, e)
+    })?;
     let project = miso::project::Project::resolve().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve project");
         startup_error(std::io::ErrorKind::InvalidData, e)
@@ -261,6 +265,7 @@ fn main() -> std::io::Result<()> {
             startup_mode,
             prompt_modes,
             instruction_set,
+            workspace_root,
         ))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
@@ -305,6 +310,7 @@ async fn run_app(
     startup_mode: miso::agent::session_runtime::StartupSessionMode,
     prompt_modes: miso::prompt::PromptModeRegistry,
     instruction_set: miso::instructions::InstructionSet,
+    workspace_root: std::path::PathBuf,
 ) -> std::io::Result<()> {
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
@@ -319,6 +325,7 @@ async fn run_app(
         config: &config,
         prompt_modes,
         instruction_set,
+        workspace_root,
     })?;
     tracing::info!("app created, running");
     app.run().await?;
