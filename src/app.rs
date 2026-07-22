@@ -1,4 +1,5 @@
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
@@ -33,6 +34,7 @@ impl MisoApp {
             config,
             prompt_modes,
             instruction_set,
+            workspace_root,
         } = inputs;
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
@@ -68,6 +70,7 @@ impl MisoApp {
                 prompt_modes,
                 config.mode.clone(),
                 instruction_set,
+                workspace_root,
             )?,
         })
     }
@@ -118,6 +121,7 @@ pub struct MisoAppInputs<'a> {
     pub config: &'a Config,
     pub prompt_modes: PromptModeRegistry,
     pub instruction_set: InstructionSet,
+    pub workspace_root: PathBuf,
 }
 
 pub struct MisoUi {
@@ -151,6 +155,7 @@ pub struct MisoAgent {
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
+    workspace_root: PathBuf,
 }
 
 impl MisoAgent {
@@ -162,6 +167,7 @@ impl MisoAgent {
         prompt_modes: PromptModeRegistry,
         initial_mode_id: String,
         instruction_set: InstructionSet,
+        workspace_root: PathBuf,
     ) -> io::Result<Self> {
         let (session_runtime, mut initial_session) =
             SessionRuntime::start(session_store, startup_mode)
@@ -175,6 +181,7 @@ impl MisoAgent {
             prompt_modes,
             initial_mode_id,
             instruction_set,
+            workspace_root,
         })
     }
 
@@ -193,6 +200,7 @@ impl MisoAgent {
             self.prompt_modes,
             self.initial_mode_id,
             self.instruction_set,
+            self.workspace_root,
         ))
     }
 }
@@ -251,6 +259,7 @@ mod tests {
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
+            workspace_root: PathBuf::from("/tmp/projects/miso"),
         })
         .unwrap();
 
@@ -295,6 +304,7 @@ mod tests {
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
+            workspace_root: PathBuf::from("/tmp/projects/miso"),
         })
         .unwrap();
 
@@ -333,6 +343,7 @@ mod tests {
             PromptModeRegistry::built_in(),
             "code".to_string(),
             InstructionSet::default(),
+            PathBuf::from("/tmp/projects/miso"),
         )
         .unwrap();
 
@@ -361,6 +372,7 @@ mod tests {
             modes,
             "review".to_string(),
             InstructionSet::default(),
+            PathBuf::from("/tmp/projects/miso"),
         )
         .unwrap();
 
@@ -387,9 +399,32 @@ mod tests {
             PromptModeRegistry::built_in(),
             "code".to_string(),
             instructions.clone(),
+            PathBuf::from("/tmp/projects/miso"),
         )
         .unwrap();
 
         assert_eq!(agent.instruction_set, instructions);
+    }
+
+    #[test]
+    fn miso_agent_stores_the_explicit_startup_workspace_root() {
+        let provider = ActiveProvider::OpenAi(
+            OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+        );
+        let workspace_root = std::path::PathBuf::from("/tmp/projects/miso");
+
+        let agent = MisoAgent::new(
+            provider,
+            CallSettings::default(),
+            session_store(),
+            StartupSessionMode::New,
+            PromptModeRegistry::built_in(),
+            "code".to_string(),
+            InstructionSet::default(),
+            workspace_root.clone(),
+        )
+        .unwrap();
+
+        assert_eq!(agent.workspace_root, workspace_root);
     }
 }

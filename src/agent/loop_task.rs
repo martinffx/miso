@@ -8,6 +8,7 @@ use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 use futures::StreamExt;
 use std::pin::Pin;
+use std::path::PathBuf;
 use tokio::sync::mpsc;
 
 /// The agent loop: a long-lived async task that owns one session.
@@ -28,6 +29,7 @@ pub async fn agent_task_with_modes<P: Provider>(
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
+    workspace_root: PathBuf,
 ) -> Result<(), AgentError> {
     if prompt_modes.get(&initial_mode_id).is_none() {
         return Err(AgentError::Config(format!(
@@ -35,6 +37,7 @@ pub async fn agent_task_with_modes<P: Provider>(
         )));
     }
     let mut session = initial_session;
+    let _workspace_root = workspace_root;
     let mut runtime_settings = initial_settings;
     let mut active_mode_id = initial_mode_id;
     session.replace_settings(runtime_settings.clone());
