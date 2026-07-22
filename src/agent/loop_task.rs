@@ -1,14 +1,19 @@
 use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::SessionRuntime;
-use crate::agent::types::{CallSettings, Session};
+use crate::agent::types::{CallSettings, ItemId, Session, ToolItemStatus};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
+use crate::tool::{
+    ResolvedPath, Scheduler, SchedulerEvent, ToolArguments, ToolCatalog, ToolFailure,
+    ToolInvocation, WorkspaceResolver,
+};
 use futures::StreamExt;
-use std::pin::Pin;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::pin::Pin;
 use tokio::sync::mpsc;
 
 /// The agent loop: a long-lived async task that owns one session.
@@ -37,7 +42,8 @@ pub async fn agent_task_with_modes<P: Provider>(
         )));
     }
     let mut session = initial_session;
-    let _workspace_root = workspace_root;
+    let mut tool_calls = ToolCallAssembly::new(workspace_root)?;
+    let mut scheduler = Scheduler::new();
     let mut runtime_settings = initial_settings;
     let mut active_mode_id = initial_mode_id;
     session.replace_settings(runtime_settings.clone());
@@ -79,6 +85,45 @@ pub async fn agent_task_with_modes<P: Provider>(
         }
 
         if active_stream.is_none() {
+            if !scheduler.is_idle() {
+                tokio::select! {
+                    biased;
+                    cmd = command_rx.recv() => {
+                        let Some(cmd) = cmd else {
+                            shutdown_without_stream(&mut session, &mut session_runtime, &event_tx).await?;
+                            break;
+                        };
+                        if matches!(cmd, Command::Enqueue(_)) {
+                            allow_startup_call = true;
+                        }
+                        match process_idle_command(
+                            &mut session,
+                            &mut session_runtime,
+                            cmd,
+                            &event_tx,
+                            &mut runtime_settings,
+                            &prompt_modes,
+                            &mut active_mode_id,
+                            &mut allow_startup_call,
+                        ).await? {
+                            IdleAction::Continue => {}
+                            IdleAction::Shutdown => break,
+                        }
+                    }
+                    scheduler_event = scheduler.next_event() => {
+                        if !handle_scheduler_event(
+                            &mut session,
+                            &mut session_runtime,
+                            &event_tx,
+                            &mut scheduler,
+                            scheduler_event,
+                        ).await {
+                            return Ok(());
+                        }
+                    }
+                }
+                continue;
+            }
             let cmd = match command_rx.recv().await {
                 Some(cmd) => cmd,
                 None => {
@@ -127,10 +172,15 @@ pub async fn agent_task_with_modes<P: Provider>(
                 }
             }
             maybe_event = stream.next() => {
-                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call).await {
+                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, &mut tool_calls, &mut scheduler).await {
                     StreamEventAction::Continue => {}
                     StreamEventAction::DropStream => active_stream = None,
                     StreamEventAction::Shutdown => break,
+                }
+            }
+            scheduler_event = scheduler.next_event(), if !scheduler.is_idle() => {
+                if !handle_scheduler_event(&mut session, &mut session_runtime, &event_tx, &mut scheduler, scheduler_event).await {
+                    return Ok(());
                 }
             }
         }
@@ -628,12 +678,68 @@ enum StreamEventAction {
     Shutdown,
 }
 
+async fn handle_scheduler_event(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    event: Option<SchedulerEvent>,
+) -> bool {
+    match event {
+        Some(SchedulerEvent::Started { item_id, .. }) => {
+            if session.tool_item_status(item_id) == Some(ToolItemStatus::Pending) {
+                if session.start_provider_tool_item(item_id).is_err()
+                    || persist_required(session_runtime, session, event_tx)
+                        .await
+                        .is_err()
+                {
+                    return false;
+                }
+                if !send_snapshot(event_tx, session).await {
+                    return false;
+                }
+            }
+            scheduler.acknowledge_started(item_id)
+        }
+        Some(SchedulerEvent::Finished {
+            item_id, result, ..
+        }) => {
+            if matches!(
+                session.tool_item_status(item_id),
+                Some(ToolItemStatus::Pending | ToolItemStatus::Running)
+            ) {
+                let (status, output) = match result {
+                    Ok(output) => (ToolItemStatus::Completed, output),
+                    Err(failure) => (
+                        ToolItemStatus::Failed,
+                        format!("Error [{}]: tool execution failed.", failure.code()),
+                    ),
+                };
+                if session
+                    .finish_provider_tool_item(item_id, status, output)
+                    .is_err()
+                    || persist_required(session_runtime, session, event_tx)
+                        .await
+                        .is_err()
+                {
+                    return false;
+                }
+                return send_snapshot(event_tx, session).await;
+            }
+            true
+        }
+        None => true,
+    }
+}
+
 async fn handle_stream_event(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     maybe_event: Option<ProviderEvent>,
     event_tx: &mpsc::Sender<AgentEvent>,
     allow_startup_call: &mut bool,
+    tool_calls: &mut ToolCallAssembly,
+    scheduler: &mut Scheduler,
 ) -> StreamEventAction {
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
@@ -673,20 +779,72 @@ async fn handle_stream_event(
             }
             StreamEventAction::Continue
         }
-        Some(
-            ProviderEvent::ReasoningTextDelta { .. }
-            | ProviderEvent::ToolCallStarted { .. }
-            | ProviderEvent::ToolCallArgumentsDelta { .. }
-            | ProviderEvent::ToolCallArgumentsDone { .. },
-        ) => {
+        Some(ProviderEvent::ReasoningTextDelta { .. }) => {
             // Provider-only event support is intentionally ahead of Agent persistence and rendering.
             accept_submitting_turn_on_first_provider_event(session);
             StreamEventAction::Continue
         }
+        Some(ProviderEvent::ToolCallStarted {
+            item_id,
+            call_id,
+            name,
+        }) => {
+            accept_submitting_turn_on_first_provider_event(session);
+            tool_calls.start(session, item_id, call_id, name);
+            persist_boundary(session_runtime, session, event_tx).await;
+            if !send_snapshot(event_tx, session).await {
+                return StreamEventAction::Shutdown;
+            }
+            StreamEventAction::Continue
+        }
+        Some(ProviderEvent::ToolCallArgumentsDelta { item_id, delta }) => {
+            accept_submitting_turn_on_first_provider_event(session);
+            if let Err(error) = tool_calls.append_delta(session, &item_id, delta) {
+                if !send_error(event_tx, AgentError::Other(error)).await {
+                    return StreamEventAction::Shutdown;
+                }
+            } else {
+                persist_boundary(session_runtime, session, event_tx).await;
+                if !send_snapshot(event_tx, session).await {
+                    return StreamEventAction::Shutdown;
+                }
+            }
+            StreamEventAction::Continue
+        }
+        Some(ProviderEvent::ToolCallArgumentsDone { item_id, arguments }) => {
+            accept_submitting_turn_on_first_provider_event(session);
+            match tool_calls.complete(session, &item_id, arguments) {
+                Ok(invocation) => {
+                    if persist_required(session_runtime, session, event_tx)
+                        .await
+                        .is_err()
+                    {
+                        return StreamEventAction::Shutdown;
+                    }
+                    if let Some(invocation) = invocation {
+                        scheduler.admit(invocation);
+                    }
+                }
+                Err(error) => {
+                    if !send_error(event_tx, AgentError::Other(error)).await {
+                        return StreamEventAction::Shutdown;
+                    }
+                }
+            }
+            if !send_snapshot(event_tx, session).await {
+                return StreamEventAction::Shutdown;
+            }
+            StreamEventAction::Continue
+        }
         Some(ProviderEvent::Done { stop_reason }) => {
             accept_submitting_turn_on_first_provider_event(session);
-            let _ = session.finalize_assistant_turn();
-            *allow_startup_call = session.has_pending_user_turn();
+            tool_calls.fail_incomplete(session);
+            if session.has_open_tool_item() || tool_calls.has_calls() {
+                let _ = session.await_tool_response();
+            } else {
+                let _ = session.finalize_assistant_turn();
+                *allow_startup_call = session.has_pending_user_turn();
+            }
             persist_boundary(session_runtime, session, event_tx).await;
             let _ = stop_reason;
             if !send_snapshot(event_tx, session).await {
@@ -738,6 +896,185 @@ async fn handle_stream_event(
             }
             StreamEventAction::DropStream
         }
+    }
+}
+
+struct ToolCallAssembly {
+    catalog: ToolCatalog,
+    workspace_root: PathBuf,
+    workspace: Option<WorkspaceResolver>,
+    item_ids: HashMap<String, ItemId>,
+    call_ids: HashMap<String, ItemId>,
+    arguments: HashMap<String, String>,
+    completed: HashSet<String>,
+    sequences: HashMap<String, usize>,
+    next_sequence: usize,
+}
+
+impl ToolCallAssembly {
+    fn new(workspace_root: PathBuf) -> Result<Self, AgentError> {
+        Ok(Self {
+            catalog: ToolCatalog::new().map_err(|error| AgentError::Config(error.to_string()))?,
+            workspace_root,
+            workspace: None,
+            item_ids: HashMap::new(),
+            call_ids: HashMap::new(),
+            arguments: HashMap::new(),
+            completed: HashSet::new(),
+            sequences: HashMap::new(),
+            next_sequence: 0,
+        })
+    }
+
+    fn has_calls(&self) -> bool {
+        !self.item_ids.is_empty()
+    }
+
+    fn start(&mut self, session: &mut Session, item_id: String, call_id: String, name: String) {
+        if let Some(tool_item_id) = self
+            .item_ids
+            .get(&item_id)
+            .copied()
+            .or_else(|| self.call_ids.get(&call_id).copied())
+        {
+            let _ = session.finish_provider_tool_item(
+                tool_item_id,
+                ToolItemStatus::Failed,
+                "Error [invalid_arguments]: duplicate provider tool correlation.",
+            );
+            self.completed.insert(item_id);
+            return;
+        }
+
+        if let Ok(tool_item_id) = session.append_provider_tool_call(&item_id, &call_id, name, "") {
+            self.item_ids.insert(item_id.clone(), tool_item_id);
+            self.call_ids.insert(call_id, tool_item_id);
+            self.sequences.insert(item_id, self.next_sequence);
+            self.next_sequence += 1;
+        }
+    }
+
+    fn append_delta(
+        &mut self,
+        session: &mut Session,
+        item_id: &str,
+        delta: String,
+    ) -> Result<(), String> {
+        let Some(_) = self.item_ids.get(item_id) else {
+            return Err(format!(
+                "provider protocol error: orphan tool arguments delta '{item_id}'"
+            ));
+        };
+        if self.completed.contains(item_id) {
+            return Ok(());
+        }
+        let arguments = self.arguments.entry(item_id.to_string()).or_default();
+        arguments.push_str(&delta);
+        session
+            .set_provider_tool_item_input_by_provider_item_id(item_id, arguments.as_str())
+            .map(|_| ())
+            .map_err(|_| {
+                format!("provider protocol error: invalid tool arguments delta '{item_id}'")
+            })
+    }
+
+    fn complete(
+        &mut self,
+        session: &mut Session,
+        item_id: &str,
+        arguments: String,
+    ) -> Result<Option<ToolInvocation>, String> {
+        let Some(tool_item_id) = self.item_ids.get(item_id).copied() else {
+            return Err(format!(
+                "provider protocol error: orphan tool arguments completion '{item_id}'"
+            ));
+        };
+        if !self.completed.insert(item_id.to_string()) {
+            if self
+                .arguments
+                .get(item_id)
+                .is_some_and(|first| first == &arguments)
+            {
+                return Ok(None);
+            }
+            let _ = session.finish_provider_tool_item(
+                tool_item_id,
+                ToolItemStatus::Failed,
+                "Error [invalid_arguments]: conflicting provider tool arguments completion.",
+            );
+            return Ok(None);
+        }
+
+        self.arguments
+            .insert(item_id.to_string(), arguments.clone());
+        if session
+            .set_provider_tool_item_input_by_provider_item_id(item_id, arguments.clone())
+            .is_err()
+        {
+            return Err(format!(
+                "provider protocol error: invalid tool arguments completion '{item_id}'"
+            ));
+        }
+
+        let Some(tool) = session.provider_tool_item(tool_item_id) else {
+            return Err(format!(
+                "provider protocol error: missing tool item '{item_id}'"
+            ));
+        };
+        let result = serde_json::from_str(&arguments)
+            .map_err(|_| ToolFailure::InvalidArguments)
+            .and_then(|value| self.catalog.validate(tool.name(), &value))
+            .and_then(|arguments| self.resolve(&arguments));
+        match result {
+            Ok((arguments, path)) => Ok(Some(ToolInvocation::new(
+                *self
+                    .sequences
+                    .get(item_id)
+                    .expect("started calls have a sequence"),
+                tool_item_id,
+                arguments,
+                path,
+            ))),
+            Err(failure) => {
+                let _ = session.finish_provider_tool_item(
+                    tool_item_id,
+                    ToolItemStatus::Failed,
+                    format!("Error [{}]: invalid tool arguments.", failure.code()),
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    fn fail_incomplete(&mut self, session: &mut Session) {
+        for (provider_item_id, tool_item_id) in &self.item_ids {
+            if self.completed.insert(provider_item_id.clone()) {
+                let _ = session.finish_provider_tool_item(
+                    *tool_item_id,
+                    ToolItemStatus::Failed,
+                    "Error [invalid_arguments]: incomplete provider tool call.",
+                );
+            }
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        arguments: &ToolArguments,
+    ) -> Result<(ToolArguments, ResolvedPath), ToolFailure> {
+        let path = match arguments {
+            ToolArguments::Read(arguments) => &arguments.path,
+            ToolArguments::Write(arguments) => &arguments.path,
+            ToolArguments::Edit(arguments) => &arguments.path,
+        };
+        if self.workspace.is_none() {
+            self.workspace = Some(WorkspaceResolver::new(&self.workspace_root)?);
+        }
+        self.workspace
+            .as_ref()
+            .expect("workspace was just initialized")
+            .resolve(path)
+            .map(|path| (arguments.clone(), path))
     }
 }
 
