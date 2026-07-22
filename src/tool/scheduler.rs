@@ -143,6 +143,11 @@ impl Scheduler {
                     .into_iter()
                     .map(cancelled_event),
             );
+            self.events.extend(
+                std::mem::take(&mut active.starting)
+                    .into_values()
+                    .map(|(_, _, invocation)| cancelled_event(invocation)),
+            );
         }
         while let Some(mut phase) = self.queued.pop_front() {
             self.events
@@ -166,7 +171,7 @@ impl Scheduler {
             item_id: completion.item_id,
             result: completion.result,
         });
-        if active.running.is_empty() && active.pending.is_empty() {
+        if active.running.is_empty() && active.starting.is_empty() && active.pending.is_empty() {
             self.active = None;
             self.start_next_phase();
         } else {
@@ -180,6 +185,22 @@ impl Scheduler {
             && self.queued.is_empty()
             && self.tasks.is_empty()
             && self.events.is_empty()
+    }
+
+    pub(crate) fn acknowledge_started(&mut self, item_id: ItemId) -> bool {
+        let Some(active) = &mut self.active else {
+            return false;
+        };
+        let Some((mutation_key, cancellation, invocation)) = active.starting.remove(&item_id)
+        else {
+            return false;
+        };
+        active
+            .running
+            .insert(item_id, (mutation_key, cancellation));
+        self.tasks
+            .spawn_blocking(move || Completion::from(invocation));
+        true
     }
 
     fn start_next_phase(&mut self) {
@@ -200,25 +221,30 @@ impl Scheduler {
                     .running
                     .values()
                     .any(|(running_key, _)| running_key.as_ref() == Some(key))
+                    || active
+                        .starting
+                        .values()
+                        .any(|(starting_key, _, _)| starting_key.as_ref() == Some(key))
             });
             if blocked {
                 active.pending.push_back(invocation);
                 continue;
             }
 
-            active.running.insert(
-                invocation.item_id,
+            let sequence = invocation.sequence;
+            let item_id = invocation.item_id;
+            active.starting.insert(
+                item_id,
                 (
                     invocation.mutation_key.clone(),
                     invocation.cancellation.clone(),
+                    invocation,
                 ),
             );
             self.events.push_back(SchedulerEvent::Started {
-                sequence: invocation.sequence,
-                item_id: invocation.item_id,
+                sequence,
+                item_id,
             });
-            self.tasks
-                .spawn_blocking(move || Completion::from(invocation));
         }
     }
 }
@@ -234,6 +260,7 @@ fn cancelled_event(invocation: ToolInvocation) -> SchedulerEvent {
 struct ExecutionPhase {
     effect: ToolEffect,
     pending: VecDeque<ToolInvocation>,
+    starting: HashMap<ItemId, (Option<PathBuf>, ToolCancellation, ToolInvocation)>,
     running: HashMap<ItemId, (Option<PathBuf>, ToolCancellation)>,
 }
 
@@ -242,6 +269,7 @@ impl ExecutionPhase {
         Self {
             effect: invocation.effect,
             pending: VecDeque::from([invocation]),
+            starting: HashMap::new(),
             running: HashMap::new(),
         }
     }
@@ -317,6 +345,14 @@ mod tests {
         }
     }
 
+    async fn next_scheduler_event(scheduler: &mut Scheduler) -> Option<SchedulerEvent> {
+        let event = scheduler.next_event().await;
+        if let Some(SchedulerEvent::Started { item_id, .. }) = &event {
+            assert!(scheduler.acknowledge_started(*item_id));
+        }
+        event
+    }
+
     #[test]
     fn scheduler_starts_with_no_pending_events() {
         let scheduler = Scheduler::new();
@@ -341,11 +377,33 @@ mod tests {
         scheduler.admit(invocation);
 
         assert!(
-            matches!(scheduler.next_event().await, Some(SchedulerEvent::Started { item_id: event_item_id, .. }) if event_item_id == item_id)
+            matches!(next_scheduler_event(&mut scheduler).await, Some(SchedulerEvent::Started { item_id: event_item_id, .. }) if event_item_id == item_id)
         );
         assert!(
-            matches!(scheduler.next_event().await, Some(SchedulerEvent::Finished { item_id: event_item_id, .. }) if event_item_id == item_id)
+            matches!(next_scheduler_event(&mut scheduler).await, Some(SchedulerEvent::Finished { item_id: event_item_id, .. }) if event_item_id == item_id)
         );
+    }
+
+    #[tokio::test]
+    async fn scheduler_waits_for_started_acknowledgement_before_execution() {
+        let mut scheduler = Scheduler::new();
+        let (executed_tx, executed_rx) = mpsc::channel();
+        let invocation = invocation(3, ToolEffect::Read, None, move || {
+            executed_tx.send(()).unwrap();
+            Ok("done".to_string())
+        });
+        let item_id = invocation.item_id;
+        scheduler.admit(invocation);
+
+        assert!(matches!(
+            scheduler.next_event().await,
+            Some(SchedulerEvent::Started { item_id: event_item_id, .. }) if event_item_id == item_id
+        ));
+        assert!(matches!(executed_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        scheduler.acknowledge_started(item_id);
+
+        executed_rx.recv().unwrap();
     }
 
     #[tokio::test]
@@ -364,12 +422,12 @@ mod tests {
         ));
 
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 0, .. })
         ));
         scheduler.cancel();
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Finished {
                 sequence: 1,
                 result: Err(ToolFailure::Cancelled),
@@ -378,7 +436,7 @@ mod tests {
         ));
         read_release.send(()).unwrap();
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Finished {
                 sequence: 0,
                 result: Err(ToolFailure::Cancelled),
@@ -402,11 +460,11 @@ mod tests {
         }));
 
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 0, .. })
         ));
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 1, .. })
         ));
         first_release.send(()).unwrap();
@@ -434,16 +492,16 @@ mod tests {
         ));
 
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 0, .. })
         ));
         first_release.send(()).unwrap();
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Finished { sequence: 0, .. })
         ));
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 1, .. })
         ));
     }
@@ -473,11 +531,11 @@ mod tests {
         ));
 
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 0, .. })
         ));
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 1, .. })
         ));
         first_release.send(()).unwrap();
@@ -498,16 +556,16 @@ mod tests {
             Ok("second".to_string())
         }));
 
-        let _ = scheduler.next_event().await;
-        let _ = scheduler.next_event().await;
+        let _ = next_scheduler_event(&mut scheduler).await;
+        let _ = next_scheduler_event(&mut scheduler).await;
         second_release.send(()).unwrap();
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Finished { sequence: 9, .. })
         ));
         first_release.send(()).unwrap();
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Finished { sequence: 4, .. })
         ));
     }
@@ -531,16 +589,16 @@ mod tests {
         }));
 
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 0, .. })
         ));
         read_release.send(()).unwrap();
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Finished { sequence: 0, .. })
         ));
         assert!(matches!(
-            scheduler.next_event().await,
+            next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 1, .. })
         ));
     }
