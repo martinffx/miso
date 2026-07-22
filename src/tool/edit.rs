@@ -1,30 +1,41 @@
+#[cfg(test)]
+use crate::config::ToolLimits;
 use crate::tool::{EditArguments, ResolvedPath, ToolCancellation, ToolFailure};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 
 #[cfg(test)]
 pub(crate) fn edit_file(
     arguments: &EditArguments,
     path: &ResolvedPath,
 ) -> Result<String, ToolFailure> {
-    edit_file_with_cancellation(arguments, path, &ToolCancellation::new())
+    let limits = ToolLimits::default();
+    edit_file_with_cancellation(
+        arguments,
+        path,
+        &ToolCancellation::new(),
+        limits.edit_source_bytes,
+        limits.edit_result_bytes,
+    )
 }
 
 pub(crate) fn edit_file_with_cancellation(
     arguments: &EditArguments,
     path: &ResolvedPath,
     cancellation: &ToolCancellation,
+    max_source_bytes: usize,
+    max_result_bytes: usize,
 ) -> Result<String, ToolFailure> {
     cancellation.check()?;
     let target = path.execution_path();
-    let source = fs::read(target).map_err(|error| match error.kind() {
+    let metadata = fs::metadata(target).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => ToolFailure::NotFound,
         _ => ToolFailure::Io,
     })?;
-    let metadata = fs::metadata(target).map_err(|_| ToolFailure::Io)?;
     if !metadata.is_file() {
         return Err(ToolFailure::NotAFile);
     }
+    let source = read_source(target, ToolFailure::NotFound, max_source_bytes)?;
     let text = std::str::from_utf8(&source).map_err(|_| ToolFailure::InvalidUtf8)?;
     let matches = text.match_indices(&arguments.old_string).count();
     if matches == 0 {
@@ -35,6 +46,15 @@ pub(crate) fn edit_file_with_cancellation(
     }
 
     let replacement_count = if arguments.replace_all { matches } else { 1 };
+    if replacement_len(
+        source.len(),
+        arguments.old_string.len(),
+        arguments.new_string.len(),
+        replacement_count,
+    )? > max_result_bytes
+    {
+        return Err(ToolFailure::TooLarge);
+    }
     let replacement = if arguments.replace_all {
         text.replace(&arguments.old_string, &arguments.new_string)
     } else {
@@ -50,7 +70,7 @@ pub(crate) fn edit_file_with_cancellation(
         .as_file()
         .set_permissions(metadata.permissions())
         .map_err(|_| ToolFailure::Io)?;
-    persist_if_unchanged(temporary, target, &source, cancellation)?;
+    persist_if_unchanged(temporary, target, &source, cancellation, max_source_bytes)?;
 
     Ok(format!(
         "Edited {} ({} replacement{}).",
@@ -60,13 +80,54 @@ pub(crate) fn edit_file_with_cancellation(
     ))
 }
 
+fn replacement_len(
+    source_len: usize,
+    old_len: usize,
+    new_len: usize,
+    replacements: usize,
+) -> Result<usize, ToolFailure> {
+    let removed = old_len
+        .checked_mul(replacements)
+        .ok_or(ToolFailure::TooLarge)?;
+    let added = new_len
+        .checked_mul(replacements)
+        .ok_or(ToolFailure::TooLarge)?;
+    source_len
+        .checked_sub(removed)
+        .and_then(|length| length.checked_add(added))
+        .ok_or(ToolFailure::TooLarge)
+}
+
+fn read_source(
+    path: &std::path::Path,
+    not_found: ToolFailure,
+    max_source_bytes: usize,
+) -> Result<Vec<u8>, ToolFailure> {
+    let file = fs::File::open(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => not_found,
+        _ => ToolFailure::Io,
+    })?;
+    let mut source = Vec::new();
+    file.take(
+        u64::try_from(max_source_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1),
+    )
+    .read_to_end(&mut source)
+    .map_err(|_| ToolFailure::Io)?;
+    (source.len() <= max_source_bytes)
+        .then_some(source)
+        .ok_or(ToolFailure::TooLarge)
+}
+
 fn persist_if_unchanged(
     temporary: tempfile::NamedTempFile,
     target: &std::path::Path,
     source: &[u8],
     cancellation: &ToolCancellation,
+    max_source_bytes: usize,
 ) -> Result<(), ToolFailure> {
-    if fs::read(target).map_err(|_| ToolFailure::Io)? != source {
+    if read_source(target, ToolFailure::Io, max_source_bytes)? != source {
         return Err(ToolFailure::StaleFile);
     }
     cancellation.begin_commit()?;
@@ -76,7 +137,8 @@ fn persist_if_unchanged(
 
 #[cfg(test)]
 mod tests {
-    use super::{edit_file, persist_if_unchanged};
+    use super::{edit_file, edit_file_with_cancellation, persist_if_unchanged};
+    use crate::config::ToolLimits;
     use crate::tool::{EditArguments, ToolCancellation, ToolFailure, WorkspaceResolver};
     use std::fs;
     use tempfile::tempdir;
@@ -150,9 +212,106 @@ mod tests {
         fs::write(&path, "changed").unwrap();
 
         assert_eq!(
-            persist_if_unchanged(temporary, &path, b"before", &ToolCancellation::new()),
+            persist_if_unchanged(
+                temporary,
+                &path,
+                b"before",
+                &ToolCancellation::new(),
+                ToolLimits::default().edit_source_bytes,
+            ),
             Err(ToolFailure::StaleFile)
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "changed");
+    }
+
+    #[test]
+    fn rejects_an_oversized_stale_source_before_commit() {
+        let workspace = tempdir().unwrap();
+        let path = workspace.path().join("file.txt");
+        fs::write(&path, vec![b'x'; 10 * 1024 * 1024 + 1]).unwrap();
+        let temporary = tempfile::NamedTempFile::new_in(workspace.path()).unwrap();
+
+        assert_eq!(
+            persist_if_unchanged(
+                temporary,
+                &path,
+                b"before",
+                &ToolCancellation::new(),
+                ToolLimits::default().edit_source_bytes,
+            ),
+            Err(ToolFailure::TooLarge)
+        );
+    }
+
+    #[test]
+    fn rejects_an_oversized_source_before_editing() {
+        let workspace = tempdir().unwrap();
+        let path = workspace.path().join("file.txt");
+        fs::write(&path, vec![b'x'; 10 * 1024 * 1024 + 1]).unwrap();
+        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let arguments = edit("file.txt", "x", "y", true);
+
+        assert_eq!(
+            edit_file(&arguments, &resolver.resolve(&arguments.path).unwrap()),
+            Err(ToolFailure::TooLarge)
+        );
+        assert_eq!(fs::metadata(path).unwrap().len(), 10 * 1024 * 1024 + 1);
+    }
+
+    #[test]
+    fn rejects_a_replacement_that_would_exceed_the_result_limit() {
+        let workspace = tempdir().unwrap();
+        let path = workspace.path().join("file.txt");
+        fs::write(&path, "x").unwrap();
+        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let arguments = edit("file.txt", "x", &"y".repeat(10 * 1024 * 1024 + 1), false);
+
+        assert_eq!(
+            edit_file(&arguments, &resolver.resolve(&arguments.path).unwrap()),
+            Err(ToolFailure::TooLarge)
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "x");
+    }
+
+    #[test]
+    fn configured_source_limit_is_honored() {
+        let workspace = tempdir().unwrap();
+        let path = workspace.path().join("file.txt");
+        fs::write(&path, "four").unwrap();
+        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let arguments = edit("file.txt", "four", "five", false);
+
+        assert_eq!(
+            edit_file_with_cancellation(
+                &arguments,
+                &resolver.resolve(&arguments.path).unwrap(),
+                &ToolCancellation::new(),
+                3,
+                usize::MAX,
+            ),
+            Err(ToolFailure::TooLarge)
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "four");
+    }
+
+    #[test]
+    fn configured_result_limit_is_honored() {
+        let workspace = tempdir().unwrap();
+        let path = workspace.path().join("file.txt");
+        fs::write(&path, "x").unwrap();
+        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let arguments = edit("file.txt", "x", "four", false);
+
+        assert_eq!(
+            edit_file_with_cancellation(
+                &arguments,
+                &resolver.resolve(&arguments.path).unwrap(),
+                &ToolCancellation::new(),
+                usize::MAX,
+                3,
+            ),
+            Err(ToolFailure::TooLarge)
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "x");
     }
 }

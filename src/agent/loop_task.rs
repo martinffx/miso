@@ -2,6 +2,7 @@ use crate::agent::projection::prompt_projection_for_pending_call_with_instructio
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::types::{CallSettings, ItemId, Session, ToolItemStatus};
+use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
@@ -12,6 +13,7 @@ use crate::tool::{
 };
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
 use tokio::sync::mpsc;
@@ -35,6 +37,7 @@ pub async fn agent_task_with_modes<P: Provider>(
     initial_mode_id: String,
     instruction_set: InstructionSet,
     workspace_root: PathBuf,
+    tool_limits: ToolLimits,
 ) -> Result<(), AgentError> {
     if prompt_modes.get(&initial_mode_id).is_none() {
         return Err(AgentError::Config(format!(
@@ -42,8 +45,13 @@ pub async fn agent_task_with_modes<P: Provider>(
         )));
     }
     let mut session = initial_session;
-    let mut tool_calls = ToolCallAssembly::new(workspace_root)?;
-    let mut scheduler = Scheduler::new();
+    let mut tool_calls = None;
+    let max_concurrency = NonZeroUsize::new(tool_limits.concurrent_tools).ok_or_else(|| {
+        AgentError::Config("tools.limits.concurrent_tools must be greater than zero".to_string())
+    })?;
+    let mut scheduler = Scheduler::with_max_concurrency(max_concurrency);
+    let mut calls_this_turn = 0;
+    let mut interrupt_after_tools_settle = false;
     let mut runtime_settings = initial_settings;
     let mut active_mode_id = initial_mode_id;
     session.replace_settings(runtime_settings.clone());
@@ -52,6 +60,14 @@ pub async fn agent_task_with_modes<P: Provider>(
         None;
 
     if !session.turns().is_empty() && !send_snapshot(&event_tx, &session).await {
+        shutdown_active_work(
+            &mut session,
+            &mut session_runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut allow_startup_call,
+        )
+        .await?;
         return Ok(());
     }
 
@@ -76,11 +92,34 @@ pub async fn agent_task_with_modes<P: Provider>(
             )
             .await?
             {
-                StartupAction::Started(stream) => {
+                StartupAction::Started {
+                    stream,
+                    tool_names,
+                    continuation_start,
+                } => {
+                    if !continuation_start {
+                        calls_this_turn = 0;
+                    }
+                    tool_calls = Some(ToolCallAssembly::new(
+                        workspace_root.clone(),
+                        tool_names,
+                        tool_limits.clone(),
+                        calls_this_turn,
+                    )?);
                     active_stream = Some(stream);
                 }
                 StartupAction::Aborted => {}
-                StartupAction::Shutdown => return Ok(()),
+                StartupAction::Shutdown => {
+                    shutdown_active_work(
+                        &mut session,
+                        &mut session_runtime,
+                        &event_tx,
+                        &mut scheduler,
+                        &mut allow_startup_call,
+                    )
+                    .await?;
+                    return Ok(());
+                }
             }
             continue;
         }
@@ -89,10 +128,26 @@ pub async fn agent_task_with_modes<P: Provider>(
             if !scheduler.is_idle() {
                 tokio::select! {
                     biased;
+                    _ = event_tx.closed() => {
+                        shutdown_active_work(
+                            &mut session,
+                            &mut session_runtime,
+                            &event_tx,
+                            &mut scheduler,
+                            &mut allow_startup_call,
+                        ).await?;
+                        return Ok(());
+                    }
                     cmd = command_rx.recv() => {
                         let Some(cmd) = cmd else {
-                            shutdown_without_stream(&mut session, &mut session_runtime, &event_tx).await?;
-                            break;
+                            shutdown_active_work(
+                                &mut session,
+                                &mut session_runtime,
+                                &event_tx,
+                                &mut scheduler,
+                                &mut allow_startup_call,
+                            ).await?;
+                            return Ok(());
                         };
                         if matches!(cmd, Command::Enqueue(_)) {
                             allow_startup_call = true;
@@ -109,7 +164,19 @@ pub async fn agent_task_with_modes<P: Provider>(
                             &mut scheduler,
                         ).await? {
                             IdleAction::Continue => {}
-                            IdleAction::Shutdown => break,
+                            IdleAction::Shutdown => {
+                                shutdown_active_work(
+                                    &mut session,
+                                    &mut session_runtime,
+                                    &event_tx,
+                                    &mut scheduler,
+                                    &mut allow_startup_call,
+                                ).await?;
+                                break;
+                            },
+                        }
+                        if scheduler.is_idle() {
+                            interrupt_after_tools_settle = false;
                         }
                     }
                     scheduler_event = scheduler.next_event() => {
@@ -120,18 +187,61 @@ pub async fn agent_task_with_modes<P: Provider>(
                             &mut scheduler,
                             &mut allow_startup_call,
                             scheduler_event,
-                        ).await {
+                            true,
+                        ).await? {
+                            cancel_and_drain_scheduler(
+                                &mut session,
+                                &mut session_runtime,
+                                &event_tx,
+                                &mut scheduler,
+                                &mut allow_startup_call,
+                            ).await?;
+                            shutdown_without_stream(
+                                &mut session,
+                                &mut session_runtime,
+                                &event_tx,
+                            ).await?;
                             return Ok(());
+                        }
+                        if interrupt_after_tools_settle && scheduler.is_idle() {
+                            session.interrupt_assistant_turn();
+                            allow_startup_call = session.has_pending_user_turn();
+                            interrupt_after_tools_settle = false;
+                            persist_required(&mut session_runtime, &session, &event_tx).await?;
+                            if !send_snapshot(&event_tx, &session).await {
+                                return Ok(());
+                            }
                         }
                     }
                 }
                 continue;
             }
-            let cmd = match command_rx.recv().await {
+            let cmd = tokio::select! {
+                biased;
+                _ = event_tx.closed() => {
+                    shutdown_active_work(
+                        &mut session,
+                        &mut session_runtime,
+                        &event_tx,
+                        &mut scheduler,
+                        &mut allow_startup_call,
+                    ).await?;
+                    return Ok(());
+                }
+                cmd = command_rx.recv() => cmd,
+            };
+            let cmd = match cmd {
                 Some(cmd) => cmd,
                 None => {
-                    shutdown_without_stream(&mut session, &mut session_runtime, &event_tx).await?;
-                    break;
+                    shutdown_active_work(
+                        &mut session,
+                        &mut session_runtime,
+                        &event_tx,
+                        &mut scheduler,
+                        &mut allow_startup_call,
+                    )
+                    .await?;
+                    return Ok(());
                 }
             };
             if matches!(cmd, Command::Enqueue(_)) {
@@ -151,7 +261,20 @@ pub async fn agent_task_with_modes<P: Provider>(
             .await?
             {
                 IdleAction::Continue => {}
-                IdleAction::Shutdown => break,
+                IdleAction::Shutdown => {
+                    shutdown_active_work(
+                        &mut session,
+                        &mut session_runtime,
+                        &event_tx,
+                        &mut scheduler,
+                        &mut allow_startup_call,
+                    )
+                    .await?;
+                    break;
+                }
+            }
+            if scheduler.is_idle() {
+                interrupt_after_tools_settle = false;
             }
             continue;
         }
@@ -159,6 +282,16 @@ pub async fn agent_task_with_modes<P: Provider>(
         let stream = active_stream.as_mut().expect("active stream must exist");
         tokio::select! {
             biased;
+            _ = event_tx.closed() => {
+                shutdown_active_work(
+                    &mut session,
+                    &mut session_runtime,
+                    &event_tx,
+                    &mut scheduler,
+                    &mut allow_startup_call,
+                ).await?;
+                return Ok(());
+            }
             cmd = command_rx.recv() => {
                 match process_stream_command(
                     &mut session,
@@ -172,15 +305,46 @@ pub async fn agent_task_with_modes<P: Provider>(
                     &mut scheduler,
                 ).await? {
                     StreamCommandAction::Continue => {}
-                    StreamCommandAction::DropStream => active_stream = None,
-                    StreamCommandAction::Shutdown => return Ok(()),
+                    StreamCommandAction::DropStream => {
+                        interrupt_after_tools_settle = false;
+                        tool_calls = None;
+                        active_stream = None;
+                    }
+                    StreamCommandAction::Shutdown { emit_snapshot } => {
+                        shutdown_active_work(
+                            &mut session,
+                            &mut session_runtime,
+                            &event_tx,
+                            &mut scheduler,
+                            &mut allow_startup_call,
+                        ).await?;
+                        if emit_snapshot {
+                            let _ = send_snapshot(&event_tx, &session).await;
+                        }
+                        return Ok(());
+                    },
                 }
             }
             maybe_event = stream.next() => {
-                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, &mut tool_calls, &mut scheduler).await {
+                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut interrupt_after_tools_settle).await? {
                     StreamEventAction::Continue => {}
-                    StreamEventAction::DropStream => active_stream = None,
-                    StreamEventAction::Shutdown => break,
+                    StreamEventAction::DropStream => {
+                        calls_this_turn = tool_calls
+                            .as_ref()
+                            .map_or(calls_this_turn, ToolCallAssembly::calls_seen);
+                        tool_calls = None;
+                        active_stream = None;
+                    }
+                    StreamEventAction::Shutdown => {
+                        shutdown_active_work(
+                            &mut session,
+                            &mut session_runtime,
+                            &event_tx,
+                            &mut scheduler,
+                            &mut allow_startup_call,
+                        ).await?;
+                        break;
+                    },
                 }
             }
             scheduler_event = scheduler.next_event(), if !scheduler.is_idle() => {
@@ -191,8 +355,25 @@ pub async fn agent_task_with_modes<P: Provider>(
                     &mut scheduler,
                     &mut allow_startup_call,
                     scheduler_event,
-                ).await {
+                    true,
+                ).await? {
+                    shutdown_active_work(
+                        &mut session,
+                        &mut session_runtime,
+                        &event_tx,
+                        &mut scheduler,
+                        &mut allow_startup_call,
+                    ).await?;
                     return Ok(());
+                }
+                if interrupt_after_tools_settle && scheduler.is_idle() {
+                    session.interrupt_assistant_turn();
+                    allow_startup_call = session.has_pending_user_turn();
+                    interrupt_after_tools_settle = false;
+                    persist_required(&mut session_runtime, &session, &event_tx).await?;
+                    if !send_snapshot(&event_tx, &session).await {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -202,7 +383,11 @@ pub async fn agent_task_with_modes<P: Provider>(
 }
 
 enum StartupAction {
-    Started(Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>),
+    Started {
+        stream: Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        tool_names: Vec<String>,
+        continuation_start: bool,
+    },
     Aborted,
     Shutdown,
 }
@@ -241,6 +426,7 @@ async fn wait_for_stream_start<P: Provider>(
     loop {
         tokio::select! {
             biased;
+            _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
             cmd = command_rx.recv() => {
                 match cmd {
                     Some(Command::Enqueue(msg)) => {
@@ -263,9 +449,15 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::Cancel) => {
-                        scheduler.cancel();
+                        cancel_and_drain_scheduler(
+                            session,
+                            session_runtime,
+                            event_tx,
+                            scheduler,
+                            allow_startup_call,
+                        )
+                        .await?;
                         if continuation_start {
-                            let _ = session.cancel_running_tool_items();
                             session.interrupt_assistant_turn();
                             *allow_startup_call = session.has_pending_user_turn();
                         } else {
@@ -278,21 +470,17 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                         return Ok(StartupAction::Aborted);
                     }
-                    Some(Command::Shutdown) => {
-                        scheduler.cancel();
-                        if continuation_start {
-                            let _ = session.cancel_running_tool_items();
-                            session.interrupt_assistant_turn();
-                        } else {
-                            recover_startup_gap_user_turn(session);
-                        }
-                        shutdown_without_stream(session, session_runtime, event_tx).await?;
-                        return Ok(StartupAction::Shutdown);
-                    }
+                    Some(Command::Shutdown) => return Ok(StartupAction::Shutdown),
                     Some(Command::NewSession) => {
-                        scheduler.cancel();
+                        cancel_and_drain_scheduler(
+                            session,
+                            session_runtime,
+                            event_tx,
+                            scheduler,
+                            allow_startup_call,
+                        )
+                        .await?;
                         if continuation_start {
-                            let _ = session.cancel_running_tool_items();
                             session.interrupt_assistant_turn();
                         } else {
                             recover_startup_gap_user_turn(session);
@@ -332,25 +520,9 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::SwitchSession(session_id)) => {
-                        scheduler.cancel();
-                        if continuation_start {
-                            let _ = session.cancel_running_tool_items();
-                            session.interrupt_assistant_turn();
-                        } else {
-                            recover_startup_gap_user_turn(session);
-                        }
-                        if !session.turns().is_empty() {
-                            persist_required(session_runtime, session, event_tx).await?;
-                        }
-                        match session_runtime.switch_to(session_id) {
-                            Ok(mut next_session) => {
-                                next_session.replace_settings(runtime_settings.clone());
-                                *session = next_session;
-                                *allow_startup_call = has_user_turn_provider_start(session);
-                                if !send_snapshot(event_tx, session).await {
-                                    return Ok(StartupAction::Shutdown);
-                                }
-                            }
+                        let mut prepared_runtime = session_runtime.clone();
+                        let mut next_session = match prepared_runtime.switch_to(session_id) {
+                            Ok(next_session) => next_session,
                             Err(err) => {
                                 if !send_snapshot(event_tx, session).await {
                                     return Ok(StartupAction::Shutdown);
@@ -358,28 +530,46 @@ async fn wait_for_stream_start<P: Provider>(
                                 if !send_error(event_tx, AgentError::Other(err.to_string())).await {
                                     return Ok(StartupAction::Shutdown);
                                 }
+                                continue;
                             }
-                        }
-                        return Ok(StartupAction::Aborted);
-                    }
-                    None => {
-                        scheduler.cancel();
+                        };
+                        cancel_and_drain_scheduler(
+                            session,
+                            session_runtime,
+                            event_tx,
+                            scheduler,
+                            allow_startup_call,
+                        )
+                        .await?;
                         if continuation_start {
-                            let _ = session.cancel_running_tool_items();
                             session.interrupt_assistant_turn();
                         } else {
                             recover_startup_gap_user_turn(session);
                         }
-                        shutdown_without_stream(session, session_runtime, event_tx).await?;
-                        return Ok(StartupAction::Shutdown);
+                        if !session.turns().is_empty() {
+                            persist_required(session_runtime, session, event_tx).await?;
+                        }
+                        next_session.replace_settings(runtime_settings.clone());
+                        *session_runtime = prepared_runtime;
+                        *session = next_session;
+                        *allow_startup_call = has_user_turn_provider_start(session);
+                        if !send_snapshot(event_tx, session).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                        return Ok(StartupAction::Aborted);
                     }
+                    None => return Ok(StartupAction::Shutdown),
                 }
             }
             stream = &mut startup => {
                 if continuation_start {
                     let _ = session.resume_assistant_continuation();
                 }
-                return Ok(StartupAction::Started(stream));
+                return Ok(StartupAction::Started {
+                    stream,
+                    tool_names: startup_prompt.tool_names(),
+                    continuation_start,
+                });
             }
         }
     }
@@ -441,8 +631,14 @@ async fn process_idle_command(
         }
         Command::Cancel => {
             if session.has_active_assistant_turn() {
-                scheduler.cancel();
-                let _ = session.cancel_running_tool_items();
+                cancel_and_drain_scheduler(
+                    session,
+                    session_runtime,
+                    event_tx,
+                    scheduler,
+                    allow_startup_call,
+                )
+                .await?;
                 session.interrupt_assistant_turn();
                 *allow_startup_call = session.has_pending_user_turn();
                 persist_boundary(session_runtime, session, event_tx).await;
@@ -452,14 +648,16 @@ async fn process_idle_command(
             }
             Ok(IdleAction::Continue)
         }
-        Command::Shutdown => {
-            scheduler.cancel();
-            shutdown_without_stream(session, session_runtime, event_tx).await?;
-            Ok(IdleAction::Shutdown)
-        }
+        Command::Shutdown => Ok(IdleAction::Shutdown),
         Command::NewSession => {
-            scheduler.cancel();
-            let _ = session.cancel_running_tool_items();
+            cancel_and_drain_scheduler(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                allow_startup_call,
+            )
+            .await?;
             session.interrupt_assistant_turn();
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
@@ -498,26 +696,39 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::SwitchSession(session_id) => {
-            scheduler.cancel();
-            let _ = session.cancel_running_tool_items();
-            session.interrupt_assistant_turn();
-            match session_runtime.switch_to(session_id) {
-                Ok(mut next_session) => {
-                    next_session.replace_settings(runtime_settings.clone());
-                    *session = next_session;
-                    *allow_startup_call = has_user_turn_provider_start(session);
+            let mut prepared_runtime = session_runtime.clone();
+            let mut next_session = match prepared_runtime.switch_to(session_id) {
+                Ok(next_session) => next_session,
+                Err(err) => {
                     if !send_snapshot(event_tx, session).await {
                         return Ok(IdleAction::Shutdown);
                     }
-                    Ok(IdleAction::Continue)
-                }
-                Err(err) => {
                     if !send_error(event_tx, AgentError::Other(err.to_string())).await {
                         return Ok(IdleAction::Shutdown);
                     }
-                    Ok(IdleAction::Continue)
+                    return Ok(IdleAction::Continue);
                 }
+            };
+            cancel_and_drain_scheduler(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                allow_startup_call,
+            )
+            .await?;
+            session.interrupt_assistant_turn();
+            if !session.turns().is_empty() {
+                persist_required(session_runtime, session, event_tx).await?;
             }
+            next_session.replace_settings(runtime_settings.clone());
+            *session_runtime = prepared_runtime;
+            *session = next_session;
+            *allow_startup_call = has_user_turn_provider_start(session);
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            Ok(IdleAction::Continue)
         }
     }
 }
@@ -525,7 +736,7 @@ async fn process_idle_command(
 enum StreamCommandAction {
     Continue,
     DropStream,
-    Shutdown,
+    Shutdown { emit_snapshot: bool },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -545,7 +756,9 @@ async fn process_stream_command(
             session.append_to_pending_user_turn(msg);
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
-                return Ok(StreamCommandAction::Shutdown);
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
             }
             Ok(StreamCommandAction::Continue)
         }
@@ -556,51 +769,60 @@ async fn process_stream_command(
             )
             .await
             {
-                return Ok(StreamCommandAction::Shutdown);
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
             }
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::Cancel) => {
-            scheduler.cancel();
+            cancel_and_drain_scheduler(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                allow_startup_call,
+            )
+            .await?;
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
                 recover_startup_gap_user_turn(session);
                 *allow_startup_call = false;
             } else {
-                let _ = session.cancel_running_tool_items();
                 session.interrupt_assistant_turn();
                 *allow_startup_call = session.has_pending_user_turn();
             }
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
-                return Ok(StreamCommandAction::Shutdown);
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
             }
             Ok(StreamCommandAction::DropStream)
         }
-        Some(Command::Shutdown) => {
-            scheduler.cancel();
-            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session);
-            } else {
-                let _ = session.cancel_running_tool_items();
-                session.interrupt_assistant_turn();
-            }
-            persist_required(session_runtime, session, event_tx).await?;
-            let _ = send_snapshot(event_tx, session).await;
-            Ok(StreamCommandAction::Shutdown)
-        }
+        Some(Command::Shutdown) => Ok(StreamCommandAction::Shutdown {
+            emit_snapshot: true,
+        }),
         Some(Command::NewSession) => {
-            scheduler.cancel();
+            cancel_and_drain_scheduler(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                allow_startup_call,
+            )
+            .await?;
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
                 recover_startup_gap_user_turn(session);
             } else {
-                let _ = session.cancel_running_tool_items();
                 session.interrupt_assistant_turn();
             }
             persist_required(session_runtime, session, event_tx).await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
             if !send_snapshot(event_tx, session).await {
-                return Ok(StreamCommandAction::Shutdown);
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
             }
             Ok(StreamCommandAction::DropStream)
         }
@@ -608,7 +830,9 @@ async fn process_stream_command(
             runtime_settings.model = model.clone();
             session.set_model(model);
             if !send_snapshot(event_tx, session).await {
-                return Ok(StreamCommandAction::Shutdown);
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
             }
             Ok(StreamCommandAction::Continue)
         }
@@ -616,61 +840,72 @@ async fn process_stream_command(
             match set_active_mode(prompt_modes, active_mode_id, mode_id) {
                 Ok(mode_id) => {
                     if !send_mode_changed(event_tx, mode_id).await {
-                        return Ok(StreamCommandAction::Shutdown);
+                        return Ok(StreamCommandAction::Shutdown {
+                            emit_snapshot: false,
+                        });
                     }
                     if !send_snapshot(event_tx, session).await {
-                        return Ok(StreamCommandAction::Shutdown);
+                        return Ok(StreamCommandAction::Shutdown {
+                            emit_snapshot: false,
+                        });
                     }
                 }
                 Err(err) => {
                     if !send_error(event_tx, err).await {
-                        return Ok(StreamCommandAction::Shutdown);
+                        return Ok(StreamCommandAction::Shutdown {
+                            emit_snapshot: false,
+                        });
                     }
                 }
             }
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::SwitchSession(session_id)) => {
-            scheduler.cancel();
+            let mut prepared_runtime = session_runtime.clone();
+            let mut next_session = match prepared_runtime.switch_to(session_id) {
+                Ok(next_session) => next_session,
+                Err(err) => {
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(StreamCommandAction::Shutdown {
+                            emit_snapshot: false,
+                        });
+                    }
+                    if !send_error(event_tx, AgentError::Other(err.to_string())).await {
+                        return Ok(StreamCommandAction::Shutdown {
+                            emit_snapshot: false,
+                        });
+                    }
+                    return Ok(StreamCommandAction::Continue);
+                }
+            };
+            cancel_and_drain_scheduler(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                allow_startup_call,
+            )
+            .await?;
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
                 recover_startup_gap_user_turn(session);
             } else {
-                let _ = session.cancel_running_tool_items();
                 session.interrupt_assistant_turn();
             }
             persist_required(session_runtime, session, event_tx).await?;
-            match session_runtime.switch_to(session_id) {
-                Ok(mut next_session) => {
-                    next_session.replace_settings(runtime_settings.clone());
-                    *session = next_session;
-                    *allow_startup_call = has_user_turn_provider_start(session);
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(StreamCommandAction::Shutdown);
-                    }
-                }
-                Err(err) => {
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(StreamCommandAction::Shutdown);
-                    }
-                    if !send_error(event_tx, AgentError::Other(err.to_string())).await {
-                        return Ok(StreamCommandAction::Shutdown);
-                    }
-                }
+            next_session.replace_settings(runtime_settings.clone());
+            *session_runtime = prepared_runtime;
+            *session = next_session;
+            *allow_startup_call = has_user_turn_provider_start(session);
+            if !send_snapshot(event_tx, session).await {
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
             }
             Ok(StreamCommandAction::DropStream)
         }
-        None => {
-            scheduler.cancel();
-            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session);
-            } else {
-                let _ = session.cancel_running_tool_items();
-                session.interrupt_assistant_turn();
-            }
-            persist_required(session_runtime, session, event_tx).await?;
-            let _ = send_snapshot(event_tx, session).await;
-            Ok(StreamCommandAction::Shutdown)
-        }
+        None => Ok(StreamCommandAction::Shutdown {
+            emit_snapshot: true,
+        }),
     }
 }
 
@@ -720,22 +955,25 @@ async fn handle_scheduler_event(
     scheduler: &mut Scheduler,
     allow_startup_call: &mut bool,
     event: Option<SchedulerEvent>,
-) -> bool {
+    emit_snapshot: bool,
+) -> Result<bool, AgentError> {
     match event {
         Some(SchedulerEvent::Started { item_id, .. }) => {
             if session.tool_item_status(item_id) == Some(ToolItemStatus::Pending) {
-                if session.start_provider_tool_item(item_id).is_err()
-                    || persist_required(session_runtime, session, event_tx)
-                        .await
-                        .is_err()
-                {
-                    return false;
-                }
-                if !send_snapshot(event_tx, session).await {
-                    return false;
+                session
+                    .start_provider_tool_item(item_id)
+                    .map_err(map_tool_item_update_error)?;
+                persist_required(session_runtime, session, event_tx).await?;
+                if emit_snapshot && !send_snapshot(event_tx, session).await {
+                    return Ok(false);
                 }
             }
-            scheduler.acknowledge_started(item_id)
+            if !scheduler.acknowledge_started(item_id) {
+                return Err(AgentError::Other(
+                    "scheduler could not acknowledge a started tool".to_string(),
+                ));
+            }
+            Ok(true)
         }
         Some(SchedulerEvent::Finished {
             item_id, result, ..
@@ -746,16 +984,19 @@ async fn handle_scheduler_event(
             ) {
                 let (status, output) = match result {
                     Ok(output) => (ToolItemStatus::Completed, output),
+                    Err(ToolFailure::Cancelled) => (
+                        ToolItemStatus::Cancelled,
+                        "Error [cancelled]: tool execution cancelled.".to_string(),
+                    ),
                     Err(failure) => (
                         ToolItemStatus::Failed,
                         format!("Error [{}]: tool execution failed.", failure.code()),
                     ),
                 };
-                if session
-                    .finish_provider_tool_item(item_id, status, output)
-                    .is_err()
-                {
-                    return false;
+                if status != ToolItemStatus::Cancelled {
+                    session
+                        .finish_provider_tool_item(item_id, status, output)
+                        .map_err(map_tool_item_update_error)?;
                 }
                 if session.has_pending_user_turn() && !session.has_open_tool_item() {
                     session.interrupt_assistant_turn();
@@ -763,20 +1004,61 @@ async fn handle_scheduler_event(
                 } else if session.has_assistant_continuation_ready() {
                     *allow_startup_call = true;
                 }
-                if persist_required(session_runtime, session, event_tx)
-                    .await
-                    .is_err()
-                {
-                    return false;
-                }
-                return send_snapshot(event_tx, session).await;
+                persist_required(session_runtime, session, event_tx).await?;
+                return Ok(!emit_snapshot || send_snapshot(event_tx, session).await);
             }
-            true
+            Ok(true)
         }
-        None => true,
+        None => Ok(true),
     }
 }
 
+async fn cancel_and_drain_scheduler(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    allow_startup_call: &mut bool,
+) -> Result<(), AgentError> {
+    let had_scheduler_work = !scheduler.is_idle();
+    scheduler.cancel();
+    let mut first_error = None;
+    while !scheduler.is_idle() {
+        let event = scheduler.next_event().await;
+        match handle_scheduler_event(
+            session,
+            session_runtime,
+            event_tx,
+            scheduler,
+            allow_startup_call,
+            event,
+            false,
+        )
+        .await
+        {
+            Ok(_) => {}
+            Err(err) => {
+                first_error.get_or_insert(err);
+            }
+        }
+    }
+
+    let cancelled_open_items = session.cancel_running_tool_items();
+    if cancelled_open_items
+        && let Err(err) = persist_required(session_runtime, session, event_tx).await
+    {
+        first_error.get_or_insert(err);
+    }
+    if had_scheduler_work || cancelled_open_items {
+        let _ = event_tx.try_send(AgentEvent::SessionSnapshot(session.clone()));
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_stream_event(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -785,31 +1067,32 @@ async fn handle_stream_event(
     allow_startup_call: &mut bool,
     tool_calls: &mut ToolCallAssembly,
     scheduler: &mut Scheduler,
-) -> StreamEventAction {
+    interrupt_after_tools_settle: &mut bool,
+) -> Result<StreamEventAction, AgentError> {
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
             accept_submitting_turn_on_first_provider_event(session);
             session.append_response_text(&delta);
             if !send_snapshot(event_tx, session).await {
-                return StreamEventAction::Shutdown;
+                return Ok(StreamEventAction::Shutdown);
             }
-            StreamEventAction::Continue
+            Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningSummaryDelta { provider_id, delta }) => {
             accept_submitting_turn_on_first_provider_event(session);
             session.append_reasoning_summary_delta(provider_id, &delta);
             if !send_snapshot(event_tx, session).await {
-                return StreamEventAction::Shutdown;
+                return Ok(StreamEventAction::Shutdown);
             }
-            StreamEventAction::Continue
+            Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningStarted { provider_id }) => {
             accept_submitting_turn_on_first_provider_event(session);
             session.start_reasoning_item(provider_id);
             if !send_snapshot(event_tx, session).await {
-                return StreamEventAction::Shutdown;
+                return Ok(StreamEventAction::Shutdown);
             }
-            StreamEventAction::Continue
+            Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
             accept_submitting_turn_on_first_provider_event(session);
@@ -820,14 +1103,14 @@ async fn handle_stream_event(
                 reasoning.encrypted_content,
             );
             if !send_snapshot(event_tx, session).await {
-                return StreamEventAction::Shutdown;
+                return Ok(StreamEventAction::Shutdown);
             }
-            StreamEventAction::Continue
+            Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningTextDelta { .. }) => {
             // Provider-only event support is intentionally ahead of Agent persistence and rendering.
             accept_submitting_turn_on_first_provider_event(session);
-            StreamEventAction::Continue
+            Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallStarted {
             item_id,
@@ -835,58 +1118,75 @@ async fn handle_stream_event(
             name,
         }) => {
             accept_submitting_turn_on_first_provider_event(session);
-            tool_calls.start(session, item_id, call_id, name);
-            persist_boundary(session_runtime, session, event_tx).await;
-            if !send_snapshot(event_tx, session).await {
-                return StreamEventAction::Shutdown;
+            if let Err(error) = tool_calls.start(session, item_id, call_id, name)
+                && !send_error(event_tx, AgentError::Other(error)).await
+            {
+                return Ok(StreamEventAction::Shutdown);
             }
-            StreamEventAction::Continue
+            persist_boundary(session_runtime, session, event_tx).await;
+            let _ = tool_calls.take_terminal_update();
+            if !send_snapshot(event_tx, session).await {
+                return Ok(StreamEventAction::Shutdown);
+            }
+            Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDelta { item_id, delta }) => {
             accept_submitting_turn_on_first_provider_event(session);
-            if let Err(error) = tool_calls.append_delta(session, &item_id, delta) {
-                if !send_error(event_tx, AgentError::Other(error)).await {
-                    return StreamEventAction::Shutdown;
-                }
-            } else {
+            if let Err(error) = tool_calls.append_delta(session, &item_id, delta)
+                && !send_error(event_tx, AgentError::Other(error)).await
+            {
+                return Ok(StreamEventAction::Shutdown);
+            }
+            for invocation in tool_calls.take_admissible() {
+                scheduler.admit(invocation);
+            }
+            if tool_calls.take_terminal_update() {
                 persist_boundary(session_runtime, session, event_tx).await;
                 if !send_snapshot(event_tx, session).await {
-                    return StreamEventAction::Shutdown;
+                    return Ok(StreamEventAction::Shutdown);
                 }
             }
-            StreamEventAction::Continue
+            Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDone { item_id, arguments }) => {
             accept_submitting_turn_on_first_provider_event(session);
             match tool_calls.complete(session, &item_id, arguments) {
-                Ok(invocation) => {
-                    if persist_required(session_runtime, session, event_tx)
-                        .await
-                        .is_err()
-                    {
-                        return StreamEventAction::Shutdown;
-                    }
-                    if let Some(invocation) = invocation {
-                        scheduler.admit(invocation);
-                    }
+                Ok(()) => {
+                    persist_required(session_runtime, session, event_tx).await?;
                 }
                 Err(error) => {
                     if !send_error(event_tx, AgentError::Other(error)).await {
-                        return StreamEventAction::Shutdown;
+                        return Ok(StreamEventAction::Shutdown);
                     }
                 }
             }
-            if !send_snapshot(event_tx, session).await {
-                return StreamEventAction::Shutdown;
+            for invocation in tool_calls.take_admissible() {
+                scheduler.admit(invocation);
             }
-            StreamEventAction::Continue
+            let _ = tool_calls.take_terminal_update();
+            if !send_snapshot(event_tx, session).await {
+                return Ok(StreamEventAction::Shutdown);
+            }
+            Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::Done { stop_reason }) => {
             accept_submitting_turn_on_first_provider_event(session);
             let had_tool_calls = tool_calls.has_calls();
+            let overflowed = tool_calls.overflowed();
             tool_calls.fail_incomplete(session);
-            tool_calls.clear();
-            if session.has_open_tool_item() || had_tool_calls {
+            for invocation in tool_calls.take_admissible() {
+                scheduler.admit(invocation);
+            }
+            if overflowed {
+                let _ = session.await_tool_response();
+                if session.has_open_tool_item() {
+                    *interrupt_after_tools_settle = true;
+                    *allow_startup_call = false;
+                } else {
+                    session.interrupt_assistant_turn();
+                    *allow_startup_call = session.has_pending_user_turn();
+                }
+            } else if session.has_open_tool_item() || had_tool_calls {
                 let _ = session.await_tool_response();
                 if session.has_pending_user_turn() && !session.has_open_tool_item() {
                     session.interrupt_assistant_turn();
@@ -901,83 +1201,120 @@ async fn handle_stream_event(
             persist_boundary(session_runtime, session, event_tx).await;
             let _ = stop_reason;
             if !send_snapshot(event_tx, session).await {
-                return StreamEventAction::Shutdown;
+                return Ok(StreamEventAction::Shutdown);
             }
-            StreamEventAction::DropStream
+            Ok(StreamEventAction::DropStream)
         }
         Some(ProviderEvent::Error(err)) => {
+            tool_calls.fail_incomplete(session);
+            cancel_and_drain_scheduler(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                allow_startup_call,
+            )
+            .await?;
             if session.has_submitting_user_turn() && !session.is_in_flight() {
                 let _ = session.revert_submitting_user_turn_to_pending();
                 *allow_startup_call = false;
                 persist_boundary(session_runtime, session, event_tx).await;
                 if !send_snapshot(event_tx, session).await {
-                    return StreamEventAction::Shutdown;
+                    return Ok(StreamEventAction::Shutdown);
                 }
                 if !send_error(event_tx, AgentError::Provider(err)).await {
-                    return StreamEventAction::Shutdown;
+                    return Ok(StreamEventAction::Shutdown);
                 }
-                return StreamEventAction::DropStream;
+                return Ok(StreamEventAction::DropStream);
             }
-            scheduler.cancel();
-            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             *allow_startup_call = session.has_pending_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
-                return StreamEventAction::Shutdown;
+                return Ok(StreamEventAction::Shutdown);
             }
             if !send_error(event_tx, AgentError::Provider(err)).await {
-                return StreamEventAction::Shutdown;
+                return Ok(StreamEventAction::Shutdown);
             }
-            StreamEventAction::DropStream
+            Ok(StreamEventAction::DropStream)
         }
         None => {
+            tool_calls.fail_incomplete(session);
+            cancel_and_drain_scheduler(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                allow_startup_call,
+            )
+            .await?;
             if session.has_submitting_user_turn() && !session.is_in_flight() {
                 let _ = session.revert_submitting_user_turn_to_pending();
                 *allow_startup_call = false;
                 persist_boundary(session_runtime, session, event_tx).await;
                 if !send_snapshot(event_tx, session).await {
-                    return StreamEventAction::Shutdown;
+                    return Ok(StreamEventAction::Shutdown);
                 }
-                return StreamEventAction::DropStream;
+                return Ok(StreamEventAction::DropStream);
             }
-            scheduler.cancel();
-            let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             *allow_startup_call = session.has_pending_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
-                return StreamEventAction::Shutdown;
+                return Ok(StreamEventAction::Shutdown);
             }
-            StreamEventAction::DropStream
+            Ok(StreamEventAction::DropStream)
         }
     }
 }
 
 struct ToolCallAssembly {
     catalog: ToolCatalog,
+    allowed_tool_names: HashSet<String>,
+    limits: ToolLimits,
+    calls_seen: usize,
     workspace_root: PathBuf,
     workspace: Option<WorkspaceResolver>,
     item_ids: HashMap<String, ItemId>,
     call_ids: HashMap<String, ItemId>,
     arguments: HashMap<String, String>,
     completed: HashSet<String>,
+    ineligible: HashSet<String>,
     sequences: HashMap<String, usize>,
     next_sequence: usize,
+    next_admission: usize,
+    ready: HashMap<usize, ToolInvocation>,
+    terminal: HashSet<usize>,
+    terminal_update: bool,
+    overflowed: bool,
 }
 
 impl ToolCallAssembly {
-    fn new(workspace_root: PathBuf) -> Result<Self, AgentError> {
+    fn new(
+        workspace_root: PathBuf,
+        allowed_tool_names: Vec<String>,
+        limits: ToolLimits,
+        calls_seen: usize,
+    ) -> Result<Self, AgentError> {
         Ok(Self {
             catalog: ToolCatalog::new().map_err(|error| AgentError::Config(error.to_string()))?,
+            allowed_tool_names: allowed_tool_names.into_iter().collect(),
+            limits,
+            calls_seen,
             workspace_root,
             workspace: None,
             item_ids: HashMap::new(),
             call_ids: HashMap::new(),
             arguments: HashMap::new(),
             completed: HashSet::new(),
+            ineligible: HashSet::new(),
             sequences: HashMap::new(),
             next_sequence: 0,
+            next_admission: 0,
+            ready: HashMap::new(),
+            terminal: HashSet::new(),
+            terminal_update: false,
+            overflowed: false,
         })
     }
 
@@ -985,37 +1322,64 @@ impl ToolCallAssembly {
         !self.item_ids.is_empty()
     }
 
-    fn clear(&mut self) {
-        self.item_ids.clear();
-        self.call_ids.clear();
-        self.arguments.clear();
-        self.completed.clear();
-        self.sequences.clear();
-        self.next_sequence = 0;
+    fn calls_seen(&self) -> usize {
+        self.calls_seen
     }
 
-    fn start(&mut self, session: &mut Session, item_id: String, call_id: String, name: String) {
+    fn overflowed(&self) -> bool {
+        self.overflowed
+    }
+
+    fn start(
+        &mut self,
+        session: &mut Session,
+        item_id: String,
+        call_id: String,
+        name: String,
+    ) -> Result<(), String> {
         if let Some(tool_item_id) = self
             .item_ids
             .get(&item_id)
             .copied()
             .or_else(|| self.call_ids.get(&call_id).copied())
         {
-            let _ = session.finish_provider_tool_item(
-                tool_item_id,
-                ToolItemStatus::Failed,
-                "Error [invalid_arguments]: duplicate provider tool correlation.",
-            );
-            self.completed.insert(item_id);
-            return;
+            let provider_item_id = self
+                .item_ids
+                .iter()
+                .find_map(|(provider_item_id, id)| {
+                    (*id == tool_item_id).then_some(provider_item_id.clone())
+                })
+                .expect("correlated provider tool item exists");
+            if !self.completed.contains(&provider_item_id) {
+                let _ = session.finish_provider_tool_item(
+                    tool_item_id,
+                    ToolItemStatus::Failed,
+                    "Error [invalid_arguments]: duplicate provider tool correlation.",
+                );
+                self.completed.insert(provider_item_id.clone());
+                self.mark_terminal_for_item(&provider_item_id);
+            }
+            return Err("provider protocol error: duplicate provider tool correlation".to_string());
         }
 
+        if self.calls_seen >= self.limits.calls_per_turn {
+            self.overflowed = true;
+            return Err("provider protocol error: provider tool call limit exceeded".to_string());
+        }
+
+        let eligible = self.allowed_tool_names.contains(&name);
         if let Ok(tool_item_id) = session.append_provider_tool_call(&item_id, &call_id, name, "") {
+            let sequence = self.next_sequence;
             self.item_ids.insert(item_id.clone(), tool_item_id);
             self.call_ids.insert(call_id, tool_item_id);
-            self.sequences.insert(item_id, self.next_sequence);
+            self.sequences.insert(item_id.clone(), sequence);
             self.next_sequence += 1;
+            self.calls_seen = self.calls_seen.saturating_add(1);
+            if !eligible {
+                self.ineligible.insert(item_id);
+            }
         }
+        Ok(())
     }
 
     fn append_delta(
@@ -1024,7 +1388,7 @@ impl ToolCallAssembly {
         item_id: &str,
         delta: String,
     ) -> Result<(), String> {
-        let Some(_) = self.item_ids.get(item_id) else {
+        let Some(tool_item_id) = self.item_ids.get(item_id).copied() else {
             return Err(format!(
                 "provider protocol error: orphan tool arguments delta '{item_id}'"
             ));
@@ -1033,13 +1397,21 @@ impl ToolCallAssembly {
             return Ok(());
         }
         let arguments = self.arguments.entry(item_id.to_string()).or_default();
+        if arguments.len().saturating_add(delta.len()) > self.limits.arguments_bytes {
+            self.completed.insert(item_id.to_string());
+            self.arguments.insert(item_id.to_string(), "{}".to_string());
+            let _ =
+                session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}".to_string());
+            let _ = session.finish_provider_tool_item(
+                tool_item_id,
+                ToolItemStatus::Failed,
+                "Error [invalid_arguments]: provider tool arguments exceed configured limit.",
+            );
+            self.mark_terminal_for_item(item_id);
+            return Ok(());
+        }
         arguments.push_str(&delta);
-        session
-            .set_provider_tool_item_input_by_provider_item_id(item_id, arguments.as_str())
-            .map(|_| ())
-            .map_err(|_| {
-                format!("provider protocol error: invalid tool arguments delta '{item_id}'")
-            })
+        Ok(())
     }
 
     fn complete(
@@ -1047,7 +1419,7 @@ impl ToolCallAssembly {
         session: &mut Session,
         item_id: &str,
         arguments: String,
-    ) -> Result<Option<ToolInvocation>, String> {
+    ) -> Result<(), String> {
         let Some(tool_item_id) = self.item_ids.get(item_id).copied() else {
             return Err(format!(
                 "provider protocol error: orphan tool arguments completion '{item_id}'"
@@ -1059,16 +1431,25 @@ impl ToolCallAssembly {
                 .get(item_id)
                 .is_some_and(|first| first == &arguments)
             {
-                return Ok(None);
+                return Ok(());
             }
+            return Err(format!(
+                "provider protocol error: conflicting tool arguments completion '{item_id}'"
+            ));
+        }
+
+        if arguments.len() > self.limits.arguments_bytes {
+            self.arguments.insert(item_id.to_string(), "{}".to_string());
+            let _ =
+                session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}".to_string());
             let _ = session.finish_provider_tool_item(
                 tool_item_id,
                 ToolItemStatus::Failed,
-                "Error [invalid_arguments]: conflicting provider tool arguments completion.",
+                "Error [invalid_arguments]: provider tool arguments exceed configured limit.",
             );
-            return Ok(None);
+            self.mark_terminal_for_item(item_id);
+            return Ok(());
         }
-
         self.arguments
             .insert(item_id.to_string(), arguments.clone());
         if session
@@ -1078,6 +1459,16 @@ impl ToolCallAssembly {
             return Err(format!(
                 "provider protocol error: invalid tool arguments completion '{item_id}'"
             ));
+        }
+
+        if self.ineligible.contains(item_id) {
+            let _ = session.finish_provider_tool_item(
+                tool_item_id,
+                ToolItemStatus::Failed,
+                "Error [unknown_tool]: invalid tool arguments.",
+            );
+            self.mark_terminal_for_item(item_id);
+            return Ok(());
         }
 
         let Some(tool) = session.provider_tool_item(tool_item_id) else {
@@ -1090,34 +1481,74 @@ impl ToolCallAssembly {
             .and_then(|value| self.catalog.validate(tool.name(), &value))
             .and_then(|arguments| self.resolve(&arguments));
         match result {
-            Ok((arguments, path)) => Ok(Some(ToolInvocation::new(
-                *self
+            Ok((arguments, path)) => {
+                let sequence = *self
                     .sequences
                     .get(item_id)
-                    .expect("started calls have a sequence"),
-                tool_item_id,
-                arguments,
-                path,
-            ))),
+                    .expect("started calls have a sequence");
+                self.ready.insert(
+                    sequence,
+                    ToolInvocation::new(
+                        sequence,
+                        tool_item_id,
+                        arguments,
+                        path,
+                        self.limits.edit_source_bytes,
+                        self.limits.edit_result_bytes,
+                    ),
+                );
+                self.mark_terminal(sequence);
+                Ok(())
+            }
             Err(failure) => {
                 let _ = session.finish_provider_tool_item(
                     tool_item_id,
                     ToolItemStatus::Failed,
                     format!("Error [{}]: invalid tool arguments.", failure.code()),
                 );
-                Ok(None)
+                self.mark_terminal_for_item(item_id);
+                Ok(())
             }
         }
     }
 
+    fn take_admissible(&mut self) -> Vec<ToolInvocation> {
+        let mut invocations = Vec::new();
+        while self.terminal.remove(&self.next_admission) {
+            if let Some(invocation) = self.ready.remove(&self.next_admission) {
+                invocations.push(invocation);
+            }
+            self.next_admission += 1;
+        }
+        invocations
+    }
+
+    fn take_terminal_update(&mut self) -> bool {
+        std::mem::take(&mut self.terminal_update)
+    }
+
+    fn mark_terminal_for_item(&mut self, item_id: &str) {
+        let sequence = *self
+            .sequences
+            .get(item_id)
+            .expect("started calls have a sequence");
+        self.mark_terminal(sequence);
+    }
+
+    fn mark_terminal(&mut self, sequence: usize) {
+        self.terminal.insert(sequence);
+        self.terminal_update = true;
+    }
+
     fn fail_incomplete(&mut self, session: &mut Session) {
-        for (provider_item_id, tool_item_id) in &self.item_ids {
+        for (provider_item_id, tool_item_id) in self.item_ids.clone() {
             if self.completed.insert(provider_item_id.clone()) {
                 let _ = session.finish_provider_tool_item(
-                    *tool_item_id,
+                    tool_item_id,
                     ToolItemStatus::Failed,
                     "Error [invalid_arguments]: incomplete provider tool call.",
                 );
+                self.mark_terminal_for_item(&provider_item_id);
             }
         }
     }
@@ -1163,6 +1594,29 @@ fn recover_startup_gap_user_turn(session: &mut Session) {
     if session.has_submitting_user_turn() {
         let _ = session.revert_submitting_user_turn_to_pending();
     }
+}
+
+async fn shutdown_active_work(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    allow_startup_call: &mut bool,
+) -> Result<(), AgentError> {
+    cancel_and_drain_scheduler(
+        session,
+        session_runtime,
+        event_tx,
+        scheduler,
+        allow_startup_call,
+    )
+    .await?;
+    if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
+        recover_startup_gap_user_turn(session);
+    } else {
+        session.interrupt_assistant_turn();
+    }
+    shutdown_without_stream(session, session_runtime, event_tx).await
 }
 
 async fn shutdown_without_stream(

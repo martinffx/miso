@@ -10,6 +10,34 @@ pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
 pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ToolLimits {
+    pub arguments_bytes: usize,
+    pub calls_per_turn: usize,
+    pub concurrent_tools: usize,
+    pub edit_source_bytes: usize,
+    pub edit_result_bytes: usize,
+}
+
+impl Default for ToolLimits {
+    fn default() -> Self {
+        Self {
+            arguments_bytes: 1024 * 1024,
+            calls_per_turn: 32,
+            concurrent_tools: 4,
+            edit_source_bytes: 10 * 1024 * 1024,
+            edit_result_bytes: 10 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct ToolsConfig {
+    #[serde(default)]
+    pub limits: ToolLimits,
+}
+
 const SUPPORTED_PROVIDERS: &[&str] = &[
     OPENAI_OAUTH_PROVIDER,
     OPENAI_API_KEY_PROVIDER,
@@ -33,6 +61,8 @@ pub struct Config {
     pub reasoning_effort: Option<Effort>,
     #[serde(default = "default_file_reference_git_timeout_ms")]
     pub file_reference_git_timeout_ms: u64,
+    #[serde(default)]
+    pub tools: ToolsConfig,
 }
 
 impl Default for Config {
@@ -45,6 +75,7 @@ impl Default for Config {
             mode: default_mode(),
             reasoning_effort: None,
             file_reference_git_timeout_ms: default_file_reference_git_timeout_ms(),
+            tools: ToolsConfig::default(),
         }
     }
 }
@@ -176,6 +207,20 @@ impl Config {
             return Err(ConfigError::Validation(
                 "file_reference_git_timeout_ms must be greater than zero".to_string(),
             ));
+        }
+
+        for (name, value) in [
+            ("arguments_bytes", self.tools.limits.arguments_bytes),
+            ("calls_per_turn", self.tools.limits.calls_per_turn),
+            ("concurrent_tools", self.tools.limits.concurrent_tools),
+            ("edit_source_bytes", self.tools.limits.edit_source_bytes),
+            ("edit_result_bytes", self.tools.limits.edit_result_bytes),
+        ] {
+            if value == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "tools.limits.{name} must be greater than zero"
+                )));
+            }
         }
 
         Ok(())
@@ -330,7 +375,13 @@ fn default_config_toml() -> &'static str {
         "mode = \"code\"\n",
         "theme = \"\"\n",
         "log_level = \"info\"\n",
-        "file_reference_git_timeout_ms = 2000\n"
+        "file_reference_git_timeout_ms = 2000\n",
+        "\n[tools.limits]\n",
+        "arguments_bytes = 1048576\n",
+        "calls_per_turn = 32\n",
+        "concurrent_tools = 4\n",
+        "edit_source_bytes = 10485760\n",
+        "edit_result_bytes = 10485760\n"
     )
 }
 
@@ -391,6 +442,11 @@ mod tests {
         assert_eq!(config.mode, "code");
         assert_eq!(config.reasoning_effort, None);
         assert_eq!(config.file_reference_git_timeout_ms, 2_000);
+        assert_eq!(config.tools.limits.arguments_bytes, 1024 * 1024);
+        assert_eq!(config.tools.limits.calls_per_turn, 32);
+        assert_eq!(config.tools.limits.concurrent_tools, 4);
+        assert_eq!(config.tools.limits.edit_source_bytes, 10 * 1024 * 1024);
+        assert_eq!(config.tools.limits.edit_result_bytes, 10 * 1024 * 1024);
     }
 
     #[test]
@@ -446,6 +502,99 @@ file_reference_git_timeout_ms = 1500
         assert_eq!(config.log_level, "debug");
         assert_eq!(config.reasoning_effort, Some(Effort::High));
         assert_eq!(config.file_reference_git_timeout_ms, 1_500);
+    }
+
+    #[test]
+    fn load_from_parses_tool_limit_overrides() {
+        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+        write!(
+            tmpfile,
+            r#"
+            [tools.limits]
+            arguments_bytes = 1024
+            calls_per_turn = 8
+            concurrent_tools = 2
+            edit_source_bytes = 2048
+            edit_result_bytes = 4096
+            "#
+        )
+        .unwrap();
+
+        let config = Config::load_from(tmpfile.path()).unwrap();
+
+        assert_eq!(config.tools.limits.arguments_bytes, 1024);
+        assert_eq!(config.tools.limits.calls_per_turn, 8);
+        assert_eq!(config.tools.limits.concurrent_tools, 2);
+        assert_eq!(config.tools.limits.edit_source_bytes, 2048);
+        assert_eq!(config.tools.limits.edit_result_bytes, 4096);
+    }
+
+    #[test]
+    fn partial_tool_limit_overrides_preserve_defaults() {
+        let config: Config = toml::from_str(
+            r#"
+            [tools.limits]
+            concurrent_tools = 2
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(config.tools.limits.arguments_bytes, 1024 * 1024);
+        assert_eq!(config.tools.limits.concurrent_tools, 2);
+        assert_eq!(config.tools.limits.edit_result_bytes, 10 * 1024 * 1024);
+    }
+
+    #[test]
+    fn tool_limits_must_be_positive() {
+        for (name, limits) in [
+            (
+                "arguments_bytes",
+                ToolLimits {
+                    arguments_bytes: 0,
+                    ..ToolLimits::default()
+                },
+            ),
+            (
+                "calls_per_turn",
+                ToolLimits {
+                    calls_per_turn: 0,
+                    ..ToolLimits::default()
+                },
+            ),
+            (
+                "concurrent_tools",
+                ToolLimits {
+                    concurrent_tools: 0,
+                    ..ToolLimits::default()
+                },
+            ),
+            (
+                "edit_source_bytes",
+                ToolLimits {
+                    edit_source_bytes: 0,
+                    ..ToolLimits::default()
+                },
+            ),
+            (
+                "edit_result_bytes",
+                ToolLimits {
+                    edit_result_bytes: 0,
+                    ..ToolLimits::default()
+                },
+            ),
+        ] {
+            let config = Config {
+                tools: ToolsConfig { limits },
+                ..Config::default()
+            };
+
+            let err = config.validate().unwrap_err();
+
+            assert_eq!(
+                err.to_string(),
+                format!("tools.limits.{name} must be greater than zero")
+            );
+        }
     }
 
     #[test]
@@ -520,6 +669,8 @@ file_reference_git_timeout_ms = 1500
         assert!(contents.contains("model = \"openai/gpt-5.5\""));
         assert!(contents.contains("mode = \"code\""));
         assert!(contents.contains("file_reference_git_timeout_ms = 2000"));
+        assert!(contents.contains("[tools.limits]"));
+        assert!(contents.contains("arguments_bytes = 1048576"));
         assert!(!contents.contains("[providers."));
         assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
         assert_eq!(config.model, "openai/gpt-5.5");
@@ -536,6 +687,7 @@ file_reference_git_timeout_ms = 1500
             mode: "code".to_string(),
             reasoning_effort: Some(Effort::Low),
             file_reference_git_timeout_ms: DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            tools: ToolsConfig::default(),
         };
 
         config
