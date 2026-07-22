@@ -257,7 +257,7 @@ fn main() -> std::io::Result<()> {
             e
         })?;
     runtime
-        .block_on(run_app(
+        .block_on(run_app(AppOpts {
             config,
             provider,
             initial_settings,
@@ -266,7 +266,7 @@ fn main() -> std::io::Result<()> {
             prompt_modes,
             instruction_set,
             workspace_root,
-        ))
+        }))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
             e
@@ -302,7 +302,7 @@ fn load_startup_instruction_set(
     miso::instructions::InstructionSet::new(files)
 }
 
-async fn run_app(
+struct AppOpts {
     config: miso::config::Config,
     provider: miso::provider::factory::ActiveProvider,
     initial_settings: miso::agent::types::CallSettings,
@@ -311,7 +311,19 @@ async fn run_app(
     prompt_modes: miso::prompt::PromptModeRegistry,
     instruction_set: miso::instructions::InstructionSet,
     workspace_root: std::path::PathBuf,
-) -> std::io::Result<()> {
+}
+
+async fn run_app(opts: AppOpts) -> std::io::Result<()> {
+    let AppOpts {
+        config,
+        provider,
+        initial_settings,
+        session_store,
+        startup_mode,
+        prompt_modes,
+        instruction_set,
+        workspace_root,
+    } = opts;
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
 
