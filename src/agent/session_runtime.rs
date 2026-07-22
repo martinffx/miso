@@ -1,7 +1,6 @@
 use crate::agent::types::{CallSettings, Session, Turn, TurnStatus};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
-use std::path::Path;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -123,10 +122,6 @@ impl SessionRuntime {
 
     pub fn store(&self) -> &SessionStore {
         &self.store
-    }
-
-    pub fn workspace_root(&self) -> &Path {
-        self.store.workspace_root()
     }
 }
 
@@ -450,6 +445,7 @@ mod tests {
                 items: vec![
                     Item::Tool(ToolItem {
                         id: shell_id,
+                        provider_item_id: Some("fc_shell".to_string()),
                         call_id: Some("call_shell".to_string()),
                         name: "shell".to_string(),
                         status: ToolItemStatus::AwaitingApproval,
@@ -458,6 +454,7 @@ mod tests {
                     }),
                     Item::Tool(ToolItem {
                         id: other_id,
+                        provider_item_id: None,
                         call_id: None,
                         name: "approval".to_string(),
                         status: ToolItemStatus::Pending,

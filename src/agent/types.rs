@@ -120,6 +120,10 @@ pub struct ToolItem {
 }
 
 impl ToolItem {
+    pub fn id(&self) -> ItemId {
+        self.id
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -710,12 +714,86 @@ impl Session {
         let tool = self.provider_tool_item_mut(tool_item_id)?;
         match tool.status {
             ToolItemStatus::Pending => {}
+            ToolItemStatus::AwaitingApproval => {
+                return Err(ToolItemUpdateError::InvalidToolStatus);
+            }
             ToolItemStatus::Running => return Err(ToolItemUpdateError::RunningToolItem),
-            ToolItemStatus::Completed | ToolItemStatus::Failed | ToolItemStatus::Cancelled => {
+            ToolItemStatus::Completed
+            | ToolItemStatus::Failed
+            | ToolItemStatus::Cancelled
+            | ToolItemStatus::Denied
+            | ToolItemStatus::Interrupted => {
                 return Err(ToolItemUpdateError::TerminalToolItem);
             }
         }
         tool.status = ToolItemStatus::Running;
+        Ok(())
+    }
+
+    pub fn await_provider_shell_approval(
+        &mut self,
+        tool_item_id: ItemId,
+    ) -> Result<(), ToolItemUpdateError> {
+        let tool = self.provider_tool_item_mut(tool_item_id)?;
+        if tool.name != "shell" || tool.status != ToolItemStatus::Pending {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        tool.status = ToolItemStatus::AwaitingApproval;
+        Ok(())
+    }
+
+    pub fn approve_provider_shell_call(
+        &mut self,
+        tool_item_id: ItemId,
+    ) -> Result<(), ToolItemUpdateError> {
+        let tool = self.provider_tool_item_mut(tool_item_id)?;
+        if tool.name != "shell" || tool.status != ToolItemStatus::AwaitingApproval {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        tool.status = ToolItemStatus::Pending;
+        Ok(())
+    }
+
+    pub fn deny_provider_shell_call(
+        &mut self,
+        tool_item_id: ItemId,
+        output: impl Into<String>,
+    ) -> Result<(), ToolItemUpdateError> {
+        let tool = self.provider_tool_item_mut(tool_item_id)?;
+        if tool.name != "shell" || tool.status != ToolItemStatus::AwaitingApproval {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        tool.status = ToolItemStatus::Denied;
+        tool.output = Some(output.into());
+        Ok(())
+    }
+
+    pub fn settle_provider_shell_call(
+        &mut self,
+        tool_item_id: ItemId,
+        status: ToolItemStatus,
+        output: impl Into<String>,
+    ) -> Result<(), ToolItemUpdateError> {
+        if !matches!(
+            status,
+            ToolItemStatus::Completed
+                | ToolItemStatus::Denied
+                | ToolItemStatus::Failed
+                | ToolItemStatus::Interrupted
+        ) {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        let tool = self.provider_tool_item_mut(tool_item_id)?;
+        if tool.name != "shell"
+            || !matches!(
+                tool.status,
+                ToolItemStatus::Pending | ToolItemStatus::Running
+            )
+        {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        tool.status = status;
+        tool.output = Some(output.into());
         Ok(())
     }
 
@@ -834,6 +912,10 @@ impl Session {
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .ok_or(ToolItemUpdateError::UnknownToolItem)?;
+
+        if tool.name == "shell" {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
 
         match tool.status {
             ToolItemStatus::Completed
@@ -1145,22 +1227,29 @@ impl Session {
                         }
                         match tool.status {
                             ToolItemStatus::Pending
+                            | ToolItemStatus::AwaitingApproval
                             | ToolItemStatus::Running
                             | ToolItemStatus::Cancelled
                                 if tool.output.is_some() =>
                             {
                                 return Err(SessionValidationError::InvalidToolLifecycle);
                             }
-                            ToolItemStatus::Completed | ToolItemStatus::Failed
+                            ToolItemStatus::Completed
+                            | ToolItemStatus::Failed
+                            | ToolItemStatus::Denied
+                            | ToolItemStatus::Interrupted
                                 if tool.output.is_none() =>
                             {
                                 return Err(SessionValidationError::InvalidToolLifecycle);
                             }
                             ToolItemStatus::Pending
+                            | ToolItemStatus::AwaitingApproval
                             | ToolItemStatus::Running
                             | ToolItemStatus::Completed
                             | ToolItemStatus::Failed
-                            | ToolItemStatus::Cancelled => {}
+                            | ToolItemStatus::Cancelled
+                            | ToolItemStatus::Denied
+                            | ToolItemStatus::Interrupted => {}
                         }
                     }
                 }
@@ -1262,6 +1351,7 @@ mod tests {
     fn tool_items_serialize_provider_call_ids_and_shell_lifecycle_states() {
         let item = ToolItem {
             id: Uuid::nil(),
+            provider_item_id: None,
             call_id: Some("call_123".to_string()),
             name: "shell".to_string(),
             status: ToolItemStatus::AwaitingApproval,

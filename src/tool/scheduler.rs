@@ -1,49 +1,69 @@
+use crate::agent::tools::shell::{ShellInput, ShellResult, execute_shell_with_cancellation};
 use crate::agent::types::ItemId;
 use crate::tool::{
     ResolvedPath, ToolArguments, ToolEffect, ToolFailure, edit_file_with_cancellation, read_file,
     write_file_with_cancellation,
 };
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 pub(crate) type ToolResult = Result<String, ToolFailure>;
+
+const MAX_SHELL_CONCURRENCY: usize = 20;
 
 const ACTIVE: u8 = 0;
 const CANCELLED: u8 = 1;
 const COMMITTING: u8 = 2;
 
 #[derive(Clone)]
-pub(crate) struct ToolCancellation(Arc<AtomicU8>);
+pub(crate) struct ToolCancellation {
+    state: Arc<AtomicU8>,
+    token: CancellationToken,
+}
 
 impl ToolCancellation {
     pub(crate) fn new() -> Self {
-        Self(Arc::new(AtomicU8::new(ACTIVE)))
+        Self {
+            state: Arc::new(AtomicU8::new(ACTIVE)),
+            token: CancellationToken::new(),
+        }
     }
 
     pub(crate) fn cancel(&self) {
-        let _ = self
-            .0
-            .compare_exchange(ACTIVE, CANCELLED, Ordering::AcqRel, Ordering::Acquire);
+        if self
+            .state
+            .compare_exchange(ACTIVE, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.token.cancel();
+        }
     }
 
     pub(crate) fn check(&self) -> Result<(), ToolFailure> {
-        (self.0.load(Ordering::Acquire) != CANCELLED)
+        (self.state.load(Ordering::Acquire) != CANCELLED)
             .then_some(())
             .ok_or(ToolFailure::Cancelled)
     }
 
     pub(crate) fn begin_commit(&self) -> Result<(), ToolFailure> {
-        self.0
+        self.state
             .compare_exchange(ACTIVE, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| ())
             .map_err(|_| ToolFailure::Cancelled)
+    }
+
+    fn token(&self) -> CancellationToken {
+        self.token.clone()
     }
 }
 
@@ -53,7 +73,21 @@ pub(crate) struct ToolInvocation {
     effect: ToolEffect,
     mutation_key: Option<PathBuf>,
     cancellation: ToolCancellation,
-    run: Box<dyn FnOnce(&ToolCancellation) -> ToolResult + Send>,
+    run: InvocationRun,
+}
+
+#[allow(dead_code)]
+enum InvocationRun {
+    File(Box<dyn FnOnce(&ToolCancellation) -> ToolResult + Send>),
+    Shell(Box<dyn FnOnce(CancellationToken) -> ShellFuture + Send>),
+}
+
+type ShellFuture = Pin<Box<dyn Future<Output = ShellResult> + Send>>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CompletionOutcome {
+    File(ToolResult),
+    Shell(ShellResult),
 }
 
 impl ToolInvocation {
@@ -74,7 +108,7 @@ impl ToolInvocation {
             effect,
             mutation_key,
             cancellation: ToolCancellation::new(),
-            run: Box::new(move |cancellation| {
+            run: InvocationRun::File(Box::new(move |cancellation| {
                 execute_tool(
                     arguments,
                     path,
@@ -82,8 +116,46 @@ impl ToolInvocation {
                     edit_source_bytes,
                     edit_result_bytes,
                 )
-            }),
+            })),
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn shell(
+        sequence: usize,
+        item_id: ItemId,
+        input: ShellInput,
+        workspace_root: PathBuf,
+        shell: PathBuf,
+    ) -> Self {
+        Self {
+            sequence,
+            item_id,
+            effect: ToolEffect::Read,
+            mutation_key: None,
+            cancellation: ToolCancellation::new(),
+            run: InvocationRun::Shell(Box::new(move |cancellation| {
+                Box::pin(async move {
+                    execute_shell_with_cancellation(&input, &workspace_root, &shell, cancellation)
+                        .await
+                })
+            })),
+        }
+    }
+
+    fn phase_kind(&self) -> PhaseKind {
+        match &self.run {
+            InvocationRun::File(_) => PhaseKind::File(self.effect),
+            InvocationRun::Shell(_) => PhaseKind::Shell,
+        }
+    }
+
+    fn is_shell(&self) -> bool {
+        matches!(&self.run, InvocationRun::Shell(_))
+    }
+
+    pub(crate) fn item_id(&self) -> ItemId {
+        self.item_id
     }
 }
 
@@ -97,6 +169,7 @@ pub(crate) enum SchedulerEvent {
         sequence: usize,
         item_id: ItemId,
         result: ToolResult,
+        outcome: CompletionOutcome,
     },
 }
 
@@ -133,7 +206,7 @@ impl Scheduler {
         }
         if let Some(active) = &mut self.active
             && self.queued.is_empty()
-            && active.effect == invocation.effect
+            && active.kind == invocation.phase_kind()
         {
             active.pending.push_back(invocation);
             self.start_ready();
@@ -141,7 +214,7 @@ impl Scheduler {
         }
 
         if let Some(phase) = self.queued.back_mut()
-            && phase.effect == invocation.effect
+            && phase.kind == invocation.phase_kind()
         {
             phase.pending.push_back(invocation);
         } else {
@@ -201,6 +274,7 @@ impl Scheduler {
             sequence: completion.sequence,
             item_id: completion.item_id,
             result: completion.result,
+            outcome: completion.outcome,
         });
         if active.running.is_empty() && active.starting.is_empty() && active.pending.is_empty() {
             self.active = None;
@@ -227,8 +301,12 @@ impl Scheduler {
             return self.cancelled;
         };
         active.running.insert(item_id, (mutation_key, cancellation));
-        self.tasks
-            .spawn_blocking(move || Completion::from(invocation));
+        if invocation.is_shell() {
+            self.tasks.spawn(Completion::from_shell(invocation));
+        } else {
+            self.tasks
+                .spawn_blocking(move || Completion::from_file(invocation));
+        }
         true
     }
 
@@ -240,9 +318,13 @@ impl Scheduler {
     }
 
     fn start_ready(&mut self) {
-        let max_concurrency = self.max_concurrency;
+        let file_max_concurrency = self.max_concurrency;
         let Some(active) = &mut self.active else {
             return;
+        };
+        let max_concurrency = match active.kind {
+            PhaseKind::File(_) => file_max_concurrency,
+            PhaseKind::Shell => MAX_SHELL_CONCURRENCY,
         };
         let mut available = max_concurrency
             .saturating_sub(active.starting.len().saturating_add(active.running.len()));
@@ -292,15 +374,20 @@ impl Scheduler {
 }
 
 fn cancelled_event(invocation: ToolInvocation) -> SchedulerEvent {
+    let outcome = match invocation.run {
+        InvocationRun::File(_) => CompletionOutcome::File(Err(ToolFailure::Cancelled)),
+        InvocationRun::Shell(_) => CompletionOutcome::Shell(ShellResult::interrupted("", "")),
+    };
     SchedulerEvent::Finished {
         sequence: invocation.sequence,
         item_id: invocation.item_id,
-        result: Err(ToolFailure::Cancelled),
+        result: legacy_result(&outcome),
+        outcome,
     }
 }
 
 struct ExecutionPhase {
-    effect: ToolEffect,
+    kind: PhaseKind,
     pending: VecDeque<ToolInvocation>,
     starting: HashMap<ItemId, (Option<PathBuf>, ToolCancellation, ToolInvocation)>,
     running: HashMap<ItemId, (Option<PathBuf>, ToolCancellation)>,
@@ -309,7 +396,7 @@ struct ExecutionPhase {
 impl ExecutionPhase {
     fn new(invocation: ToolInvocation) -> Self {
         Self {
-            effect: invocation.effect,
+            kind: invocation.phase_kind(),
             pending: VecDeque::from([invocation]),
             starting: HashMap::new(),
             running: HashMap::new(),
@@ -317,14 +404,21 @@ impl ExecutionPhase {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhaseKind {
+    File(ToolEffect),
+    Shell,
+}
+
 struct Completion {
     sequence: usize,
     item_id: ItemId,
     result: ToolResult,
+    outcome: CompletionOutcome,
 }
 
-impl From<ToolInvocation> for Completion {
-    fn from(invocation: ToolInvocation) -> Self {
+impl Completion {
+    fn from_file(invocation: ToolInvocation) -> Self {
         let ToolInvocation {
             sequence,
             item_id,
@@ -332,12 +426,48 @@ impl From<ToolInvocation> for Completion {
             run,
             ..
         } = invocation;
+        let InvocationRun::File(run) = run else {
+            unreachable!("shell invocations run on the async runtime");
+        };
+        let outcome = CompletionOutcome::File(
+            catch_unwind(AssertUnwindSafe(|| run(&cancellation)))
+                .unwrap_or(Err(ToolFailure::Io))
+                .and_then(|result| cancellation.check().map(|_| result)),
+        );
         Self {
             sequence,
             item_id,
-            result: catch_unwind(AssertUnwindSafe(|| run(&cancellation)))
-                .unwrap_or(Err(ToolFailure::Io))
-                .and_then(|result| cancellation.check().map(|_| result)),
+            result: legacy_result(&outcome),
+            outcome,
+        }
+    }
+
+    async fn from_shell(invocation: ToolInvocation) -> Self {
+        let ToolInvocation {
+            sequence,
+            item_id,
+            cancellation,
+            run,
+            ..
+        } = invocation;
+        let InvocationRun::Shell(run) = run else {
+            unreachable!("file invocations run on a blocking thread");
+        };
+        let outcome = CompletionOutcome::Shell(run(cancellation.token()).await);
+        Self {
+            sequence,
+            item_id,
+            result: legacy_result(&outcome),
+            outcome,
+        }
+    }
+}
+
+fn legacy_result(outcome: &CompletionOutcome) -> ToolResult {
+    match outcome {
+        CompletionOutcome::File(result) => result.clone(),
+        CompletionOutcome::Shell(result) => {
+            serde_json::to_string(result).map_err(|_| ToolFailure::Io)
         }
     }
 }
@@ -390,7 +520,21 @@ mod tests {
             effect,
             mutation_key: mutation_key.map(PathBuf::from),
             cancellation: ToolCancellation::new(),
-            run: Box::new(move |_| run()),
+            run: InvocationRun::File(Box::new(move |_| run())),
+        }
+    }
+
+    fn shell_invocation(
+        sequence: usize,
+        run: impl FnOnce(CancellationToken) -> ShellFuture + Send + 'static,
+    ) -> ToolInvocation {
+        ToolInvocation {
+            sequence,
+            item_id: Uuid::new_v4(),
+            effect: ToolEffect::Read,
+            mutation_key: None,
+            cancellation: ToolCancellation::new(),
+            run: InvocationRun::Shell(Box::new(run)),
         }
     }
 
@@ -743,6 +887,88 @@ mod tests {
         assert!(matches!(
             next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 1, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn shell_phase_caps_concurrent_started_and_running_calls_at_twenty() {
+        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
+        for sequence in 0..=MAX_SHELL_CONCURRENCY {
+            scheduler.admit(shell_invocation(sequence, |cancellation| {
+                Box::pin(async move {
+                    cancellation.cancelled().await;
+                    ShellResult::interrupted("", "")
+                })
+            }));
+        }
+
+        for _ in 0..MAX_SHELL_CONCURRENCY {
+            assert!(matches!(
+                next_scheduler_event(&mut scheduler).await,
+                Some(SchedulerEvent::Started { .. })
+            ));
+        }
+
+        let active = scheduler.active.as_ref().unwrap();
+        assert_eq!(
+            active.starting.len() + active.running.len(),
+            MAX_SHELL_CONCURRENCY
+        );
+        assert_eq!(active.pending.len(), 1);
+        scheduler.cancel();
+    }
+
+    #[tokio::test]
+    async fn cancelled_shell_returns_interrupted_outcome_with_partial_output() {
+        let mut scheduler = Scheduler::new();
+        let invocation = shell_invocation(0, |cancellation| {
+            Box::pin(async move {
+                cancellation.cancelled().await;
+                ShellResult::interrupted("partial stdout", "partial stderr")
+            })
+        });
+        let item_id = invocation.item_id;
+        scheduler.admit(invocation);
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { item_id: event_item_id, .. }) if event_item_id == item_id
+        ));
+        scheduler.cancel();
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished {
+                item_id: event_item_id,
+                outcome: CompletionOutcome::Shell(ShellResult::Interrupted { stdout, stderr }),
+                ..
+            }) if event_item_id == item_id && stdout == "partial stdout" && stderr == "partial stderr"
+        ));
+    }
+
+    #[tokio::test]
+    async fn shell_invocation_runs_asynchronously_and_returns_shell_outcome() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::new();
+        let invocation = ToolInvocation::shell(
+            0,
+            Uuid::new_v4(),
+            ShellInput {
+                command: "printf scheduler-shell".to_string(),
+                timeout_ms: 1_000,
+            },
+            workspace.path().to_path_buf(),
+            PathBuf::from("/bin/sh"),
+        );
+        scheduler.admit(invocation);
+
+        let _ = next_scheduler_event(&mut scheduler).await;
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished {
+                outcome: CompletionOutcome::Shell(ShellResult::Completed { stdout, .. }),
+                ..
+            }) if stdout == "scheduler-shell"
         ));
     }
 }

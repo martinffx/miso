@@ -171,6 +171,15 @@ pub(crate) struct ResponsesFunctionCallOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResponsesToolDefinition {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) parameters: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum ResponsesReasoningSummary {
     SummaryText { text: String },
@@ -279,7 +288,7 @@ pub(crate) fn build_request(
     } else {
         Vec::new()
     };
-    let tools = tool_catalog()
+    let mut tools = tool_catalog()
         .definitions()
         .iter()
         .filter(|definition| projection.has_tool(definition.name()))
@@ -289,7 +298,26 @@ pub(crate) fn build_request(
             description: definition.description().to_string(),
             parameters: definition.parameters().clone(),
         })
-        .collect();
+        .collect::<Vec<_>>();
+    if projection.has_tool("shell") {
+        tools.push(ResponsesToolDefinition {
+            kind: "function",
+            name: "shell".to_string(),
+            description: format!(
+                "Execute a non-interactive command with {} -c from the Workspace Root. Every command requires user approval.",
+                crate::agent::tools::shell::resolved_shell().display()
+            ),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string" },
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 600_000 }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+        });
+    }
 
     ResponsesRequest {
         model,
@@ -975,8 +1003,15 @@ mod tests {
                 text: "hello".to_string()
             }]
         );
-        assert_eq!(request.tools.len(), 1);
-        assert_eq!(request.tools[0]["name"], "shell");
+        assert_eq!(request.tools.len(), 4);
+        assert_eq!(
+            request
+                .tools
+                .iter()
+                .map(|definition| definition.name.as_str())
+                .collect::<Vec<_>>(),
+            ["read", "write", "edit", "shell"]
+        );
         assert_eq!(
             input_message(&request.input[1]).content,
             vec![ResponsesContentPart::OutputText {
@@ -1072,12 +1107,12 @@ mod tests {
             &projection(
                 "",
                 vec![
-                    PromptTurn::FunctionCall {
+                    PromptTurn::ToolCall {
                         call_id: "call_123".to_string(),
                         name: "shell".to_string(),
                         arguments: r#"{"command":"pwd"}"#.to_string(),
                     },
-                    PromptTurn::FunctionCallOutput {
+                    PromptTurn::ToolOutput {
                         call_id: "call_123".to_string(),
                         output: r#"{"status":"denied","message":"denied by user"}"#.to_string(),
                     },
@@ -1620,6 +1655,7 @@ mod tests {
         assert!(matches!(err, ProviderError::Parse(_)));
     }
 
+    #[test]
     fn parse_response_event_maps_completed() {
         let event = parse_response_event(
             test_policy().provider_label,

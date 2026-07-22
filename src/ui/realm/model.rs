@@ -2679,6 +2679,7 @@ mod tests {
             vec![
                 Item::Tool(ToolItem {
                     id: first_id,
+                    provider_item_id: None,
                     call_id: None,
                     name: "shell".to_string(),
                     status: ToolItemStatus::AwaitingApproval,
@@ -2687,6 +2688,7 @@ mod tests {
                 }),
                 Item::Tool(ToolItem {
                     id: second_id,
+                    provider_item_id: None,
                     call_id: None,
                     name: "shell".to_string(),
                     status: ToolItemStatus::AwaitingApproval,
@@ -2741,6 +2743,7 @@ mod tests {
             TurnStatus::AwaitingToolResponse,
             vec![Item::Tool(ToolItem {
                 id: uuid::Uuid::new_v4(),
+                provider_item_id: None,
                 call_id: None,
                 name: "shell".to_string(),
                 status: ToolItemStatus::AwaitingApproval,

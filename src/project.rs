@@ -76,7 +76,6 @@ impl Project {
     pub fn repo_root(&self) -> Option<&Path> {
         self.repo_root.as_deref()
     }
-
 }
 
 pub fn resolve_git_repo_root(cwd: &Path) -> Result<Option<PathBuf>, ProjectError> {

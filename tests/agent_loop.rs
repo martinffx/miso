@@ -824,6 +824,107 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
 }
 
 #[tokio::test]
+async fn approved_shell_call_executes_then_starts_native_continuation() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "shell_1".to_string(),
+                    call_id: "call_shell".to_string(),
+                    name: "shell".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "shell_1".to_string(),
+                    arguments: r#"{"command":"printf shell-ok"}"#.to_string(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+            StreamScript::Finite(vec![
+                ProviderEvent::TextDelta("continued".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+        ],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let (runtime, session) = start_runtime_with_settings(
+        session_store(state.path()),
+        StartupSessionMode::New,
+        settings.clone(),
+    );
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("run command")))
+        .unwrap();
+    let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status)
+            == Some(TurnStatus::AwaitingToolResponse)
+            && provider_tool_items(&session.turns()[1])
+                .first()
+                .is_some_and(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
+    })
+    .await;
+    let tool_item_id = provider_tool_items(&awaiting.turns()[1])[0].id();
+
+    cmd_tx
+        .send(Command::ToolApproval {
+            tool_item_id,
+            approved: true,
+        })
+        .unwrap();
+    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued")
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let tool = &provider_tool_items(&session.turns()[1])[0];
+    assert_eq!(tool.status(), ToolItemStatus::Completed);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(tool.output().unwrap()).unwrap()["stdout"],
+        "shell-ok"
+    );
+    assert!(matches!(
+        observations.prompts.lock().unwrap()[1].as_slice(),
+        [
+            PromptTurn::User { content },
+            PromptTurn::ToolCall { call_id, name, .. },
+            PromptTurn::ToolOutput { call_id: output_call_id, .. },
+        ] if content == "run command"
+            && call_id == "call_shell"
+            && name == "shell"
+            && output_call_id == "call_shell"
+    ));
+}
+
+#[tokio::test]
 async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
@@ -921,7 +1022,10 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     );
     assert_eq!(
         observations.tool_names.lock().unwrap().as_slice(),
-        &[vec!["read", "write", "edit"], vec!["read", "write", "edit"]]
+        &[
+            vec!["read", "write", "edit", "shell"],
+            vec!["read", "write", "edit", "shell"],
+        ]
     );
     let tools = provider_tool_items(&session.turns()[1]);
     assert_eq!(tools.len(), 4);

@@ -518,6 +518,7 @@ mod tests {
     fn denied_tool_items_project_their_denial_status() {
         let tool = ToolItem {
             id: Uuid::nil(),
+            provider_item_id: None,
             call_id: None,
             name: "shell".to_string(),
             status: ToolItemStatus::Denied,
@@ -539,6 +540,7 @@ mod tests {
                 vec![
                     Item::Tool(ToolItem {
                         id: Uuid::new_v4(),
+                        provider_item_id: None,
                         call_id: Some("call_completed".to_string()),
                         name: "shell".to_string(),
                         status: ToolItemStatus::Completed,
@@ -547,6 +549,7 @@ mod tests {
                     }),
                     Item::Tool(ToolItem {
                         id: Uuid::new_v4(),
+                        provider_item_id: None,
                         call_id: Some("call_denied".to_string()),
                         name: "shell".to_string(),
                         status: ToolItemStatus::Denied,
@@ -557,6 +560,7 @@ mod tests {
                     }),
                     Item::Tool(ToolItem {
                         id: Uuid::new_v4(),
+                        provider_item_id: None,
                         call_id: Some("call_failed".to_string()),
                         name: "shell".to_string(),
                         status: ToolItemStatus::Failed,
@@ -571,30 +575,30 @@ mod tests {
         assert_eq!(
             prompt_turns_for_pending_call(&session),
             vec![
-                PromptTurn::FunctionCall {
+                PromptTurn::ToolCall {
                     call_id: "call_completed".to_string(),
                     name: "shell".to_string(),
                     arguments: r#"{"command":"pwd"}"#.to_string(),
                 },
-                PromptTurn::FunctionCallOutput {
+                PromptTurn::ToolOutput {
                     call_id: "call_completed".to_string(),
                     output: r#"{"status":"completed"}"#.to_string(),
                 },
-                PromptTurn::FunctionCall {
+                PromptTurn::ToolCall {
                     call_id: "call_denied".to_string(),
                     name: "shell".to_string(),
                     arguments: r#"{"command":"rm -rf /"}"#.to_string(),
                 },
-                PromptTurn::FunctionCallOutput {
+                PromptTurn::ToolOutput {
                     call_id: "call_denied".to_string(),
                     output: r#"{"status":"denied","message":"denied by user"}"#.to_string(),
                 },
-                PromptTurn::FunctionCall {
+                PromptTurn::ToolCall {
                     call_id: "call_failed".to_string(),
                     name: "shell".to_string(),
                     arguments: "invalid json".to_string(),
                 },
-                PromptTurn::FunctionCallOutput {
+                PromptTurn::ToolOutput {
                     call_id: "call_failed".to_string(),
                     output: r#"{"status":"error"}"#.to_string(),
                 },
@@ -617,6 +621,7 @@ mod tests {
                 .map(|status| {
                     Item::Tool(ToolItem {
                         id: Uuid::new_v4(),
+                        provider_item_id: None,
                         call_id: Some("call_123".to_string()),
                         name: "shell".to_string(),
                         status,
@@ -639,6 +644,7 @@ mod tests {
                 TurnStatus::Finalized,
                 vec![Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
+                    provider_item_id: None,
                     call_id: Some("call_123".to_string()),
                     name: "shell".to_string(),
                     status: ToolItemStatus::Failed,
@@ -679,7 +685,7 @@ mod tests {
         assert_eq!(
             prompt_projection_for_pending_call_with_instructions(&custom, &instructions, &session)
                 .tool_names(),
-            ["read", "write", "edit"]
+            ["read", "write", "edit", "shell"]
         );
     }
 

@@ -40,10 +40,6 @@ impl SessionStore {
         self.project.branch()
     }
 
-    pub fn workspace_root(&self) -> &std::path::Path {
-        self.project.workspace_root()
-    }
-
     pub fn session_path(&self, session_id: Uuid) -> PathBuf {
         self.project_dir().join(format!("{session_id}.json"))
     }

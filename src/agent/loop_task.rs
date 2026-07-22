@@ -1,6 +1,7 @@
 use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::SessionRuntime;
+use crate::agent::tools::shell::{ShellResult, parse_shell_input, resolved_shell};
 use crate::agent::types::{CallSettings, ItemId, Session, ToolItemStatus};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
@@ -8,8 +9,8 @@ use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 use crate::tool::{
-    ResolvedPath, Scheduler, SchedulerEvent, ToolArguments, ToolCatalog, ToolFailure,
-    ToolInvocation, WorkspaceResolver,
+    CompletionOutcome, ResolvedPath, Scheduler, SchedulerEvent, ToolArguments, ToolCatalog,
+    ToolFailure, ToolInvocation, WorkspaceResolver,
 };
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
@@ -162,6 +163,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                             &mut active_mode_id,
                             &mut allow_startup_call,
                             &mut scheduler,
+                            &mut tool_calls,
                         ).await? {
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => {
@@ -257,6 +259,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                 &mut active_mode_id,
                 &mut allow_startup_call,
                 &mut scheduler,
+                &mut tool_calls,
             )
             .await?
             {
@@ -332,7 +335,6 @@ pub async fn agent_task_with_modes<P: Provider>(
                         calls_this_turn = tool_calls
                             .as_ref()
                             .map_or(calls_this_turn, ToolCallAssembly::calls_seen);
-                        tool_calls = None;
                         active_stream = None;
                     }
                     StreamEventAction::Shutdown => {
@@ -436,7 +438,11 @@ async fn wait_for_stream_start<P: Provider>(
                             return Ok(StartupAction::Shutdown);
                         }
                     }
-                    Some(Command::ToolResponse { .. }) => {
+                    Some(
+                        Command::ToolResponse { .. }
+                        | Command::ToolApproval { .. }
+                        | Command::ExecuteApprovedTools,
+                    ) => {
                         if !send_error(
                             event_tx,
                             AgentError::Other(
@@ -591,6 +597,7 @@ async fn process_idle_command(
     active_mode_id: &mut String,
     allow_startup_call: &mut bool,
     scheduler: &mut Scheduler,
+    tool_calls: &mut Option<ToolCallAssembly>,
 ) -> Result<IdleAction, AgentError> {
     match cmd {
         Command::Enqueue(msg) => {
@@ -626,6 +633,64 @@ async fn process_idle_command(
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
+            }
+            Ok(IdleAction::Continue)
+        }
+        Command::ToolApproval {
+            tool_item_id,
+            approved,
+        } => {
+            let result = if approved {
+                session.approve_provider_shell_call(tool_item_id)
+            } else {
+                let output = serialize_shell_result(&ShellResult::denied("denied by user"))?;
+                session.deny_provider_shell_call(tool_item_id, output)
+            };
+            if let Err(err) = result {
+                if !send_error(event_tx, map_tool_item_update_error(err)).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+                return Ok(IdleAction::Continue);
+            }
+            persist_boundary(session_runtime, session, event_tx).await;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            Ok(IdleAction::Continue)
+        }
+        Command::ExecuteApprovedTools => {
+            let Some(tool_calls) = tool_calls.as_mut() else {
+                if !send_error(
+                    event_tx,
+                    AgentError::Other("no shell approval batch".to_string()),
+                )
+                .await
+                {
+                    return Ok(IdleAction::Shutdown);
+                }
+                return Ok(IdleAction::Continue);
+            };
+            match tool_calls.execute_approved(session) {
+                Ok(()) => {
+                    for invocation in tool_calls.take_admissible() {
+                        scheduler.admit(invocation);
+                    }
+                    persist_boundary(session_runtime, session, event_tx).await;
+                    if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                        session.interrupt_assistant_turn();
+                        *allow_startup_call = true;
+                    } else if session.has_assistant_continuation_ready() {
+                        *allow_startup_call = true;
+                    }
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                }
+                Err(error) => {
+                    if !send_error(event_tx, AgentError::Other(error)).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                }
             }
             Ok(IdleAction::Continue)
         }
@@ -762,7 +827,11 @@ async fn process_stream_command(
             }
             Ok(StreamCommandAction::Continue)
         }
-        Some(Command::ToolResponse { .. }) => {
+        Some(
+            Command::ToolResponse { .. }
+            | Command::ToolApproval { .. }
+            | Command::ExecuteApprovedTools,
+        ) => {
             if !send_error(
                 event_tx,
                 AgentError::Other("tool responses require a paused assistant turn".to_string()),
@@ -976,27 +1045,49 @@ async fn handle_scheduler_event(
             Ok(true)
         }
         Some(SchedulerEvent::Finished {
-            item_id, result, ..
+            item_id,
+            result,
+            outcome,
+            ..
         }) => {
             if matches!(
                 session.tool_item_status(item_id),
                 Some(ToolItemStatus::Pending | ToolItemStatus::Running)
             ) {
-                let (status, output) = match result {
-                    Ok(output) => (ToolItemStatus::Completed, output),
-                    Err(ToolFailure::Cancelled) => (
-                        ToolItemStatus::Cancelled,
-                        "Error [cancelled]: tool execution cancelled.".to_string(),
-                    ),
-                    Err(failure) => (
-                        ToolItemStatus::Failed,
-                        format!("Error [{}]: tool execution failed.", failure.code()),
-                    ),
-                };
-                if status != ToolItemStatus::Cancelled {
-                    session
-                        .finish_provider_tool_item(item_id, status, output)
-                        .map_err(map_tool_item_update_error)?;
+                match outcome {
+                    CompletionOutcome::File(_) => {
+                        let (status, output) = match result {
+                            Ok(output) => (ToolItemStatus::Completed, output),
+                            Err(ToolFailure::Cancelled) => (
+                                ToolItemStatus::Cancelled,
+                                "Error [cancelled]: tool execution cancelled.".to_string(),
+                            ),
+                            Err(failure) => (
+                                ToolItemStatus::Failed,
+                                format!("Error [{}]: tool execution failed.", failure.code()),
+                            ),
+                        };
+                        if status != ToolItemStatus::Cancelled {
+                            session
+                                .finish_provider_tool_item(item_id, status, output)
+                                .map_err(map_tool_item_update_error)?;
+                        }
+                    }
+                    CompletionOutcome::Shell(result) => {
+                        let status = match result {
+                            ShellResult::Completed { .. } => ToolItemStatus::Completed,
+                            ShellResult::Error { .. } => ToolItemStatus::Failed,
+                            ShellResult::Interrupted { .. } => ToolItemStatus::Interrupted,
+                            ShellResult::Denied { .. } => ToolItemStatus::Denied,
+                        };
+                        session
+                            .settle_provider_shell_call(
+                                item_id,
+                                status,
+                                serialize_shell_result(&result)?,
+                            )
+                            .map_err(map_tool_item_update_error)?;
+                    }
                 }
                 if session.has_pending_user_turn() && !session.has_open_tool_item() {
                     session.interrupt_assistant_turn();
@@ -1011,6 +1102,11 @@ async fn handle_scheduler_event(
         }
         None => Ok(true),
     }
+}
+
+fn serialize_shell_result(result: &ShellResult) -> Result<String, AgentError> {
+    serde_json::to_string(result)
+        .map_err(|error| AgentError::Other(format!("could not serialize shell result: {error}")))
 }
 
 async fn cancel_and_drain_scheduler(
@@ -1043,13 +1139,14 @@ async fn cancel_and_drain_scheduler(
         }
     }
 
+    let interrupted_shell_items = session.interrupt_shell_tool_items();
     let cancelled_open_items = session.cancel_running_tool_items();
-    if cancelled_open_items
+    if (cancelled_open_items || interrupted_shell_items)
         && let Err(err) = persist_required(session_runtime, session, event_tx).await
     {
         first_error.get_or_insert(err);
     }
-    if had_scheduler_work || cancelled_open_items {
+    if had_scheduler_work || cancelled_open_items || interrupted_shell_items {
         let _ = event_tx.try_send(AgentEvent::SessionSnapshot(session.clone()));
     }
     match first_error {
@@ -1284,6 +1381,7 @@ struct ToolCallAssembly {
     next_sequence: usize,
     next_admission: usize,
     ready: HashMap<usize, ToolInvocation>,
+    shell_sequences: HashSet<usize>,
     terminal: HashSet<usize>,
     terminal_update: bool,
     overflowed: bool,
@@ -1312,6 +1410,7 @@ impl ToolCallAssembly {
             next_sequence: 0,
             next_admission: 0,
             ready: HashMap::new(),
+            shell_sequences: HashSet::new(),
             terminal: HashSet::new(),
             terminal_update: false,
             overflowed: false,
@@ -1476,9 +1575,45 @@ impl ToolCallAssembly {
                 "provider protocol error: missing tool item '{item_id}'"
             ));
         };
+        let tool_name = tool.name().to_string();
+        if tool_name == "shell" {
+            let sequence = *self
+                .sequences
+                .get(item_id)
+                .expect("started calls have a sequence");
+            match parse_shell_input(&arguments) {
+                Ok(input) => {
+                    session
+                        .await_provider_shell_approval(tool_item_id)
+                        .map_err(|_| "provider protocol error: invalid shell approval state")?;
+                    self.ready.insert(
+                        sequence,
+                        ToolInvocation::shell(
+                            sequence,
+                            tool_item_id,
+                            input,
+                            self.workspace_root.clone(),
+                            resolved_shell(),
+                        ),
+                    );
+                    self.shell_sequences.insert(sequence);
+                }
+                Err(result) => {
+                    session
+                        .settle_provider_shell_call(
+                            tool_item_id,
+                            ToolItemStatus::Failed,
+                            serialize_shell_result(&result).map_err(|error| error.to_string())?,
+                        )
+                        .map_err(|_| "provider protocol error: invalid shell result state")?;
+                    self.mark_terminal(sequence);
+                }
+            }
+            return Ok(());
+        }
         let result = serde_json::from_str(&arguments)
             .map_err(|_| ToolFailure::InvalidArguments)
-            .and_then(|value| self.catalog.validate(tool.name(), &value))
+            .and_then(|value| self.catalog.validate(&tool_name, &value))
             .and_then(|arguments| self.resolve(&arguments));
         match result {
             Ok((arguments, path)) => {
@@ -1521,6 +1656,36 @@ impl ToolCallAssembly {
             self.next_admission += 1;
         }
         invocations
+    }
+
+    fn execute_approved(&mut self, session: &Session) -> Result<(), String> {
+        let mut sequences = self.shell_sequences.iter().copied().collect::<Vec<_>>();
+        sequences.sort_unstable();
+        for sequence in &sequences {
+            let item_id = self
+                .ready
+                .get(sequence)
+                .map(ToolInvocation::item_id)
+                .ok_or_else(|| "shell approval batch has already executed".to_string())?;
+            match session.tool_item_status(item_id) {
+                Some(ToolItemStatus::Pending | ToolItemStatus::Denied) => {}
+                Some(ToolItemStatus::AwaitingApproval) => {
+                    return Err(
+                        "every shell call must be approved or denied before execution".to_string(),
+                    );
+                }
+                _ => return Err("shell approval batch is no longer executable".to_string()),
+            }
+        }
+        for sequence in sequences {
+            if self.ready.get(&sequence).is_some_and(|invocation| {
+                session.tool_item_status(invocation.item_id()) == Some(ToolItemStatus::Denied)
+            }) {
+                self.ready.remove(&sequence);
+            }
+            self.mark_terminal(sequence);
+        }
+        Ok(())
     }
 
     fn take_terminal_update(&mut self) -> bool {
