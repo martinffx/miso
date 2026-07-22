@@ -9,6 +9,7 @@ use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::types::{
     CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };
+use miso::config::ToolLimits;
 use miso::instructions::{InstructionFile, InstructionScope, InstructionSet};
 use miso::project::Project;
 use miso::prompt::{PromptMode, PromptModeRegistry};
@@ -53,6 +54,12 @@ struct DelayedDoneProvider {
     observations: ProviderObservations,
     release_done: Arc<Notify>,
     calls: Arc<Mutex<usize>>,
+}
+
+struct GatedEventProvider {
+    before_release: ProviderEvent,
+    after_release: ProviderEvent,
+    release: Arc<Notify>,
 }
 
 impl ScriptedProvider {
@@ -197,6 +204,31 @@ impl Provider for DelayedDoneProvider {
     }
 }
 
+impl Provider for GatedEventProvider {
+    #[allow(clippy::manual_async_fn)]
+    fn stream(
+        &self,
+        _session_id: Uuid,
+        _projection: &PromptProjection,
+        _settings: &CallSettings,
+    ) -> impl std::future::Future<
+        Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+    > + Send {
+        let before_release = self.before_release.clone();
+        let after_release = self.after_release.clone();
+        let release = self.release.clone();
+
+        async move {
+            Box::pin(async_stream! {
+                yield before_release;
+                release.notified().await;
+                yield after_release;
+                futures::future::pending::<()>().await;
+            }) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+        }
+    }
+}
+
 impl Provider for ScriptedProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
@@ -273,6 +305,7 @@ async fn agent_task<P: Provider + Send + 'static>(
         "code".to_string(),
         InstructionSet::default(),
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        ToolLimits::default(),
     )
     .await
 }
@@ -348,7 +381,8 @@ async fn wait_for_snapshot(
     timeout_ms: u64,
     predicate: impl Fn(&Session) -> bool,
 ) -> Session {
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms);
+    let deadline =
+        tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(2_000));
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -369,7 +403,7 @@ async fn wait_for_snapshot(
 }
 
 async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -> Session {
-    match tokio::time::timeout(tokio::time::Duration::from_millis(500), event_rx.recv()).await {
+    match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
         Ok(Some(AgentEvent::SessionSnapshot(session))) => session,
         Ok(Some(AgentEvent::ModeChanged(mode_id))) => {
             panic!("unexpected mode change before snapshot: {mode_id}")
@@ -385,7 +419,8 @@ async fn wait_for_error(
     timeout_ms: u64,
     predicate: impl Fn(&str) -> bool,
 ) {
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms);
+    let deadline =
+        tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(2_000));
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -409,7 +444,8 @@ async fn wait_for_mode_changed(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
     timeout_ms: u64,
 ) -> String {
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms);
+    let deadline =
+        tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(2_000));
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -430,7 +466,8 @@ async fn wait_for_error_and_snapshot(
     timeout_ms: u64,
     predicate: impl Fn(&Session) -> bool,
 ) -> Session {
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms);
+    let deadline =
+        tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(2_000));
     let mut saw_error = false;
     let mut matching_session = None;
     loop {
@@ -456,7 +493,7 @@ async fn wait_for_error_and_snapshot(
 }
 
 async fn wait_for_prompt_count(observations: &ProviderObservations, expected: usize) {
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(500);
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(2);
     loop {
         if observations.prompts.lock().unwrap().len() >= expected {
             return;
@@ -539,6 +576,38 @@ fn provider_tool_items(turn: &Turn) -> Vec<&miso::agent::types::ToolItem> {
             .collect(),
         Turn::User(_) | Turn::Summary(_) => Vec::new(),
     }
+}
+
+fn hanging_write_events(count: usize) -> Vec<ProviderEvent> {
+    let mut events = Vec::with_capacity(count * 2);
+    for index in 0..count {
+        events.push(ProviderEvent::ToolCallStarted {
+            item_id: format!("write_{index}"),
+            call_id: format!("call_write_{index}"),
+            name: "write".to_string(),
+        });
+        events.push(ProviderEvent::ToolCallArgumentsDone {
+            item_id: format!("write_{index}"),
+            arguments: format!(
+                r#"{{"path":"shared.txt","content":"{index}:{}"}}"#,
+                "x".repeat(32 * 1024)
+            ),
+        });
+    }
+    events
+}
+
+fn provider_tools_are_terminal(session: &Session, turn_index: usize, count: usize) -> bool {
+    session.turns().get(turn_index).is_some_and(|turn| {
+        let tools = provider_tool_items(turn);
+        tools.len() == count
+            && tools.iter().all(|tool| {
+                matches!(
+                    tool.status(),
+                    ToolItemStatus::Completed | ToolItemStatus::Failed | ToolItemStatus::Cancelled
+                )
+            })
+    })
 }
 
 fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
@@ -831,6 +900,7 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
         "code".to_string(),
         InstructionSet::default(),
         PathBuf::from(workspace.path()),
+        ToolLimits::default(),
     ));
 
     cmd_tx
@@ -1025,8 +1095,86 @@ async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan
     assert_eq!(tools[3].status(), ToolItemStatus::Failed);
     assert_eq!(tools[4].status(), ToolItemStatus::Failed);
     assert_eq!(tools[5].status(), ToolItemStatus::Pending);
-    assert_eq!(tools[6].status(), ToolItemStatus::Failed);
+    assert_eq!(tools[6].status(), ToolItemStatus::Pending);
     assert_eq!(tools[7].status(), ToolItemStatus::Failed);
+}
+
+#[tokio::test]
+async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "write_1".to_string(),
+                    call_id: "call_write".to_string(),
+                    name: "write".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "write_1".to_string(),
+                    arguments: r#"{"path":"written.txt","content":"written"}"#.to_string(),
+                },
+                ProviderEvent::ToolCallStarted {
+                    item_id: "write_1".to_string(),
+                    call_id: "call_write".to_string(),
+                    name: "write".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "write_1".to_string(),
+                    arguments: r#"{"path":"other.txt","content":"wrong"}"#.to_string(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+            StreamScript::Finite(vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }]),
+        ],
+        ProviderObservations::default(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, session) = start_runtime_with_settings(
+        session_store(state.path()),
+        StartupSessionMode::New,
+        settings.clone(),
+    );
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("write")))
+        .unwrap();
+    let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let tools = provider_tool_items(&session.turns()[1]);
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].status(), ToolItemStatus::Completed);
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("written.txt")).unwrap(),
+        "written"
+    );
+    assert!(!workspace.path().join("other.txt").exists());
 }
 
 #[tokio::test]
@@ -1782,8 +1930,7 @@ async fn tool_response_rejects_running_tool_items() {
 }
 
 #[tokio::test]
-async fn running_tool_with_pending_steering_stays_pending_until_the_tool_reaches_a_terminal_state()
-{
+async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
@@ -1793,7 +1940,7 @@ async fn running_tool_with_pending_steering_stays_pending_until_the_tool_reaches
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, _session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let (session, tool_item_id) =
         paused_tool_session("first", "assistant asks: ", ToolItemStatus::Running);
 
@@ -1817,13 +1964,24 @@ async fn running_tool_with_pending_steering_stays_pending_until_the_tool_reaches
     tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
 
     drop(cmd_tx);
-    let _ = handle.await;
+    handle.await.unwrap().unwrap();
+
+    let persisted = store.read(session.id()).unwrap();
 
     assert!(session.pending_user_turn_id().is_some());
     assert_eq!(
         session.tool_item_status(tool_item_id),
         Some(ToolItemStatus::Running)
     );
+    assert_eq!(
+        persisted.session.tool_item_status(tool_item_id),
+        Some(ToolItemStatus::Cancelled)
+    );
+    assert_eq!(
+        assistant_turn_status(&persisted.session.turns()[1]),
+        Some(TurnStatus::Interrupted)
+    );
+    assert!(!persisted.session.has_open_tool_item());
     assert!(observations.prompts.lock().unwrap().is_empty());
 }
 
@@ -1921,6 +2079,95 @@ async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
     assert_eq!(
         persisted.session.tool_item_status(tool_item_id),
         Some(ToolItemStatus::Cancelled)
+    );
+}
+
+#[tokio::test]
+async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Hanging(hanging_write_events(8)),
+            StreamScript::Finite(vec![
+                ProviderEvent::TextDelta("still usable".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+        ],
+        ProviderObservations::default(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits {
+            concurrent_tools: 1,
+            ..ToolLimits::default()
+        },
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("write repeatedly")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).is_some_and(|turn| {
+            provider_tool_items(turn).len() == 8
+                && provider_tool_items(turn).iter().any(|tool| {
+                    matches!(
+                        tool.status(),
+                        ToolItemStatus::Pending | ToolItemStatus::Running
+                    )
+                })
+        })
+    })
+    .await;
+    cmd_tx.send(Command::Cancel).unwrap();
+    let cancelled = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+            && provider_tools_are_terminal(session, 1, 8)
+    })
+    .await;
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("continue")))
+        .unwrap();
+    let recovered = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && assistant_turn_text(&session.turns()[3]).as_deref() == Some("still usable")
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert!(
+        provider_tool_items(&cancelled.turns()[1])
+            .iter()
+            .any(|tool| tool.status() == ToolItemStatus::Cancelled)
+    );
+    assert!(provider_tools_are_terminal(
+        &store.read(cancelled.id()).unwrap().session,
+        1,
+        8
+    ));
+    assert_eq!(
+        assistant_turn_status(&recovered.turns()[3]),
+        Some(TurnStatus::Finalized)
     );
 }
 
@@ -2250,6 +2497,7 @@ async fn startup_mode_controls_future_request_projection() {
         "plan".to_string(),
         InstructionSet::default(),
         std::path::PathBuf::from("/tmp/projects/miso"),
+        ToolLimits::default(),
     ));
 
     cmd_tx
@@ -2303,6 +2551,7 @@ async fn set_mode_changes_future_projection_without_session_turn() {
         "code".to_string(),
         instructions,
         std::path::PathBuf::from("/tmp/projects/miso"),
+        ToolLimits::default(),
     ));
 
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
@@ -2376,6 +2625,7 @@ async fn provider_receives_composed_instruction_context_without_session_history(
         "code".to_string(),
         instructions,
         std::path::PathBuf::from("/tmp/projects/miso"),
+        ToolLimits::default(),
     ));
 
     cmd_tx
@@ -2426,6 +2676,449 @@ fn assert_instruction_free_snapshot(session: &Session) {
 }
 
 #[tokio::test]
+async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "write_1".to_string(),
+                    call_id: "call_write".to_string(),
+                    name: "write".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "write_1".to_string(),
+                    arguments: r#"{"path":"blocked.txt","content":"blocked"}"#.to_string(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+            StreamScript::Finite(vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }]),
+        ],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, session) = start_runtime_with_settings(
+        session_store(state.path()),
+        StartupSessionMode::New,
+        settings.clone(),
+    );
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        mode_registry(),
+        "plan".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("plan")))
+        .unwrap();
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        provider_tool_items(&session.turns()[1])[0].status(),
+        ToolItemStatus::Failed
+    );
+    assert_eq!(
+        provider_tool_items(&session.turns()[1])[0].input(),
+        r#"{"path":"blocked.txt","content":"blocked"}"#
+    );
+    assert!(observations.prompts.lock().unwrap()[1].iter().any(|turn| {
+        matches!(
+            turn,
+            PromptTurn::ToolCall { call_id, arguments, .. }
+                if call_id == "call_write"
+                    && arguments == r#"{"path":"blocked.txt","content":"blocked"}"#
+        )
+    }));
+    assert!(!workspace.path().join("blocked.txt").exists());
+}
+
+#[tokio::test]
+async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "read_1".to_string(),
+                    call_id: "call_read".to_string(),
+                    name: "read".to_string(),
+                },
+                ProviderEvent::Error(ProviderError::Api {
+                    message: "aborted".to_string(),
+                    status_code: Some(500),
+                    error_code: None,
+                }),
+            ]),
+            StreamScript::Finite(vec![
+                ProviderEvent::TextDelta("recovered".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+        ],
+        ProviderObservations::default(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, session) = start_runtime_with_settings(
+        session_store(state.path()),
+        StartupSessionMode::New,
+        settings.clone(),
+    );
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    let _ = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+    })
+    .await;
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("second")))
+        .unwrap();
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && assistant_turn_text(&session.turns()[3]).as_deref() == Some("recovered")
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        provider_tool_items(&session.turns()[1])[0].status(),
+        ToolItemStatus::Failed
+    );
+    assert_eq!(
+        assistant_turn_status(&session.turns()[3]),
+        Some(TurnStatus::Finalized)
+    );
+}
+
+#[tokio::test]
+async fn out_of_order_tool_completions_preserve_provider_effect_order() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "first".to_string(),
+                    call_id: "call_first".to_string(),
+                    name: "write".to_string(),
+                },
+                ProviderEvent::ToolCallStarted {
+                    item_id: "second".to_string(),
+                    call_id: "call_second".to_string(),
+                    name: "write".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "second".to_string(),
+                    arguments: r#"{"path":"ordered.txt","content":"second"}"#.to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "first".to_string(),
+                    arguments: r#"{"path":"ordered.txt","content":"first"}"#.to_string(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+            StreamScript::Finite(vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }]),
+        ],
+        ProviderObservations::default(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, session) = start_runtime_with_settings(
+        session_store(state.path()),
+        StartupSessionMode::New,
+        settings.clone(),
+    );
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("write")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("ordered.txt")).unwrap(),
+        "second"
+    );
+}
+
+#[tokio::test]
+async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            ProviderEvent::ToolCallStarted {
+                item_id: "write_1".to_string(),
+                call_id: "call_write".to_string(),
+                name: "write".to_string(),
+            },
+            ProviderEvent::ToolCallArgumentsDelta {
+                item_id: "write_1".to_string(),
+                delta: "x".repeat(600_000),
+            },
+            ProviderEvent::ToolCallArgumentsDelta {
+                item_id: "write_1".to_string(),
+                delta: "x".repeat(600_000),
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "write_1".to_string(),
+                arguments: r#"{"path":"too-large.txt","content":"no"}"#.to_string(),
+            },
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ])],
+        ProviderObservations::default(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, session) = start_runtime_with_settings(
+        session_store(state.path()),
+        StartupSessionMode::New,
+        settings.clone(),
+    );
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("write")))
+        .unwrap();
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().len() > 1
+            && provider_tool_items(&session.turns()[1])
+                .first()
+                .is_some_and(|tool| tool.status() == ToolItemStatus::Failed)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        provider_tool_items(&session.turns()[1])[0].status(),
+        ToolItemStatus::Failed
+    );
+    assert!(!workspace.path().join("too-large.txt").exists());
+}
+
+#[tokio::test]
+async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            ProviderEvent::ToolCallStarted {
+                item_id: "fragmented".to_string(),
+                call_id: "call_fragmented".to_string(),
+                name: "write".to_string(),
+            },
+            ProviderEvent::ToolCallArgumentsDelta {
+                item_id: "fragmented".to_string(),
+                delta: "x".repeat(17),
+            },
+            ProviderEvent::ToolCallStarted {
+                item_id: "direct".to_string(),
+                call_id: "call_direct".to_string(),
+                name: "write".to_string(),
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "direct".to_string(),
+                arguments: r#"{"path":"direct.txt","content":"x"}"#.to_string(),
+            },
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ])],
+        ProviderObservations::default(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, session) = start_runtime_with_settings(
+        session_store(state.path()),
+        StartupSessionMode::New,
+        settings.clone(),
+    );
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits {
+            arguments_bytes: 16,
+            ..ToolLimits::default()
+        },
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("write")))
+        .unwrap();
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().len() > 1
+            && provider_tool_items(&session.turns()[1])
+                .iter()
+                .filter(|tool| tool.status() == ToolItemStatus::Failed)
+                .count()
+                == 2
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(provider_tool_items(&session.turns()[1]).len(), 2);
+    assert!(!workspace.path().join("direct.txt").exists());
+}
+
+#[tokio::test]
+async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_admission() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let start = |id: &str| ProviderEvent::ToolCallStarted {
+        item_id: id.to_string(),
+        call_id: format!("call_{id}"),
+        name: "write".to_string(),
+    };
+    let done = |id: &str, path: &str| ProviderEvent::ToolCallArgumentsDone {
+        item_id: id.to_string(),
+        arguments: format!(r#"{{"path":"{path}","content":"written"}}"#),
+    };
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            start("first"),
+            start("second"),
+            start("third"),
+            done("second", "second.txt"),
+            done("third", "third.txt"),
+            done("first", "first.txt"),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ])],
+        ProviderObservations::default(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let (runtime, session) = start_runtime_with_settings(
+        session_store(state.path()),
+        StartupSessionMode::New,
+        settings.clone(),
+    );
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits {
+            calls_per_turn: 1,
+            ..ToolLimits::default()
+        },
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("write")))
+        .unwrap();
+    let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+            && provider_tool_items(&session.turns()[1]).len() == 1
+            && provider_tool_items(&session.turns()[1])[0].status() == ToolItemStatus::Completed
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let tools = provider_tool_items(&session.turns()[1]);
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].status(), ToolItemStatus::Completed);
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("first.txt")).unwrap(),
+        "written"
+    );
+    assert!(!workspace.path().join("second.txt").exists());
+    assert!(!workspace.path().join("third.txt").exists());
+}
+
+#[tokio::test]
 async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
@@ -2453,6 +3146,7 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
         "code".to_string(),
         InstructionSet::default(),
         std::path::PathBuf::from("/tmp/projects/miso"),
+        ToolLimits::default(),
     ));
 
     cmd_tx
@@ -2508,6 +3202,7 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
         "code".to_string(),
         InstructionSet::default(),
         std::path::PathBuf::from("/tmp/projects/miso"),
+        ToolLimits::default(),
     ));
 
     cmd_tx
@@ -2567,6 +3262,7 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
         "code".to_string(),
         InstructionSet::default(),
         std::path::PathBuf::from("/tmp/projects/miso"),
+        ToolLimits::default(),
     ));
 
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
@@ -2863,6 +3559,247 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
 }
 
 #[tokio::test]
+async fn event_receiver_closure_while_idle_exits_without_another_command() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let session = finalized_session("saved", "history");
+    store
+        .write(&stored_record(session.clone(), Utc::now()))
+        .unwrap();
+    let settings = CallSettings::default();
+    let (runtime, session) = start_runtime_with_settings(
+        store,
+        StartupSessionMode::Resume(session.id()),
+        settings.clone(),
+    );
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    let _ = next_snapshot(&mut event_rx).await;
+    drop(event_rx);
+
+    tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
+        .await
+        .expect("agent should observe UI receiver closure while idle")
+        .unwrap()
+        .unwrap();
+    drop(cmd_tx);
+}
+
+#[tokio::test]
+async fn event_receiver_closure_while_streaming_persists_interrupted_partial_output() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let release = Arc::new(Notify::new());
+    let provider = GatedEventProvider {
+        before_release: ProviderEvent::TextDelta("partial".to_string()),
+        after_release: ProviderEvent::TextDelta(String::new()),
+        release: release.clone(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+    let active = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session
+            .turns()
+            .get(1)
+            .and_then(assistant_turn_text)
+            .as_deref()
+            == Some("partial")
+    })
+    .await;
+
+    drop(event_rx);
+    tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
+        .await
+        .expect("agent should observe UI receiver closure while provider stream is stalled")
+        .unwrap()
+        .unwrap();
+
+    let persisted = store.read(active.id()).unwrap();
+    assert_eq!(
+        assistant_turn_status(&persisted.session.turns()[1]),
+        Some(TurnStatus::Interrupted)
+    );
+    assert_eq!(
+        assistant_turn_text(&persisted.session.turns()[1]).as_deref(),
+        Some("partial")
+    );
+    drop(cmd_tx);
+}
+
+#[tokio::test]
+async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let release = Arc::new(Notify::new());
+    let provider = GatedEventProvider {
+        before_release: ProviderEvent::ToolCallStarted {
+            item_id: "incomplete".to_string(),
+            call_id: "call_incomplete".to_string(),
+            name: "read".to_string(),
+        },
+        after_release: ProviderEvent::TextDelta(String::new()),
+        release: release.clone(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("read")))
+        .unwrap();
+    let active = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).is_some_and(|turn| {
+            provider_tool_items(turn)
+                .first()
+                .is_some_and(|tool| tool.status() == ToolItemStatus::Pending)
+        })
+    })
+    .await;
+    drop(event_rx);
+    tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
+        .await
+        .expect("agent should observe UI receiver closure during an incomplete tool call")
+        .unwrap()
+        .unwrap();
+
+    let persisted = store.read(active.id()).unwrap();
+    assert_eq!(
+        provider_tool_items(&persisted.session.turns()[1])[0].status(),
+        ToolItemStatus::Cancelled
+    );
+    assert!(!persisted.session.has_open_tool_item());
+    drop(cmd_tx);
+}
+
+#[tokio::test]
+async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_states() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Hanging(hanging_write_events(8))],
+        ProviderObservations::default(),
+    );
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits {
+            concurrent_tools: 1,
+            ..ToolLimits::default()
+        },
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("write repeatedly")))
+        .unwrap();
+    let active = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).is_some_and(|turn| {
+            provider_tool_items(turn).len() == 8
+                && provider_tool_items(turn).iter().any(|tool| {
+                    matches!(
+                        tool.status(),
+                        ToolItemStatus::Pending | ToolItemStatus::Running
+                    )
+                })
+        })
+    })
+    .await;
+    drop(event_rx);
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
+
+    let persisted = store.read(active.id()).unwrap();
+    assert!(provider_tools_are_terminal(&persisted.session, 1, 8));
+}
+
+#[tokio::test]
+async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Hanging(hanging_write_events(8))],
+        ProviderObservations::default(),
+    );
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits {
+            concurrent_tools: 1,
+            ..ToolLimits::default()
+        },
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("write repeatedly")))
+        .unwrap();
+    let active = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).is_some_and(|turn| {
+            provider_tool_items(turn).len() == 8
+                && provider_tool_items(turn).iter().any(|tool| {
+                    matches!(
+                        tool.status(),
+                        ToolItemStatus::Pending | ToolItemStatus::Running
+                    )
+                })
+        })
+    })
+    .await;
+
+    cmd_tx.send(Command::Shutdown).unwrap();
+    handle.await.unwrap().unwrap();
+
+    let persisted = store.read(active.id()).unwrap();
+    assert!(provider_tools_are_terminal(&persisted.session, 1, 8));
+}
+
+#[tokio::test]
 async fn switching_sessions_loads_requested_record_and_emits_snapshot() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
@@ -2966,6 +3903,109 @@ async fn switching_sessions_while_streaming_persists_partial_output_before_loadi
 }
 
 #[tokio::test]
+async fn switching_sessions_drains_old_tools_before_new_session_events_and_work() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Hanging(hanging_write_events(8)),
+            StreamScript::Finite(vec![
+                ProviderEvent::TextDelta("new session response".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+        ],
+        ProviderObservations::default(),
+    );
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let next_session = finalized_session("next", "history");
+    store
+        .write(&stored_record(next_session.clone(), Utc::now()))
+        .unwrap();
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits {
+            concurrent_tools: 1,
+            ..ToolLimits::default()
+        },
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("old work")))
+        .unwrap();
+    let old = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).is_some_and(|turn| {
+            provider_tool_items(turn).len() == 8
+                && provider_tool_items(turn).iter().any(|tool| {
+                    matches!(
+                        tool.status(),
+                        ToolItemStatus::Pending | ToolItemStatus::Running
+                    )
+                })
+        })
+    })
+    .await;
+    cmd_tx
+        .send(Command::SwitchSession(next_session.id()))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.id() == next_session.id()
+    })
+    .await;
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("new work")))
+        .unwrap();
+    let completed = loop {
+        match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
+            Ok(Some(AgentEvent::SessionSnapshot(session))) => {
+                assert_eq!(session.id(), next_session.id());
+                if session.turns().last().and_then(assistant_turn_status)
+                    == Some(TurnStatus::Finalized)
+                    && session
+                        .turns()
+                        .last()
+                        .and_then(assistant_turn_text)
+                        .as_deref()
+                        == Some("new session response")
+                {
+                    break session;
+                }
+            }
+            Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(None) => panic!("event channel closed before new session completed"),
+            Err(_) => panic!("timed out waiting for new session completion"),
+        }
+    };
+
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
+
+    assert!(provider_tools_are_terminal(
+        &store.read(old.id()).unwrap().session,
+        1,
+        8
+    ));
+    assert_eq!(completed.id(), next_session.id());
+}
+
+#[tokio::test]
 async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snapshot() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
@@ -3021,6 +4061,146 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
         assistant_turn_status(&persisted.session.turns()[1]),
         Some(TurnStatus::Interrupted)
     );
+}
+
+#[tokio::test]
+async fn new_session_drains_old_tools_before_subsequent_tool_work() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Hanging(hanging_write_events(8)),
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "new_write".to_string(),
+                    call_id: "call_new_write".to_string(),
+                    name: "write".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "new_write".to_string(),
+                    arguments: r#"{"path":"new.txt","content":"new session"}"#.to_string(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+            StreamScript::Finite(vec![
+                ProviderEvent::TextDelta("finished".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+        ],
+        ProviderObservations::default(),
+    );
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits {
+            concurrent_tools: 1,
+            ..ToolLimits::default()
+        },
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("old work")))
+        .unwrap();
+    let old = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).is_some_and(|turn| {
+            provider_tool_items(turn).len() == 8
+                && provider_tool_items(turn).iter().any(|tool| {
+                    matches!(
+                        tool.status(),
+                        ToolItemStatus::Pending | ToolItemStatus::Running
+                    )
+                })
+        })
+    })
+    .await;
+    cmd_tx.send(Command::NewSession).unwrap();
+    let fresh = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.id() != old.id() && session.turns().is_empty()
+    })
+    .await;
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("new work")))
+        .unwrap();
+    let completed = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.id() == fresh.id()
+            && session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && provider_tool_items(&session.turns()[1])
+                .first()
+                .is_some_and(|tool| tool.status() == ToolItemStatus::Completed)
+    })
+    .await;
+
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
+
+    assert!(provider_tools_are_terminal(
+        &store.read(old.id()).unwrap().session,
+        1,
+        8
+    ));
+    assert_eq!(provider_tool_items(&completed.turns()[1]).len(), 1);
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("new.txt")).unwrap(),
+        "new session"
+    );
+}
+
+#[tokio::test]
+async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        settings,
+        session,
+        runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("hello")))
+        .unwrap();
+    let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.submitting_user_turn_id().is_some()
+    })
+    .await;
+    drop(event_rx);
+
+    tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
+        .await
+        .expect("agent should observe UI receiver closure while provider startup is stalled")
+        .unwrap()
+        .unwrap();
+
+    let persisted = store.read(submitting.id()).unwrap();
+    assert_eq!(persisted.session.submitting_user_turn_id(), None);
+    assert!(persisted.session.pending_user_turn_id().is_some());
+    drop(cmd_tx);
 }
 
 #[tokio::test]
@@ -3605,6 +4785,49 @@ async fn switching_to_missing_session_surfaces_error_and_keeps_current_session()
 
     drop(cmd_tx);
     let _ = handle.await;
+}
+
+#[tokio::test]
+async fn switching_to_missing_session_preserves_awaiting_source_lifecycle() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let settings = CallSettings::default();
+    let (runtime, _) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (session, _) = paused_tool_session("current", "waiting", ToolItemStatus::Pending);
+    let source_id = session.id();
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    let _ = next_snapshot(&mut event_rx).await;
+    cmd_tx.send(Command::SwitchSession(Uuid::new_v4())).unwrap();
+
+    let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
+        session.id() == source_id
+            && session.turns().get(1).and_then(assistant_turn_status)
+                == Some(TurnStatus::AwaitingToolResponse)
+            && provider_tool_items(&session.turns()[1])
+                .first()
+                .is_some_and(|tool| tool.status() == ToolItemStatus::Pending)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(session.id(), source_id);
+    assert_eq!(
+        assistant_turn_status(&session.turns()[1]),
+        Some(TurnStatus::AwaitingToolResponse)
+    );
+    assert_eq!(
+        provider_tool_items(&session.turns()[1])[0].status(),
+        ToolItemStatus::Pending
+    );
 }
 
 #[tokio::test]

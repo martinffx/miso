@@ -1,6 +1,5 @@
 use std::io;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
@@ -8,7 +7,7 @@ use crate::agent::loop_task::agent_task_with_modes;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::types::{CallSettings, Session};
-use crate::config::Config;
+use crate::config::{Config, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::ActiveProvider;
@@ -71,6 +70,7 @@ impl MisoApp {
                 config.mode.clone(),
                 instruction_set,
                 workspace_root,
+                config.tools.limits.clone(),
             )?,
         })
     }
@@ -80,32 +80,25 @@ impl MisoApp {
         let (agent_event_tx, agent_event_rx) = tokio::sync::mpsc::channel(64);
         let shutdown_tx = agent_cmd_tx.clone();
 
-        let mut agent_handle = self.agent.spawn(agent_cmd_rx, agent_event_tx);
+        let agent_handle = self.agent.spawn(agent_cmd_rx, agent_event_tx);
         let ui_result = self.ui.run(agent_cmd_tx, agent_event_rx).await;
 
         let _ = shutdown_tx.send(Command::Shutdown);
-        match tokio::time::timeout(Duration::from_millis(250), &mut agent_handle).await {
-            Ok(join_result) => match join_result {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
-                    tracing::error!(error = %err, "agent task failed");
-                    if ui_result.is_ok() {
-                        return Err(io::Error::other(format!("agent task failed: {err}")));
-                    }
+        match agent_handle.await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::error!(error = %err, "agent task failed");
+                if ui_result.is_ok() {
+                    return Err(io::Error::other(format!("agent task failed: {err}")));
                 }
-                Err(err) if !err.is_cancelled() => {
-                    tracing::error!(error = %err, "agent task failed");
-                    if ui_result.is_ok() {
-                        return Err(io::Error::other(format!("agent task failed: {err}")));
-                    }
-                }
-                Err(_) => {}
-            },
-            Err(_) => {
-                tracing::warn!("agent shutdown timed out; aborting task");
-                agent_handle.abort();
-                let _ = agent_handle.await;
             }
+            Err(err) if !err.is_cancelled() => {
+                tracing::error!(error = %err, "agent task failed");
+                if ui_result.is_ok() {
+                    return Err(io::Error::other(format!("agent task failed: {err}")));
+                }
+            }
+            Err(_) => {}
         }
 
         ui_result
@@ -156,6 +149,7 @@ pub struct MisoAgent {
     initial_mode_id: String,
     instruction_set: InstructionSet,
     workspace_root: PathBuf,
+    tool_limits: ToolLimits,
 }
 
 impl MisoAgent {
@@ -172,6 +166,7 @@ impl MisoAgent {
         initial_mode_id: String,
         instruction_set: InstructionSet,
         workspace_root: PathBuf,
+        tool_limits: ToolLimits,
     ) -> io::Result<Self> {
         let (session_runtime, mut initial_session) =
             SessionRuntime::start(session_store, startup_mode)
@@ -186,6 +181,7 @@ impl MisoAgent {
             initial_mode_id,
             instruction_set,
             workspace_root,
+            tool_limits,
         })
     }
 
@@ -205,6 +201,7 @@ impl MisoAgent {
             self.initial_mode_id,
             self.instruction_set,
             self.workspace_root,
+            self.tool_limits,
         ))
     }
 }
@@ -251,6 +248,12 @@ mod tests {
         let config = Config {
             provider: crate::config::OPENROUTER_PROVIDER.to_string(),
             model: "moonshotai/kimi-k2.6".to_string(),
+            tools: crate::config::ToolsConfig {
+                limits: ToolLimits {
+                    concurrent_tools: 2,
+                    ..ToolLimits::default()
+                },
+            },
             ..Config::default()
         };
 
@@ -276,6 +279,7 @@ mod tests {
             "moonshotai/kimi-k2.6"
         );
         assert_eq!(app.ui.selection_metadata.current_mode, "code");
+        assert_eq!(app.agent.tool_limits.concurrent_tools, 2);
         assert_eq!(
             app.ui
                 .selection_metadata
@@ -348,6 +352,7 @@ mod tests {
             "code".to_string(),
             InstructionSet::default(),
             PathBuf::from("/tmp/projects/miso"),
+            ToolLimits::default(),
         )
         .unwrap();
 
@@ -377,6 +382,7 @@ mod tests {
             "review".to_string(),
             InstructionSet::default(),
             PathBuf::from("/tmp/projects/miso"),
+            ToolLimits::default(),
         )
         .unwrap();
 
@@ -404,6 +410,7 @@ mod tests {
             "code".to_string(),
             instructions.clone(),
             PathBuf::from("/tmp/projects/miso"),
+            ToolLimits::default(),
         )
         .unwrap();
 
@@ -426,6 +433,7 @@ mod tests {
             "code".to_string(),
             InstructionSet::default(),
             workspace_root.clone(),
+            ToolLimits::default(),
         )
         .unwrap();
 

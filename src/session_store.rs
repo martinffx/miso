@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
 use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
@@ -47,11 +48,17 @@ impl SessionStore {
     pub fn write(&self, record: &SessionRecord) -> Result<(), SessionStoreError> {
         validate_record(record)?;
         let path = self.session_path(record.id);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("session path has no parent"))?;
+        fs::create_dir_all(parent)?;
         let json = serde_json::to_string_pretty(record)?;
-        fs::write(path, json)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        temporary.write_all(json.as_bytes())?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(&path).map_err(|error| error.error)?;
+        #[cfg(unix)]
+        fs::File::open(parent)?.sync_all()?;
         Ok(())
     }
 
@@ -120,7 +127,7 @@ impl SessionStore {
 
 #[derive(Debug, Error)]
 pub enum SessionStoreError {
-    #[error("failed to read session store: {0}")]
+    #[error("session store I/O error: {0}")]
     Io(#[from] io::Error),
     #[error("failed to parse session record: {0}")]
     Parse(#[from] SerdeError),
@@ -246,6 +253,96 @@ mod tests {
         store.write(&record).unwrap();
 
         assert!(store.session_path(record.id).exists());
+    }
+
+    #[test]
+    fn write_replaces_records_without_leaving_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let record = session_record(Utc::now());
+        let mut replacement = record.clone();
+        replacement.branch = Some("feat/replaced-session".to_string());
+        replacement.updated_at += Duration::seconds(10);
+
+        store.write(&record).unwrap();
+        store.write(&replacement).unwrap();
+
+        assert_eq!(store.read(record.id).unwrap(), replacement);
+        let entries = std::fs::read_dir(store.session_path(record.id).parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, vec![format!("{}.json", record.id)]);
+    }
+
+    #[test]
+    fn write_removes_staged_file_when_persist_fails_before_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let record = session_record(Utc::now());
+        let path = store.session_path(record.id);
+        fs::create_dir_all(&path).unwrap();
+
+        assert!(matches!(
+            store.write(&record),
+            Err(SessionStoreError::Io(_))
+        ));
+
+        let entries = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, vec![format!("{}.json", record.id)]);
+    }
+
+    #[test]
+    fn write_keeps_existing_record_when_validation_fails_before_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let record = session_record(Utc::now());
+        let mut invalid = record.clone();
+        let now = Utc::now();
+        invalid.session.turns.extend([
+            Turn::User(UserTurn {
+                id: Uuid::new_v4(),
+                started_at: now,
+                ended_at: now,
+                items: vec![],
+                status: UserTurnStatus::Pending,
+            }),
+            Turn::User(UserTurn {
+                id: Uuid::new_v4(),
+                started_at: now,
+                ended_at: now,
+                items: vec![],
+                status: UserTurnStatus::Pending,
+            }),
+        ]);
+
+        store.write(&record).unwrap();
+        assert!(matches!(
+            store.write(&invalid),
+            Err(SessionStoreError::Validation(_))
+        ));
+
+        assert_eq!(store.read(record.id).unwrap(), record);
+        let entries = fs::read_dir(store.session_path(record.id).parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, vec![format!("{}.json", record.id)]);
+    }
+
+    #[test]
+    fn write_io_errors_do_not_claim_the_store_was_being_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("not-a-directory");
+        fs::write(&root, "file").unwrap();
+        let store = SessionStore::new(root, project());
+
+        let err = store.write(&session_record(Utc::now())).unwrap_err();
+
+        assert!(err.to_string().starts_with("session store I/O error:"));
     }
 
     #[test]

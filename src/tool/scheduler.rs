@@ -4,6 +4,7 @@ use crate::tool::{
     write_file_with_cancellation,
 };
 use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{
@@ -61,6 +62,8 @@ impl ToolInvocation {
         item_id: ItemId,
         arguments: ToolArguments,
         path: ResolvedPath,
+        edit_source_bytes: usize,
+        edit_result_bytes: usize,
     ) -> Self {
         let effect = effect_for(&arguments);
         let mutation_key =
@@ -71,7 +74,15 @@ impl ToolInvocation {
             effect,
             mutation_key,
             cancellation: ToolCancellation::new(),
-            run: Box::new(move |cancellation| execute_tool(arguments, path, cancellation)),
+            run: Box::new(move |cancellation| {
+                execute_tool(
+                    arguments,
+                    path,
+                    cancellation,
+                    edit_source_bytes,
+                    edit_result_bytes,
+                )
+            }),
         }
     }
 }
@@ -95,16 +106,23 @@ pub(crate) struct Scheduler {
     tasks: JoinSet<Completion>,
     events: VecDeque<SchedulerEvent>,
     cancelled: bool,
+    max_concurrency: usize,
 }
 
 impl Scheduler {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::with_max_concurrency(NonZeroUsize::MAX)
+    }
+
+    pub(crate) fn with_max_concurrency(max_concurrency: NonZeroUsize) -> Self {
         Self {
             active: None,
             queued: VecDeque::new(),
             tasks: JoinSet::new(),
             events: VecDeque::new(),
             cancelled: false,
+            max_concurrency: max_concurrency.get(),
         }
     }
 
@@ -137,7 +155,7 @@ impl Scheduler {
             return;
         }
         self.cancelled = true;
-        if let Some(active) = &mut self.active {
+        let retire_active = if let Some(active) = &mut self.active {
             for (_, cancellation) in active.running.values() {
                 cancellation.cancel();
             }
@@ -146,11 +164,21 @@ impl Scheduler {
                     .into_iter()
                     .map(cancelled_event),
             );
+            let starting = std::mem::take(&mut active.starting);
+            self.events.retain(|event| {
+                !matches!(event, SchedulerEvent::Started { item_id, .. } if starting.contains_key(item_id))
+            });
             self.events.extend(
-                std::mem::take(&mut active.starting)
+                starting
                     .into_values()
                     .map(|(_, _, invocation)| cancelled_event(invocation)),
             );
+            active.running.is_empty()
+        } else {
+            false
+        };
+        if retire_active {
+            self.active = None;
         }
         while let Some(mut phase) = self.queued.pop_front() {
             self.events
@@ -159,8 +187,8 @@ impl Scheduler {
     }
 
     pub(crate) async fn next_event(&mut self) -> Option<SchedulerEvent> {
-        if let Some(event) = self.events.pop_front() {
-            return Some(event);
+        if !self.events.is_empty() {
+            return self.pop_event();
         }
 
         let completion = self.tasks.join_next().await?.ok()?;
@@ -180,11 +208,7 @@ impl Scheduler {
         } else {
             self.start_ready();
         }
-        let event = self.events.pop_front();
-        if self.is_idle() {
-            self.cancelled = false;
-        }
-        event
+        self.pop_event()
     }
 
     pub(crate) fn is_idle(&self) -> bool {
@@ -196,11 +220,11 @@ impl Scheduler {
 
     pub(crate) fn acknowledge_started(&mut self, item_id: ItemId) -> bool {
         let Some(active) = &mut self.active else {
-            return false;
+            return self.cancelled;
         };
         let Some((mutation_key, cancellation, invocation)) = active.starting.remove(&item_id)
         else {
-            return false;
+            return self.cancelled;
         };
         active.running.insert(item_id, (mutation_key, cancellation));
         self.tasks
@@ -216,11 +240,16 @@ impl Scheduler {
     }
 
     fn start_ready(&mut self) {
+        let max_concurrency = self.max_concurrency;
         let Some(active) = &mut self.active else {
             return;
         };
+        let mut available = max_concurrency
+            .saturating_sub(active.starting.len().saturating_add(active.running.len()));
         let mut pending = std::mem::take(&mut active.pending);
-        while let Some(invocation) = pending.pop_front() {
+        while available > 0
+            && let Some(invocation) = pending.pop_front()
+        {
             let blocked = invocation.mutation_key.as_ref().is_some_and(|key| {
                 active
                     .running
@@ -248,7 +277,17 @@ impl Scheduler {
             );
             self.events
                 .push_back(SchedulerEvent::Started { sequence, item_id });
+            available -= 1;
         }
+        active.pending.extend(pending);
+    }
+
+    fn pop_event(&mut self) -> Option<SchedulerEvent> {
+        let event = self.events.pop_front();
+        if event.is_some() && self.is_idle() {
+            self.cancelled = false;
+        }
+        event
     }
 }
 
@@ -314,21 +353,28 @@ fn execute_tool(
     arguments: ToolArguments,
     path: ResolvedPath,
     cancellation: &ToolCancellation,
+    edit_source_bytes: usize,
+    edit_result_bytes: usize,
 ) -> ToolResult {
     match arguments {
         ToolArguments::Read(arguments) => read_file(&arguments, &path),
         ToolArguments::Write(arguments) => {
             write_file_with_cancellation(&arguments, &path, cancellation)
         }
-        ToolArguments::Edit(arguments) => {
-            edit_file_with_cancellation(&arguments, &path, cancellation)
-        }
+        ToolArguments::Edit(arguments) => edit_file_with_cancellation(
+            &arguments,
+            &path,
+            cancellation,
+            edit_source_bytes,
+            edit_result_bytes,
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::num::NonZeroUsize;
     use std::sync::mpsc;
     use uuid::Uuid;
 
@@ -448,6 +494,97 @@ mod tests {
                 result: Err(ToolFailure::Cancelled),
                 ..
             })
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancellation_discards_queued_started_event_and_scheduler_is_reusable() {
+        let mut scheduler = Scheduler::new();
+        let cancelled = invocation(0, ToolEffect::Read, None, || Ok("cancelled".to_string()));
+        let cancelled_item_id = cancelled.item_id;
+        scheduler.admit(cancelled);
+
+        scheduler.cancel();
+
+        assert!(scheduler.acknowledge_started(cancelled_item_id));
+        assert!(matches!(
+            scheduler.next_event().await,
+            Some(SchedulerEvent::Finished {
+                sequence: 0,
+                result: Err(ToolFailure::Cancelled),
+                ..
+            })
+        ));
+        assert!(scheduler.is_idle());
+        assert_eq!(scheduler.next_event().await, None);
+
+        scheduler.admit(invocation(1, ToolEffect::Read, None, || {
+            Ok("reused".to_string())
+        }));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 1, .. })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished { sequence: 1, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn configured_concurrency_caps_started_and_running_reads() {
+        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::new(2).unwrap());
+        let (first_release, first_wait) = mpsc::channel::<()>();
+        let (second_release, second_wait) = mpsc::channel::<()>();
+        scheduler.admit(invocation(0, ToolEffect::Read, None, move || {
+            first_wait.recv().unwrap();
+            Ok("first".to_string())
+        }));
+        scheduler.admit(invocation(1, ToolEffect::Read, None, move || {
+            second_wait.recv().unwrap();
+            Ok("second".to_string())
+        }));
+        scheduler.admit(invocation(2, ToolEffect::Read, None, || {
+            Ok("third".to_string())
+        }));
+
+        let _ = next_scheduler_event(&mut scheduler).await;
+        let _ = next_scheduler_event(&mut scheduler).await;
+
+        let active = scheduler.active.as_ref().unwrap();
+        assert_eq!(active.starting.len() + active.running.len(), 2);
+        assert_eq!(active.pending.len(), 1);
+        assert!(scheduler.events.is_empty());
+        first_release.send(()).unwrap();
+        second_release.send(()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn completion_releases_slot_for_next_read() {
+        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
+        let (first_release, first_wait) = mpsc::channel();
+        scheduler.admit(invocation(0, ToolEffect::Read, None, move || {
+            first_wait.recv().unwrap();
+            Ok("first".to_string())
+        }));
+        scheduler.admit(invocation(1, ToolEffect::Read, None, || {
+            Ok("second".to_string())
+        }));
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 0, .. })
+        ));
+        assert!(scheduler.events.is_empty());
+
+        first_release.send(()).unwrap();
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished { sequence: 0, .. })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 1, .. })
         ));
     }
 

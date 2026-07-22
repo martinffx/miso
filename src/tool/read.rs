@@ -24,18 +24,18 @@ pub(crate) fn read_file(
         return Ok("File is empty.".to_string());
     }
 
-    let lines = text.lines().collect::<Vec<_>>();
     let start = usize::try_from(arguments.offset.saturating_sub(1)).unwrap_or(usize::MAX);
-    if start >= lines.len() {
+    let mut lines = text.lines().enumerate().skip(start);
+    let Some(first_line) = lines.next() else {
         return Ok(format!(
             "No lines available at offset {}.",
             arguments.offset
         ));
-    }
+    };
 
     let mut output = String::new();
     let mut next_offset = None;
-    for (index, line) in lines.iter().enumerate().skip(start) {
+    for (index, line) in std::iter::once(first_line).chain(lines) {
         if index - start >= usize::try_from(arguments.limit).unwrap_or(usize::MAX) {
             next_offset = Some(index as u64 + 1);
             break;
@@ -188,5 +188,28 @@ mod tests {
         .unwrap();
         assert!(many.len() <= 50 * 1024);
         assert!(many.contains("[truncated; use offset"));
+    }
+
+    #[test]
+    fn reads_dense_empty_lines_at_the_requested_offset() {
+        let workspace = tempdir().unwrap();
+        fs::write(
+            workspace.path().join("dense.txt"),
+            format!("{}last", "\n".repeat(10_000)),
+        )
+        .unwrap();
+        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+
+        let output = read_file(
+            &ReadArguments {
+                path: "dense.txt".to_string(),
+                offset: 10_000,
+                limit: 1,
+            },
+            &resolver.resolve("dense.txt").unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(output, "10000: \n... [truncated; use offset 10001]");
     }
 }

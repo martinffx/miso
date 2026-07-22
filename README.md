@@ -42,6 +42,13 @@ mode = "code"
 theme = "catppuccin"
 log_level = "info"
 file_reference_git_timeout_ms = 2000
+
+[tools.limits]
+arguments_bytes = 1048576
+calls_per_turn = 32
+concurrent_tools = 4
+edit_source_bytes = 10485760
+edit_result_bytes = 10485760
 ```
 
 Environment variables can override supported scalar settings:
@@ -53,6 +60,9 @@ Environment variables can override supported scalar settings:
 - `MISO_REASONING_EFFORT`
 
 `file_reference_git_timeout_ms` limits the background `git status` used to rank File References. It defaults to `2000`; if Git does not finish in time, File References remain available without Git-change ranking.
+
+`tools.limits` bounds provider-controlled tool workloads. All values must be greater
+than zero; omitted values use the defaults shown above.
 
 ## Prompt Modes
 
@@ -137,6 +147,8 @@ Tools do not list directories or support binary files, images, PDFs, shell
 execution, fuzzy edits, undo, or file watching. Workspace mutations execute without
 interactive approval. A crash after a mutation commits but before its result is
 persisted can leave the Session showing a cancelled tool even though the file changed.
+A write cancelled before commit does not create or replace its target, but parent
+directories created while preparing the write may remain.
 
 ## Themes
 
