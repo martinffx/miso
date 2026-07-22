@@ -2,6 +2,7 @@ use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure, WriteArguments};
 use std::fs;
 use std::io::Write;
 
+#[cfg(test)]
 pub(crate) fn write_file(
     arguments: &WriteArguments,
     path: &ResolvedPath,

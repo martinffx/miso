@@ -15,7 +15,6 @@ pub(crate) struct ToolDefinition {
     name: &'static str,
     description: &'static str,
     parameters: Value,
-    effect: ToolEffect,
 }
 
 impl ToolDefinition {
@@ -29,10 +28,6 @@ impl ToolDefinition {
 
     pub(crate) fn parameters(&self) -> &Value {
         &self.parameters
-    }
-
-    pub(crate) fn effect(&self) -> ToolEffect {
-        self.effect
     }
 }
 
@@ -130,7 +125,6 @@ impl ToolCatalog {
                     },
                     "required": ["path"]
                 }),
-                effect: ToolEffect::Read,
             },
             ToolDefinition {
                 name: "write",
@@ -144,7 +138,6 @@ impl ToolCatalog {
                     },
                     "required": ["path", "content"]
                 }),
-                effect: ToolEffect::Mutation,
             },
             ToolDefinition {
                 name: "edit",
@@ -160,7 +153,6 @@ impl ToolCatalog {
                     },
                     "required": ["path", "old_string", "new_string"]
                 }),
-                effect: ToolEffect::Mutation,
             },
         ];
         let validators = definitions

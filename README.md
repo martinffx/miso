@@ -121,6 +121,23 @@ Credential setup:
 - `OPENAI_API_KEY` can be used for the `openai_api_key` provider profile
 - `OPENROUTER_API_KEY` can be used for the `openrouter` provider profile
 
+## Workspace Tools
+
+Miso advertises native `read`, `write`, and exact-text `edit` tools to supported
+Providers. Tools operate only within the working directory captured at startup:
+paths that escape it, including traversal and symlink escapes, are rejected.
+`read` supports bounded UTF-8 text, while `write` creates or atomically replaces
+text files and `edit` replaces one exact match (or all matches when requested).
+
+Plan Mode advertises `read` only. Code Mode and custom Modes advertise all three
+tools. Tool calls and outputs are retained in the Session and Miso automatically
+continues the Assistant Turn after requested tools settle.
+
+Tools do not list directories or support binary files, images, PDFs, shell
+execution, fuzzy edits, undo, or file watching. Workspace mutations execute without
+interactive approval. A crash after a mutation commits but before its result is
+persisted can leave the Session showing a cancelled tool even though the file changed.
+
 ## Themes
 
 Available themes:

@@ -224,9 +224,18 @@
       "name": "End-to-End Verification",
       "tasks": [
         {
+          "id": "T18A",
+          "name": "Clear Tool feature lint debt",
+          "depends_on": ["T3", "T4", "T5", "T9", "T11", "T14", "T15", "T16", "T17"],
+          "inputs": ["Strict-Clippy output from T18", "Current internal Tool module exports", "Existing MisoAgent construction boundary"],
+          "description": "Remove unused internal Tool exports and metadata left by the completed Tool implementation, and compile test-only write/edit convenience wrappers only for unit tests. Replace the multi-argument application startup boundary with an AppOpts struct. Do not alter Tool contracts, scheduling, workspace effects, or application startup behavior.",
+          "files": {"create": [], "modify": ["src/tool/mod.rs", "src/tool/catalog.rs", "src/tool/edit.rs", "src/tool/write.rs", "src/app.rs", "src/main.rs"]},
+          "validation": {"tests": ["Run the full test suite after removing dead internal APIs", "Run strict Clippy across all targets and features"], "acceptance": ["Tool and application behavior is unchanged", "cargo test, formatting, and strict Clippy pass"]}
+        },
+        {
           "id": "T18",
           "name": "Verify the complete Tool loop",
-          "depends_on": ["T3", "T4", "T5", "T9", "T11", "T14", "T15", "T16", "T17"],
+          "depends_on": ["T3", "T4", "T5", "T9", "T11", "T14", "T15", "T16", "T17", "T18A"],
           "inputs": ["Completed Tool implementation", "Existing scripted Provider harness"],
           "description": "Add end-to-end coverage for advertisement, streamed calls, workspace effects, durable snapshots, native outputs, continuations, recovery, Mode policy, and failures. Document the shipped capability and limitations.",
           "files": {"create": [], "modify": ["tests/agent_loop.rs", "README.md", "docs/specs/2026-07-21-read-write-edit-tools/design.md"]},

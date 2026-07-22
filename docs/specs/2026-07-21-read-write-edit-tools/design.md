@@ -211,9 +211,10 @@ The Agent Loop remains the owner of Session and Assistant Turn lifecycle. It:
 ### Tool Catalog
 
 The Tool Catalog owns deterministic `read`, `write`, and `edit` definitions. Each
-definition has a stable name, description, exact JSON Schema, decoded argument
-type, and execution effect (`Read` or `Mutation`). The same canonical schema is
-used for Provider advertisement and local runtime validation.
+definition has a stable name, description, exact JSON Schema, and decoded argument
+type. The same canonical schema is used for Provider advertisement and local runtime
+validation. The Scheduler derives each execution effect (`Read` or `Mutation`) from
+the validated typed arguments.
 
 No plugin or general registry abstraction is introduced in this slice. Direct name
 matching is sufficient for the three built-in tools.
@@ -603,3 +604,37 @@ avoids competing continuations and timing-dependent history.
   before continuation.
 - Fuzzy editing, `apply_patch`, undo, formatter, LSP, and file-watcher integration
   are deferred.
+
+## Implementation Notes
+
+- T18 adds a scripted Agent integration test covering read, write, and edit against
+  an isolated workspace, durable Tool Items, native continuation inputs, and final
+  Assistant Turn completion.
+- The README documents the shipped workspace boundary, Mode visibility policy,
+  automatic continuation behavior, and operational limitations.
+
+## Plan Revision
+
+### T18A: Clear Tool Feature Lint Debt
+
+**Inputs:** Strict-Clippy output from T18, current internal Tool module exports, and
+the existing `MisoAgent` construction boundary.
+
+**Description:** Remove unused internal Tool exports and metadata left by the
+completed Tool implementation, and compile test-only write/edit convenience wrappers
+only for unit tests. Replace the multi-argument application startup boundary with an
+`AppOpts` struct. Do not alter Tool contracts, scheduling, workspace effects, or
+application startup behavior.
+
+**Files:** Modify `src/tool/mod.rs`, `src/tool/catalog.rs`, `src/tool/edit.rs`,
+`src/tool/write.rs`, `src/app.rs`, and `src/main.rs`. Create no files.
+
+**Validation:** The full test suite passes, formatting is clean, and
+`cargo clippy --all-targets --all-features --locked -- -D warnings` reports no
+warnings.
+
+T18's scripted Agent test also includes an outside-workspace failure alongside
+successful calls and verifies that it remains a native output and does not prevent the
+Assistant Continuation. Recovery remains validated at the durable SessionRuntime
+boundary, where stored open Tool Items are cancelled without rerunning filesystem
+effects.

@@ -2,6 +2,7 @@ use crate::tool::{EditArguments, ResolvedPath, ToolCancellation, ToolFailure};
 use std::fs;
 use std::io::Write;
 
+#[cfg(test)]
 pub(crate) fn edit_file(
     arguments: &EditArguments,
     path: &ResolvedPath,

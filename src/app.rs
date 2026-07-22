@@ -159,6 +159,10 @@ pub struct MisoAgent {
 }
 
 impl MisoAgent {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Agent startup dependencies are explicit and constructing a second inputs struct adds no domain value."
+    )]
     pub fn new(
         provider: ActiveProvider,
         initial_settings: CallSettings,
