@@ -17,7 +17,10 @@ cargo run -- auth openrouter
 cargo test
 ```
 
-Plain `cargo run` starts a new session. `cargo run -- --continue` opens the most recently updated session in the current project. `cargo run -- --resume <session-id>` opens one exact full-UUID session in the current project.
+Plain `cargo run` starts a new session. `cargo run -- --continue` opens the most
+recently updated session in the current project.
+`cargo run -- --resume <session-id>` opens one exact full-UUID session in the
+current project.
 
 ## Configuration
 
