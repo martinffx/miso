@@ -72,6 +72,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                 &mut active_mode_id,
                 &instruction_set,
                 &mut allow_startup_call,
+                &mut scheduler,
             )
             .await?
             {
@@ -105,6 +106,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                             &prompt_modes,
                             &mut active_mode_id,
                             &mut allow_startup_call,
+                            &mut scheduler,
                         ).await? {
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => break,
@@ -116,6 +118,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
+                            &mut allow_startup_call,
                             scheduler_event,
                         ).await {
                             return Ok(());
@@ -143,6 +146,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                 &prompt_modes,
                 &mut active_mode_id,
                 &mut allow_startup_call,
+                &mut scheduler,
             )
             .await?
             {
@@ -165,6 +169,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                     &prompt_modes,
                     &mut active_mode_id,
                     &mut allow_startup_call,
+                    &mut scheduler,
                 ).await? {
                     StreamCommandAction::Continue => {}
                     StreamCommandAction::DropStream => active_stream = None,
@@ -179,7 +184,14 @@ pub async fn agent_task_with_modes<P: Provider>(
                 }
             }
             scheduler_event = scheduler.next_event(), if !scheduler.is_idle() => {
-                if !handle_scheduler_event(&mut session, &mut session_runtime, &event_tx, &mut scheduler, scheduler_event).await {
+                if !handle_scheduler_event(
+                    &mut session,
+                    &mut session_runtime,
+                    &event_tx,
+                    &mut scheduler,
+                    &mut allow_startup_call,
+                    scheduler_event,
+                ).await {
                     return Ok(());
                 }
             }
@@ -207,6 +219,7 @@ async fn wait_for_stream_start<P: Provider>(
     active_mode_id: &mut String,
     instruction_set: &InstructionSet,
     allow_startup_call: &mut bool,
+    scheduler: &mut Scheduler,
 ) -> Result<StartupAction, AgentError> {
     let continuation_start = session.has_assistant_continuation_ready();
 
@@ -250,6 +263,7 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::Cancel) => {
+                        scheduler.cancel();
                         if continuation_start {
                             let _ = session.cancel_running_tool_items();
                             session.interrupt_assistant_turn();
@@ -265,6 +279,7 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Aborted);
                     }
                     Some(Command::Shutdown) => {
+                        scheduler.cancel();
                         if continuation_start {
                             let _ = session.cancel_running_tool_items();
                             session.interrupt_assistant_turn();
@@ -275,6 +290,7 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Shutdown);
                     }
                     Some(Command::NewSession) => {
+                        scheduler.cancel();
                         if continuation_start {
                             let _ = session.cancel_running_tool_items();
                             session.interrupt_assistant_turn();
@@ -316,6 +332,7 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::SwitchSession(session_id)) => {
+                        scheduler.cancel();
                         if continuation_start {
                             let _ = session.cancel_running_tool_items();
                             session.interrupt_assistant_turn();
@@ -346,6 +363,7 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Aborted);
                     }
                     None => {
+                        scheduler.cancel();
                         if continuation_start {
                             let _ = session.cancel_running_tool_items();
                             session.interrupt_assistant_turn();
@@ -382,6 +400,7 @@ async fn process_idle_command(
     prompt_modes: &PromptModeRegistry,
     active_mode_id: &mut String,
     allow_startup_call: &mut bool,
+    scheduler: &mut Scheduler,
 ) -> Result<IdleAction, AgentError> {
     match cmd {
         Command::Enqueue(msg) => {
@@ -422,6 +441,7 @@ async fn process_idle_command(
         }
         Command::Cancel => {
             if session.has_active_assistant_turn() {
+                scheduler.cancel();
                 let _ = session.cancel_running_tool_items();
                 session.interrupt_assistant_turn();
                 *allow_startup_call = session.has_pending_user_turn();
@@ -433,10 +453,14 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::Shutdown => {
+            scheduler.cancel();
             shutdown_without_stream(session, session_runtime, event_tx).await?;
             Ok(IdleAction::Shutdown)
         }
         Command::NewSession => {
+            scheduler.cancel();
+            let _ = session.cancel_running_tool_items();
+            session.interrupt_assistant_turn();
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
             }
@@ -473,23 +497,28 @@ async fn process_idle_command(
             }
             Ok(IdleAction::Continue)
         }
-        Command::SwitchSession(session_id) => match session_runtime.switch_to(session_id) {
-            Ok(mut next_session) => {
-                next_session.replace_settings(runtime_settings.clone());
-                *session = next_session;
-                *allow_startup_call = has_user_turn_provider_start(session);
-                if !send_snapshot(event_tx, session).await {
-                    return Ok(IdleAction::Shutdown);
+        Command::SwitchSession(session_id) => {
+            scheduler.cancel();
+            let _ = session.cancel_running_tool_items();
+            session.interrupt_assistant_turn();
+            match session_runtime.switch_to(session_id) {
+                Ok(mut next_session) => {
+                    next_session.replace_settings(runtime_settings.clone());
+                    *session = next_session;
+                    *allow_startup_call = has_user_turn_provider_start(session);
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                    Ok(IdleAction::Continue)
                 }
-                Ok(IdleAction::Continue)
-            }
-            Err(err) => {
-                if !send_error(event_tx, AgentError::Other(err.to_string())).await {
-                    return Ok(IdleAction::Shutdown);
+                Err(err) => {
+                    if !send_error(event_tx, AgentError::Other(err.to_string())).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                    Ok(IdleAction::Continue)
                 }
-                Ok(IdleAction::Continue)
             }
-        },
+        }
     }
 }
 
@@ -509,6 +538,7 @@ async fn process_stream_command(
     prompt_modes: &PromptModeRegistry,
     active_mode_id: &mut String,
     allow_startup_call: &mut bool,
+    scheduler: &mut Scheduler,
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
         Some(Command::Enqueue(msg)) => {
@@ -531,6 +561,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::Cancel) => {
+            scheduler.cancel();
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
                 recover_startup_gap_user_turn(session);
                 *allow_startup_call = false;
@@ -546,6 +577,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::DropStream)
         }
         Some(Command::Shutdown) => {
+            scheduler.cancel();
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
                 recover_startup_gap_user_turn(session);
             } else {
@@ -557,6 +589,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Shutdown)
         }
         Some(Command::NewSession) => {
+            scheduler.cancel();
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
                 recover_startup_gap_user_turn(session);
             } else {
@@ -598,6 +631,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::SwitchSession(session_id)) => {
+            scheduler.cancel();
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
                 recover_startup_gap_user_turn(session);
             } else {
@@ -626,6 +660,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::DropStream)
         }
         None => {
+            scheduler.cancel();
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
                 recover_startup_gap_user_turn(session);
             } else {
@@ -683,6 +718,7 @@ async fn handle_scheduler_event(
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     scheduler: &mut Scheduler,
+    allow_startup_call: &mut bool,
     event: Option<SchedulerEvent>,
 ) -> bool {
     match event {
@@ -718,9 +754,18 @@ async fn handle_scheduler_event(
                 if session
                     .finish_provider_tool_item(item_id, status, output)
                     .is_err()
-                    || persist_required(session_runtime, session, event_tx)
-                        .await
-                        .is_err()
+                {
+                    return false;
+                }
+                if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                    session.interrupt_assistant_turn();
+                    *allow_startup_call = true;
+                } else if session.has_assistant_continuation_ready() {
+                    *allow_startup_call = true;
+                }
+                if persist_required(session_runtime, session, event_tx)
+                    .await
+                    .is_err()
                 {
                     return false;
                 }
@@ -838,9 +883,17 @@ async fn handle_stream_event(
         }
         Some(ProviderEvent::Done { stop_reason }) => {
             accept_submitting_turn_on_first_provider_event(session);
+            let had_tool_calls = tool_calls.has_calls();
             tool_calls.fail_incomplete(session);
-            if session.has_open_tool_item() || tool_calls.has_calls() {
+            tool_calls.clear();
+            if session.has_open_tool_item() || had_tool_calls {
                 let _ = session.await_tool_response();
+                if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                    session.interrupt_assistant_turn();
+                    *allow_startup_call = true;
+                } else if session.has_assistant_continuation_ready() {
+                    *allow_startup_call = true;
+                }
             } else {
                 let _ = session.finalize_assistant_turn();
                 *allow_startup_call = session.has_pending_user_turn();
@@ -865,6 +918,7 @@ async fn handle_stream_event(
                 }
                 return StreamEventAction::DropStream;
             }
+            scheduler.cancel();
             let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             *allow_startup_call = session.has_pending_user_turn();
@@ -887,6 +941,7 @@ async fn handle_stream_event(
                 }
                 return StreamEventAction::DropStream;
             }
+            scheduler.cancel();
             let _ = session.cancel_running_tool_items();
             session.interrupt_assistant_turn();
             *allow_startup_call = session.has_pending_user_turn();
@@ -928,6 +983,15 @@ impl ToolCallAssembly {
 
     fn has_calls(&self) -> bool {
         !self.item_ids.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.item_ids.clear();
+        self.call_ids.clear();
+        self.arguments.clear();
+        self.completed.clear();
+        self.sequences.clear();
+        self.next_sequence = 0;
     }
 
     fn start(&mut self, session: &mut Session, item_id: String, call_id: String, name: String) {

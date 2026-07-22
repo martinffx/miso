@@ -29,7 +29,7 @@ The rendered session grouping for one durable assistant Item, shown as header pl
 _Avoid_: Event card, because Event refers to a live runtime signal.
 
 **ItemKind**:
-The UI-only visual classification used to style an ItemCard, such as thinking, shell, search, read, or edit.
+The UI-only visual classification used to style an ItemCard, such as thinking, shell, search, read, write, or edit.
 _Avoid_: EventKind, because Event refers to a live runtime signal.
 
 **AnswerBlock**:

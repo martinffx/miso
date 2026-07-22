@@ -133,9 +133,12 @@ impl Scheduler {
     }
 
     pub(crate) fn cancel(&mut self) {
+        if self.is_idle() {
+            return;
+        }
         self.cancelled = true;
         if let Some(active) = &mut self.active {
-            for (_, (_, cancellation)) in &active.running {
+            for (_, cancellation) in active.running.values() {
                 cancellation.cancel();
             }
             self.events.extend(
@@ -177,7 +180,11 @@ impl Scheduler {
         } else {
             self.start_ready();
         }
-        self.events.pop_front()
+        let event = self.events.pop_front();
+        if self.is_idle() {
+            self.cancelled = false;
+        }
+        event
     }
 
     pub(crate) fn is_idle(&self) -> bool {

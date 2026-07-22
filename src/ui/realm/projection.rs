@@ -61,6 +61,7 @@ pub(crate) enum ItemKind {
     Shell,
     Search,
     Read,
+    Write,
     Edit,
     Web,
     Docs,
@@ -143,10 +144,9 @@ impl ItemKind {
             Self::Search
         } else if normalized.starts_with("read") || normalized.starts_with("view") {
             Self::Read
-        } else if normalized.starts_with("edit")
-            || normalized.starts_with("write")
-            || normalized.starts_with("apply_patch")
-        {
+        } else if normalized.starts_with("write") {
+            Self::Write
+        } else if normalized.starts_with("edit") || normalized.starts_with("apply_patch") {
             Self::Edit
         } else if normalized.starts_with("web") || normalized.starts_with("fetch") {
             Self::Web
@@ -345,6 +345,7 @@ fn tool_title(name: &str, kind: ItemKind) -> String {
         ItemKind::Shell => "shell".to_string(),
         ItemKind::Search => "search".to_string(),
         ItemKind::Read => "read".to_string(),
+        ItemKind::Write => "write".to_string(),
         ItemKind::Edit => "edit".to_string(),
         ItemKind::Web => "web".to_string(),
         ItemKind::Docs => "docs".to_string(),
@@ -830,6 +831,7 @@ fn item_kind_style(kind: ItemKind, theme: &UiTheme) -> Style {
         ItemKind::Shell => theme.shell_accent,
         ItemKind::Search => theme.search_accent,
         ItemKind::Read => theme.read_accent,
+        ItemKind::Write => theme.edit_accent,
         ItemKind::Edit => theme.edit_accent,
         ItemKind::Web => theme.web_accent,
         ItemKind::Docs => theme.docs_accent,
@@ -1532,6 +1534,7 @@ mod tests {
         assert_eq!(ItemKind::from_tool_name("bash"), ItemKind::Shell);
         assert_eq!(ItemKind::from_tool_name("search-files"), ItemKind::Search);
         assert_eq!(ItemKind::from_tool_name("read_text_file"), ItemKind::Read);
+        assert_eq!(ItemKind::from_tool_name("write_file"), ItemKind::Write);
         assert_eq!(ItemKind::from_tool_name("apply_patch"), ItemKind::Edit);
         assert_eq!(ItemKind::from_tool_name("webfetch"), ItemKind::Web);
         assert_eq!(
@@ -1545,6 +1548,44 @@ mod tests {
         );
         assert_eq!(ItemKind::from_tool_name("error"), ItemKind::Error);
         assert_eq!(ItemKind::from_tool_name("mystery-tool"), ItemKind::Unknown);
+    }
+
+    #[test]
+    fn write_and_edit_tool_cards_are_visibly_distinct() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![
+                Item::Tool(ToolItem {
+                    id: Uuid::new_v4(),
+                    provider_item_id: Some("fc_write".to_string()),
+                    call_id: Some("call_write".to_string()),
+                    name: "write".to_string(),
+                    status: ToolItemStatus::Completed,
+                    input: "{\"path\":\"new.txt\"}".to_string(),
+                    output: Some("created new.txt".to_string()),
+                }),
+                Item::Tool(ToolItem {
+                    id: Uuid::new_v4(),
+                    provider_item_id: Some("fc_edit".to_string()),
+                    call_id: Some("call_edit".to_string()),
+                    name: "edit".to_string(),
+                    status: ToolItemStatus::Completed,
+                    input: "{\"path\":\"old.txt\"}".to_string(),
+                    output: Some("updated old.txt".to_string()),
+                }),
+            ],
+        ));
+
+        let blocks = project_session_blocks(&session);
+
+        let [RenderBlock::ItemCard(write), RenderBlock::ItemCard(edit)] = blocks.blocks.as_slice()
+        else {
+            panic!("expected write and edit cards");
+        };
+        assert_eq!(write.title, "write");
+        assert_eq!(edit.title, "edit");
+        assert_ne!(write.kind, edit.kind);
     }
 
     #[test]
@@ -1564,6 +1605,10 @@ mod tests {
         assert_eq!(
             BadgeRender::from_status(ToolItemStatus::Failed),
             BadgeRender::new("failed", BadgeTone::Bad)
+        );
+        assert_eq!(
+            BadgeRender::from_status(ToolItemStatus::Cancelled),
+            BadgeRender::new("cancelled", BadgeTone::Warn)
         );
     }
 

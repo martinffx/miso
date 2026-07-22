@@ -2,7 +2,7 @@ use crate::agent::types::{
     AssistantTurn, Item, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurnStatus,
 };
 use crate::instructions::InstructionSet;
-use crate::prompt::{PromptMode, SystemContext};
+use crate::prompt::{PLAN_MODE_ID, PromptMode, SystemContext};
 
 const MAX_TOOL_INPUT_CHARS: usize = 8_000;
 const MAX_TOOL_OUTPUT_CHARS: usize = 24_000;
@@ -36,6 +36,7 @@ pub enum PromptTurn {
 pub struct PromptProjection {
     system_context: SystemContext,
     turns: Vec<PromptTurn>,
+    tool_names: Vec<String>,
 }
 
 impl PromptProjection {
@@ -43,7 +44,13 @@ impl PromptProjection {
         Self {
             system_context,
             turns,
+            tool_names: all_tool_names(),
         }
+    }
+
+    pub fn with_tool_names(mut self, tool_names: Vec<String>) -> Self {
+        self.tool_names = tool_names;
+        self
     }
 
     pub fn system_context(&self) -> &SystemContext {
@@ -52,6 +59,14 @@ impl PromptProjection {
 
     pub fn turns(&self) -> &[PromptTurn] {
         &self.turns
+    }
+
+    pub fn tool_names(&self) -> Vec<String> {
+        self.tool_names.clone()
+    }
+
+    pub(crate) fn has_tool(&self, name: &str) -> bool {
+        self.tool_names.iter().any(|tool_name| tool_name == name)
     }
 }
 
@@ -63,6 +78,19 @@ pub fn prompt_projection_for_pending_call_with_instructions(
     let system_context =
         SystemContext::from_prompt_body_and_instructions(mode.prompt(), instructions);
     PromptProjection::new(system_context, prompt_turns_for_pending_call(session))
+        .with_tool_names(tool_names_for_mode(mode))
+}
+
+fn tool_names_for_mode(mode: &PromptMode) -> Vec<String> {
+    if mode.id() == PLAN_MODE_ID {
+        vec!["read".to_string()]
+    } else {
+        all_tool_names()
+    }
+}
+
+fn all_tool_names() -> Vec<String> {
+    vec!["read".to_string(), "write".to_string(), "edit".to_string()]
 }
 
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
@@ -468,6 +496,25 @@ mod tests {
             prompt_projection_for_pending_call_with_instructions(&mode, &instructions, &session);
 
         assert_eq!(projection.system_context().rendered(), "review prompt\n");
+    }
+
+    #[test]
+    fn prompt_projection_limits_plan_mode_to_read_and_keeps_custom_modes_full_access() {
+        let session = Session::default();
+        let instructions = InstructionSet::default();
+        let plan = PromptMode::new("plan", "Plan", "plan").unwrap();
+        let custom = PromptMode::new("review", "Review", "review").unwrap();
+
+        assert_eq!(
+            prompt_projection_for_pending_call_with_instructions(&plan, &instructions, &session)
+                .tool_names(),
+            ["read"]
+        );
+        assert_eq!(
+            prompt_projection_for_pending_call_with_instructions(&custom, &instructions, &session)
+                .tool_names(),
+            ["read", "write", "edit"]
+        );
     }
 
     #[test]
