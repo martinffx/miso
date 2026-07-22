@@ -718,6 +718,31 @@ impl Session {
         })
     }
 
+    pub fn provider_tool_item_by_provider_item_id(
+        &self,
+        provider_item_id: &str,
+    ) -> Option<&ToolItem> {
+        self.open_assistant_turn()?.items.iter().find_map(|item| match item {
+            Item::Tool(tool) if tool.provider_item_id.as_deref() == Some(provider_item_id) => {
+                Some(tool)
+            }
+            Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+        })
+    }
+
+    pub fn set_provider_tool_item_input_by_provider_item_id(
+        &mut self,
+        provider_item_id: &str,
+        input: impl Into<String>,
+    ) -> Result<ItemId, ToolItemUpdateError> {
+        let tool = self.provider_tool_item_by_provider_item_id_mut(provider_item_id)?;
+        if tool.status != ToolItemStatus::Pending {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        tool.input = input.into();
+        Ok(tool.id)
+    }
+
     fn provider_tool_item_mut(
         &mut self,
         tool_item_id: ItemId,
@@ -730,6 +755,27 @@ impl Session {
             .iter_mut()
             .find_map(|item| match item {
                 Item::Tool(tool) if tool.id == tool_item_id && tool.provider_item_id.is_some() => {
+                    Some(tool)
+                }
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
+            .ok_or(ToolItemUpdateError::UnknownToolItem)
+    }
+
+    fn provider_tool_item_by_provider_item_id_mut(
+        &mut self,
+        provider_item_id: &str,
+    ) -> Result<&mut ToolItem, ToolItemUpdateError> {
+        let assistant = self
+            .open_assistant_turn_mut()
+            .ok_or(ToolItemUpdateError::NoActiveAssistantTurn)?;
+        assistant
+            .items
+            .iter_mut()
+            .find_map(|item| match item {
+                Item::Tool(tool)
+                    if tool.provider_item_id.as_deref() == Some(provider_item_id) =>
+                {
                     Some(tool)
                 }
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
@@ -1524,6 +1570,54 @@ mod tests {
         assert_eq!(tool.call_id.as_deref(), Some("call_1"));
         assert_eq!(tool.status, ToolItemStatus::Completed);
         assert_eq!(tool.output.as_deref(), Some("Read lines 1-1."));
+    }
+
+    #[test]
+    fn provider_tool_items_can_be_found_and_updated_by_provider_item_id() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let tool_id = session
+            .append_provider_tool_call("fc_1", "call_1", "read", "")
+            .unwrap();
+
+        session
+            .set_provider_tool_item_input_by_provider_item_id(
+                "fc_1",
+                "{\"path\":\"src/lib.rs\"}",
+            )
+            .unwrap();
+
+        let tool = session
+            .provider_tool_item_by_provider_item_id("fc_1")
+            .unwrap();
+        assert_eq!(tool.id, tool_id);
+        assert_eq!(tool.input, "{\"path\":\"src/lib.rs\"}");
+    }
+
+    #[test]
+    fn provider_tool_item_lookup_uses_the_open_assistant_turn() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let first = session
+            .append_provider_tool_call("fc_1", "call_1", "read", "first")
+            .unwrap();
+        session.start_provider_tool_item(first).unwrap();
+        session
+            .finish_provider_tool_item(first, ToolItemStatus::Completed, "done")
+            .unwrap();
+        session.finalize_assistant_turn().unwrap();
+
+        session.start_assistant_turn();
+        let second = session
+            .append_provider_tool_call("fc_1", "call_2", "read", "second")
+            .unwrap();
+
+        assert_eq!(
+            session
+                .provider_tool_item_by_provider_item_id("fc_1")
+                .map(|tool| tool.id),
+            Some(second)
+        );
     }
 
     #[test]
