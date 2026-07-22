@@ -185,7 +185,7 @@ async fn agent_task<P: Provider + Send + 'static>(
         PromptModeRegistry::built_in(),
         "code".to_string(),
         InstructionSet::default(),
-        std::path::PathBuf::from("/tmp/projects/miso"),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
     )
     .await
 }
@@ -438,6 +438,22 @@ fn assistant_turn_ended_at(turn: &Turn) -> Option<Option<chrono::DateTime<Utc>>>
     }
 }
 
+fn provider_tool_items(turn: &Turn) -> Vec<&miso::agent::types::ToolItem> {
+    match turn {
+        Turn::Assistant(assistant) => assistant
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                miso::agent::types::Item::Tool(tool) => Some(tool),
+                miso::agent::types::Item::Response(_) | miso::agent::types::Item::Reasoning(_) => {
+                    None
+                }
+            })
+            .collect(),
+        Turn::User(_) | Turn::Summary(_) => Vec::new(),
+    }
+}
+
 fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
     match turn {
         Turn::User(user) => Some(user.status()),
@@ -493,6 +509,157 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
         assistant_turn_status(&session.turns()[1]),
         Some(TurnStatus::Finalized)
     );
+}
+
+#[tokio::test]
+async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            ProviderEvent::ToolCallStarted {
+                item_id: "fc_1".to_string(),
+                call_id: "call_1".to_string(),
+                name: "read".to_string(),
+            },
+            ProviderEvent::ToolCallArgumentsDelta {
+                item_id: "fc_1".to_string(),
+                delta: r#"{"path":"src/"#.to_string(),
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "fc_1".to_string(),
+                arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
+            },
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ])],
+        ProviderObservations::default(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("test")))
+        .unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status)
+            == Some(TurnStatus::AwaitingToolResponse)
+            && provider_tool_items(&session.turns()[1])
+                .first()
+                .is_some_and(|tool| tool.status() == ToolItemStatus::Completed)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert!(!session.has_open_tool_item());
+    let tools = provider_tool_items(&session.turns()[1]);
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].provider_item_id(), Some("fc_1"));
+    assert_eq!(tools[0].call_id(), Some("call_1"));
+    assert_eq!(tools[0].name(), "read");
+    assert_eq!(tools[0].input(), r#"{"path":"src/lib.rs"}"#);
+    assert_eq!(tools[0].status(), ToolItemStatus::Completed);
+    assert!(tools[0].output().is_some());
+    assert_eq!(
+        assistant_turn_status(&session.turns()[1]),
+        Some(TurnStatus::AwaitingToolResponse)
+    );
+    let persisted = store.read(session.id()).unwrap();
+    assert_eq!(
+        provider_tool_items(&persisted.session.turns()[1])[0].status(),
+        ToolItemStatus::Completed
+    );
+}
+
+#[tokio::test]
+async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan_items() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let start = |item_id: &str, call_id: &str, name: &str| ProviderEvent::ToolCallStarted {
+        item_id: item_id.to_string(),
+        call_id: call_id.to_string(),
+        name: name.to_string(),
+    };
+    let done = |item_id: &str, arguments: &str| ProviderEvent::ToolCallArgumentsDone {
+        item_id: item_id.to_string(),
+        arguments: arguments.to_string(),
+    };
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            start("valid", "call_valid", "read"),
+            done("valid", r#"{"path":"src/lib.rs"}"#),
+            start("unknown", "call_unknown", "missing"),
+            done("unknown", "{}"),
+            start("malformed", "call_malformed", "read"),
+            done("malformed", "{"),
+            start("schema", "call_schema", "read"),
+            done("schema", "{}"),
+            start("incomplete", "call_incomplete", "read"),
+            start("matching", "call_matching", "read"),
+            done("matching", r#"{"path":"src/lib.rs"}"#),
+            done("matching", r#"{"path":"src/lib.rs"}"#),
+            start("conflicting", "call_conflicting", "read"),
+            done("conflicting", r#"{"path":"src/lib.rs"}"#),
+            done("conflicting", r#"{"path":"README.md"}"#),
+            start("duplicate", "call_duplicate", "read"),
+            start("duplicate", "call_duplicate", "read"),
+            ProviderEvent::ToolCallArgumentsDelta {
+                item_id: "orphan".to_string(),
+                delta: "{}".to_string(),
+            },
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ])],
+        ProviderObservations::default(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("test")))
+        .unwrap();
+
+    let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status)
+            == Some(TurnStatus::AwaitingToolResponse)
+            && provider_tool_items(&session.turns()[1]).len() == 8
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let tools = provider_tool_items(&session.turns()[1]);
+    assert_eq!(tools.len(), 8);
+    assert_eq!(tools[0].status(), ToolItemStatus::Pending);
+    assert_eq!(tools[1].status(), ToolItemStatus::Failed);
+    assert_eq!(
+        tools[1].output(),
+        Some("Error [unknown_tool]: invalid tool arguments.")
+    );
+    assert_eq!(tools[2].status(), ToolItemStatus::Failed);
+    assert_eq!(tools[3].status(), ToolItemStatus::Failed);
+    assert_eq!(tools[4].status(), ToolItemStatus::Failed);
+    assert_eq!(tools[5].status(), ToolItemStatus::Pending);
+    assert_eq!(tools[6].status(), ToolItemStatus::Failed);
+    assert_eq!(tools[7].status(), ToolItemStatus::Failed);
 }
 
 #[tokio::test]

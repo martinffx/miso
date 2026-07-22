@@ -119,6 +119,32 @@ pub struct ToolItem {
     pub(crate) output: Option<String>,
 }
 
+impl ToolItem {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn provider_item_id(&self) -> Option<&str> {
+        self.provider_item_id.as_deref()
+    }
+
+    pub fn call_id(&self) -> Option<&str> {
+        self.call_id.as_deref()
+    }
+
+    pub fn status(&self) -> ToolItemStatus {
+        self.status
+    }
+
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    pub fn output(&self) -> Option<&str> {
+        self.output.as_deref()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToolItemStatus {
     Pending,
@@ -722,12 +748,15 @@ impl Session {
         &self,
         provider_item_id: &str,
     ) -> Option<&ToolItem> {
-        self.open_assistant_turn()?.items.iter().find_map(|item| match item {
-            Item::Tool(tool) if tool.provider_item_id.as_deref() == Some(provider_item_id) => {
-                Some(tool)
-            }
-            Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
-        })
+        self.open_assistant_turn()?
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Tool(tool) if tool.provider_item_id.as_deref() == Some(provider_item_id) => {
+                    Some(tool)
+                }
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
     }
 
     pub fn set_provider_tool_item_input_by_provider_item_id(
@@ -773,9 +802,7 @@ impl Session {
             .items
             .iter_mut()
             .find_map(|item| match item {
-                Item::Tool(tool)
-                    if tool.provider_item_id.as_deref() == Some(provider_item_id) =>
-                {
+                Item::Tool(tool) if tool.provider_item_id.as_deref() == Some(provider_item_id) => {
                     Some(tool)
                 }
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
@@ -1581,10 +1608,7 @@ mod tests {
             .unwrap();
 
         session
-            .set_provider_tool_item_input_by_provider_item_id(
-                "fc_1",
-                "{\"path\":\"src/lib.rs\"}",
-            )
+            .set_provider_tool_item_input_by_provider_item_id("fc_1", "{\"path\":\"src/lib.rs\"}")
             .unwrap();
 
         let tool = session

@@ -195,9 +195,7 @@ impl Scheduler {
         else {
             return false;
         };
-        active
-            .running
-            .insert(item_id, (mutation_key, cancellation));
+        active.running.insert(item_id, (mutation_key, cancellation));
         self.tasks
             .spawn_blocking(move || Completion::from(invocation));
         true
@@ -241,10 +239,8 @@ impl Scheduler {
                     invocation,
                 ),
             );
-            self.events.push_back(SchedulerEvent::Started {
-                sequence,
-                item_id,
-            });
+            self.events
+                .push_back(SchedulerEvent::Started { sequence, item_id });
         }
     }
 }
@@ -399,7 +395,10 @@ mod tests {
             scheduler.next_event().await,
             Some(SchedulerEvent::Started { item_id: event_item_id, .. }) if event_item_id == item_id
         ));
-        assert!(matches!(executed_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(
+            executed_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
 
         scheduler.acknowledge_started(item_id);
 
