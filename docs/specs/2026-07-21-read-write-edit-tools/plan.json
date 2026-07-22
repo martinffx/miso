@@ -75,6 +75,15 @@
           "description": "Extend the T6 Scheduler with cancellation. Cancel queued work without starting it and request cancellation for active work. Reads and mutations check cancellation at defined safe points; mutations already in their commit section must finish. Every admitted invocation must settle exactly once through the existing Finished event.",
           "files": {"create": [], "modify": ["src/tool/scheduler.rs", "src/tool/write.rs", "src/tool/edit.rs"]},
           "validation": {"tests": ["Cover queued cancellation, active read cancellation, and mutation cancellation before commit", "Cover mutation completion after commit begins and full phase drainage"], "acceptance": ["Cancelled work never starts a continuation", "Each admitted invocation has one terminal event"]}
+        },
+        {
+          "id": "T7A",
+          "name": "Gate Scheduler execution on the Running checkpoint",
+          "depends_on": ["T7"],
+          "inputs": ["Scheduler Started event", "Durable Running checkpoint requirement"],
+          "description": "Require the Agent to acknowledge each Started event before its invocation can enter filesystem execution. Preserve existing cancellation and exactly-once settlement guarantees.",
+          "files": {"create": [], "modify": ["src/tool/scheduler.rs", "src/tool/mod.rs"]},
+          "validation": {"tests": ["Verify an invocation cannot execute before acknowledgement", "Verify acknowledgement preserves phase ordering and exactly-once terminal settlement"], "acceptance": ["Filesystem execution begins only after the Running checkpoint can be persisted", "Cancellation behavior remains unchanged"]}
         }
       ]
     },
@@ -90,6 +99,15 @@
           "description": "Add optional Provider item and call IDs with Serde defaults and Session APIs for Provider-created Pending items, arguments, lifecycle transitions, duplicate detection, and ordered lookup without changing user Tool Answer behavior.",
           "files": {"create": [], "modify": ["src/agent/types.rs", "src/agent/projection.rs", "src/agent/session_runtime.rs", "src/ui/realm/model.rs"]},
           "validation": {"tests": ["Cover old-record deserialization, paired IDs, uniqueness, legal transitions, status/output invariants, and stable Item order"], "acceptance": ["Existing manually created Tool Items remain valid", "Provider-created calls have both correlation IDs or neither"]}
+        },
+        {
+          "id": "T8A",
+          "name": "Complete Provider Tool assembly Session APIs",
+          "depends_on": ["T8"],
+          "inputs": ["Provider correlation invariants", "Tool Item lifecycle APIs"],
+          "description": "Add Session APIs to locate Provider-created Tool Items by Provider item ID, persist authoritative argument input, detect duplicate correlation, and retain ordered access without exposing mutable internals.",
+          "files": {"create": [], "modify": ["src/agent/types.rs"]},
+          "validation": {"tests": ["Cover Provider-item lookup, argument replacement, duplicate correlation, legal transitions, and stable order"], "acceptance": ["Agent integration need not mutate Session internals directly", "Existing manually created Tool Items remain compatible"]}
         },
         {
           "id": "T9",
@@ -131,20 +149,29 @@
       "name": "Agent Integration",
       "tasks": [
         {
+          "id": "T11A",
+          "name": "Inject startup workspace into the Tool runtime",
+          "depends_on": ["T1", "T2"],
+          "inputs": ["Canonical startup workspace contract", "Tool Catalog and Workspace Resolver"],
+          "description": "Canonicalize the startup working directory once and pass it into Agent-owned Tool runtime state. Do not apply Mode-specific advertisement policy in this task.",
+          "files": {"create": [], "modify": ["src/main.rs", "src/app.rs", "src/agent/loop_task.rs", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["Verify a supplied canonical root is retained by the Agent Tool runtime", "Verify later process working-directory changes are not consulted"], "acceptance": ["Future tool invocations can resolve against an explicit startup root", "Project root is not substituted for Tool root"]}
+        },
+        {
           "id": "T12",
           "name": "Assemble and validate streamed Tool calls",
-          "depends_on": ["T1", "T8", "T11"],
+          "depends_on": ["T1", "T8", "T8A", "T11", "T11A"],
           "inputs": ["Provider Tool events", "Validation pipeline", "Durable Tool lifecycle"],
-          "description": "Track calls by Provider item ID, persist Pending items on starts, accumulate deltas, accept one authoritative completion, and persist failures for malformed, unknown, incomplete, or conflicting calls without filesystem admission.",
-          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "tests/agent_loop.rs"]},
-          "validation": {"tests": ["Cover valid assembly, missing starts, unknown IDs, malformed JSON, unknown tools, incomplete calls, and duplicate completions"], "acceptance": ["Rejected arguments have no filesystem effects", "Provider call IDs are unique within an Assistant Turn"]}
+          "description": "Track calls by Provider item ID, persist Pending items on starts, accumulate deltas, and treat the first completion payload as authoritative. Ignore exact-byte duplicate completions, fail conflicting duplicates without re-executing, and persist failures for malformed, unknown, invalid, duplicate, or incomplete calls. Report orphan delta or completion events as protocol errors without creating synthetic Tool Items. Resolve validated arguments against the injected workspace root and move Provider-completed responses with Tool Items to Awaiting Tool Response.",
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/agent/types.rs", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["Cover valid fragmented and direct assembly, malformed JSON, unknown tools, schema and semantic failures, duplicate correlations, incomplete calls, orphan events, and matching versus conflicting duplicate completions", "Verify arguments and failures persist before admission"], "acceptance": ["Rejected arguments have no filesystem effects", "Provider call IDs are unique within an Assistant Turn", "A response with Tool Items does not finalize before they settle"]}
         },
         {
           "id": "T13",
           "name": "Connect Scheduler events to durable checkpoints",
-          "depends_on": ["T7", "T9", "T12"],
+          "depends_on": ["T7", "T7A", "T9", "T12"],
           "inputs": ["Scheduler Started and Finished events", "Persistence helpers", "Agent event loop"],
-          "description": "Process Scheduler events alongside Agent Commands and Provider events. Persist Running before execution and terminal status before continuation eligibility; retain tool failures as local failures.",
+          "description": "Process Scheduler events alongside Agent Commands and Provider events. Persist Running, acknowledge scheduler start, and persist terminal status before continuation eligibility; retain tool failures as local failures. Drain late results for calls failed by conflicting duplicate completion without changing their terminal status.",
           "files": {"create": [], "modify": ["src/agent/loop_task.rs", "tests/agent_loop.rs"]},
           "validation": {"tests": ["Verify eager execution while streaming, checkpoint order, snapshots, concurrent settlement, and failed-tool survival"], "acceptance": ["Concurrent settlement never reorders Tool Items", "No Tool failure aborts the Agent loop"]}
         },
@@ -175,7 +202,7 @@
         {
           "id": "T16",
           "name": "Pass startup workspace and Mode Tool policy",
-          "depends_on": ["T1", "T2", "T11", "T14"],
+          "depends_on": ["T1", "T2", "T11", "T11A", "T14"],
           "inputs": ["Startup working directory", "PLAN_MODE_ID", "Active Mode selection"],
           "description": "Canonicalize the startup working directory once and pass it to the Agent and Tool runtime. Advertise read only in Plan Mode and all tools in Code and custom Modes at every Provider-call boundary.",
           "files": {"create": [], "modify": ["src/main.rs", "src/app.rs", "src/agent/loop_task.rs", "src/prompt.rs", "tests/agent_loop.rs"]},
