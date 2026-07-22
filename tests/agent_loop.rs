@@ -30,6 +30,7 @@ enum StreamScript {
 #[derive(Clone, Default)]
 struct ProviderObservations {
     prompts: Arc<Mutex<Vec<Vec<PromptTurn>>>>,
+    tool_names: Arc<Mutex<Vec<Vec<String>>>>,
     system_contexts: Arc<Mutex<Vec<String>>>,
     session_ids: Arc<Mutex<Vec<Uuid>>>,
     settings: Arc<Mutex<Vec<CallSettings>>>,
@@ -45,6 +46,12 @@ struct BlockingStartupProvider;
 struct ImmediatePendingStreamProvider {
     observations: ProviderObservations,
     stream_ready: Arc<Notify>,
+}
+
+struct DelayedDoneProvider {
+    observations: ProviderObservations,
+    release_done: Arc<Notify>,
+    calls: Arc<Mutex<usize>>,
 }
 
 impl ScriptedProvider {
@@ -91,6 +98,11 @@ impl Provider for ImmediatePendingStreamProvider {
             .unwrap()
             .push(projection.turns().to_vec());
         self.observations
+            .tool_names
+            .lock()
+            .unwrap()
+            .push(projection.tool_names());
+        self.observations
             .system_contexts
             .lock()
             .unwrap()
@@ -115,6 +127,75 @@ impl Provider for ImmediatePendingStreamProvider {
     }
 }
 
+impl Provider for DelayedDoneProvider {
+    #[allow(clippy::manual_async_fn)]
+    fn stream(
+        &self,
+        session_id: Uuid,
+        projection: &PromptProjection,
+        settings: &CallSettings,
+    ) -> impl std::future::Future<
+        Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+    > + Send {
+        self.observations
+            .prompts
+            .lock()
+            .unwrap()
+            .push(projection.turns().to_vec());
+        self.observations
+            .tool_names
+            .lock()
+            .unwrap()
+            .push(projection.tool_names());
+        self.observations
+            .system_contexts
+            .lock()
+            .unwrap()
+            .push(projection.system_context().rendered().to_string());
+        self.observations
+            .session_ids
+            .lock()
+            .unwrap()
+            .push(session_id);
+        self.observations
+            .settings
+            .lock()
+            .unwrap()
+            .push(settings.clone());
+        let call = {
+            let mut calls = self.calls.lock().unwrap();
+            let call = *calls;
+            *calls += 1;
+            call
+        };
+        let release_done = self.release_done.clone();
+
+        async move {
+            if call == 0 {
+                Box::pin(async_stream! {
+                    yield ProviderEvent::ToolCallStarted {
+                        item_id: "fc_1".to_string(),
+                        call_id: "call_1".to_string(),
+                        name: "read".to_string(),
+                    };
+                    yield ProviderEvent::ToolCallArgumentsDone {
+                        item_id: "fc_1".to_string(),
+                        arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
+                    };
+                    release_done.notified().await;
+                    yield ProviderEvent::Done {
+                        stop_reason: StopReason::EndTurn,
+                    };
+                }) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            } else {
+                Box::pin(stream::iter(vec![ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                }])) as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
+            }
+        }
+    }
+}
+
 impl Provider for ScriptedProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
@@ -130,6 +211,11 @@ impl Provider for ScriptedProvider {
             .lock()
             .unwrap()
             .push(projection.turns().to_vec());
+        self.observations
+            .tool_names
+            .lock()
+            .unwrap()
+            .push(projection.tool_names());
         self.observations
             .system_contexts
             .lock()
@@ -579,6 +665,143 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
         provider_tool_items(&persisted.session.turns()[1])[0].status(),
         ToolItemStatus::Completed
     );
+}
+
+#[tokio::test]
+async fn settled_provider_tool_calls_start_one_native_continuation() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "fc_1".to_string(),
+                    call_id: "call_1".to_string(),
+                    name: "read".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "fc_1".to_string(),
+                    arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "fc_2".to_string(),
+                    call_id: "call_2".to_string(),
+                    name: "read".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "fc_2".to_string(),
+                    arguments: r#"{"path":"README.md"}"#.to_string(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+            StreamScript::Finite(vec![
+                ProviderEvent::TextDelta("continued".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+        ],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("test")))
+        .unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued")
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(session.turns().len(), 2);
+    assert_eq!(observations.prompts.lock().unwrap().len(), 3);
+    assert!(matches!(
+        observations.prompts.lock().unwrap()[2].as_slice(),
+        [
+            PromptTurn::User { content },
+            PromptTurn::ToolCall { call_id: first_call_id, name: first_name, .. },
+            PromptTurn::ToolOutput { call_id: first_output_call_id, .. },
+            PromptTurn::ToolCall { call_id: second_call_id, name: second_name, .. },
+            PromptTurn::ToolOutput { call_id: second_output_call_id, .. },
+        ] if content == "test"
+            && first_call_id == "call_1"
+            && first_name == "read"
+            && first_output_call_id == "call_1"
+            && second_call_id == "call_2"
+            && second_name == "read"
+            && second_output_call_id == "call_2"
+    ));
+}
+
+#[tokio::test]
+async fn pending_steering_preempts_continuation_after_tools_settle_before_done() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let release_done = Arc::new(Notify::new());
+    let provider = DelayedDoneProvider {
+        observations: observations.clone(),
+        release_done: release_done.clone(),
+        calls: Arc::new(Mutex::new(0)),
+    };
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("first")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+            && provider_tool_items(&session.turns()[1])
+                .first()
+                .is_some_and(|tool| tool.status() == ToolItemStatus::Completed)
+    })
+    .await;
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("steer")))
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.pending_user_turn_id().is_some()
+    })
+    .await;
+    release_done.notify_one();
+
+    wait_for_prompt_count(&observations, 2).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert!(matches!(
+        observations.prompts.lock().unwrap()[1].last(),
+        Some(PromptTurn::User { content }) if content == "steer"
+    ));
 }
 
 #[tokio::test]
@@ -1897,6 +2120,10 @@ async fn startup_mode_controls_future_request_projection() {
         observations.system_contexts.lock().unwrap().as_slice(),
         &["plan system\n".to_string()]
     );
+    assert_eq!(
+        observations.tool_names.lock().unwrap().as_slice(),
+        &[vec!["read".to_string()]]
+    );
 }
 
 #[tokio::test]
@@ -1954,6 +2181,10 @@ async fn set_mode_changes_future_projection_without_session_turn() {
             "## End Instruction File: global - AGENTS.md\n"
         )
         .to_string()]
+    );
+    assert_eq!(
+        observations.tool_names.lock().unwrap().as_slice(),
+        &[vec!["read"]]
     );
     let json = serde_json::to_string(&session).unwrap();
     assert!(!json.contains("plan"));

@@ -291,6 +291,7 @@ pub(crate) fn build_request(
     let tools = tool_catalog()
         .definitions()
         .iter()
+        .filter(|definition| projection.has_tool(definition.name()))
         .map(|definition| ResponsesToolDefinition {
             kind: "function",
             name: definition.name().to_string(),
@@ -1020,6 +1021,24 @@ mod tests {
         assert_eq!(json["input"][0]["call_id"], "call_1");
         assert_eq!(json["input"][1]["type"], "function_call_output");
         assert_eq!(json["input"][1]["call_id"], "call_1");
+    }
+
+    #[test]
+    fn shared_request_builder_limits_definitions_to_projection_tool_policy() {
+        let request = build_request(
+            &projection("", Vec::new()).with_tool_names(vec!["read".to_string()]),
+            &CallSettings::default(),
+            test_policy(),
+        );
+
+        assert_eq!(
+            request
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            ["read"]
+        );
     }
 
     #[test]

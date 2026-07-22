@@ -204,9 +204,9 @@
           "name": "Pass startup workspace and Mode Tool policy",
           "depends_on": ["T1", "T2", "T11", "T11A", "T14"],
           "inputs": ["Startup working directory", "PLAN_MODE_ID", "Active Mode selection"],
-          "description": "Canonicalize the startup working directory once and pass it to the Agent and Tool runtime. Advertise read only in Plan Mode and all tools in Code and custom Modes at every Provider-call boundary.",
-          "files": {"create": [], "modify": ["src/main.rs", "src/app.rs", "src/agent/loop_task.rs", "src/prompt.rs", "tests/agent_loop.rs"]},
-          "validation": {"tests": ["Verify no later process current directory is consulted", "Verify Plan, Code, and custom Mode tool visibility and Mode changes"], "acceptance": ["Resumed Sessions use the current process startup workspace", "Project root is not substituted for the Tool root"]}
+          "description": "Canonicalize the startup working directory once and pass it to the Agent and Tool runtime. Derive tool availability from the active Mode in the Prompt Projection, then filter the Provider request's canonical Tool Catalog at every Provider-call boundary. Plan Mode advertises read only; Code and custom Modes advertise read, write, and edit in catalog order.",
+          "files": {"create": [], "modify": ["src/main.rs", "src/app.rs", "src/agent/projection.rs", "src/agent/loop_task.rs", "src/prompt.rs", "src/provider/responses_client.rs", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["Verify no later process current directory is consulted", "Verify Plan, Code, and custom Mode tool visibility and Mode changes", "Verify Assistant Continuations use the active Mode's tool availability"], "acceptance": ["Resumed Sessions use the current process startup workspace", "Project root is not substituted for the Tool root", "Provider tool schemas remain the canonical catalog schemas in deterministic order"]}
         },
         {
           "id": "T17",
