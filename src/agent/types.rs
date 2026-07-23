@@ -1,3 +1,4 @@
+use crate::agent::tools::shell::ShellResult;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -153,6 +154,7 @@ impl ToolItem {
 pub enum ToolItemStatus {
     Pending,
     AwaitingApproval,
+    Approved,
     Running,
     Completed,
     Failed,
@@ -409,6 +411,7 @@ impl Session {
                                 tool.status,
                                 ToolItemStatus::Pending
                                     | ToolItemStatus::AwaitingApproval
+                                    | ToolItemStatus::Approved
                                     | ToolItemStatus::Running
                             )
                     )
@@ -713,7 +716,7 @@ impl Session {
     ) -> Result<(), ToolItemUpdateError> {
         let tool = self.provider_tool_item_mut(tool_item_id)?;
         match tool.status {
-            ToolItemStatus::Pending => {}
+            ToolItemStatus::Pending | ToolItemStatus::Approved => {}
             ToolItemStatus::AwaitingApproval => {
                 return Err(ToolItemUpdateError::InvalidToolStatus);
             }
@@ -725,6 +728,13 @@ impl Session {
             | ToolItemStatus::Interrupted => {
                 return Err(ToolItemUpdateError::TerminalToolItem);
             }
+        }
+        if tool.name == "shell" {
+            if tool.status != ToolItemStatus::Approved {
+                return Err(ToolItemUpdateError::InvalidToolStatus);
+            }
+        } else if tool.status != ToolItemStatus::Pending {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
         }
         tool.status = ToolItemStatus::Running;
         Ok(())
@@ -750,50 +760,46 @@ impl Session {
         if tool.name != "shell" || tool.status != ToolItemStatus::AwaitingApproval {
             return Err(ToolItemUpdateError::InvalidToolStatus);
         }
-        tool.status = ToolItemStatus::Pending;
-        Ok(())
-    }
-
-    pub fn deny_provider_shell_call(
-        &mut self,
-        tool_item_id: ItemId,
-        output: impl Into<String>,
-    ) -> Result<(), ToolItemUpdateError> {
-        let tool = self.provider_tool_item_mut(tool_item_id)?;
-        if tool.name != "shell" || tool.status != ToolItemStatus::AwaitingApproval {
-            return Err(ToolItemUpdateError::InvalidToolStatus);
-        }
-        tool.status = ToolItemStatus::Denied;
-        tool.output = Some(output.into());
+        tool.status = ToolItemStatus::Approved;
         Ok(())
     }
 
     pub fn settle_provider_shell_call(
         &mut self,
         tool_item_id: ItemId,
-        status: ToolItemStatus,
-        output: impl Into<String>,
+        result: ShellResult,
     ) -> Result<(), ToolItemUpdateError> {
+        let tool = self.provider_tool_item_mut(tool_item_id)?;
+        if tool.name != "shell" {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        let status = match result {
+            ShellResult::Completed { .. } => ToolItemStatus::Completed,
+            ShellResult::Denied { .. } => ToolItemStatus::Denied,
+            ShellResult::Error { .. } => ToolItemStatus::Failed,
+            ShellResult::Interrupted { .. } => ToolItemStatus::Interrupted,
+        };
         if !matches!(
-            status,
-            ToolItemStatus::Completed
-                | ToolItemStatus::Denied
-                | ToolItemStatus::Failed
-                | ToolItemStatus::Interrupted
+            (tool.status, status),
+            (ToolItemStatus::AwaitingApproval, ToolItemStatus::Denied)
+                | (ToolItemStatus::Pending, ToolItemStatus::Failed)
+                | (ToolItemStatus::AwaitingApproval, ToolItemStatus::Failed)
+                | (ToolItemStatus::Approved, ToolItemStatus::Failed)
+                | (
+                    ToolItemStatus::AwaitingApproval,
+                    ToolItemStatus::Interrupted
+                )
+                | (ToolItemStatus::Approved, ToolItemStatus::Interrupted)
+                | (ToolItemStatus::Running, ToolItemStatus::Completed)
+                | (ToolItemStatus::Running, ToolItemStatus::Failed)
+                | (ToolItemStatus::Running, ToolItemStatus::Interrupted)
         ) {
             return Err(ToolItemUpdateError::InvalidToolStatus);
         }
-        let tool = self.provider_tool_item_mut(tool_item_id)?;
-        if tool.name != "shell"
-            || !matches!(
-                tool.status,
-                ToolItemStatus::Pending | ToolItemStatus::Running
-            )
-        {
-            return Err(ToolItemUpdateError::InvalidToolStatus);
-        }
         tool.status = status;
-        tool.output = Some(output.into());
+        tool.output = Some(
+            serde_json::to_string(&result).map_err(|_| ToolItemUpdateError::InvalidToolStatus)?,
+        );
         Ok(())
     }
 
@@ -807,6 +813,9 @@ impl Session {
             return Err(ToolItemUpdateError::InvalidToolStatus);
         }
         let tool = self.provider_tool_item_mut(tool_item_id)?;
+        if tool.name == "shell" {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
         if matches!(
             tool.status,
             ToolItemStatus::Completed | ToolItemStatus::Failed | ToolItemStatus::Cancelled
@@ -927,6 +936,7 @@ impl Session {
             }
             ToolItemStatus::Running => return Err(ToolItemUpdateError::RunningToolItem),
             ToolItemStatus::Pending | ToolItemStatus::AwaitingApproval => {}
+            ToolItemStatus::Approved => return Err(ToolItemUpdateError::InvalidToolStatus),
         }
 
         tool.status = ToolItemStatus::Completed;
@@ -962,6 +972,7 @@ impl Session {
                     tool.status,
                     ToolItemStatus::Pending
                         | ToolItemStatus::AwaitingApproval
+                        | ToolItemStatus::Approved
                         | ToolItemStatus::Running
                 )
             {
@@ -973,22 +984,31 @@ impl Session {
     }
 
     pub fn interrupt_shell_tool_items(&mut self) -> bool {
-        let Some(assistant) = self.open_assistant_turn_mut() else {
-            return false;
-        };
+        let shell_ids = self
+            .open_assistant_turn()
+            .into_iter()
+            .flat_map(|assistant| assistant.items.iter())
+            .filter_map(|item| match item {
+                Item::Tool(tool)
+                    if tool.name == "shell"
+                        && matches!(
+                            tool.status,
+                            ToolItemStatus::AwaitingApproval
+                                | ToolItemStatus::Approved
+                                | ToolItemStatus::Running
+                        ) =>
+                {
+                    Some(tool.id)
+                }
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
+            .collect::<Vec<_>>();
 
         let mut interrupted_any = false;
-        for item in &mut assistant.items {
-            if let Item::Tool(tool) = item
-                && tool.name == "shell"
-                && matches!(
-                    tool.status,
-                    ToolItemStatus::AwaitingApproval | ToolItemStatus::Running
-                )
-            {
-                tool.status = ToolItemStatus::Interrupted;
-                interrupted_any = true;
-            }
+        for tool_id in shell_ids {
+            interrupted_any |= self
+                .settle_provider_shell_call(tool_id, ShellResult::interrupted("", ""))
+                .is_ok();
         }
         interrupted_any
     }
@@ -1030,6 +1050,40 @@ impl Session {
     }
 
     pub fn recover_open_tool_response_turns(&mut self) -> bool {
+        let shell_ids = self
+            .turns
+            .iter()
+            .filter_map(|turn| match turn {
+                Turn::Assistant(assistant)
+                    if matches!(
+                        assistant.status,
+                        TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                    ) =>
+                {
+                    Some(assistant)
+                }
+                Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            })
+            .flat_map(|assistant| assistant.items.iter())
+            .filter_map(|item| match item {
+                Item::Tool(tool)
+                    if tool.name == "shell"
+                        && matches!(
+                            tool.status,
+                            ToolItemStatus::AwaitingApproval
+                                | ToolItemStatus::Approved
+                                | ToolItemStatus::Running
+                        ) =>
+                {
+                    Some(tool.id)
+                }
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
+            .collect::<Vec<_>>();
+        for tool_id in shell_ids {
+            let _ = self.settle_provider_shell_call(tool_id, ShellResult::interrupted("", ""));
+        }
+
         let mut recovered_any = false;
         for turn in &mut self.turns {
             let Turn::Assistant(assistant) = turn else {
@@ -1048,18 +1102,11 @@ impl Session {
                         tool.status,
                         ToolItemStatus::Pending
                             | ToolItemStatus::AwaitingApproval
+                            | ToolItemStatus::Approved
                             | ToolItemStatus::Running
                     )
                 {
-                    tool.status = if tool.name == "shell"
-                        && matches!(
-                            tool.status,
-                            ToolItemStatus::AwaitingApproval | ToolItemStatus::Running
-                        ) {
-                        ToolItemStatus::Interrupted
-                    } else {
-                        ToolItemStatus::Cancelled
-                    };
+                    tool.status = ToolItemStatus::Cancelled;
                 }
             }
             assistant.status = TurnStatus::Interrupted;
@@ -1228,6 +1275,7 @@ impl Session {
                         match tool.status {
                             ToolItemStatus::Pending
                             | ToolItemStatus::AwaitingApproval
+                            | ToolItemStatus::Approved
                             | ToolItemStatus::Running
                             | ToolItemStatus::Cancelled
                                 if tool.output.is_some() =>
@@ -1244,6 +1292,7 @@ impl Session {
                             }
                             ToolItemStatus::Pending
                             | ToolItemStatus::AwaitingApproval
+                            | ToolItemStatus::Approved
                             | ToolItemStatus::Running
                             | ToolItemStatus::Completed
                             | ToolItemStatus::Failed
@@ -1364,6 +1413,112 @@ mod tests {
 
         assert!(json.contains("call_123"));
         assert_eq!(round_trip, item);
+    }
+
+    #[test]
+    fn approving_a_shell_call_creates_a_durable_approved_state() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let tool_id = session
+            .append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+            .unwrap();
+        session.await_provider_shell_approval(tool_id).unwrap();
+
+        session.approve_provider_shell_call(tool_id).unwrap();
+
+        assert_eq!(
+            session.tool_item_status(tool_id),
+            Some(ToolItemStatus::Approved)
+        );
+    }
+
+    #[test]
+    fn shell_interruption_is_a_typed_terminal_transition_from_each_open_state() {
+        for source_status in [
+            ToolItemStatus::AwaitingApproval,
+            ToolItemStatus::Approved,
+            ToolItemStatus::Running,
+        ] {
+            let mut session = Session::default();
+            session.start_assistant_turn();
+            let tool_id = session
+                .append_provider_tool_call(
+                    "fc_shell",
+                    "call_shell",
+                    "shell",
+                    r#"{"command":"pwd"}"#,
+                )
+                .unwrap();
+            session.await_provider_shell_approval(tool_id).unwrap();
+            if source_status != ToolItemStatus::AwaitingApproval {
+                session.approve_provider_shell_call(tool_id).unwrap();
+            }
+            if source_status == ToolItemStatus::Running {
+                session.start_provider_tool_item(tool_id).unwrap();
+            }
+
+            session
+                .settle_provider_shell_call(tool_id, ShellResult::interrupted("", ""))
+                .unwrap();
+
+            assert_eq!(
+                session.tool_item_status(tool_id),
+                Some(ToolItemStatus::Interrupted)
+            );
+            assert_eq!(
+                session.tool_item_output(tool_id),
+                Some(r#"{"status":"interrupted","stdout":"","stderr":""}"#)
+            );
+        }
+    }
+
+    #[test]
+    fn interrupting_shell_items_settles_each_open_shell_state() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let awaiting_id = session
+            .append_provider_tool_call(
+                "fc_awaiting",
+                "call_awaiting",
+                "shell",
+                r#"{"command":"pwd"}"#,
+            )
+            .unwrap();
+        let approved_id = session
+            .append_provider_tool_call(
+                "fc_approved",
+                "call_approved",
+                "shell",
+                r#"{"command":"pwd"}"#,
+            )
+            .unwrap();
+        let running_id = session
+            .append_provider_tool_call(
+                "fc_running",
+                "call_running",
+                "shell",
+                r#"{"command":"pwd"}"#,
+            )
+            .unwrap();
+        for tool_id in [awaiting_id, approved_id, running_id] {
+            session.await_provider_shell_approval(tool_id).unwrap();
+        }
+        session.approve_provider_shell_call(approved_id).unwrap();
+        session.approve_provider_shell_call(running_id).unwrap();
+        session.start_provider_tool_item(running_id).unwrap();
+
+        assert!(session.interrupt_shell_tool_items());
+
+        for tool_id in [awaiting_id, approved_id, running_id] {
+            assert_eq!(
+                session.tool_item_status(tool_id),
+                Some(ToolItemStatus::Interrupted)
+            );
+            assert_eq!(
+                session.tool_item_output(tool_id),
+                Some(r#"{"status":"interrupted","stdout":"","stderr":""}"#)
+            );
+        }
     }
 
     #[test]
@@ -1764,6 +1919,28 @@ mod tests {
         assert_eq!(tool.call_id.as_deref(), Some("call_1"));
         assert_eq!(tool.status, ToolItemStatus::Completed);
         assert_eq!(tool.output.as_deref(), Some("Read lines 1-1."));
+    }
+
+    #[test]
+    fn generic_provider_tool_finisher_rejects_shell_items() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let tool_id = session
+            .append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+            .unwrap();
+
+        let result = session.finish_provider_tool_item(
+            tool_id,
+            ToolItemStatus::Completed,
+            "untyped shell output",
+        );
+
+        assert_eq!(result, Err(ToolItemUpdateError::InvalidToolStatus));
+        assert_eq!(
+            session.tool_item_status(tool_id),
+            Some(ToolItemStatus::Pending)
+        );
+        assert_eq!(session.tool_item_output(tool_id), None);
     }
 
     #[test]

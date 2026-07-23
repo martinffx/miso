@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use tokio::task::JoinHandle;
 
-use crate::agent::loop_task::agent_task_with_modes;
+use crate::agent::loop_task::agent_task_with_modes_and_shell;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::types::{CallSettings, Session};
@@ -34,6 +34,7 @@ impl MisoApp {
             prompt_modes,
             instruction_set,
             workspace_root,
+            shell,
         } = inputs;
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
@@ -53,9 +54,8 @@ impl MisoApp {
                     provider_profile: config.provider.clone(),
                     current_model: config.model.clone(),
                     current_theme,
-                    current_working_directory: std::env::current_dir()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|_| ".".to_string()),
+                    current_working_directory: workspace_root.display().to_string(),
+                    shell: shell.display().to_string(),
                     modes: mode_entries,
                     current_mode: config.mode.clone(),
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
@@ -70,6 +70,7 @@ impl MisoApp {
                 config.mode.clone(),
                 instruction_set,
                 workspace_root,
+                shell,
                 config.tools.limits.clone(),
             )?,
         })
@@ -115,6 +116,7 @@ pub struct MisoAppInputs<'a> {
     pub prompt_modes: PromptModeRegistry,
     pub instruction_set: InstructionSet,
     pub workspace_root: PathBuf,
+    pub shell: PathBuf,
 }
 
 pub struct MisoUi {
@@ -149,6 +151,7 @@ pub struct MisoAgent {
     initial_mode_id: String,
     instruction_set: InstructionSet,
     workspace_root: PathBuf,
+    shell: PathBuf,
     tool_limits: ToolLimits,
 }
 
@@ -166,6 +169,7 @@ impl MisoAgent {
         initial_mode_id: String,
         instruction_set: InstructionSet,
         workspace_root: PathBuf,
+        shell: PathBuf,
         tool_limits: ToolLimits,
     ) -> io::Result<Self> {
         let (session_runtime, mut initial_session) =
@@ -181,6 +185,7 @@ impl MisoAgent {
             initial_mode_id,
             instruction_set,
             workspace_root,
+            shell,
             tool_limits,
         })
     }
@@ -190,7 +195,7 @@ impl MisoAgent {
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
         event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
     ) -> JoinHandle<Result<(), AgentError>> {
-        tokio::spawn(agent_task_with_modes(
+        tokio::spawn(agent_task_with_modes_and_shell(
             command_rx,
             event_tx,
             self.provider,
@@ -201,6 +206,7 @@ impl MisoAgent {
             self.initial_mode_id,
             self.instruction_set,
             self.workspace_root,
+            self.shell,
             self.tool_limits,
         ))
     }
@@ -267,6 +273,7 @@ mod tests {
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
+            shell: PathBuf::from("/bin/sh"),
         })
         .unwrap();
 
@@ -279,6 +286,12 @@ mod tests {
             "moonshotai/kimi-k2.6"
         );
         assert_eq!(app.ui.selection_metadata.current_mode, "code");
+        assert_eq!(
+            app.ui.selection_metadata.current_working_directory,
+            "/tmp/projects/miso"
+        );
+        assert_eq!(app.ui.selection_metadata.shell, "/bin/sh");
+        assert_eq!(app.agent.shell, PathBuf::from("/bin/sh"));
         assert_eq!(app.agent.tool_limits.concurrent_tools, 2);
         assert_eq!(
             app.ui
@@ -313,6 +326,7 @@ mod tests {
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
+            shell: PathBuf::from("/bin/sh"),
         })
         .unwrap();
 
@@ -352,6 +366,7 @@ mod tests {
             "code".to_string(),
             InstructionSet::default(),
             PathBuf::from("/tmp/projects/miso"),
+            PathBuf::from("/bin/sh"),
             ToolLimits::default(),
         )
         .unwrap();
@@ -382,6 +397,7 @@ mod tests {
             "review".to_string(),
             InstructionSet::default(),
             PathBuf::from("/tmp/projects/miso"),
+            PathBuf::from("/bin/sh"),
             ToolLimits::default(),
         )
         .unwrap();
@@ -410,6 +426,7 @@ mod tests {
             "code".to_string(),
             instructions.clone(),
             PathBuf::from("/tmp/projects/miso"),
+            PathBuf::from("/bin/sh"),
             ToolLimits::default(),
         )
         .unwrap();
@@ -433,6 +450,7 @@ mod tests {
             "code".to_string(),
             InstructionSet::default(),
             workspace_root.clone(),
+            PathBuf::from("/bin/sh"),
             ToolLimits::default(),
         )
         .unwrap();

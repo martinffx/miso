@@ -8,6 +8,7 @@ use reqwest_middleware::ClientWithMiddleware;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use uuid::Uuid;
 
@@ -38,14 +39,15 @@ pub(crate) struct ResponsesBackendPolicy {
     pub auto_reasoning_continuity: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ResponsesClient {
     policy: ResponsesBackendPolicy,
+    shell: PathBuf,
 }
 
 impl ResponsesClient {
-    pub(crate) fn new(policy: ResponsesBackendPolicy) -> Self {
-        Self { policy }
+    pub(crate) fn new_with_shell(policy: ResponsesBackendPolicy, shell: PathBuf) -> Self {
+        Self { policy, shell }
     }
 
     pub(crate) fn backend_label(&self) -> &'static str {
@@ -57,7 +59,7 @@ impl ResponsesClient {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> ResponsesRequest {
-        build_request(projection, settings, self.policy)
+        build_request_with_shell(projection, settings, self.policy, &self.shell)
     }
 
     pub(crate) async fn send_request(
@@ -259,10 +261,11 @@ pub(crate) struct SseMessage {
     pub(crate) data: String,
 }
 
-pub(crate) fn build_request(
+pub(crate) fn build_request_with_shell(
     projection: &PromptProjection,
     settings: &CallSettings,
     policy: ResponsesBackendPolicy,
+    shell: &Path,
 ) -> ResponsesRequest {
     let input = projection
         .turns()
@@ -300,22 +303,16 @@ pub(crate) fn build_request(
         })
         .collect::<Vec<_>>();
     if projection.has_tool("shell") {
+        let definition =
+            crate::agent::tools::shell::shell_tool_definition(&shell.display().to_string());
         tools.push(ResponsesToolDefinition {
             kind: "function",
-            name: "shell".to_string(),
-            description: format!(
-                "Execute a non-interactive command with {} -c from the Workspace Root. Every command requires user approval.",
-                crate::agent::tools::shell::resolved_shell().display()
-            ),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string" },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 600_000 }
-                },
-                "required": ["command"],
-                "additionalProperties": false
-            }),
+            name: definition["name"].as_str().unwrap_or_default().to_string(),
+            description: definition["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            parameters: definition["parameters"].clone(),
         });
     }
 
@@ -332,6 +329,20 @@ pub(crate) fn build_request(
         include,
         tools,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn build_request(
+    projection: &PromptProjection,
+    settings: &CallSettings,
+    policy: ResponsesBackendPolicy,
+) -> ResponsesRequest {
+    build_request_with_shell(
+        projection,
+        settings,
+        policy,
+        &crate::agent::tools::shell::resolved_shell(),
+    )
 }
 
 fn tool_catalog() -> &'static ToolCatalog {
@@ -1070,6 +1081,33 @@ mod tests {
     }
 
     #[test]
+    fn shared_request_builder_uses_the_shell_tool_contract() {
+        let request = build_request(
+            &projection("", Vec::new()).with_tool_names(vec!["shell".to_string()]),
+            &CallSettings::default(),
+            test_policy(),
+        );
+        let expected = crate::agent::tools::shell::shell_tool_definition(
+            &crate::agent::tools::shell::resolved_shell()
+                .display()
+                .to_string(),
+        );
+
+        assert_eq!(serde_json::to_value(&request.tools[0]).unwrap(), expected);
+    }
+
+    #[test]
+    fn shared_request_builder_uses_the_injected_shell() {
+        let client = ResponsesClient::new_with_shell(test_policy(), "/opt/miso-shell".into());
+        let request = client.build_request(
+            &projection("", Vec::new()).with_tool_names(vec!["shell".to_string()]),
+            &CallSettings::default(),
+        );
+
+        assert!(request.tools[0].description.contains("/opt/miso-shell -c"));
+    }
+
+    #[test]
     fn shared_request_builder_maps_reasoning_turns() {
         let request = build_request(
             &projection(
@@ -1248,7 +1286,7 @@ mod tests {
 
     #[test]
     fn shared_client_build_request_uses_backend_policy() {
-        let client = ResponsesClient::new(test_policy());
+        let client = ResponsesClient::new_with_shell(test_policy(), "/bin/sh".into());
         let request = client.build_request(
             &projection("", Vec::new()),
             &CallSettings {
@@ -1263,7 +1301,7 @@ mod tests {
 
     #[test]
     fn shared_client_non_success_error_uses_policy_label() {
-        let client = ResponsesClient::new(test_policy());
+        let client = ResponsesClient::new_with_shell(test_policy(), "/bin/sh".into());
         let err = client.non_success_error(
             StatusCode::BAD_REQUEST,
             &HeaderMap::new(),

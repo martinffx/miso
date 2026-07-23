@@ -14,7 +14,7 @@ const STREAM_RESERVE_BYTES: usize = MAX_OUTPUT_BYTES / 2;
 const STREAM_CAPTURE_BYTES: usize = MAX_OUTPUT_BYTES;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ShellInput {
     pub command: String,
     pub timeout_ms: u64,
@@ -97,9 +97,9 @@ impl ShellResult {
 pub fn parse_shell_input(arguments: &str) -> Result<ShellInput, ShellResult> {
     let raw: RawShellInput = serde_json::from_str(arguments)
         .map_err(|_| ShellResult::error("invalid_arguments", "arguments must be a JSON object"))?;
-    let command = raw.command.ok_or_else(|| {
+    let command = normalize_command(&raw.command.ok_or_else(|| {
         ShellResult::error("invalid_arguments", "missing required field: command")
-    })?;
+    })?);
     if command.len() > MAX_COMMAND_BYTES {
         return Err(ShellResult::error(
             "invalid_arguments",
@@ -119,6 +119,13 @@ pub fn parse_shell_input(arguments: &str) -> Result<ShellInput, ShellResult> {
         command,
         timeout_ms,
     })
+}
+
+fn normalize_command(command: &str) -> String {
+    command
+        .chars()
+        .filter(|ch| matches!(ch, '\t' | '\n') || !ch.is_control())
+        .collect()
 }
 
 pub fn resolved_shell() -> PathBuf {
@@ -195,16 +202,6 @@ pub async fn execute_shell_with_cancellation(
 ) -> ShellResult {
     let mut child = match spawn_shell(shell, workspace_root, &input.command) {
         Ok(child) => child,
-        Err(_) if shell != std::path::Path::new("/bin/sh") => {
-            match spawn_shell(
-                std::path::Path::new("/bin/sh"),
-                workspace_root,
-                &input.command,
-            ) {
-                Ok(child) => child,
-                Err(err) => return spawn_error(err),
-            }
-        }
         Err(err) => return spawn_error(err),
     };
     let Some(process_group) = child.id().and_then(|id| i32::try_from(id).ok()) else {
@@ -472,6 +469,17 @@ mod tests {
     }
 
     #[test]
+    fn shell_input_strips_disallowed_control_characters() {
+        assert_eq!(
+            parse_shell_input(r#"{"command":"printf\u0000 one\t\u000b\ntwo\u007f\u0085"}"#),
+            Ok(ShellInput {
+                command: "printf one\t\ntwo".to_string(),
+                timeout_ms: DEFAULT_TIMEOUT_MS,
+            })
+        );
+    }
+
+    #[test]
     fn shell_input_rejects_unknown_arguments() {
         assert_eq!(
             parse_shell_input(r#"{"command":"pwd","cwd":"/tmp"}"#),
@@ -638,7 +646,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn shell_execution_falls_back_when_selected_shell_is_not_executable() {
+    async fn shell_execution_reports_a_structured_error_when_selected_shell_is_not_executable() {
         use std::os::unix::fs::PermissionsExt;
 
         let workspace = tempfile::tempdir().unwrap();
@@ -659,7 +667,7 @@ mod tests {
 
         assert_eq!(
             result,
-            ShellResult::completed("fallback", "", Some(0), None, false, false, false)
+            ShellResult::error("spawn_failed", "Permission denied (os error 13)")
         );
     }
 

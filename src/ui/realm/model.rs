@@ -116,6 +116,7 @@ pub struct StartupSelectionMetadata {
     pub current_model: String,
     pub current_theme: String,
     pub current_working_directory: String,
+    pub shell: String,
     pub modes: Vec<ModeCatalogEntry>,
     pub current_mode: String,
     pub file_reference_git_timeout_ms: u64,
@@ -128,6 +129,9 @@ impl Default for StartupSelectionMetadata {
             current_model: "openai/gpt-5.5".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
+            shell: crate::agent::tools::shell::resolved_shell()
+                .display()
+                .to_string(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -770,7 +774,7 @@ impl<T: MisoTerminal> Model<T> {
                 Item::Tool(tool) if tool.name == "shell" => {
                     let decision = match tool.status {
                         ToolItemStatus::AwaitingApproval => "awaiting decision",
-                        ToolItemStatus::Pending => "approved",
+                        ToolItemStatus::Approved => "approved",
                         ToolItemStatus::Denied => "denied",
                         _ => return None,
                     };
@@ -813,9 +817,7 @@ impl<T: MisoTerminal> Model<T> {
         let data = ApprovalSurfaceData {
             calls: calls.into_iter().map(|(_, call)| call).collect(),
             workspace_root: self.selection_metadata.current_working_directory.clone(),
-            shell: crate::agent::tools::shell::resolved_shell()
-                .display()
-                .to_string(),
+            shell: self.selection_metadata.shell.clone(),
             show_warning,
         };
         if let Ok(data) = serde_json::to_string(&data) {
@@ -3480,6 +3482,7 @@ mod tests {
                 current_model: "moonshotai/kimi-k2.6".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -3512,6 +3515,7 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -4376,6 +4380,7 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -4506,6 +4511,7 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -4551,6 +4557,7 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -4600,6 +4607,7 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
+                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),

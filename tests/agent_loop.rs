@@ -838,7 +838,11 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
                 },
                 ProviderEvent::ToolCallArgumentsDone {
                     item_id: "shell_1".to_string(),
-                    arguments: r#"{"command":"printf shell-ok"}"#.to_string(),
+                    arguments: r#"{"timeout_ms":120000,"command":"printf shell-ok"}"#.to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "shell_1".to_string(),
+                    arguments: r#"{"command":"printf shell-\u0000ok"}"#.to_string(),
                 },
                 ProviderEvent::Done {
                     stop_reason: StopReason::EndTurn,
@@ -907,6 +911,10 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
 
     let tool = &provider_tool_items(&session.turns()[1])[0];
     assert_eq!(tool.status(), ToolItemStatus::Completed);
+    assert_eq!(
+        tool.input(),
+        r#"{"command":"printf shell-ok","timeout_ms":120000}"#
+    );
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(tool.output().unwrap()).unwrap()["stdout"],
         "shell-ok"

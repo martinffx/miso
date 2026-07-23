@@ -176,6 +176,7 @@ impl BadgeRender {
         match status {
             ToolItemStatus::Pending => Self::new("pending", BadgeTone::Warn),
             ToolItemStatus::AwaitingApproval => Self::new("awaiting approval", BadgeTone::Warn),
+            ToolItemStatus::Approved => Self::new("approved", BadgeTone::Info),
             ToolItemStatus::Running => Self::new("running", BadgeTone::Info),
             ToolItemStatus::Completed => Self::new("completed", BadgeTone::Ok),
             ToolItemStatus::Failed => Self::new("failed", BadgeTone::Bad),

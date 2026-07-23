@@ -192,6 +192,7 @@ fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, Prom
         )),
         ToolItemStatus::Pending
         | ToolItemStatus::AwaitingApproval
+        | ToolItemStatus::Approved
         | ToolItemStatus::Running
         | ToolItemStatus::Cancelled
         | ToolItemStatus::Interrupted => None,
@@ -231,6 +232,7 @@ fn prompt_tool_item_text(tool: &ToolItem) -> Option<String> {
         )),
         ToolItemStatus::Pending
         | ToolItemStatus::AwaitingApproval
+        | ToolItemStatus::Approved
         | ToolItemStatus::Running
         | ToolItemStatus::Interrupted => None,
     }
