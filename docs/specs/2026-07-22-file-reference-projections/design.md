@@ -185,6 +185,13 @@ enum UserTurnStatus {
   awaiting its first Provider Event.
 - Done means the Provider accepted the User Turn into history.
 - Existing Session Records default missing `tool_items` to empty.
+- Appendability is runtime state, not another durable User Turn status. The
+  Agent may retain one open accumulation Turn ID for a never-submitted Pending,
+  Materializing, or Ready turn.
+- Selecting a Ready turn for Provider startup permanently closes it to further
+  accumulation, including if startup failure returns it to Ready. Existing
+  Ready turns are also closed after startup or Session recovery. New input then
+  creates or extends a distinct open accumulation turn.
 
 `Item` no longer implies mandatory UI rendering. Each Session Projection
 chooses whether and how a durable Item appears.
@@ -206,6 +213,8 @@ UI -- clear matching Composer text --> Composer
 - File materialization begins only after the Pending checkpoint.
 - The Composer becomes editable again while materialization and Provider work
   continue.
+- `SubmissionId` correlates only `Enqueue` with `SubmissionAccepted`. It is not
+  persisted on the User Turn or User Item and has no role after acceptance.
 
 ### Reference Grammar
 
@@ -269,9 +278,9 @@ Ready User Turn
 - The aggregate budget counts exact provider-visible output bytes after normal
   read truncation and before persistence.
 - All results attach only after every read and the aggregate budget succeed.
-- A Ready Steering turn can return to Materializing when a later User Item adds
-  a new unique path; text and prior completed snapshots stay durable while the
-  new batch runs.
+- An open, never-submitted Ready Steering turn can return to Materializing when
+  a later User Item adds a new unique path; text and prior completed snapshots
+  stay durable while the new batch runs.
 - If any incremental batch fails, the whole accumulated Steering turn is
   rejected and restored.
 
@@ -323,14 +332,17 @@ Done A + Done B + one new Assistant Turn
 
 - Materializing turns do not delay or join a batch selected before they become
   Ready.
+- Selection closes every chosen User Turn to further accumulation before the
+  Provider request begins.
 - The Provider submission tracks an ordered list of User Turn IDs.
 - On the first Provider Event, every selected turn becomes Done and one
   Assistant Turn begins in response to the batch.
 - Startup failure returns every selected turn to Ready without merging Turn
-  contents or snapshots.
+  contents or snapshots. These rolled-back Ready turns remain closed to later
+  Enqueue commands.
 - A new Enqueue after startup failure immediately re-enables startup for turns
-  already Ready; the new turn joins only a later batch if it is still
-  Materializing.
+  already Ready and creates or extends a distinct open accumulation turn. The
+  new turn joins only a later batch if it is still Materializing.
 - If Steering was already Materializing when startup failed, its later Ready
   transition automatically re-enables startup and batches all then-Ready turns.
 - A selected batch never changes after Provider startup begins.
@@ -371,6 +383,10 @@ read function_call_output #2
 - When that Session next becomes active, Miso removes the Materializing turn
   durably and restores its text for explicit resubmission; it never rereads
   automatically.
+- Activation recovery returns the normalized Session and the ordered removed
+  User Turns. After checkpointing removal, the Agent emits the cleaned Session
+  snapshot before emitting restoration events, so text is never presented as
+  both a User Block and Composer content.
 - Ready turns retain immutable snapshots through switch, restart, and Provider
   startup failure.
 
@@ -389,18 +405,29 @@ AgentEvent::SubmissionAccepted {
     submission_id: SubmissionId,
 }
 
-AgentEvent::UserSubmissionRejected {
-    submission_id: SubmissionId,
+AgentEvent::UserTurnRejected {
+    turn_id: TurnId,
     items: Vec<String>,
     failures: Vec<FileReferenceFailure>,
+}
+
+AgentEvent::UserTurnRestored {
+    turn_id: TurnId,
+    items: Vec<String>,
 }
 ```
 
 - Acceptance means the Pending User Turn checkpoint succeeded, not that the
   Provider accepted the turn.
+- `SubmissionId` correlation ends with `SubmissionAccepted`; accepted
+  submissions may later accumulate into one User Turn.
+- Rejection and recovery restoration identify the durable accumulated User Turn
+  rather than one of its accepted submissions.
 - Rejection identifies each original token and a concise existing
   read/workspace or aggregate-limit error.
 - Failure events contain no file content.
+- Recovery restoration carries no File Reference failure because interruption,
+  switch, or shutdown does not imply a read failure.
 
 ## Data Model
 
@@ -429,6 +456,8 @@ Validation depends on ownership:
 - A Session may contain an ordered Submitting batch rather than only one
   Submitting User Turn.
 - Ready and Submitting tool snapshots are immutable.
+- Submission correlation and the open accumulation Turn ID are runtime-only and
+  are not added to the serialized User Turn model.
 
 ## Trade-offs
 
@@ -465,6 +494,14 @@ The Materializing User Turn preserves submitted text while tool effects remain
 runtime-only. This avoids partial durable output and makes failure rollback
 atomic at the User Turn boundary.
 
+### Runtime-Only Accumulation Identity
+
+Keeping appendability outside `UserTurnStatus` avoids another durable lifecycle
+state and prevents old Ready turns from being reopened after restart. The Agent
+may append to its current never-submitted accumulation turn, including moving an
+open Ready turn back to Materializing. Provider selection clears that runtime
+identity before startup; rollback restores the selected turn to closed Ready.
+
 ### Synthetic Native Tool History
 
 Native call/output pairs preserve tool semantics but rely on supported
@@ -493,21 +530,24 @@ contents into user prose when this contract is unavailable.
 - Submission tests prove the Composer clears only after a required Pending
   checkpoint and failures preserve both rejected and newer text.
 - State tests cover every User Turn transition, incremental Steering
-  materialization, whole-turn rollback, and invalid ownership/status shapes.
+  materialization, closure after Provider selection and rollback, whole-turn
+  rollback, and invalid ownership/status shapes.
 - Scheduler tests prove user reads leapfrog queued calls, never preempt active
   work, respect concurrency, and resume the Provider queue after failure.
 - Steering tests prove only Ready turns trigger existing safe boundaries.
 - Materialization tests cover normalized-path deduplication, first-snapshot
   behavior, deterministic ordering, call/output limits, and the 256 KiB cap.
 - Recovery tests cover Ctrl-C, Session Switch, shutdown, restart restoration,
-  immutable Ready snapshots, and no automatic reread.
+  cleaned-snapshot-before-restoration ordering, immutable Ready snapshots,
+  closed recovered Ready turns, and no automatic reread.
 - Provider-start tests cover immutable multi-turn batches, first-event
   acceptance, startup rollback, immediate retry of existing Ready turns, and
   automatic retry when in-flight materialization becomes Ready.
 - Projection tests verify exact user/call/output ordering, absent user-owned
   provider IDs, stable synthetic call IDs, and filesystem-free replay.
 - UI tests verify uncommitted User Blocks, hidden user-owned reads, activity
-  state, submission acknowledgment, and lossless draft restoration.
+  state, Submission ID acknowledgment, Turn ID rejection/restoration, and
+  lossless draft restoration.
 - Live smoke tests against both OpenAI and OpenRouter are required before the
   feature is complete. Either backend rejecting synthetic native tool history
   returns the design for review; there is no prose fallback.
