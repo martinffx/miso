@@ -32,6 +32,8 @@ pub struct UserTurn {
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) ended_at: DateTime<Utc>,
     pub(crate) items: Vec<UserItem>,
+    #[serde(default)]
+    pub(crate) tool_items: Vec<ToolItem>,
     pub(crate) status: UserTurnStatus,
 }
 
@@ -68,6 +70,8 @@ pub struct UserItem {
 pub enum UserTurnStatus {
     #[default]
     Pending,
+    Materializing,
+    Ready,
     Submitting,
     Done,
 }
@@ -193,6 +197,10 @@ impl UserTurn {
 
     pub fn status(&self) -> UserTurnStatus {
         self.status
+    }
+
+    pub fn tool_items(&self) -> &[ToolItem] {
+        &self.tool_items
     }
 }
 
@@ -428,6 +436,7 @@ impl Session {
             items: vec![UserItem {
                 text: message.content,
             }],
+            tool_items: Vec::new(),
             status: UserTurnStatus::Submitting,
         }));
         id
@@ -451,6 +460,7 @@ impl Session {
             items: vec![UserItem {
                 text: message.content,
             }],
+            tool_items: Vec::new(),
             status: UserTurnStatus::Pending,
         }));
         id
@@ -1037,8 +1047,8 @@ impl Session {
 
     pub fn validate(&self) -> Result<(), SessionValidationError> {
         let mut pending_user_turns = 0;
-        let mut submitting_user_turns = 0;
         let mut active_assistant_turns = 0;
+        let mut tool_call_ids = HashSet::new();
         for turn in &self.turns {
             match turn {
                 Turn::User(user) => {
@@ -1047,8 +1057,29 @@ impl Session {
                     }
                     match user.status {
                         UserTurnStatus::Pending => pending_user_turns += 1,
-                        UserTurnStatus::Submitting => submitting_user_turns += 1,
-                        UserTurnStatus::Done => {}
+                        UserTurnStatus::Materializing
+                        | UserTurnStatus::Ready
+                        | UserTurnStatus::Submitting
+                        | UserTurnStatus::Done => {}
+                    }
+                    let mut call_ids = HashSet::new();
+                    for tool in &user.tool_items {
+                        if tool.name != "read"
+                            || tool.status != ToolItemStatus::Completed
+                            || tool.output.is_none()
+                            || tool.call_id.as_deref().is_none_or(str::is_empty)
+                            || tool.provider_item_id.is_some()
+                        {
+                            return Err(SessionValidationError::InvalidUserToolItem);
+                        }
+                        if let Some(call_id) = tool.call_id.as_deref() {
+                            if !call_ids.insert(call_id) {
+                                return Err(SessionValidationError::InvalidUserToolItem);
+                            }
+                            if !tool_call_ids.insert(call_id) {
+                                return Err(SessionValidationError::DuplicateToolCorrelation);
+                            }
+                        }
                     }
                 }
                 Turn::Assistant(assistant) => {
@@ -1094,7 +1125,8 @@ impl Session {
                         if let (Some(provider_item_id), Some(call_id)) =
                             (&tool.provider_item_id, &tool.call_id)
                             && (!provider_item_ids.insert(provider_item_id)
-                                || !call_ids.insert(call_id))
+                                || !call_ids.insert(call_id)
+                                || !tool_call_ids.insert(call_id))
                         {
                             return Err(SessionValidationError::DuplicateToolCorrelation);
                         }
@@ -1130,9 +1162,6 @@ impl Session {
         if pending_user_turns > 1 {
             return Err(SessionValidationError::MultiplePendingUserTurns);
         }
-        if submitting_user_turns > 1 {
-            return Err(SessionValidationError::MultipleSubmittingUserTurns);
-        }
         if active_assistant_turns > 1 {
             return Err(SessionValidationError::MultipleActiveAssistantTurns);
         }
@@ -1148,8 +1177,6 @@ pub enum SessionValidationError {
     InvalidTurnTimestamps,
     #[error("session contains multiple pending user turns")]
     MultiplePendingUserTurns,
-    #[error("session contains multiple submitting user turns")]
-    MultipleSubmittingUserTurns,
     #[error("session contains multiple active assistant turns")]
     MultipleActiveAssistantTurns,
     #[error("provider tool correlation IDs must be paired")]
@@ -1158,6 +1185,8 @@ pub enum SessionValidationError {
     DuplicateToolCorrelation,
     #[error("tool status and output do not agree")]
     InvalidToolLifecycle,
+    #[error("user-owned tool items must be completed read snapshots with a call ID")]
+    InvalidUserToolItem,
 }
 
 #[cfg(test)]
@@ -1174,8 +1203,28 @@ mod tests {
             items: vec![UserItem {
                 text: "hello".to_string(),
             }],
+            tool_items: Vec::new(),
             status,
         })
+    }
+
+    fn session_with_user_tool_item(mut tool_item: serde_json::Value) -> Session {
+        let now = Utc::now();
+        tool_item["id"] = serde_json::json!(Uuid::new_v4());
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "turns": [{
+                "User": {
+                    "id": Uuid::new_v4(),
+                    "started_at": now,
+                    "ended_at": now,
+                    "items": [{ "text": "hello" }],
+                    "tool_items": [tool_item],
+                    "status": "Ready"
+                }
+            }]
+        }))
+        .unwrap()
     }
 
     fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
@@ -1211,6 +1260,30 @@ mod tests {
                 output: output.map(str::to_string),
             }),
         )
+    }
+
+    fn user_read_tool_item(call_id: &str) -> ToolItem {
+        ToolItem {
+            id: Uuid::new_v4(),
+            provider_item_id: None,
+            call_id: Some(call_id.to_string()),
+            name: "read".to_string(),
+            status: ToolItemStatus::Completed,
+            input: "{}".to_string(),
+            output: Some("done".to_string()),
+        }
+    }
+
+    fn provider_tool_item(call_id: &str) -> Item {
+        Item::Tool(ToolItem {
+            id: Uuid::new_v4(),
+            provider_item_id: Some("fc_1".to_string()),
+            call_id: Some(call_id.to_string()),
+            name: "read".to_string(),
+            status: ToolItemStatus::Completed,
+            input: "{}".to_string(),
+            output: Some("done".to_string()),
+        })
     }
 
     fn reasoning_item(text: &str) -> Item {
@@ -1277,6 +1350,7 @@ mod tests {
                     items: vec![UserItem {
                         text: "hello".to_string(),
                     }],
+                    tool_items: Vec::new(),
                     status: UserTurnStatus::Done,
                 }),
                 Turn::Assistant(AssistantTurn {
@@ -1423,7 +1497,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_multiple_submitting_user_turns() {
+    fn validate_accepts_multiple_submitting_user_turns() {
         let session = Session {
             turns: vec![
                 user_turn(UserTurnStatus::Submitting),
@@ -1432,10 +1506,163 @@ mod tests {
             ..Session::default()
         };
 
+        assert!(session.validate().is_ok());
+    }
+
+    #[test]
+    fn user_turn_sidecar_defaults_when_deserializing_legacy_records() {
+        let now = Utc::now();
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "turns": [{
+                "User": {
+                    "id": Uuid::new_v4(),
+                    "started_at": now,
+                    "ended_at": now,
+                    "items": [{ "text": "hello" }],
+                    "status": "Done"
+                }
+            }]
+        }))
+        .unwrap();
+
+        let value = serde_json::to_value(session).unwrap();
+
+        assert_eq!(
+            value["turns"][0]["User"]["tool_items"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn validate_accepts_completed_user_owned_read_tool_items() {
+        let session = session_with_user_tool_item(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "provider_item_id": null,
+            "call_id": "user_read_1",
+            "name": "read",
+            "status": "Completed",
+            "input": "{\"path\":\"README.md\"}",
+            "output": "Read lines 1-1 from README.md."
+        }));
+
+        assert!(session.validate().is_ok());
+        assert_eq!(
+            serde_json::to_value(session).unwrap()["turns"][0]["User"]["tool_items"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_user_owned_tool_call_ids() {
+        let now = Utc::now();
+        let session = Session {
+            turns: vec![Turn::User(UserTurn {
+                id: Uuid::new_v4(),
+                started_at: now,
+                ended_at: now,
+                items: vec![UserItem {
+                    text: "hello".to_string(),
+                }],
+                tool_items: vec![
+                    ToolItem {
+                        id: Uuid::new_v4(),
+                        provider_item_id: None,
+                        call_id: Some("user_read_1".to_string()),
+                        name: "read".to_string(),
+                        status: ToolItemStatus::Completed,
+                        input: "{}".to_string(),
+                        output: Some("first".to_string()),
+                    },
+                    ToolItem {
+                        id: Uuid::new_v4(),
+                        provider_item_id: None,
+                        call_id: Some("user_read_1".to_string()),
+                        name: "read".to_string(),
+                        status: ToolItemStatus::Completed,
+                        input: "{}".to_string(),
+                        output: Some("second".to_string()),
+                    },
+                ],
+                status: UserTurnStatus::Ready,
+            })],
+            ..Session::default()
+        };
+
         assert!(matches!(
             session.validate(),
-            Err(SessionValidationError::MultipleSubmittingUserTurns)
+            Err(SessionValidationError::InvalidUserToolItem)
         ));
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_tool_call_ids_across_user_turns() {
+        let now = Utc::now();
+        let session = Session {
+            turns: vec![
+                Turn::User(UserTurn {
+                    id: Uuid::new_v4(),
+                    started_at: now,
+                    ended_at: now,
+                    items: vec![],
+                    tool_items: vec![user_read_tool_item("call_1")],
+                    status: UserTurnStatus::Done,
+                }),
+                Turn::User(UserTurn {
+                    id: Uuid::new_v4(),
+                    started_at: now,
+                    ended_at: now,
+                    items: vec![],
+                    tool_items: vec![user_read_tool_item("call_1")],
+                    status: UserTurnStatus::Done,
+                }),
+            ],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::DuplicateToolCorrelation)
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_tool_call_ids_across_user_and_assistant_turns() {
+        let now = Utc::now();
+        let session = Session {
+            turns: vec![
+                Turn::User(UserTurn {
+                    id: Uuid::new_v4(),
+                    started_at: now,
+                    ended_at: now,
+                    items: vec![],
+                    tool_items: vec![user_read_tool_item("call_1")],
+                    status: UserTurnStatus::Done,
+                }),
+                assistant_turn(TurnStatus::Finalized, vec![provider_tool_item("call_1")]),
+            ],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::DuplicateToolCorrelation)
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_invalid_user_owned_tool_items() {
+        for tool_item in [
+            serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "write", "status": "Completed", "input": "{}", "output": "done" }),
+            serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Pending", "input": "{}", "output": null }),
+            serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Completed", "input": "{}", "output": null }),
+            serde_json::json!({ "provider_item_id": "fc_1", "call_id": "user_read_1", "name": "read", "status": "Completed", "input": "{}", "output": "done" }),
+            serde_json::json!({ "provider_item_id": null, "call_id": "", "name": "read", "status": "Completed", "input": "{}", "output": "done" }),
+        ] {
+            assert!(session_with_user_tool_item(tool_item).validate().is_err());
+        }
     }
 
     #[test]
@@ -1802,6 +2029,7 @@ mod tests {
                     text: " world".to_string(),
                 },
             ],
+            tool_items: Vec::new(),
             status: UserTurnStatus::Done,
         };
 

@@ -1094,6 +1094,7 @@ mod tests {
             items: vec![UserItem {
                 text: text.to_string(),
             }],
+            tool_items: Vec::new(),
             status: UserTurnStatus::Done,
         })
     }
@@ -1109,6 +1110,7 @@ mod tests {
                     text: (*text).to_string(),
                 })
                 .collect(),
+            tool_items: Vec::new(),
             status,
         })
     }

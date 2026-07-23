@@ -1968,6 +1968,7 @@ mod tests {
             items: vec![UserItem {
                 text: text.to_string(),
             }],
+            tool_items: Vec::new(),
             status: UserTurnStatus::Done,
         })
     }

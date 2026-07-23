@@ -99,7 +99,10 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     for turn in &session.turns {
         match turn {
             Turn::User(user) => {
-                if user.status() == UserTurnStatus::Pending {
+                if matches!(
+                    user.status(),
+                    UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Ready
+                ) {
                     continue;
                 }
 
@@ -245,6 +248,7 @@ mod tests {
             items: vec![UserItem {
                 text: text.to_string(),
             }],
+            tool_items: Vec::new(),
             status,
         })
     }
@@ -260,6 +264,7 @@ mod tests {
                     text: (*text).to_string(),
                 })
                 .collect(),
+            tool_items: Vec::new(),
             status,
         })
     }
@@ -359,13 +364,15 @@ mod tests {
     }
 
     #[test]
-    fn pending_user_turns_are_excluded_from_current_prompt() {
+    fn unprepared_user_turns_are_excluded_from_current_prompt() {
         let session = Session {
             turns: vec![
                 user_turn("processed", UserTurnStatus::Done),
                 assistant_turn(TurnStatus::Finalized, vec![response_item("reply")]),
                 user_turn("submitting one", UserTurnStatus::Submitting),
                 user_turn("future", UserTurnStatus::Pending),
+                user_turn("reading", UserTurnStatus::Materializing),
+                user_turn("ready", UserTurnStatus::Ready),
             ],
             ..Session::default()
         };

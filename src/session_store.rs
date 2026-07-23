@@ -219,6 +219,35 @@ mod tests {
     }
 
     #[test]
+    fn session_record_deserializes_legacy_user_turns_without_tool_items() {
+        let now = Utc::now();
+        let record: SessionRecord = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "branch": null,
+            "created_at": now,
+            "updated_at": now,
+            "session": {
+                "id": Uuid::new_v4(),
+                "turns": [{
+                    "User": {
+                        "id": Uuid::new_v4(),
+                        "started_at": now,
+                        "ended_at": now,
+                        "items": [{ "text": "hello" }],
+                        "status": "Done"
+                    }
+                }]
+            }
+        }))
+        .unwrap();
+
+        let Turn::User(user) = &record.session.turns()[0] else {
+            panic!("expected user turn");
+        };
+        assert!(user.tool_items().is_empty());
+    }
+
+    #[test]
     fn latest_session_lookup_uses_updated_at_rather_than_filesystem_mtime() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
@@ -308,6 +337,7 @@ mod tests {
                 started_at: now,
                 ended_at: now,
                 items: vec![],
+                tool_items: vec![],
                 status: UserTurnStatus::Pending,
             }),
             Turn::User(UserTurn {
@@ -315,6 +345,7 @@ mod tests {
                 started_at: now,
                 ended_at: now,
                 items: vec![],
+                tool_items: vec![],
                 status: UserTurnStatus::Pending,
             }),
         ]);
@@ -422,6 +453,7 @@ mod tests {
                     started_at: now,
                     ended_at: now,
                     items: vec![],
+                    tool_items: vec![],
                     status: UserTurnStatus::Pending,
                 }),
                 Turn::User(UserTurn {
@@ -429,6 +461,7 @@ mod tests {
                     started_at: now,
                     ended_at: now,
                     items: vec![],
+                    tool_items: vec![],
                     status: UserTurnStatus::Pending,
                 }),
             ],

@@ -87,22 +87,46 @@ impl ToolInvocation {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SchedulerWork {
+    ProviderTool,
+    UserMaterialization,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SchedulerEvent {
     Started {
         sequence: usize,
         item_id: ItemId,
+        work: SchedulerWork,
     },
     Finished {
         sequence: usize,
         item_id: ItemId,
         result: ToolResult,
+        work: SchedulerWork,
     },
+}
+
+impl SchedulerEvent {
+    pub(crate) fn is_user_materialization(&self) -> bool {
+        matches!(
+            self,
+            Self::Started {
+                work: SchedulerWork::UserMaterialization,
+                ..
+            } | Self::Finished {
+                work: SchedulerWork::UserMaterialization,
+                ..
+            }
+        )
+    }
 }
 
 pub(crate) struct Scheduler {
     active: Option<ExecutionPhase>,
     queued: VecDeque<ExecutionPhase>,
+    queued_user_materializations: VecDeque<ExecutionPhase>,
     tasks: JoinSet<Completion>,
     events: VecDeque<SchedulerEvent>,
     cancelled: bool,
@@ -119,6 +143,7 @@ impl Scheduler {
         Self {
             active: None,
             queued: VecDeque::new(),
+            queued_user_materializations: VecDeque::new(),
             tasks: JoinSet::new(),
             events: VecDeque::new(),
             cancelled: false,
@@ -127,12 +152,29 @@ impl Scheduler {
     }
 
     pub(crate) fn admit(&mut self, invocation: ToolInvocation) {
+        self.admit_with_work(invocation, SchedulerWork::ProviderTool);
+    }
+
+    pub(crate) fn admit_user_materialization(
+        &mut self,
+        invocation: ToolInvocation,
+    ) -> Result<(), ToolInvocation> {
+        if invocation.effect != ToolEffect::Read {
+            return Err(invocation);
+        }
+        self.admit_with_work(invocation, SchedulerWork::UserMaterialization);
+        Ok(())
+    }
+
+    fn admit_with_work(&mut self, invocation: ToolInvocation, work: SchedulerWork) {
         if self.cancelled {
-            self.events.push_back(cancelled_event(invocation));
+            self.events.push_back(cancelled_event(invocation, work));
             return;
         }
         if let Some(active) = &mut self.active
             && self.queued.is_empty()
+            && self.queued_user_materializations.is_empty()
+            && active.work == work
             && active.effect == invocation.effect
         {
             active.pending.push_back(invocation);
@@ -140,12 +182,17 @@ impl Scheduler {
             return;
         }
 
-        if let Some(phase) = self.queued.back_mut()
+        let queued = match work {
+            SchedulerWork::ProviderTool => &mut self.queued,
+            SchedulerWork::UserMaterialization => &mut self.queued_user_materializations,
+        };
+        if let Some(phase) = queued.back_mut()
+            && phase.work == work
             && phase.effect == invocation.effect
         {
             phase.pending.push_back(invocation);
         } else {
-            self.queued.push_back(ExecutionPhase::new(invocation));
+            queued.push_back(ExecutionPhase::new(invocation, work));
         }
         self.start_next_phase();
     }
@@ -162,7 +209,7 @@ impl Scheduler {
             self.events.extend(
                 std::mem::take(&mut active.pending)
                     .into_iter()
-                    .map(cancelled_event),
+                    .map(|invocation| cancelled_event(invocation, active.work)),
             );
             let starting = std::mem::take(&mut active.starting);
             self.events.retain(|event| {
@@ -171,7 +218,7 @@ impl Scheduler {
             self.events.extend(
                 starting
                     .into_values()
-                    .map(|(_, _, invocation)| cancelled_event(invocation)),
+                    .map(|(_, _, invocation)| cancelled_event(invocation, active.work)),
             );
             active.running.is_empty()
         } else {
@@ -181,8 +228,20 @@ impl Scheduler {
             self.active = None;
         }
         while let Some(mut phase) = self.queued.pop_front() {
-            self.events
-                .extend(phase.pending.drain(..).map(cancelled_event));
+            self.events.extend(
+                phase
+                    .pending
+                    .drain(..)
+                    .map(|invocation| cancelled_event(invocation, phase.work)),
+            );
+        }
+        while let Some(mut phase) = self.queued_user_materializations.pop_front() {
+            self.events.extend(
+                phase
+                    .pending
+                    .drain(..)
+                    .map(|invocation| cancelled_event(invocation, phase.work)),
+            );
         }
     }
 
@@ -197,10 +256,12 @@ impl Scheduler {
             .as_mut()
             .expect("a completed task requires an active phase");
         active.running.remove(&completion.item_id);
+        let work = active.work;
         self.events.push_back(SchedulerEvent::Finished {
             sequence: completion.sequence,
             item_id: completion.item_id,
             result: completion.result,
+            work,
         });
         if active.running.is_empty() && active.starting.is_empty() && active.pending.is_empty() {
             self.active = None;
@@ -214,6 +275,7 @@ impl Scheduler {
     pub(crate) fn is_idle(&self) -> bool {
         self.active.is_none()
             && self.queued.is_empty()
+            && self.queued_user_materializations.is_empty()
             && self.tasks.is_empty()
             && self.events.is_empty()
     }
@@ -234,7 +296,10 @@ impl Scheduler {
 
     fn start_next_phase(&mut self) {
         if self.active.is_none() {
-            self.active = self.queued.pop_front();
+            self.active = self
+                .queued_user_materializations
+                .pop_front()
+                .or_else(|| self.queued.pop_front());
         }
         self.start_ready();
     }
@@ -275,8 +340,11 @@ impl Scheduler {
                     invocation,
                 ),
             );
-            self.events
-                .push_back(SchedulerEvent::Started { sequence, item_id });
+            self.events.push_back(SchedulerEvent::Started {
+                sequence,
+                item_id,
+                work: active.work,
+            });
             available -= 1;
         }
         active.pending.extend(pending);
@@ -291,15 +359,17 @@ impl Scheduler {
     }
 }
 
-fn cancelled_event(invocation: ToolInvocation) -> SchedulerEvent {
+fn cancelled_event(invocation: ToolInvocation, work: SchedulerWork) -> SchedulerEvent {
     SchedulerEvent::Finished {
         sequence: invocation.sequence,
         item_id: invocation.item_id,
         result: Err(ToolFailure::Cancelled),
+        work,
     }
 }
 
 struct ExecutionPhase {
+    work: SchedulerWork,
     effect: ToolEffect,
     pending: VecDeque<ToolInvocation>,
     starting: HashMap<ItemId, (Option<PathBuf>, ToolCancellation, ToolInvocation)>,
@@ -307,8 +377,9 @@ struct ExecutionPhase {
 }
 
 impl ExecutionPhase {
-    fn new(invocation: ToolInvocation) -> Self {
+    fn new(invocation: ToolInvocation, work: SchedulerWork) -> Self {
         Self {
+            work,
             effect: invocation.effect,
             pending: VecDeque::from([invocation]),
             starting: HashMap::new(),
@@ -744,5 +815,321 @@ mod tests {
             next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Started { sequence: 1, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn user_reads_leapfrog_queued_provider_phases_at_a_boundary() {
+        let mut scheduler = Scheduler::new();
+        let (provider_release, provider_wait) = mpsc::channel();
+        scheduler.admit(invocation(0, ToolEffect::Read, None, move || {
+            provider_wait.recv().unwrap();
+            Ok("provider read".to_string())
+        }));
+        scheduler.admit(invocation(
+            1,
+            ToolEffect::Mutation,
+            Some("file.txt"),
+            || Ok("provider mutation".to_string()),
+        ));
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(2, ToolEffect::Read, None, || {
+                    Ok("user read".to_string())
+                }))
+                .is_ok()
+        );
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 0, .. })
+        ));
+        provider_release.send(()).unwrap();
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished { sequence: 0, .. })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started {
+                sequence: 2,
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished {
+                sequence: 2,
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 1, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn user_reads_do_not_join_an_active_provider_read_phase() {
+        let mut scheduler = Scheduler::new();
+        let (provider_release, provider_wait) = mpsc::channel();
+        scheduler.admit(invocation(0, ToolEffect::Read, None, move || {
+            provider_wait.recv().unwrap();
+            Ok("provider read".to_string())
+        }));
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(1, ToolEffect::Read, None, || {
+                    Ok("user read".to_string())
+                }))
+                .is_ok()
+        );
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 0, .. })
+        ));
+        assert!(scheduler.events.is_empty());
+        provider_release.send(()).unwrap();
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished { sequence: 0, .. })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started {
+                sequence: 1,
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn user_materialization_rejects_non_read_work_before_scheduling() {
+        let mut scheduler = Scheduler::new();
+
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(
+                    0,
+                    ToolEffect::Mutation,
+                    Some("file.txt"),
+                    || Ok("write".to_string()),
+                ))
+                .is_err()
+        );
+        assert!(scheduler.is_idle());
+    }
+
+    #[tokio::test]
+    async fn queued_user_reads_boundary_later_provider_reads() {
+        let mut scheduler = Scheduler::new();
+        let (provider_release, provider_wait) = mpsc::channel();
+        scheduler.admit(invocation(0, ToolEffect::Read, None, move || {
+            provider_wait.recv().unwrap();
+            Ok("provider read".to_string())
+        }));
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(1, ToolEffect::Read, None, || {
+                    Ok("user read".to_string())
+                }))
+                .is_ok()
+        );
+        scheduler.admit(invocation(2, ToolEffect::Read, None, || {
+            Ok("later provider read".to_string())
+        }));
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 0, .. })
+        ));
+        provider_release.send(()).unwrap();
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished { sequence: 0, .. })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started {
+                sequence: 1,
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished {
+                sequence: 1,
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 2, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn user_read_batches_respect_concurrency_and_settle_once() {
+        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
+        let (first_release, first_wait) = mpsc::channel();
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(0, ToolEffect::Read, None, move || {
+                    first_wait.recv().unwrap();
+                    Ok("first".to_string())
+                }))
+                .is_ok()
+        );
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(1, ToolEffect::Read, None, || {
+                    Err(ToolFailure::NotFound)
+                }))
+                .is_ok()
+        );
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started {
+                sequence: 0,
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert!(scheduler.events.is_empty());
+        first_release.send(()).unwrap();
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished {
+                sequence: 0,
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started {
+                sequence: 1,
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished {
+                sequence: 1,
+                result: Err(ToolFailure::NotFound),
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert_eq!(scheduler.next_event().await, None);
+    }
+
+    #[tokio::test]
+    async fn user_reads_wait_for_active_mutations_then_resume_provider_order_after_failure() {
+        let mut scheduler = Scheduler::new();
+        let (mutation_release, mutation_wait) = mpsc::channel();
+        scheduler.admit(invocation(
+            0,
+            ToolEffect::Mutation,
+            Some("file.txt"),
+            move || {
+                mutation_wait.recv().unwrap();
+                Ok("mutation".to_string())
+            },
+        ));
+        scheduler.admit(invocation(1, ToolEffect::Read, None, || {
+            Ok("provider read".to_string())
+        }));
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(2, ToolEffect::Read, None, || {
+                    Err(ToolFailure::NotFound)
+                }))
+                .is_ok()
+        );
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 0, .. })
+        ));
+        assert!(scheduler.events.is_empty());
+        mutation_release.send(()).unwrap();
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished { sequence: 0, .. })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(event @ SchedulerEvent::Started { sequence: 2, .. }) if event.is_user_materialization()
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(event @ SchedulerEvent::Finished {
+                sequence: 2,
+                result: Err(ToolFailure::NotFound),
+                ..
+            }) if event.is_user_materialization()
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 1, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancelled_user_read_settles_once_and_provider_work_resumes() {
+        let mut scheduler = Scheduler::new();
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(0, ToolEffect::Read, None, || {
+                    Err(ToolFailure::Cancelled)
+                }))
+                .is_ok()
+        );
+        scheduler.admit(invocation(1, ToolEffect::Read, None, || {
+            Ok("provider read".to_string())
+        }));
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started {
+                sequence: 0,
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished {
+                sequence: 0,
+                result: Err(ToolFailure::Cancelled),
+                work: SchedulerWork::UserMaterialization,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started {
+                sequence: 1,
+                work: SchedulerWork::ProviderTool,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished {
+                sequence: 1,
+                work: SchedulerWork::ProviderTool,
+                ..
+            })
+        ));
+        assert_eq!(scheduler.next_event().await, None);
     }
 }
