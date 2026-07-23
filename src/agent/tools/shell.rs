@@ -168,6 +168,35 @@ struct StreamCapture {
     tail: Vec<u8>,
 }
 
+struct ProcessGroupGuard {
+    process_group: i32,
+    armed: bool,
+}
+
+impl ProcessGroupGuard {
+    fn new(process_group: i32) -> Self {
+        Self {
+            process_group,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+
+        terminate_process_group(self.process_group, libc::SIGTERM);
+        terminate_process_group(self.process_group, libc::SIGKILL);
+    }
+}
+
 impl StreamCapture {
     fn append(&mut self, bytes: &[u8]) {
         self.total_bytes = self.total_bytes.saturating_add(bytes.len());
@@ -207,6 +236,7 @@ pub async fn execute_shell_with_cancellation(
     let Some(process_group) = child.id().and_then(|id| i32::try_from(id).ok()) else {
         return ShellResult::error("spawn_failed", "shell process did not provide an id");
     };
+    let mut process_group_guard = ProcessGroupGuard::new(process_group);
     let Some(stdout) = child.stdout.take() else {
         return ShellResult::error("io_failed", "shell stdout was not captured");
     };
@@ -235,20 +265,24 @@ pub async fn execute_shell_with_cancellation(
     };
     let timed_out = match outcome {
         WaitOutcome::Exited(Ok(status)) => {
-            terminate_process_group(process_group, libc::SIGTERM);
+            terminate_process_group_with_grace(process_group).await;
+            process_group_guard.disarm();
             let (stdout, stderr) = match join_streams(stdout_task, stderr_task).await {
                 Ok(streams) => streams,
                 Err(result) => return result,
             };
             return completed_result(status, stdout, stderr, false);
         }
-        WaitOutcome::Exited(Err(err)) => return ShellResult::error("io_failed", err.to_string()),
+        WaitOutcome::Exited(Err(err)) => {
+            terminate_process_group_with_grace(process_group).await;
+            process_group_guard.disarm();
+            return ShellResult::error("io_failed", err.to_string());
+        }
         WaitOutcome::TimedOut => true,
         WaitOutcome::Cancelled => {
-            terminate_process_group(process_group, libc::SIGTERM);
-            let _ = tokio::time::timeout(DRAIN_TIMEOUT, child.wait()).await;
-            terminate_process_group(process_group, libc::SIGKILL);
-            let _ = tokio::time::timeout(DRAIN_TIMEOUT, child.wait()).await;
+            terminate_process_group_with_grace(process_group).await;
+            let _ = wait_for_child(&mut child).await;
+            process_group_guard.disarm();
             let (stdout, stderr) = match join_streams(stdout_task, stderr_task).await {
                 Ok(streams) => streams,
                 Err(result) => return result,
@@ -258,26 +292,32 @@ pub async fn execute_shell_with_cancellation(
         }
     };
 
-    terminate_process_group(process_group, libc::SIGTERM);
-    let status = match tokio::time::timeout(DRAIN_TIMEOUT, child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(err)) => return ShellResult::error("io_failed", err.to_string()),
-        Err(_) => {
-            terminate_process_group(process_group, libc::SIGKILL);
-            match tokio::time::timeout(DRAIN_TIMEOUT, child.wait()).await {
-                Ok(Ok(status)) => status,
-                Ok(Err(err)) => return ShellResult::error("io_failed", err.to_string()),
-                Err(_) => {
-                    return ShellResult::error("io_failed", "shell did not exit after SIGKILL");
-                }
-            }
-        }
+    terminate_process_group_with_grace(process_group).await;
+    let status = match wait_for_child(&mut child).await {
+        Ok(status) => status,
+        Err(result) => return result,
     };
+    process_group_guard.disarm();
     let (stdout, stderr) = match join_streams(stdout_task, stderr_task).await {
         Ok(streams) => streams,
         Err(result) => return result,
     };
     completed_result(status, stdout, stderr, timed_out)
+}
+
+async fn terminate_process_group_with_grace(process_group: i32) {
+    terminate_process_group(process_group, libc::SIGTERM);
+    if process_group_exists(process_group) {
+        tokio::time::sleep(DRAIN_TIMEOUT).await;
+        terminate_process_group(process_group, libc::SIGKILL);
+    }
+}
+
+async fn wait_for_child(child: &mut Child) -> Result<std::process::ExitStatus, ShellResult> {
+    child
+        .wait()
+        .await
+        .map_err(|err| ShellResult::error("io_failed", err.to_string()))
 }
 
 fn spawn_shell(
@@ -377,10 +417,16 @@ fn completed_result(
 }
 
 fn bounded_stream_capture(stdout: &StreamCapture, stderr: &StreamCapture) -> BoundedCapture {
-    let stdout_limit = STREAM_RESERVE_BYTES
-        + STREAM_RESERVE_BYTES.saturating_sub(stderr.total_bytes.min(STREAM_RESERVE_BYTES));
-    let stderr_limit = STREAM_RESERVE_BYTES
-        + STREAM_RESERVE_BYTES.saturating_sub(stdout.total_bytes.min(STREAM_RESERVE_BYTES));
+    let stdout_len = lossy_stream_len(stdout);
+    let stderr_len = lossy_stream_len(stderr);
+    let mut stdout_limit = stdout_len.min(STREAM_RESERVE_BYTES);
+    let mut stderr_limit = stderr_len.min(STREAM_RESERVE_BYTES);
+    let remaining = MAX_OUTPUT_BYTES - stdout_limit - stderr_limit;
+    if stdout_len > stdout_limit {
+        stdout_limit += remaining;
+    } else if stderr_len > stderr_limit {
+        stderr_limit += remaining;
+    }
     let (stdout, stdout_truncated) = truncate_stream(stdout, stdout_limit);
     let (stderr, stderr_truncated) = truncate_stream(stderr, stderr_limit);
     BoundedCapture {
@@ -391,25 +437,37 @@ fn bounded_stream_capture(stdout: &StreamCapture, stderr: &StreamCapture) -> Bou
     }
 }
 
+fn lossy_stream_len(capture: &StreamCapture) -> usize {
+    if capture.total_bytes > STREAM_CAPTURE_BYTES {
+        MAX_OUTPUT_BYTES
+    } else {
+        String::from_utf8_lossy(&capture.head).len()
+    }
+}
+
 fn truncate_stream(capture: &StreamCapture, limit: usize) -> (String, bool) {
-    if capture.total_bytes <= limit {
-        return (String::from_utf8_lossy(&capture.head).into_owned(), false);
+    let complete = String::from_utf8_lossy(&capture.head).into_owned();
+    if capture.total_bytes <= limit && complete.len() <= limit {
+        return (complete, false);
     }
 
-    let mut marker = String::new();
-    let mut kept = limit;
-    for _ in 0..2 {
-        let omitted = capture.total_bytes.saturating_sub(kept);
-        marker = format!("\n... [{omitted} bytes omitted] ...\n");
-        kept = limit.saturating_sub(marker.len());
+    for kept in (0..capture.total_bytes.min(limit)).rev() {
+        let head = kept / 2;
+        let tail = kept - head;
+        let marker = format!(
+            "\n... [{} bytes omitted] ...\n",
+            capture.total_bytes.saturating_sub(kept)
+        );
+        let tail_bytes = &capture.tail[capture.tail.len() - tail..];
+        let mut output = String::from_utf8_lossy(&capture.head[..head]).into_owned();
+        output.push_str(&marker);
+        output.push_str(&String::from_utf8_lossy(tail_bytes));
+        if output.len() <= limit {
+            return (output, true);
+        }
     }
-    let head = kept / 2;
-    let tail = kept - head;
-    let tail_bytes = &capture.tail[capture.tail.len() - tail..];
-    let mut output = String::from_utf8_lossy(&capture.head[..head]).into_owned();
-    output.push_str(&marker);
-    output.push_str(&String::from_utf8_lossy(tail_bytes));
-    (output, true)
+
+    unreachable!("the truncation marker fits within the stream budget")
 }
 
 fn spawn_error(error: io::Error) -> ShellResult {
@@ -428,8 +486,21 @@ fn terminate_process_group(process_group: i32, signal: i32) {
     }
 }
 
+#[cfg(unix)]
+fn process_group_exists(process_group: i32) -> bool {
+    unsafe {
+        libc::kill(-process_group, 0) == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+}
+
 #[cfg(not(unix))]
 fn terminate_process_group(_process_group: i32, _signal: i32) {}
+
+#[cfg(not(unix))]
+fn process_group_exists(_process_group: i32) -> bool {
+    false
+}
 
 #[cfg(test)]
 mod tests {
@@ -619,10 +690,96 @@ mod tests {
         )
         .await;
 
-        assert_eq!(
+        assert!(matches!(
             result,
-            ShellResult::completed("", "", None, None, true, false, false)
-        );
+            ShellResult::Completed {
+                exit_code: None,
+                signal: None,
+                timed_out: true,
+                ..
+            }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_execution_kills_term_ignoring_descendant_after_normal_exit() {
+        let workspace = tempfile::tempdir().unwrap();
+        let pid_file = workspace.path().join("descendant.pid");
+        let result = execute_shell(
+            &ShellInput {
+                command: format!(
+                    "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; exit 0",
+                    pid_file.display()
+                ),
+                timeout_ms: DEFAULT_TIMEOUT_MS,
+            },
+            workspace.path(),
+            Path::new("/bin/sh"),
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            ShellResult::Completed {
+                timed_out: false,
+                ..
+            }
+        ));
+        wait_for_process_exit(read_pid(&pid_file), 300).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_execution_kills_term_ignoring_descendant_after_timeout() {
+        let workspace = tempfile::tempdir().unwrap();
+        let pid_file = workspace.path().join("descendant.pid");
+        let input = ShellInput {
+            command: format!(
+                "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; sleep 30",
+                pid_file.display()
+            ),
+            timeout_ms: 2_000,
+        };
+        let workspace_root = workspace.path().to_owned();
+        let execution = tokio::spawn(async move {
+            execute_shell(&input, &workspace_root, Path::new("/bin/sh")).await
+        });
+
+        wait_for_file(&pid_file).await;
+        let result = execution.await.unwrap();
+
+        assert!(matches!(
+            result,
+            ShellResult::Completed {
+                timed_out: true,
+                ..
+            }
+        ));
+        wait_for_process_exit(read_pid(&pid_file), 300).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_execution_abort_kills_term_ignoring_descendant() {
+        let workspace = tempfile::tempdir().unwrap();
+        let pid_file = workspace.path().join("descendant.pid");
+        let input = ShellInput {
+            command: format!(
+                "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; sleep 30",
+                pid_file.display()
+            ),
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+        };
+        let workspace_root = workspace.path().to_owned();
+        let execution = tokio::spawn(async move {
+            execute_shell(&input, &workspace_root, Path::new("/bin/sh")).await
+        });
+
+        wait_for_file(&pid_file).await;
+        execution.abort();
+        let _ = execution.await;
+        wait_for_process_exit(read_pid(&pid_file), 100).await;
     }
 
     #[tokio::test]
@@ -673,25 +830,39 @@ mod tests {
 
     #[tokio::test]
     #[cfg(unix)]
-    async fn shell_execution_cancellation_terminates_process_group_descendants() {
+    async fn shell_execution_cancellation_kills_term_ignoring_descendant() {
         let workspace = tempfile::tempdir().unwrap();
-        let marker = workspace.path().join("descendant-ran");
+        let pid_file = workspace.path().join("descendant.pid");
         let cancellation = tokio_util::sync::CancellationToken::new();
         let input = ShellInput {
-            command: format!("(sleep 1; touch {}) & sleep 5", marker.display()),
+            command: format!(
+                "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; sleep 30",
+                pid_file.display()
+            ),
             timeout_ms: DEFAULT_TIMEOUT_MS,
         };
-        let execution = execute_shell_with_cancellation(
-            &input,
-            workspace.path(),
-            Path::new("/bin/sh"),
-            cancellation.clone(),
-        );
+        let workspace_root = workspace.path().to_owned();
+        let execution = tokio::spawn({
+            let cancellation = cancellation.clone();
+            async move {
+                execute_shell_with_cancellation(
+                    &input,
+                    &workspace_root,
+                    Path::new("/bin/sh"),
+                    cancellation,
+                )
+                .await
+            }
+        });
+
+        wait_for_file(&pid_file).await;
         cancellation.cancel();
 
-        assert_eq!(execution.await, ShellResult::interrupted("", ""));
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-        assert!(!marker.exists());
+        assert!(matches!(
+            execution.await.unwrap(),
+            ShellResult::Interrupted { .. }
+        ));
+        wait_for_process_exit(read_pid(&pid_file), 300).await;
     }
 
     #[test]
@@ -724,5 +895,66 @@ mod tests {
         assert!(capture.stdout.ends_with('a'));
         assert!(capture.stdout.contains("bytes omitted"));
         assert!(!capture.stderr_truncated);
+    }
+
+    #[test]
+    fn stream_capture_bounds_lossy_utf8_after_conversion() {
+        let mut stdout = StreamCapture::default();
+        stdout.append(&[0xff; MAX_OUTPUT_BYTES / 2]);
+
+        let capture = bounded_stream_capture(&stdout, &StreamCapture::default());
+
+        assert!(capture.stdout_truncated);
+        assert!(capture.stdout.len() <= MAX_OUTPUT_BYTES);
+        assert!(capture.stdout.contains("bytes omitted"));
+    }
+
+    #[test]
+    fn stream_capture_bounds_combined_lossy_utf8_after_conversion() {
+        let mut stdout = StreamCapture::default();
+        let mut stderr = StreamCapture::default();
+        stdout.append(&[0xff; MAX_OUTPUT_BYTES]);
+        stderr.append(&[0xff; STREAM_RESERVE_BYTES / 3 + 1]);
+
+        let capture = bounded_stream_capture(&stdout, &stderr);
+
+        assert!(capture.stdout_truncated);
+        assert!(capture.stderr_truncated);
+        assert!(capture.stdout.len() + capture.stderr.len() <= MAX_OUTPUT_BYTES);
+    }
+
+    #[cfg(unix)]
+    fn read_pid(path: &Path) -> i32 {
+        std::fs::read_to_string(path).unwrap().parse().unwrap()
+    }
+
+    #[cfg(unix)]
+    fn process_exists(pid: i32) -> bool {
+        unsafe {
+            libc::kill(pid, 0) == 0
+                || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_file(path: &Path) {
+        for _ in 0..100 {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("shell did not create {}", path.display());
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_process_exit(pid: i32, attempts: usize) {
+        for _ in 0..attempts {
+            if !process_exists(pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("process {pid} did not exit");
     }
 }
