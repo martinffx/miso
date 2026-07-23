@@ -149,7 +149,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                             ).await?;
                             return Ok(());
                         };
-                        if matches!(cmd, Command::Enqueue(_)) {
+                        if matches!(cmd, Command::Enqueue { .. }) {
                             allow_startup_call = true;
                         }
                         match process_idle_command(
@@ -244,7 +244,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                     return Ok(());
                 }
             };
-            if matches!(cmd, Command::Enqueue(_)) {
+            if matches!(cmd, Command::Enqueue { .. }) {
                 allow_startup_call = true;
             }
             match process_idle_command(
@@ -429,8 +429,8 @@ async fn wait_for_stream_start<P: Provider>(
             _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
             cmd = command_rx.recv() => {
                 match cmd {
-                    Some(Command::Enqueue(msg)) => {
-                        session.append_to_pending_user_turn(msg);
+                    Some(Command::Enqueue { message, .. }) => {
+                        session.append_to_pending_user_turn(message);
                         persist_boundary(session_runtime, session, event_tx).await;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
@@ -593,11 +593,11 @@ async fn process_idle_command(
     scheduler: &mut Scheduler,
 ) -> Result<IdleAction, AgentError> {
     match cmd {
-        Command::Enqueue(msg) => {
+        Command::Enqueue { message, .. } => {
             if session.has_active_assistant_turn() || session.has_pending_user_turn() {
-                session.append_to_pending_user_turn(msg);
+                session.append_to_pending_user_turn(message);
             } else {
-                session.create_submitting_user_turn(msg);
+                session.create_submitting_user_turn(message);
             }
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
@@ -752,8 +752,8 @@ async fn process_stream_command(
     scheduler: &mut Scheduler,
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
-        Some(Command::Enqueue(msg)) => {
-            session.append_to_pending_user_turn(msg);
+        Some(Command::Enqueue { message, .. }) => {
+            session.append_to_pending_user_turn(message);
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown {

@@ -698,6 +698,11 @@ impl<T: MisoTerminal> Model<T> {
                 self.selection_metadata.current_mode = mode_id;
                 self.redraw = true;
             }
+            UiMsg::Agent(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnRejected { .. }
+                | AgentEvent::UserTurnRestored { .. },
+            ) => {}
             UiMsg::Agent(AgentEvent::Error(err)) => {
                 self.turn = TurnSummary::Error(err.to_string());
                 self.refresh_activity();
@@ -723,7 +728,10 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.last_interrupt = None;
         if self.command_sink.is_some()
-            && !self.send_agent_command_or_error(Command::Enqueue(UserMessage::new(text.clone())))
+            && !self.send_agent_command_or_error(Command::Enqueue {
+                submission_id: uuid::Uuid::new_v4(),
+                message: UserMessage::new(text.clone()),
+            })
         {
             return;
         }
@@ -1894,12 +1902,18 @@ mod tests {
         )
         .unwrap();
 
-        model.send_agent_command(Command::Enqueue(UserMessage::new("hello")));
+        model.send_agent_command(Command::Enqueue {
+            submission_id: uuid::Uuid::nil(),
+            message: UserMessage::new("hello"),
+        });
         model.send_agent_command(Command::Cancel);
 
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("hello"))
+            Command::Enqueue {
+                submission_id: uuid::Uuid::nil(),
+                message: UserMessage::new("hello"),
+            }
         );
         assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     }
@@ -2541,10 +2555,10 @@ mod tests {
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
 
-        assert_eq!(
+        assert!(matches!(
             rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("hello"))
-        );
+            Command::Enqueue { message, .. } if message == UserMessage::new("hello")
+        ));
         assert_eq!(model.turn, TurnSummary::Streaming);
         assert_eq!(activity_text(&model), "⠋ working...");
         assert_eq!(status_text(&model), "");
@@ -2717,10 +2731,10 @@ mod tests {
         .unwrap();
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
-        assert_eq!(
+        assert!(matches!(
             command_rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("hello"))
-        );
+            Command::Enqueue { message, .. } if message == UserMessage::new("hello")
+        ));
         assert_eq!(model.drain_agent_events(), 1);
         assert_eq!(model.turn, TurnSummary::Streaming);
     }
@@ -4077,10 +4091,10 @@ mod tests {
 
         model.update(UiMsg::SubmitComposer("/unknown".to_string()));
 
-        assert_eq!(
+        assert!(matches!(
             rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("/unknown"))
-        );
+            Command::Enqueue { message, .. } if message == UserMessage::new("/unknown")
+        ));
     }
 
     #[test]
@@ -4097,10 +4111,10 @@ mod tests {
         }
         model.update(UiMsg::PickerSelect);
 
-        assert_eq!(
+        assert!(matches!(
             rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("/unknown"))
-        );
+            Command::Enqueue { message, .. } if message == UserMessage::new("/unknown")
+        ));
         assert!(model.picker.is_none());
     }
 

@@ -395,6 +395,11 @@ async fn wait_for_snapshot(
                 }
             }
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnRejected { .. }
+                | AgentEvent::UserTurnRestored { .. },
+            )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
@@ -408,6 +413,11 @@ async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -
         Ok(Some(AgentEvent::ModeChanged(mode_id))) => {
             panic!("unexpected mode change before snapshot: {mode_id}")
         }
+        Ok(Some(
+            AgentEvent::SubmissionAccepted { .. }
+            | AgentEvent::UserTurnRejected { .. }
+            | AgentEvent::UserTurnRestored { .. },
+        )) => panic!("unexpected User Turn event before snapshot"),
         Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
         Ok(None) => panic!("Event channel closed before expected snapshot"),
         Err(_) => panic!("Timed out waiting for expected snapshot"),
@@ -434,6 +444,11 @@ async fn wait_for_error(
             }
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnRejected { .. }
+                | AgentEvent::UserTurnRestored { .. },
+            )) => {}
             Ok(None) => panic!("Event channel closed before expected error"),
             Err(_) => panic!("Timed out waiting for expected agent error"),
         }
@@ -454,6 +469,11 @@ async fn wait_for_mode_changed(
         match tokio::time::timeout(remaining, event_rx.recv()).await {
             Ok(Some(AgentEvent::ModeChanged(mode_id))) => return mode_id,
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnRejected { .. }
+                | AgentEvent::UserTurnRestored { .. },
+            )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected mode change"),
             Err(_) => panic!("Timed out waiting for mode change"),
@@ -485,6 +505,11 @@ async fn wait_for_error_and_snapshot(
                 }
             }
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnRejected { .. }
+                | AgentEvent::UserTurnRestored { .. },
+            )) => {}
             Ok(Some(AgentEvent::Error(_))) => saw_error = true,
             Ok(None) => panic!("Event channel closed before expected error and snapshot"),
             Err(_) => panic!("Timed out waiting for error and snapshot"),
@@ -643,7 +668,10 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -702,7 +730,10 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -791,7 +822,10 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -904,7 +938,10 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("update files")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("update files"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -988,7 +1025,10 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
@@ -999,7 +1039,10 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("steer")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("steer"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.pending_user_turn_id().is_some()
@@ -1070,7 +1113,10 @@ async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -1157,7 +1203,10 @@ async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution()
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -1199,7 +1248,10 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1262,7 +1314,10 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -1276,7 +1331,10 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1329,15 +1387,24 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, Session::is_in_flight).await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("third")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("third"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 3
@@ -1460,7 +1527,10 @@ async fn assistant_terminal_state_promotes_pending_steering() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -1474,7 +1544,10 @@ async fn assistant_terminal_state_promotes_pending_steering() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let terminal = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 3 && session.pending_user_turn_id().is_some()
@@ -1595,7 +1668,10 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -1609,7 +1685,10 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 3 && session.pending_user_turn_id().is_some()
@@ -1680,7 +1759,10 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -1738,7 +1820,10 @@ async fn raw_reasoning_first_event_marks_submitting_user_turn_done() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -1951,7 +2036,10 @@ async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
     let _ = next_snapshot(&mut event_rx).await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -2008,7 +2096,10 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
     let _ = next_snapshot(&mut event_rx).await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.pending_user_turn_id().is_some()
@@ -2122,7 +2213,10 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write repeatedly")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write repeatedly"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -2144,7 +2238,10 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("continue")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("continue"),
+        })
         .unwrap();
     let recovered = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -2189,7 +2286,10 @@ async fn cancel_when_idle_is_no_op() {
 
     cmd_tx.send(Command::Cancel).unwrap();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let session =
@@ -2239,7 +2339,10 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -2289,7 +2392,10 @@ async fn reasoning_done_first_creates_reasoning_item_for_replay() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -2332,7 +2438,10 @@ async fn initial_settings_are_passed_to_provider() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -2372,12 +2481,18 @@ async fn same_agent_session_id_is_reused_across_turns() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
 
@@ -2411,7 +2526,10 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let populated =
@@ -2501,7 +2619,10 @@ async fn startup_mode_controls_future_request_projection() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -2557,7 +2678,10 @@ async fn set_mode_changes_future_projection_without_session_turn() {
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
     assert_eq!(wait_for_mode_changed(&mut event_rx, 500).await, "plan");
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -2629,7 +2753,10 @@ async fn provider_receives_composed_instruction_context_without_session_history(
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         assert_instruction_free_snapshot(session);
@@ -2725,7 +2852,10 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("plan")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("plan"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -2793,14 +2923,20 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
     })
     .await;
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -2879,7 +3015,10 @@ async fn out_of_order_tool_completions_preserve_provider_effect_order() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -2947,7 +3086,10 @@ async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() > 1
@@ -3023,7 +3165,10 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() > 1
@@ -3095,7 +3240,10 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
@@ -3157,7 +3305,10 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
     })
     .await;
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -3206,7 +3357,10 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
@@ -3219,7 +3373,10 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     .await;
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
     cmd_tx.send(Command::Cancel).unwrap();
@@ -3269,7 +3426,10 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
     cmd_tx.send(Command::NewSession).unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().is_empty()).await;
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -3335,7 +3495,10 @@ async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
 
     let _ = next_snapshot(&mut event_rx).await;
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("follow up")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("follow up"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
 
@@ -3397,7 +3560,10 @@ async fn first_user_turn_persists_before_provider_completion() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
@@ -3439,7 +3605,10 @@ async fn streaming_deltas_do_not_write_on_every_token() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
@@ -3491,7 +3660,10 @@ async fn finalized_assistant_turn_persists() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -3531,7 +3703,10 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let _session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
@@ -3610,7 +3785,10 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
@@ -3665,7 +3843,10 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("read")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("read"),
+        })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -3723,7 +3904,10 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write repeatedly")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write repeatedly"),
+        })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -3777,7 +3961,10 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write repeatedly")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write repeatedly"),
+        })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -3865,7 +4052,10 @@ async fn switching_sessions_while_streaming_persists_partial_output_before_loadi
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("current")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("current"),
+        })
         .unwrap();
     let current = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
@@ -3946,7 +4136,10 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("old work")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("old work"),
+        })
         .unwrap();
     let old = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -3969,7 +4162,10 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("new work")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("new work"),
+        })
         .unwrap();
     let completed = loop {
         match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
@@ -3988,6 +4184,11 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
                 }
             }
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnRejected { .. }
+                | AgentEvent::UserTurnRestored { .. },
+            )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("event channel closed before new session completed"),
             Err(_) => panic!("timed out waiting for new session completion"),
@@ -4026,7 +4227,10 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -4117,7 +4321,10 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("old work")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("old work"),
+        })
         .unwrap();
     let old = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -4138,7 +4345,10 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("new work")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("new work"),
+        })
         .unwrap();
     let completed = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.id() == fresh.id()
@@ -4183,7 +4393,10 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.submitting_user_turn_id().is_some()
@@ -4223,7 +4436,10 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
@@ -4274,7 +4490,10 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.submitting_user_turn_id().is_some()
@@ -4323,7 +4542,10 @@ async fn switch_session_after_stream_start_before_first_event_recovers_submittin
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.submitting_user_turn_id().is_some()
@@ -4369,7 +4591,10 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
@@ -4411,7 +4636,10 @@ async fn switch_session_during_submitting_gap_preserves_recoverable_user_turn_st
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
@@ -4454,7 +4682,10 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
@@ -4524,14 +4755,20 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
     tokio::task::yield_now().await;
     assert_eq!(*stream_count.lock().unwrap(), 1);
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -4580,7 +4817,10 @@ async fn first_text_event_marks_submitting_user_turn_done() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("prompt")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("prompt"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -4619,7 +4859,10 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("prompt")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("prompt"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -4662,7 +4905,10 @@ async fn provider_error_before_first_event_reverts_submitting_to_pending() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("prompt")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("prompt"),
+        })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
@@ -4700,7 +4946,10 @@ async fn stream_end_before_first_event_does_not_create_empty_interrupted_assista
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("prompt")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("prompt"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
@@ -4743,7 +4992,10 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     assert_eq!(snapshot.settings().model, "current/model");
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("follow up")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("follow up"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
 
@@ -4896,7 +5148,10 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
 
     let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -4923,7 +5178,10 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
 

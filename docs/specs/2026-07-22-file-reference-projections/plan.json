@@ -140,11 +140,15 @@
             "Internal command and event contract from design.md",
             "Current Agent protocol and UI event consumers"
           ],
-          "description": "Define correlated Enqueue and acceptance contracts using SubmissionId, then define whole-turn rejection and recovery restoration contracts using durable TurnId. SubmissionId correlation ends at SubmissionAccepted. Failure payloads identify original tokens and concise errors without including file content, and restoration payloads retain ordered User Item text.",
+          "description": "Define correlated Enqueue and acceptance contracts using SubmissionId, then define whole-turn rejection and recovery restoration contracts using durable TurnId. SubmissionId correlation ends at SubmissionAccepted. Mechanically migrate existing command producers and consumers so the project continues to compile without changing their behavior; T9 owns durable acceptance emission and T14 owns Composer acknowledgment behavior. Failure payloads identify original tokens and concise errors without including file content, and restoration payloads retain ordered User Item text. Do not add a legacy Enqueue variant.",
           "files": {
             "create": [],
             "modify": [
-              "src/agent/protocol.rs"
+            "src/agent/protocol.rs",
+            "src/agent/loop_task.rs",
+            "src/ui/realm/model.rs",
+            "src/ui/realm/types.rs",
+            "tests/agent_loop.rs"
             ]
           },
           "validation": {

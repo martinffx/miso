@@ -1,12 +1,39 @@
-use crate::agent::types::{ItemId, Session, UserMessage};
+use crate::agent::types::{ItemId, Session, TurnId, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
+
+/// Correlates a Composer submission with its durable acceptance.
+pub type SubmissionId = Uuid;
+
+/// A concise File Reference materialization failure safe to send to the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileReferenceFailure {
+    pub token: String,
+    pub reason: FileReferenceFailureReason,
+}
+
+/// The bounded set of File Reference failures that may cross into the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileReferenceFailureReason {
+    InvalidPath,
+    OutsideWorkspace,
+    MissingFile,
+    NotAFile,
+    InvalidUtf8,
+    TooLarge,
+    ReadFailed,
+    CallLimitExceeded,
+    AggregateLimitExceeded,
+}
 
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Append ordinary user input and wake the loop.
-    Enqueue(UserMessage),
+    Enqueue {
+        submission_id: SubmissionId,
+        message: UserMessage,
+    },
     /// Answer a tool or assistant user-input request explicitly.
     ToolResponse {
         tool_item_id: ItemId,
@@ -34,6 +61,16 @@ pub enum AgentEvent {
     SessionSnapshot(Session),
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
+    /// A submission was durably stored as a Pending User Turn.
+    SubmissionAccepted { submission_id: SubmissionId },
+    /// Materialization rejected an entire User Turn.
+    UserTurnRejected {
+        turn_id: TurnId,
+        items: Vec<String>,
+        failures: Vec<FileReferenceFailure>,
+    },
+    /// Recovery restored an interrupted User Turn for explicit resubmission.
+    UserTurnRestored { turn_id: TurnId, items: Vec<String> },
     // ApprovalRequest is stubbed for v2
     /// Something went wrong.
     Error(AgentError),
@@ -60,7 +97,10 @@ mod tests {
 
     #[test]
     fn command_variants_exist() {
-        let _ = Command::Enqueue(UserMessage::new("hello"));
+        let _ = Command::Enqueue {
+            submission_id: Uuid::nil(),
+            message: UserMessage::new("hello"),
+        };
         let _ = Command::ToolResponse {
             tool_item_id: Uuid::nil(),
             response: UserMessage::new("hello"),
@@ -76,7 +116,10 @@ mod tests {
     #[test]
     fn tool_response_command_is_distinct_from_enqueue() {
         assert_ne!(
-            Command::Enqueue(UserMessage::new("hello")),
+            Command::Enqueue {
+                submission_id: Uuid::nil(),
+                message: UserMessage::new("hello"),
+            },
             Command::ToolResponse {
                 tool_item_id: Uuid::nil(),
                 response: UserMessage::new("hello"),
@@ -107,7 +150,51 @@ mod tests {
     fn agent_event_variants_exist() {
         let _ = AgentEvent::SessionSnapshot(Session::default());
         let _ = AgentEvent::ModeChanged("plan".to_string());
+        let _ = AgentEvent::SubmissionAccepted {
+            submission_id: Uuid::nil(),
+        };
+        let _ = AgentEvent::UserTurnRejected {
+            turn_id: Uuid::nil(),
+            items: vec!["hello".to_string()],
+            failures: vec![FileReferenceFailure {
+                token: "@missing.rs".to_string(),
+                reason: FileReferenceFailureReason::MissingFile,
+            }],
+        };
+        let _ = AgentEvent::UserTurnRestored {
+            turn_id: Uuid::nil(),
+            items: vec!["hello".to_string()],
+        };
         let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
+    }
+
+    #[test]
+    fn submission_acceptance_preserves_submission_id() {
+        let submission_id = Uuid::new_v4();
+        let event = AgentEvent::SubmissionAccepted { submission_id };
+
+        assert!(matches!(
+            event,
+            AgentEvent::SubmissionAccepted { submission_id: id } if id == submission_id
+        ));
+    }
+
+    #[test]
+    fn rejection_carries_tokens_and_closed_reasons_without_file_content() {
+        let failure = FileReferenceFailure {
+            token: "@missing.rs".to_string(),
+            reason: FileReferenceFailureReason::MissingFile,
+        };
+        let event = AgentEvent::UserTurnRejected {
+            turn_id: Uuid::nil(),
+            items: vec!["read @missing.rs".to_string()],
+            failures: vec![failure.clone()],
+        };
+
+        assert!(matches!(
+            event,
+            AgentEvent::UserTurnRejected { failures, .. } if failures == vec![failure]
+        ));
     }
 
     #[test]
