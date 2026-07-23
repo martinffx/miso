@@ -367,7 +367,11 @@ impl Composer {
     }
 
     fn format_file_reference_token(path: &str) -> String {
-        if path.chars().any(char::is_whitespace) && !path.contains('"') {
+        if path.chars().any(|character| {
+            character.is_whitespace()
+                || matches!(character, ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
+        }) && !path.contains('"')
+        {
             format!("@\"{path}\"")
         } else {
             format!("@{path}")
@@ -1680,6 +1684,19 @@ mod tests {
         );
 
         assert_eq!(composer_text(&composer), "@tests/main.rs ");
+    }
+
+    #[test]
+    fn file_reference_replacement_quotes_unquoted_path_terminators() {
+        let mut composer = Composer::new();
+        composer.on(&key(Key::Char('@')));
+
+        composer.attr(
+            Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
+            AttrValue::String("report,final.rs".to_string()),
+        );
+
+        assert_eq!(composer_text(&composer), "@\"report,final.rs\" ");
     }
 
     #[test]

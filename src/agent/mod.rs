@@ -1,3 +1,4 @@
+pub mod file_reference;
 pub mod loop_task;
 pub mod projection;
 pub mod protocol;

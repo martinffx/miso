@@ -256,26 +256,26 @@ fn relative_file_reference(root: &Path, entry: &DirEntry) -> Option<FileReferenc
     let relative = entry.path().strip_prefix(root).ok()?;
     let components = relative
         .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>();
+        .map(|component| component.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()?;
 
     if components
         .iter()
-        .any(|component| is_vcs_metadata_component(component.as_ref()))
+        .any(|component| is_vcs_metadata_component(component))
     {
         return None;
     }
 
     let path = components.join("/");
 
-    if path.is_empty() {
+    if path.is_empty() || path.contains('"') || path.chars().any(char::is_control) {
         return None;
     }
 
     Some(FileReference {
         hidden: components
             .iter()
-            .any(|component| component.starts_with('.') && component.as_ref() != "."),
+            .any(|component| component.starts_with('.') && *component != "."),
         depth: components.len(),
         modified: entry
             .metadata()
@@ -479,6 +479,23 @@ mod tests {
         let paths = discovered_paths(temp.path());
 
         assert_eq!(paths, ["src/main.rs"]);
+    }
+
+    #[test]
+    fn excludes_paths_that_cannot_be_represented_by_the_agent_grammar() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "normal.rs");
+        write_file(temp.path(), "path with spaces.rs");
+        write_file(temp.path(), "quote\".rs");
+        write_file(temp.path(), "control\u{7}.rs");
+        write_file(temp.path(), "report,final.rs");
+
+        let paths = discovered_paths(temp.path());
+
+        assert_eq!(paths.len(), 3);
+        assert!(paths.contains(&"normal.rs".to_string()));
+        assert!(paths.contains(&"path with spaces.rs".to_string()));
+        assert!(paths.contains(&"report,final.rs".to_string()));
     }
 
     #[cfg(unix)]
