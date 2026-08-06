@@ -153,9 +153,7 @@ fn durable_session(session: &Session) -> Session {
 }
 
 fn recover_startup_session(mut session: Session) -> Session {
-    if session.has_submitting_user_turn() {
-        let _ = session.revert_submitting_user_turn_to_pending();
-    }
+    session.recover_submitting_user_turns();
     let _ = session.recover_open_tool_response_turns();
     session
 }
@@ -176,8 +174,10 @@ mod tests {
 
     fn finalized_session(text: &str) -> Session {
         let mut session = Session::default();
-        session.create_submitting_user_turn(UserMessage::new(text));
-        let _ = session.mark_submitting_user_turn_done();
+        let turn_id = session.create_pending_user_turn(UserMessage::new(text));
+        let _ = session.mark_user_turn_ready(turn_id);
+        let turn_ids = session.select_ready_user_turns();
+        let _ = session.mark_submitting_user_turns_done(&turn_ids);
         session.start_assistant_turn();
         session.append_response_text("done");
         session.finalize_assistant_turn().unwrap();
@@ -207,14 +207,19 @@ mod tests {
 
     fn submitting_session(text: &str) -> Session {
         let mut session = Session::default();
-        session.create_submitting_user_turn(UserMessage::new(text));
+        let turn_id = session.create_pending_user_turn(UserMessage::new(text));
+        let _ = session.mark_user_turn_ready(turn_id);
+        let _ = session.select_ready_user_turns();
         session
     }
 
     fn submitting_with_pending_session(submitting_text: &str, pending_text: &str) -> Session {
         let mut session = Session::default();
-        session.create_submitting_user_turn(UserMessage::new(submitting_text));
-        session.append_to_pending_user_turn(UserMessage::new(pending_text));
+        let submitting = session.create_pending_user_turn(UserMessage::new(submitting_text));
+        let _ = session.mark_user_turn_ready(submitting);
+        let _ = session.select_ready_user_turns();
+        let pending = session.create_pending_user_turn(UserMessage::new(pending_text));
+        assert_ne!(submitting, pending);
         session
     }
 
@@ -258,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn continue_rewrites_stored_submitting_user_turn_to_pending() {
+    fn continue_rewrites_stored_submitting_user_turn_to_ready() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let session = submitting_session("submitting");
@@ -269,10 +274,9 @@ mod tests {
             SessionRuntime::start(store, StartupSessionMode::Continue).unwrap();
 
         assert_eq!(session.submitting_user_turn_id(), None);
-        assert!(session.pending_user_turn_id().is_some());
         assert_eq!(
             user_turn_status(&session.turns()[0]),
-            Some(UserTurnStatus::Pending)
+            Some(UserTurnStatus::Ready)
         );
     }
 
@@ -290,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_rewrites_stored_submitting_user_turn_to_pending() {
+    fn resume_rewrites_stored_submitting_user_turn_to_ready() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let session = submitting_session("submitting");
@@ -301,15 +305,14 @@ mod tests {
             SessionRuntime::start(store, StartupSessionMode::Resume(record.id)).unwrap();
 
         assert_eq!(resumed.submitting_user_turn_id(), None);
-        assert!(resumed.pending_user_turn_id().is_some());
         assert_eq!(
             user_turn_status(&resumed.turns()[0]),
-            Some(UserTurnStatus::Pending)
+            Some(UserTurnStatus::Ready)
         );
     }
 
     #[test]
-    fn resume_merges_stored_submitting_turn_into_existing_pending_turn() {
+    fn resume_preserves_stored_submitting_and_pending_turns() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let session = submitting_with_pending_session("submitting", "pending");
@@ -321,18 +324,18 @@ mod tests {
 
         assert_eq!(resumed.submitting_user_turn_id(), None);
         assert_eq!(
-            resumed.pending_user_turn_id(),
-            user_turn_id(&resumed.turns()[0])
-        );
-        assert_eq!(
             user_turn_status(&resumed.turns()[0]),
-            Some(UserTurnStatus::Pending)
+            Some(UserTurnStatus::Ready)
         );
         assert_eq!(
             user_turn_text(&resumed.turns()[0]).as_deref(),
-            Some("submitting\n\npending")
+            Some("submitting")
         );
-        assert_eq!(resumed.turns().len(), 1);
+        assert_eq!(
+            user_turn_text(&resumed.turns()[1]).as_deref(),
+            Some("pending")
+        );
+        assert_eq!(resumed.turns().len(), 2);
     }
 
     #[test]
@@ -341,7 +344,7 @@ mod tests {
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let (mut runtime, mut session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        session.append_to_pending_user_turn(UserMessage::new("hello"));
+        session.create_pending_user_turn(UserMessage::new("hello"));
 
         runtime.persist(&session).unwrap();
         let first = store.read(session.id()).unwrap();
@@ -387,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn switch_to_rewrites_stored_submitting_user_turn_to_pending() {
+    fn switch_to_rewrites_stored_submitting_user_turn_to_ready() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let first = record_for(finalized_session("first"), Utc::now());
@@ -403,10 +406,9 @@ mod tests {
         let switched = runtime.switch_to(second.id).unwrap();
 
         assert_eq!(switched.submitting_user_turn_id(), None);
-        assert!(switched.pending_user_turn_id().is_some());
         assert_eq!(
             user_turn_status(&switched.turns()[0]),
-            Some(UserTurnStatus::Pending)
+            Some(UserTurnStatus::Ready)
         );
     }
 
@@ -509,13 +511,6 @@ mod tests {
     fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
         match turn {
             Turn::User(user) => Some(user.status()),
-            Turn::Assistant(_) | Turn::Summary(_) => None,
-        }
-    }
-
-    fn user_turn_id(turn: &Turn) -> Option<crate::agent::types::TurnId> {
-        match turn {
-            Turn::User(user) => Some(user.id()),
             Turn::Assistant(_) | Turn::Summary(_) => None,
         }
     }

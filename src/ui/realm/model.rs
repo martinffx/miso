@@ -2499,7 +2499,7 @@ mod tests {
     #[test]
     fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
         let mut session = Session::default();
-        session.append_to_pending_user_turn(UserMessage::new("hello"));
+        session.create_pending_user_turn(UserMessage::new("hello"));
 
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -2515,7 +2515,9 @@ mod tests {
     #[test]
     fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
         let mut session = Session::default();
-        session.create_submitting_user_turn(UserMessage::new("hello"));
+        let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+        session.mark_user_turn_ready(turn_id).unwrap();
+        session.select_ready_user_turns();
 
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))

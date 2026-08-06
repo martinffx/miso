@@ -174,8 +174,10 @@ mod tests {
     fn session_record(updated_at: DateTime<Utc>) -> SessionRecord {
         let created_at = updated_at - Duration::seconds(5);
         let mut session = Session::default();
-        session.create_submitting_user_turn(UserMessage::new("hello"));
-        let _ = session.mark_submitting_user_turn_done();
+        let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+        let _ = session.mark_user_turn_ready(turn_id);
+        let turn_ids = session.select_ready_user_turns();
+        let _ = session.mark_submitting_user_turns_done(&turn_ids);
         session.start_assistant_turn();
         session.append_response_text("world");
         session.finalize_assistant_turn().unwrap();
@@ -401,7 +403,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let mut session = Session::default();
-        let _ = session.create_submitting_user_turn(UserMessage::new("hello"));
+        let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+        let _ = session.mark_user_turn_ready(turn_id);
+        let _ = session.select_ready_user_turns();
         session.start_assistant_turn();
         session.append_response_text("partial");
         let record = SessionRecord {

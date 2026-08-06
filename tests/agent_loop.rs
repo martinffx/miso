@@ -330,8 +330,10 @@ fn stored_record(session: Session, updated_at: chrono::DateTime<Utc>) -> Session
 
 fn finalized_session(user_text: &str, assistant_text: &str) -> Session {
     let mut session = Session::default();
-    session.create_submitting_user_turn(UserMessage::new(user_text));
-    let _ = session.mark_submitting_user_turn_done();
+    let turn_id = session.create_pending_user_turn(UserMessage::new(user_text));
+    let _ = session.mark_user_turn_ready(turn_id);
+    let turn_ids = session.select_ready_user_turns();
+    let _ = session.mark_submitting_user_turns_done(&turn_ids);
     session.start_assistant_turn();
     session.append_response_text(assistant_text);
     session.finalize_assistant_turn().unwrap();
@@ -344,8 +346,10 @@ fn paused_tool_session(
     tool_status: ToolItemStatus,
 ) -> (Session, ItemId) {
     let mut session = Session::default();
-    session.create_submitting_user_turn(UserMessage::new(user_text));
-    let _ = session.mark_submitting_user_turn_done();
+    let turn_id = session.create_pending_user_turn(UserMessage::new(user_text));
+    let _ = session.mark_user_turn_ready(turn_id);
+    let turn_ids = session.select_ready_user_turns();
+    let _ = session.mark_submitting_user_turns_done(&turn_ids);
     session.start_assistant_turn();
     session.append_response_text(assistant_text);
     let tool_item_id = session
@@ -3518,7 +3522,7 @@ async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let mut session = Session::default();
-    session.append_to_pending_user_turn(UserMessage::new("saved"));
+    session.create_pending_user_turn(UserMessage::new("saved"));
     let record = stored_record(session, Utc::now());
     store.write(&record).unwrap();
     let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id));
@@ -4412,7 +4416,7 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
 
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
     drop(cmd_tx);
 }
 
@@ -4446,9 +4450,7 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     cmd_tx.send(Command::Cancel).unwrap();
 
     let cancelled = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().len() == 1
-            && !session.is_in_flight()
-            && session.pending_user_turn_id().is_some()
+        session.turns().len() == 1 && !session.is_in_flight() && session.has_ready_user_turn()
     })
     .await;
 
@@ -4464,9 +4466,9 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     );
     assert_eq!(
         user_turn_status(&cancelled.turns()[0]),
-        Some(UserTurnStatus::Pending)
+        Some(UserTurnStatus::Ready)
     );
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
 }
 
 #[tokio::test]
@@ -4504,7 +4506,7 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     cmd_tx.send(Command::Cancel).unwrap();
 
     let cancelled = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.submitting_user_turn_id().is_none() && session.pending_user_turn_id().is_some()
+        session.submitting_user_turn_id().is_none() && session.has_ready_user_turn()
     })
     .await;
 
@@ -4514,7 +4516,7 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(cancelled.id(), submitting.id());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
 }
 
 #[tokio::test]
@@ -4568,7 +4570,7 @@ async fn switch_session_after_stream_start_before_first_event_recovers_submittin
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(switched.id(), next_session.id());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
 }
 
 #[tokio::test]
@@ -4608,7 +4610,7 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
 
     let persisted = store.read(submitting.id()).unwrap();
     assert_ne!(cleared.id(), submitting.id());
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 }
 
@@ -4658,7 +4660,7 @@ async fn switch_session_during_submitting_gap_preserves_recoverable_user_turn_st
 
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(switched.id(), next_session.id());
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 }
 
@@ -4694,7 +4696,7 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     let _ = handle.await;
 
     let persisted = store.read(submitting.id()).unwrap();
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 
     let (runtime, resumed) = start_runtime_with_settings(
@@ -4703,7 +4705,7 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
         CallSettings::default(),
     );
     drop(runtime);
-    assert!(resumed.pending_user_turn_id().is_some());
+    assert!(resumed.has_ready_user_turn());
     assert_eq!(resumed.submitting_user_turn_id(), None);
 }
 
@@ -4783,7 +4785,9 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
         !session.is_in_flight()
             && session.submitting_user_turn_id().is_none()
             && session.pending_user_turn_id().is_some()
-            && user_turn_text(&session.turns()[0]).as_deref() == Some("first\n\nsecond")
+            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Ready)
+            && user_turn_text(&session.turns()[0]).as_deref() == Some("first")
+            && user_turn_text(&session.turns()[1]).as_deref() == Some("second")
     })
     .await;
 
@@ -4881,7 +4885,7 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
 }
 
 #[tokio::test]
-async fn provider_error_before_first_event_reverts_submitting_to_pending() {
+async fn provider_error_before_first_event_reverts_submitting_to_ready() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
@@ -4912,7 +4916,7 @@ async fn provider_error_before_first_event_reverts_submitting_to_pending() {
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
-            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Pending)
+            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Ready)
     })
     .await;
 
@@ -4921,8 +4925,8 @@ async fn provider_error_before_first_event_reverts_submitting_to_pending() {
 
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
-        persisted.session.pending_user_turn_id(),
-        session.pending_user_turn_id()
+        persisted.session.has_ready_user_turn(),
+        session.has_ready_user_turn()
     );
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 }
@@ -4953,7 +4957,7 @@ async fn stream_end_before_first_event_does_not_create_empty_interrupted_assista
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
-            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Pending)
+            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Ready)
     })
     .await;
 

@@ -1,7 +1,7 @@
 use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::SessionRuntime;
-use crate::agent::types::{CallSettings, ItemId, Session, ToolItemStatus};
+use crate::agent::types::{CallSettings, ItemId, Session, ToolItemStatus, UserMessage};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
@@ -205,7 +205,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                         }
                         if interrupt_after_tools_settle && scheduler.is_idle() {
                             session.interrupt_assistant_turn();
-                            allow_startup_call = session.has_pending_user_turn();
+                            allow_startup_call = session.has_actionable_user_turn();
                             interrupt_after_tools_settle = false;
                             persist_required(&mut session_runtime, &session, &event_tx).await?;
                             if !send_snapshot(&event_tx, &session).await {
@@ -368,7 +368,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                 }
                 if interrupt_after_tools_settle && scheduler.is_idle() {
                     session.interrupt_assistant_turn();
-                    allow_startup_call = session.has_pending_user_turn();
+                    allow_startup_call = session.has_actionable_user_turn();
                     interrupt_after_tools_settle = false;
                     persist_required(&mut session_runtime, &session, &event_tx).await?;
                     if !send_snapshot(&event_tx, &session).await {
@@ -392,6 +392,33 @@ enum StartupAction {
     Shutdown,
 }
 
+fn append_pending_user_turn(session: &mut Session, message: UserMessage) -> Result<(), AgentError> {
+    if let Some(turn_id) = session.open_accumulation_turn_id() {
+        session
+            .append_to_user_turn(turn_id, message)
+            .map_err(map_user_turn_update_error)?;
+    } else {
+        session.create_pending_user_turn(message);
+    }
+    Ok(())
+}
+
+fn select_pending_user_turn(session: &mut Session) -> Result<(), AgentError> {
+    if let Some(turn_id) = session.pending_user_turn_id() {
+        session
+            .mark_user_turn_ready(turn_id)
+            .map_err(map_user_turn_update_error)?;
+    }
+    session.select_ready_user_turns();
+    Ok(())
+}
+
+fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError> {
+    session
+        .revert_submitting_user_turns_to_ready(&session.submitting_user_turn_ids())
+        .map_err(map_user_turn_update_error)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn wait_for_stream_start<P: Provider>(
     provider: &P,
@@ -409,7 +436,7 @@ async fn wait_for_stream_start<P: Provider>(
     let continuation_start = session.has_assistant_continuation_ready();
 
     if !continuation_start && !session.has_submitting_user_turn() {
-        let _ = session.promote_pending_user_turn_to_submitting();
+        select_pending_user_turn(session)?;
     }
     let startup_mode = prompt_modes
         .get(active_mode_id)
@@ -430,7 +457,7 @@ async fn wait_for_stream_start<P: Provider>(
             cmd = command_rx.recv() => {
                 match cmd {
                     Some(Command::Enqueue { message, .. }) => {
-                        session.append_to_pending_user_turn(message);
+                        append_pending_user_turn(session, message)?;
                         persist_boundary(session_runtime, session, event_tx).await;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
@@ -459,9 +486,9 @@ async fn wait_for_stream_start<P: Provider>(
                         .await?;
                         if continuation_start {
                             session.interrupt_assistant_turn();
-                            *allow_startup_call = session.has_pending_user_turn();
+                            *allow_startup_call = session.has_actionable_user_turn();
                         } else {
-                            let _ = session.revert_submitting_user_turn_to_pending();
+                            revert_submitting_user_turns(session)?;
                             *allow_startup_call = false;
                         }
                         persist_boundary(session_runtime, session, event_tx).await;
@@ -483,7 +510,7 @@ async fn wait_for_stream_start<P: Provider>(
                         if continuation_start {
                             session.interrupt_assistant_turn();
                         } else {
-                            recover_startup_gap_user_turn(session);
+                            recover_startup_gap_user_turn(session)?;
                         }
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
@@ -544,7 +571,7 @@ async fn wait_for_stream_start<P: Provider>(
                         if continuation_start {
                             session.interrupt_assistant_turn();
                         } else {
-                            recover_startup_gap_user_turn(session);
+                            recover_startup_gap_user_turn(session)?;
                         }
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
@@ -594,10 +621,14 @@ async fn process_idle_command(
 ) -> Result<IdleAction, AgentError> {
     match cmd {
         Command::Enqueue { message, .. } => {
-            if session.has_active_assistant_turn() || session.has_pending_user_turn() {
-                session.append_to_pending_user_turn(message);
+            if session.has_active_assistant_turn() || session.has_actionable_user_turn() {
+                append_pending_user_turn(session, message)?;
             } else {
-                session.create_submitting_user_turn(message);
+                let turn_id = session.create_pending_user_turn(message);
+                session
+                    .mark_user_turn_ready(turn_id)
+                    .map_err(map_user_turn_update_error)?;
+                session.select_ready_user_turns();
             }
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
@@ -616,7 +647,7 @@ async fn process_idle_command(
                 return Ok(IdleAction::Continue);
             }
 
-            if session.has_pending_user_turn() && !session.has_open_tool_item() {
+            if session.has_actionable_user_turn() && !session.has_open_tool_item() {
                 session.interrupt_assistant_turn();
                 *allow_startup_call = true;
             } else if session.has_assistant_continuation_ready() {
@@ -640,7 +671,7 @@ async fn process_idle_command(
                 )
                 .await?;
                 session.interrupt_assistant_turn();
-                *allow_startup_call = session.has_pending_user_turn();
+                *allow_startup_call = session.has_actionable_user_turn();
                 persist_boundary(session_runtime, session, event_tx).await;
                 if !send_snapshot(event_tx, session).await {
                     return Ok(IdleAction::Shutdown);
@@ -753,7 +784,7 @@ async fn process_stream_command(
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
         Some(Command::Enqueue { message, .. }) => {
-            session.append_to_pending_user_turn(message);
+            append_pending_user_turn(session, message)?;
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown {
@@ -785,11 +816,11 @@ async fn process_stream_command(
             )
             .await?;
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session);
+                recover_startup_gap_user_turn(session)?;
                 *allow_startup_call = false;
             } else {
                 session.interrupt_assistant_turn();
-                *allow_startup_call = session.has_pending_user_turn();
+                *allow_startup_call = session.has_actionable_user_turn();
             }
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
@@ -812,7 +843,7 @@ async fn process_stream_command(
             )
             .await?;
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session);
+                recover_startup_gap_user_turn(session)?;
             } else {
                 session.interrupt_assistant_turn();
             }
@@ -887,7 +918,7 @@ async fn process_stream_command(
             )
             .await?;
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session);
+                recover_startup_gap_user_turn(session)?;
             } else {
                 session.interrupt_assistant_turn();
             }
@@ -927,6 +958,10 @@ fn map_tool_item_update_error(err: crate::agent::types::ToolItemUpdateError) -> 
             AgentError::Other("tool item cannot transition to that status".to_string())
         }
     }
+}
+
+fn map_user_turn_update_error(err: crate::agent::types::UserTurnUpdateError) -> AgentError {
+    AgentError::Other(format!("user turn update failed: {err}"))
 }
 
 fn set_active_mode(
@@ -998,7 +1033,7 @@ async fn handle_scheduler_event(
                         .finish_provider_tool_item(item_id, status, output)
                         .map_err(map_tool_item_update_error)?;
                 }
-                if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                if session.has_actionable_user_turn() && !session.has_open_tool_item() {
                     session.interrupt_assistant_turn();
                     *allow_startup_call = true;
                 } else if session.has_assistant_continuation_ready() {
@@ -1071,7 +1106,7 @@ async fn handle_stream_event(
 ) -> Result<StreamEventAction, AgentError> {
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             session.append_response_text(&delta);
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1079,7 +1114,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningSummaryDelta { provider_id, delta }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             session.append_reasoning_summary_delta(provider_id, &delta);
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1087,7 +1122,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningStarted { provider_id }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             session.start_reasoning_item(provider_id);
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1095,7 +1130,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             session.complete_reasoning_item(
                 reasoning.provider_id,
                 reasoning.summaries,
@@ -1109,7 +1144,7 @@ async fn handle_stream_event(
         }
         Some(ProviderEvent::ReasoningTextDelta { .. }) => {
             // Provider-only event support is intentionally ahead of Agent persistence and rendering.
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallStarted {
@@ -1117,7 +1152,7 @@ async fn handle_stream_event(
             call_id,
             name,
         }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             if let Err(error) = tool_calls.start(session, item_id, call_id, name)
                 && !send_error(event_tx, AgentError::Other(error)).await
             {
@@ -1131,7 +1166,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDelta { item_id, delta }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             if let Err(error) = tool_calls.append_delta(session, &item_id, delta)
                 && !send_error(event_tx, AgentError::Other(error)).await
             {
@@ -1149,7 +1184,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDone { item_id, arguments }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             match tool_calls.complete(session, &item_id, arguments) {
                 Ok(()) => {
                     persist_required(session_runtime, session, event_tx).await?;
@@ -1170,7 +1205,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::Done { stop_reason }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             let had_tool_calls = tool_calls.has_calls();
             let overflowed = tool_calls.overflowed();
             tool_calls.fail_incomplete(session);
@@ -1184,11 +1219,11 @@ async fn handle_stream_event(
                     *allow_startup_call = false;
                 } else {
                     session.interrupt_assistant_turn();
-                    *allow_startup_call = session.has_pending_user_turn();
+                    *allow_startup_call = session.has_actionable_user_turn();
                 }
             } else if session.has_open_tool_item() || had_tool_calls {
                 let _ = session.await_tool_response();
-                if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                if session.has_actionable_user_turn() && !session.has_open_tool_item() {
                     session.interrupt_assistant_turn();
                     *allow_startup_call = true;
                 } else if session.has_assistant_continuation_ready() {
@@ -1196,7 +1231,7 @@ async fn handle_stream_event(
                 }
             } else {
                 let _ = session.finalize_assistant_turn();
-                *allow_startup_call = session.has_pending_user_turn();
+                *allow_startup_call = session.has_actionable_user_turn();
             }
             persist_boundary(session_runtime, session, event_tx).await;
             let _ = stop_reason;
@@ -1216,7 +1251,7 @@ async fn handle_stream_event(
             )
             .await?;
             if session.has_submitting_user_turn() && !session.is_in_flight() {
-                let _ = session.revert_submitting_user_turn_to_pending();
+                revert_submitting_user_turns(session)?;
                 *allow_startup_call = false;
                 persist_boundary(session_runtime, session, event_tx).await;
                 if !send_snapshot(event_tx, session).await {
@@ -1228,7 +1263,7 @@ async fn handle_stream_event(
                 return Ok(StreamEventAction::DropStream);
             }
             session.interrupt_assistant_turn();
-            *allow_startup_call = session.has_pending_user_turn();
+            *allow_startup_call = session.has_actionable_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1249,7 +1284,7 @@ async fn handle_stream_event(
             )
             .await?;
             if session.has_submitting_user_turn() && !session.is_in_flight() {
-                let _ = session.revert_submitting_user_turn_to_pending();
+                revert_submitting_user_turns(session)?;
                 *allow_startup_call = false;
                 persist_boundary(session_runtime, session, event_tx).await;
                 if !send_snapshot(event_tx, session).await {
@@ -1258,7 +1293,7 @@ async fn handle_stream_event(
                 return Ok(StreamEventAction::DropStream);
             }
             session.interrupt_assistant_turn();
-            *allow_startup_call = session.has_pending_user_turn();
+            *allow_startup_call = session.has_actionable_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1573,27 +1608,31 @@ impl ToolCallAssembly {
     }
 }
 
-fn accept_submitting_turn_on_first_provider_event(session: &mut Session) {
+fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Result<(), AgentError> {
     if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-        let _ = session.mark_submitting_user_turn_done();
+        session
+            .mark_submitting_user_turns_done(&session.submitting_user_turn_ids())
+            .map_err(map_user_turn_update_error)?;
         session.start_assistant_turn();
     }
+    Ok(())
 }
 
 fn can_start_provider_call(session: &Session) -> bool {
-    ((session.has_pending_user_turn() || session.has_submitting_user_turn())
+    ((session.has_actionable_user_turn() || session.has_submitting_user_turn())
         && !session.has_active_assistant_turn())
         || session.has_assistant_continuation_ready()
 }
 
 fn has_user_turn_provider_start(session: &Session) -> bool {
-    session.has_pending_user_turn() || session.has_submitting_user_turn()
+    session.has_actionable_user_turn() || session.has_submitting_user_turn()
 }
 
-fn recover_startup_gap_user_turn(session: &mut Session) {
+fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError> {
     if session.has_submitting_user_turn() {
-        let _ = session.revert_submitting_user_turn_to_pending();
+        revert_submitting_user_turns(session)?;
     }
+    Ok(())
 }
 
 async fn shutdown_active_work(
@@ -1612,7 +1651,7 @@ async fn shutdown_active_work(
     )
     .await?;
     if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-        recover_startup_gap_user_turn(session);
+        recover_startup_gap_user_turn(session)?;
     } else {
         session.interrupt_assistant_turn();
     }
