@@ -1,7 +1,30 @@
-use crate::agent::tools::shell::ShellOutputChunk;
+use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{ItemId, Session, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Awaiting,
+    Approved,
+    Denied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ApprovalCall {
+    pub tool_item_id: ItemId,
+    pub command: String,
+    pub timeout_ms: u64,
+    pub decision: ApprovalDecision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ApprovalBatch {
+    pub calls: Vec<ApprovalCall>,
+    pub workspace_root: String,
+    pub shell: String,
+}
 
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +68,8 @@ pub enum AgentEvent {
         tool_item_id: ItemId,
         chunks: Vec<ShellOutputChunk>,
     },
+    /// Immutable Agent-owned facts for the current shell approval batch.
+    ApprovalBatch(Option<ApprovalBatch>),
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
     // ApprovalRequest is stubbed for v2
@@ -129,6 +154,16 @@ mod tests {
             chunks: vec![ShellOutputChunk::Stdout("output".to_string())],
         };
         let _ = AgentEvent::ModeChanged("plan".to_string());
+        let _ = AgentEvent::ApprovalBatch(Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: Uuid::nil(),
+                command: "pwd".to_string(),
+                timeout_ms: 120_000,
+                decision: ApprovalDecision::Awaiting,
+            }],
+            workspace_root: "/workspace".to_string(),
+            shell: "/bin/sh".to_string(),
+        }));
         let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
     }
 

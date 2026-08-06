@@ -142,7 +142,7 @@ struct OAuthSession {
 
 impl OpenAiProvider {
     pub fn for_api_key(api_key: SecretValue) -> Result<Self, ProviderError> {
-        Self::for_api_key_with_shell(api_key, crate::agent::tools::shell::resolved_shell())
+        Self::for_api_key_with_shell(api_key, crate::agent::shell::resolved_shell())
     }
 
     pub fn for_api_key_with_shell(
@@ -174,7 +174,7 @@ impl OpenAiProvider {
             expires,
             account_id,
             auth_path,
-            crate::agent::tools::shell::resolved_shell(),
+            crate::agent::shell::resolved_shell(),
         )
     }
 

@@ -55,7 +55,6 @@ impl MisoApp {
                     current_model: config.model.clone(),
                     current_theme,
                     current_working_directory: workspace_root.display().to_string(),
-                    shell: shell.display().to_string(),
                     modes: mode_entries,
                     current_mode: config.mode.clone(),
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
@@ -290,7 +289,6 @@ mod tests {
             app.ui.selection_metadata.current_working_directory,
             "/tmp/projects/miso"
         );
-        assert_eq!(app.ui.selection_metadata.shell, "/bin/sh");
         assert_eq!(app.agent.shell, PathBuf::from("/bin/sh"));
         assert_eq!(app.agent.tool_limits.concurrent_tools, 2);
         assert_eq!(

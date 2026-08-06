@@ -29,7 +29,7 @@ pub struct OpenRouterProvider {
 
 impl OpenRouterProvider {
     pub fn new(api_key: SecretValue) -> Result<Self, ProviderError> {
-        Self::new_with_shell(api_key, crate::agent::tools::shell::resolved_shell())
+        Self::new_with_shell(api_key, crate::agent::shell::resolved_shell())
     }
 
     pub fn new_with_shell(api_key: SecretValue, shell: PathBuf) -> Result<Self, ProviderError> {

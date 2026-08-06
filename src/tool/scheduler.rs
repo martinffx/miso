@@ -1,6 +1,7 @@
+use crate::agent::shell::{ShellErrorCode, ShellInput, ShellOutputChunk, ShellResult};
 use crate::agent::tools::shell::{
-    ShellInput, ShellOutputChunk, ShellOutputMonitor, ShellOutputSink, ShellResult,
-    execute_shell_with_cancellation_and_output, shell_output_state,
+    ShellOutputMonitor, ShellOutputSink, execute_shell_with_cancellation_and_output,
+    shell_output_state,
 };
 use crate::agent::types::ItemId;
 use crate::tool::{
@@ -294,8 +295,11 @@ impl Scheduler {
                         return self.pop_event();
                     }
                 }
-                completion = self.tasks.join_next() => {
-                    let completion = completion?.ok()?;
+                completion = self.tasks.join_next_with_id() => {
+                    let completion = match completion? {
+                        Ok((_, completion)) => completion,
+                        Err(error) => self.failed_completion(error.id())?,
+                    };
                     let active = self
                         .active
                         .as_mut()
@@ -342,25 +346,57 @@ impl Scheduler {
             active.running.insert(
                 item_id,
                 RunningInvocation {
+                    sequence: invocation.sequence,
                     mutation_key,
                     cancellation,
                     shell_output: Some(monitor),
+                    task_id: self
+                        .tasks
+                        .spawn(Completion::from_shell(invocation, output))
+                        .id(),
                 },
             );
-            self.tasks.spawn(Completion::from_shell(invocation, output));
         } else {
+            let sequence = invocation.sequence;
+            let task_id = self
+                .tasks
+                .spawn_blocking(move || Completion::from_file(invocation))
+                .id();
             active.running.insert(
                 item_id,
                 RunningInvocation {
+                    sequence,
                     mutation_key,
                     cancellation,
                     shell_output: None,
+                    task_id,
                 },
             );
-            self.tasks
-                .spawn_blocking(move || Completion::from_file(invocation));
         }
         true
+    }
+
+    fn failed_completion(&self, task_id: tokio::task::Id) -> Option<Completion> {
+        let (item_id, running) = self
+            .active
+            .as_ref()?
+            .running
+            .iter()
+            .find(|(_, running)| running.task_id == task_id)?;
+        let outcome = if running.shell_output.is_some() {
+            CompletionOutcome::Shell(ShellResult::error(
+                ShellErrorCode::IoFailed,
+                "shell task failed before completion",
+            ))
+        } else {
+            CompletionOutcome::File(Err(ToolFailure::Io))
+        };
+        Some(Completion {
+            sequence: running.sequence,
+            item_id: *item_id,
+            result: legacy_result(&outcome),
+            outcome,
+        })
     }
 
     fn collect_shell_output(&mut self) {
@@ -464,9 +500,11 @@ struct ExecutionPhase {
 }
 
 struct RunningInvocation {
+    sequence: usize,
     mutation_key: MutationKey,
     cancellation: ToolCancellation,
     shell_output: Option<ShellOutputMonitor>,
+    task_id: tokio::task::Id,
 }
 
 impl ExecutionPhase {
@@ -651,6 +689,37 @@ mod tests {
         assert!(
             matches!(next_scheduler_event(&mut scheduler).await, Some(SchedulerEvent::Finished { item_id: event_item_id, .. }) if event_item_id == item_id)
         );
+    }
+
+    #[tokio::test]
+    async fn join_error_settles_exact_running_item_and_retires_phase() {
+        let mut scheduler = Scheduler::new();
+        let invocation = shell_invocation(3, |_cancellation| {
+            Box::pin(std::future::pending::<ShellResult>())
+        });
+        let item_id = invocation.item_id;
+        scheduler.admit(invocation);
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started {
+                item_id: event_item_id,
+                ..
+            }) if event_item_id == item_id
+        ));
+        scheduler.tasks.abort_all();
+
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished {
+                item_id: event_item_id,
+                outcome: CompletionOutcome::Shell(ShellResult::Error {
+                    code: ShellErrorCode::IoFailed,
+                    ..
+                }),
+                ..
+            }) if event_item_id == item_id
+        ));
+        assert!(scheduler.is_idle());
     }
 
     #[tokio::test]

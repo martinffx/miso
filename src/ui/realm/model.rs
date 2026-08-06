@@ -6,15 +6,15 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::tools::shell::ShellOutputChunk;
+use crate::agent::protocol::{AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command};
+use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{Item, ReasoningItemStatus, Session, ToolItemStatus, Turn, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
-    APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalCall, ApprovalSurface, ApprovalSurfaceData,
-    COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
-    COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
-    Composer, GlobalEvents, StatusLine, StreamView,
+    APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalSurface, COMPOSER_CMD_CLEAR,
+    COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
+    COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR, Composer, GlobalEvents,
+    StatusLine, StreamView,
 };
 use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
@@ -120,7 +120,6 @@ pub struct StartupSelectionMetadata {
     pub current_model: String,
     pub current_theme: String,
     pub current_working_directory: String,
-    pub shell: String,
     pub modes: Vec<ModeCatalogEntry>,
     pub current_mode: String,
     pub file_reference_git_timeout_ms: u64,
@@ -133,9 +132,6 @@ impl Default for StartupSelectionMetadata {
             current_model: "openai/gpt-5.5".to_string(),
             current_theme: "default".to_string(),
             current_working_directory: ".".to_string(),
-            shell: crate::agent::tools::shell::resolved_shell()
-                .display()
-                .to_string(),
             modes: vec![
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
@@ -200,7 +196,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
     approval_confirmed: bool,
+    approval_batch: Option<ApprovalBatch>,
     shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    shell_output_projection_dirty: bool,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -308,7 +306,9 @@ impl<T: MisoTerminal> Model<T> {
             spawn_file_reference_search: true,
             startup_banner_inserted: false,
             approval_confirmed: false,
+            approval_batch: None,
             shell_output: std::collections::HashMap::new(),
+            shell_output_projection_dirty: false,
         };
         model.refresh_themed_components();
         Ok(model)
@@ -349,7 +349,9 @@ impl<T: MisoTerminal> Model<T> {
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
             approval_confirmed: false,
+            approval_batch: None,
             shell_output: std::collections::HashMap::new(),
+            shell_output_projection_dirty: false,
         };
         model.refresh_themed_components();
         Ok(model)
@@ -554,8 +556,8 @@ impl<T: MisoTerminal> Model<T> {
                 ))
             ))
         });
-        self.refresh_approval_surface();
         self.replan_session(&session);
+        self.shell_output_projection_dirty = false;
     }
 
     fn replan_latest_session(&mut self) {
@@ -572,6 +574,7 @@ impl<T: MisoTerminal> Model<T> {
         };
 
         self.apply_rendered_session(rendered);
+        self.shell_output_projection_dirty = false;
     }
 
     fn latest_session_needs_tick_reprojection(&self) -> bool {
@@ -735,9 +738,14 @@ impl<T: MisoTerminal> Model<T> {
                 });
                 if running {
                     self.shell_output.insert(tool_item_id, chunks);
-                    self.replan_latest_session();
+                    self.shell_output_projection_dirty = true;
                     self.redraw = true;
                 }
+            }
+            UiMsg::Agent(AgentEvent::ApprovalBatch(batch)) => {
+                self.approval_batch = batch;
+                self.refresh_approval_surface();
+                self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::ModeChanged(mode_id)) => {
                 self.selection_metadata.current_mode = mode_id;
@@ -782,45 +790,10 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
-    fn approval_calls(&self) -> Vec<(crate::agent::types::ItemId, ApprovalCall)> {
-        let Some(session) = &self.latest_session else {
-            return Vec::new();
-        };
-        let Some(assistant) = session.turns().iter().rev().find_map(|turn| match turn {
-            Turn::Assistant(assistant)
-                if assistant.status == crate::agent::types::TurnStatus::AwaitingToolResponse =>
-            {
-                Some(assistant)
-            }
-            Turn::User(_) | Turn::Summary(_) | Turn::Assistant(_) => None,
-        }) else {
-            return Vec::new();
-        };
-
-        assistant
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Tool(tool) if tool.name == "shell" => {
-                    let decision = match tool.status {
-                        ToolItemStatus::AwaitingApproval => "awaiting decision",
-                        ToolItemStatus::Approved => "approved",
-                        ToolItemStatus::Denied => "denied",
-                        _ => return None,
-                    };
-                    let input = crate::agent::tools::shell::parse_shell_input(&tool.input).ok()?;
-                    Some((
-                        tool.id(),
-                        ApprovalCall {
-                            command: input.command,
-                            timeout_ms: input.timeout_ms,
-                            decision: decision.to_string(),
-                        },
-                    ))
-                }
-                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
-            })
-            .collect()
+    fn approval_calls(&self) -> &[ApprovalCall] {
+        self.approval_batch
+            .as_ref()
+            .map_or(&[], |batch| batch.calls.as_slice())
     }
 
     fn approval_active(&self) -> bool {
@@ -838,16 +811,15 @@ impl<T: MisoTerminal> Model<T> {
         }
         if calls
             .iter()
-            .any(|(_, call)| call.decision == "awaiting decision")
+            .any(|call| call.decision == ApprovalDecision::Awaiting)
         {
             self.approval_confirmed = false;
         }
-        let data = ApprovalSurfaceData {
-            calls: calls.into_iter().map(|(_, call)| call).collect(),
-            workspace_root: self.selection_metadata.current_working_directory.clone(),
-            shell: self.selection_metadata.shell.clone(),
-        };
-        if let Ok(data) = serde_json::to_string(&data) {
+        if let Ok(data) = serde_json::to_string(
+            self.approval_batch
+                .as_ref()
+                .expect("non-empty approval calls require a batch"),
+        ) {
             let _ = self.app.attr(
                 &Id::Approval,
                 Attribute::Custom(APPROVAL_SURFACE_ATTR),
@@ -858,14 +830,14 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn decide_approval(&mut self, index: usize, approved: bool) {
-        let Some((tool_item_id, call)) = self.approval_calls().get(index).cloned() else {
+        let Some(call) = self.approval_calls().get(index).cloned() else {
             return;
         };
-        if call.decision != "awaiting decision" {
+        if call.decision != ApprovalDecision::Awaiting {
             return;
         }
         self.send_agent_command_or_error(Command::ToolApproval {
-            tool_item_id,
+            tool_item_id: call.tool_item_id,
             approved,
         });
     }
@@ -876,7 +848,7 @@ impl<T: MisoTerminal> Model<T> {
             || calls.is_empty()
             || calls
                 .iter()
-                .any(|(_, call)| call.decision == "awaiting decision")
+                .any(|call| call.decision == ApprovalDecision::Awaiting)
         {
             return;
         }
@@ -1562,6 +1534,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub fn view(&mut self) -> io::Result<()> {
+        if self.shell_output_projection_dirty {
+            self.replan_latest_session();
+        }
         let approval_active = self.approval_active();
         let composer_line_count = self.composer_line_count();
         let activity_visible = self.activity_visible();
@@ -2732,6 +2707,26 @@ mod tests {
         .unwrap();
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![
+                    ApprovalCall {
+                        tool_item_id: first_id,
+                        command: "printf first".to_string(),
+                        timeout_ms: 50,
+                        decision: ApprovalDecision::Awaiting,
+                    },
+                    ApprovalCall {
+                        tool_item_id: second_id,
+                        command: "printf second".to_string(),
+                        timeout_ms: 120_000,
+                        decision: ApprovalDecision::Awaiting,
+                    },
+                ],
+                workspace_root: "/workspace".to_string(),
+                shell: "/bin/sh".to_string(),
+            },
+        ))));
         model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
         model.update(UiMsg::ApprovalDecide(0, true));
 
@@ -2745,19 +2740,26 @@ mod tests {
         );
         assert!(rx.try_recv().is_err());
 
-        let Turn::Assistant(assistant) = &mut session.turns[0] else {
-            panic!("expected assistant turn");
-        };
-        let Item::Tool(first) = &mut assistant.items[0] else {
-            panic!("expected first shell call");
-        };
-        first.status = ToolItemStatus::Pending;
-        let Item::Tool(second) = &mut assistant.items[1] else {
-            panic!("expected second shell call");
-        };
-        second.status = ToolItemStatus::Denied;
-
-        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![
+                    ApprovalCall {
+                        tool_item_id: first_id,
+                        command: "printf first".to_string(),
+                        timeout_ms: 50,
+                        decision: ApprovalDecision::Approved,
+                    },
+                    ApprovalCall {
+                        tool_item_id: second_id,
+                        command: "printf second".to_string(),
+                        timeout_ms: 120_000,
+                        decision: ApprovalDecision::Denied,
+                    },
+                ],
+                workspace_root: "/workspace".to_string(),
+                shell: "/bin/sh".to_string(),
+            },
+        ))));
         model.update(UiMsg::ApprovalConfirm);
 
         assert_eq!(rx.try_recv().unwrap(), Command::ExecuteApprovedTools);
@@ -2765,13 +2767,14 @@ mod tests {
     }
 
     #[test]
-    fn shell_approval_surface_renders_command_context_without_warning() {
+    fn shell_approval_surface_renders_agent_context_and_warns_once() {
         let terminal = TestBackendTerminal::new(80, 24);
+        let tool_item_id = uuid::Uuid::new_v4();
         let mut session = Session::default();
         session.turns.push(assistant_turn_with_items(
             TurnStatus::AwaitingToolResponse,
             vec![Item::Tool(ToolItem {
-                id: uuid::Uuid::new_v4(),
+                id: tool_item_id,
                 provider_item_id: None,
                 call_id: None,
                 name: "shell".to_string(),
@@ -2786,6 +2789,18 @@ mod tests {
         .unwrap();
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![ApprovalCall {
+                    tool_item_id,
+                    command: "printf hello".to_string(),
+                    timeout_ms: 50,
+                    decision: ApprovalDecision::Awaiting,
+                }],
+                workspace_root: "/agent-workspace".to_string(),
+                shell: "/bin/agent-shell".to_string(),
+            },
+        ))));
         model.view().unwrap();
         let first_render = model
             .terminal
@@ -2800,8 +2815,9 @@ mod tests {
             .collect::<String>();
         assert!(first_render.contains("printf hello"));
         assert!(first_render.contains("Timeout: 50 ms"));
-        assert!(first_render.contains("Workspace Root:"));
-        assert!(!first_render.contains("unsandboxed"));
+        assert!(first_render.contains("Workspace Root: /agent-workspace"));
+        assert!(first_render.contains("Shell: /bin/agent-shell -c"));
+        assert!(first_render.contains("run unsandboxed"));
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
         model.view().unwrap();
@@ -2816,7 +2832,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(!second_render.contains("unsandboxed"));
+        assert!(!second_render.contains("run unsandboxed"));
     }
 
     #[test]
@@ -2848,6 +2864,14 @@ mod tests {
             chunks: vec![ShellOutputChunk::Stdout("hello".to_string())],
         }));
         assert!(model.shell_output.contains_key(&tool_id));
+        assert!(model.shell_output_projection_dirty);
+        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+            tool_item_id: tool_id,
+            chunks: vec![ShellOutputChunk::Stdout("hello again".to_string())],
+        }));
+        assert!(model.shell_output_projection_dirty);
+        model.view().unwrap();
+        assert!(!model.shell_output_projection_dirty);
 
         let mut settled = Session::default();
         settled.turns.push(assistant_turn_with_items(
@@ -3556,7 +3580,6 @@ mod tests {
                 current_model: "moonshotai/kimi-k2.6".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
-                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -3589,7 +3612,6 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
-                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -4454,7 +4476,6 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
-                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -4585,7 +4606,6 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
-                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -4631,7 +4651,6 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
-                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),
@@ -4681,7 +4700,6 @@ mod tests {
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
                 current_working_directory: ".".to_string(),
-                shell: "/bin/sh".to_string(),
                 modes: vec![
                     ModeCatalogEntry::new("code", "Code"),
                     ModeCatalogEntry::new("plan", "Plan"),

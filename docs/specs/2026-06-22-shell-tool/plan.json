@@ -137,6 +137,21 @@
           "validation": {"tests": ["fake-Provider approved command flow covers canonical input, live output, execution, persistence, continuation, and settled restoration", "fake-Provider denied command flow proves no execution and correlated continuation", "fake-Provider cancelled batch persists structured partial interruption without continuation", "restored settled and stale in-flight calls retain safe UI projection and cannot regain execution authority", "cargo fmt --check", "cargo test", "cargo clippy -- -D warnings"], "acceptance": ["Focused fake-Provider flows prove approval, execution, interruption, persistence, continuation, restoration, and live UI projection", "documentation, contexts, and ADRs match delivered behavior"]}
         }
       ]
+    },
+    {
+      "id": "P7",
+      "name": "Review Remediation",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Resolve validated shell tool review findings",
+          "depends_on": ["T11"],
+          "inputs": ["Approved code-review rs decisions", "Shell authority and cleanup rules in design.md", "Delivered Agent, scheduler, Session Store, and UI implementation"],
+          "description": "Make approval decisions transactional and emit immutable Agent-owned approval batches; show the unsandboxed warning once per run; separate the reusable shell contract from its Unix executor; close and validate result lifecycles; retire scheduler JoinErrors; coalesce live-output projection; linearize lossy truncation; type missing Session Store records; and document Unix-only, managed-process-group, and accepted tab-display boundaries. Do not offload synchronous persistence without evidence of starvation.",
+          "files": {"create": ["src/agent/shell.rs"], "modify": ["src/agent/mod.rs", "src/agent/protocol.rs", "src/agent/loop_task.rs", "src/agent/types.rs", "src/agent/tools/shell.rs", "src/tool/scheduler.rs", "src/session_store.rs", "src/provider/responses_client.rs", "src/ui/realm/model.rs", "src/ui/realm/projection.rs", "src/ui/realm/components/approval.rs", "src/lib.rs", "README.md", "CONTEXT.md", "docs/adr/0001-approved-unsandboxed-shell-execution.md", "docs/specs/2026-06-22-shell-tool/design.md", "docs/specs/2026-06-22-shell-tool/plan.json", "src/agent/CONTEXT.md", "src/provider/CONTEXT.md", "src/ui/CONTEXT.md", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["failed approval persistence retains AwaitingApproval and cannot execute", "Agent approval DTOs carry immutable invocation facts and the UI renders them without Session reconstruction", "the unsandboxed warning renders only on the first approval surface", "shell result status and closed error codes validate on Session load", "scheduler JoinErrors settle and retire their task", "bursts of live shell output reproject once per render", "lossy UTF-8 truncation remains bounded without repeated rescans", "missing project directories return typed NotFound", "managed process-group cancellation and end-to-end Provider flows remain correct"], "acceptance": ["No executable approval authority exists without a successful durable write", "Provider and UI depend on the shell contract rather than the Unix executor", "Miso has an explicit Unix-only build contract", "Documentation matches managed-process-group cleanup and accepted tab display behavior", "cargo fmt --check, cargo test, cargo check, cargo clippy -- -D warnings, and cargo build pass"]}
+        }
+      ]
     }
   ]
 }

@@ -220,7 +220,7 @@ fn main() -> std::io::Result<()> {
     })?;
     let project_repo_root = project.repo_root().map(std::path::Path::to_path_buf);
     let workspace_root = project.workspace_root(&canonical_launch_cwd).to_path_buf();
-    let shell = miso::agent::tools::shell::resolved_shell();
+    let shell = miso::agent::shell::resolved_shell();
     let session_store = miso::session_store::SessionStore::from_config_root(
         config_path
             .parent()

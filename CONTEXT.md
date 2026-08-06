@@ -40,6 +40,10 @@ _Avoid_: Project when referring to command execution.
 The model-facing tool that requests an approved one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user.
 _Avoid_: Bash mode, interactive shell.
 
+**Approval Batch**:
+The immutable Agent-owned review record for one Provider response's Shell Calls, including item identities, canonical commands, timeouts, decisions, Workspace Root, and resolved shell.
+_Avoid_: UI execution state, permission policy.
+
 **Turn**:
 The canonical ordered unit inside a Session.
 _Avoid_: Entry, message when referring to the product-level session model.

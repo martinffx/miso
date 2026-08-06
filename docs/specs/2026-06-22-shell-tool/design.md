@@ -20,7 +20,7 @@ Out of scope:
 - Sandboxing, per-command environment filtering, or persistent authorization grants.
 - Arbitrary working directories, stdin, PTYs, interactive sessions, or background-process management.
 - User editing of model-proposed commands.
-- Native Windows shell support.
+- Native Windows support. Miso is a Unix-only binary and fails compilation on non-Unix targets.
 
 ## Domain Terms
 
@@ -39,16 +39,17 @@ Out of scope:
 - `command` is valid UTF-8 and at most 4 KiB.
 - `timeout_ms` defaults to 120000 and is valid only in `1..=600000`.
 - Before approval, Miso resolves the interpreter from a non-empty `$SHELL`, defaulting to `/bin/sh` only when `$SHELL` is absent or empty. Calls run non-interactively with that resolved interpreter and `-c`; no login startup files are loaded. If the resolved interpreter cannot be executed, the call fails without trying another interpreter.
-- Commands are canonicalized before persistence, approval, and execution by removing control characters other than tab and newline. The exact persisted command is the command shown for approval and passed to the interpreter.
+- Commands are canonicalized before persistence, approval, and execution by removing control characters other than tab and newline. The same canonical bytes are persisted and passed to the interpreter. The terminal approval view expands literal tabs to spaces for safe, predictable display and labels that transformation; this accepted visual mismatch does not alter execution.
 - The advertised tool description identifies the resolved shell and states the Workspace Root behavior.
 - The Model cannot select a shell, cwd, environment, permission mode, or output budget.
 
 ### Approval And Authority
 
 - Every valid Shell Call requires explicit user approval. Commands run unsandboxed with Miso's process authority and inherit its complete environment.
-- The UI presents the exact canonical command, requested timeout, Workspace Root, and resolved shell. The entire command is scrollable before a decision.
+- The Agent emits an immutable Approval Batch DTO containing each Tool Item identity, canonical command, requested timeout, decision, Workspace Root, and resolved shell. The UI presents that Agent-owned data and has no independent execution context. Non-UTF-8 Unix execution paths use a reversible `unix-bytes:` hexadecimal representation rather than lossy text; valid UTF-8 paths that occupy a reserved encoding namespace are escaped as `utf8-bytes:`.
+- The entire command is scrollable before a decision. Literal tabs display as spaces, as stated by the approval label.
 - The UI shows the unsandboxed-authority warning once per MisoApp run.
-- The user may approve or deny each call but cannot edit it. Approval is persisted as a durable `Approved` state. After all calls are decided, a separate explicit confirmation starts approved calls.
+- The user may approve or deny each call but cannot edit it. Approval is persisted as a durable `Approved` state. If persistence fails, the Agent retains the prior `AwaitingApproval` state, reports the failure, and accepts a retry. After all calls are decided, a separate explicit confirmation starts approved calls.
 - A denied call becomes a durable `Denied` Tool Item and returns a structured denial to the Provider, which may continue the Assistant Turn.
 - Agent cancellation while awaiting approval interrupts the Assistant Turn and marks every undecided call Interrupted.
 
@@ -56,7 +57,7 @@ Out of scope:
 
 - Approved calls from one Approval Batch run concurrently, with at most 20 active calls; larger batches execute in Provider order in waves.
 - Calls are independent: failure or non-zero exit of one does not stop others. The Provider receives results only after the complete batch settles.
-- Every call has its own POSIX process group. All controlled completion paths terminate remaining group members with `SIGTERM`, wait up to two seconds, then send `SIGKILL` if needed so calls remain one-shot.
+- Every call has its own POSIX process group. All controlled completion paths terminate descendants that remain in the managed group with `SIGTERM`, poll ownership during a grace period of up to two seconds, then send `SIGKILL` only after an immediate final existence check. Post-kill reaping and output draining are bounded. Descendants that deliberately detach into another process group are outside this guarantee.
 - Dropping an in-process shell task performs immediate best-effort process-group cleanup. Cleanup after abrupt Miso process termination remains best effort only.
 - User cancellation during execution stops the whole batch, persists bounded partial output for unfinished calls, marks them Interrupted, and interrupts the Assistant Turn.
 
@@ -65,17 +66,18 @@ Out of scope:
 - Tool results are stable discriminated JSON stored verbatim in `ToolItem.output` and returned verbatim to the Provider.
 - `status: "completed"` contains `stdout`, `stderr`, nullable `exit_code`, nullable `signal`, `timed_out`, `stdout_truncated`, and `stderr_truncated`.
 - `status: "denied"` contains a concise denial message.
-- `status: "error"` contains a stable code (`invalid_arguments`, `shell_unavailable`, `spawn_failed`, or `io_failed`) and concise message.
+- `status: "error"` contains a stable code (`invalid_arguments`, `unknown_tool`, `shell_unavailable`, `spawn_failed`, or `io_failed`) and concise message. Unknown codes are rejected when a Session is loaded.
 - `status: "interrupted"` is durable UI-only state with bounded partial output and is excluded from Prompt Projection.
 - Output uses lossy UTF-8. After conversion, each call retains at most 4 KiB shared between stdout and stderr: reserve 2 KiB per stream, then let either stream use the other reserve when unused. Truncated streams retain head and tail separated by an omitted-byte-count marker.
 - While a call runs, the UI may receive an ephemeral tail containing at most 2 KiB and 10 lines across both streams. Live tails are never persisted or projected to the Provider.
 - Tool Items gain durable `call_id`, and statuses `AwaitingApproval`, `Approved`, `Denied`, and `Interrupted`.
 - Prompt Projection includes call/result pairs for all settled Completed, Denied, and Failed Tool Items. AwaitingApproval, Running, and Interrupted Tool Items are excluded.
 - On Session load, stale AwaitingApproval, Approved, or Running Shell Calls become Interrupted with structured output and never restart. Restored execution always requires a new Provider call and approval.
+- Session validation rejects open Tool Items inside terminal Assistant Turns and rejects shell-only lifecycle states on other tool kinds.
 
 ### UI And Privacy
 
-- Running shell ItemCards render the bounded ephemeral output tail. Settled ItemCards stop rendering stream contents and show only concise exceptional metadata for non-zero exits, signals, timeout, or truncation; durable stream contents remain available to Provider projection.
+- Running shell ItemCards render the bounded ephemeral output tail. Ready output events are coalesced into one projection update per UI draw. Settled ItemCards stop rendering stream contents and show only concise exceptional metadata for non-zero exits, signals, timeout, or truncation; durable stream contents remain available to Provider projection.
 - Remove the nonfunctional `! for bash mode` hint. It is unrelated to the model-facing shell tool.
 - On Unix, Session Store directories use `0700` and Session Records use `0600`; existing paths are repaired when accessed. Permission repair rejects observed symlinks and avoids changing modes that are already compliant.
 
@@ -100,7 +102,7 @@ The Shell Runtime owns process spawning, process-group lifecycle, bounded captur
 
 - Responses-compatible Providers advertise `shell`, normalize tool calls, and receive correlated settled results.
 - A Shell Call always runs from the current Workspace Root after explicit approval.
-- The approved canonical command and resolved interpreter are exactly the pair used for execution; Miso never retries with a different interpreter.
+- The approved canonical command and resolved interpreter are the pair used for execution; Miso never retries with a different interpreter. The approval renderer's documented tab expansion is display-only.
 - Denial and runtime errors remain model-visible structured outcomes without executing a command.
 - Running commands and descendants are cleaned up on controlled cancellation paths.
 - Resumed Sessions render settled Shell Calls and cannot revive stale in-flight work.

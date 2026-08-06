@@ -1,0 +1,242 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+const MAX_COMMAND_BYTES: usize = 4 * 1024;
+const MAX_TIMEOUT_MS: u64 = 600_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellOutputChunk {
+    Stdout(String),
+    Stderr(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShellInput {
+    pub command: String,
+    pub timeout_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawShellInput {
+    command: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellErrorCode {
+    InvalidArguments,
+    UnknownTool,
+    ShellUnavailable,
+    SpawnFailed,
+    IoFailed,
+}
+
+impl std::fmt::Display for ShellErrorCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let code = match self {
+            Self::InvalidArguments => "invalid_arguments",
+            Self::UnknownTool => "unknown_tool",
+            Self::ShellUnavailable => "shell_unavailable",
+            Self::SpawnFailed => "spawn_failed",
+            Self::IoFailed => "io_failed",
+        };
+        formatter.write_str(code)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ShellResult {
+    Completed {
+        stdout: String,
+        stderr: String,
+        exit_code: Option<i32>,
+        signal: Option<i32>,
+        timed_out: bool,
+        stdout_truncated: bool,
+        stderr_truncated: bool,
+    },
+    Denied {
+        message: String,
+    },
+    Error {
+        code: ShellErrorCode,
+        message: String,
+    },
+    Interrupted {
+        stdout: String,
+        stderr: String,
+    },
+}
+
+impl ShellResult {
+    pub fn completed(
+        stdout: impl Into<String>,
+        stderr: impl Into<String>,
+        exit_code: Option<i32>,
+        signal: Option<i32>,
+        timed_out: bool,
+        stdout_truncated: bool,
+        stderr_truncated: bool,
+    ) -> Self {
+        Self::Completed {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            exit_code,
+            signal,
+            timed_out,
+            stdout_truncated,
+            stderr_truncated,
+        }
+    }
+
+    pub fn denied(message: impl Into<String>) -> Self {
+        Self::Denied {
+            message: message.into(),
+        }
+    }
+
+    pub fn error(code: ShellErrorCode, message: impl Into<String>) -> Self {
+        Self::Error {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn interrupted(stdout: impl Into<String>, stderr: impl Into<String>) -> Self {
+        Self::Interrupted {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+    }
+}
+
+pub fn parse_shell_input(arguments: &str) -> Result<ShellInput, ShellResult> {
+    let raw: RawShellInput = serde_json::from_str(arguments).map_err(|_| {
+        ShellResult::error(
+            ShellErrorCode::InvalidArguments,
+            "arguments must be a JSON object",
+        )
+    })?;
+    let command = normalize_command(&raw.command.ok_or_else(|| {
+        ShellResult::error(
+            ShellErrorCode::InvalidArguments,
+            "missing required field: command",
+        )
+    })?);
+    if command.len() > MAX_COMMAND_BYTES {
+        return Err(ShellResult::error(
+            ShellErrorCode::InvalidArguments,
+            "command must be at most 4096 bytes",
+        ));
+    }
+
+    let timeout_ms = raw.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+    if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
+        return Err(ShellResult::error(
+            ShellErrorCode::InvalidArguments,
+            "timeout_ms must be between 1 and 600000",
+        ));
+    }
+
+    Ok(ShellInput {
+        command,
+        timeout_ms,
+    })
+}
+
+fn normalize_command(command: &str) -> String {
+    command
+        .chars()
+        .filter(|ch| matches!(ch, '\t' | '\n') || !ch.is_control())
+        .collect()
+}
+
+pub fn resolved_shell() -> PathBuf {
+    std::env::var_os("SHELL")
+        .filter(|shell| !shell.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/bin/sh"))
+}
+
+pub fn authority_path_display(path: &Path) -> String {
+    if let Some(path) = path.to_str() {
+        if path.starts_with("unix-bytes:") || path.starts_with("utf8-bytes:") {
+            return format!("utf8-bytes:{}", encode_hex(path.as_bytes()));
+        }
+        return path.to_string();
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        format!("unix-bytes:{}", encode_hex(path.as_os_str().as_bytes()))
+    }
+
+    #[cfg(not(unix))]
+    unreachable!("non-Unix paths are valid UTF-8")
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+pub fn shell_tool_definition(resolved_shell: &str) -> Value {
+    json!({
+        "type": "function",
+        "name": "shell",
+        "description": format!(
+            "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. Every command requires user approval."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": { "type": "string" },
+                "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MS }
+            },
+            "required": ["command"],
+            "additionalProperties": false
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn authority_path_display_encodes_non_utf8_bytes_reversibly() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/shell-\xff"));
+
+        assert_eq!(
+            authority_path_display(path),
+            "unix-bytes:2f746d702f7368656c6c2dff"
+        );
+    }
+
+    #[test]
+    fn authority_path_display_escapes_reserved_prefixes() {
+        assert_eq!(
+            authority_path_display(Path::new("unix-bytes:ff")),
+            "utf8-bytes:756e69782d62797465733a6666"
+        );
+        assert_ne!(
+            authority_path_display(Path::new("unix-bytes:ff")),
+            "unix-bytes:ff"
+        );
+    }
+}

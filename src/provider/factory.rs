@@ -25,7 +25,7 @@ pub fn build_provider(
         config,
         auth,
         auth_path,
-        crate::agent::tools::shell::resolved_shell(),
+        crate::agent::shell::resolved_shell(),
     )
 }
 

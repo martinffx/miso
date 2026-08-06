@@ -68,7 +68,13 @@ impl SessionStore {
     pub fn read(&self, session_id: Uuid) -> Result<SessionRecord, SessionStoreError> {
         let path = self.session_path(session_id);
         if let Some(parent) = path.parent() {
-            repair_private_directory(parent)?;
+            repair_private_directory(parent).map_err(|err| match err.kind() {
+                io::ErrorKind::NotFound => SessionStoreError::NotFound {
+                    session_id,
+                    project_key: self.project.key().as_str().to_string(),
+                },
+                _ => SessionStoreError::Io(err),
+            })?;
         }
         repair_private_file(&path).map_err(|err| match err.kind() {
             io::ErrorKind::NotFound => SessionStoreError::NotFound {
@@ -339,6 +345,17 @@ mod tests {
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let record = session_record(Utc::now());
         store.write(&record).unwrap();
+
+        assert!(matches!(
+            store.read(Uuid::new_v4()),
+            Err(SessionStoreError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn read_reports_missing_project_directory_as_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("missing").join("root"), project());
 
         assert!(matches!(
             store.read(Uuid::new_v4()),

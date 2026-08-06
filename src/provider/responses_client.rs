@@ -303,8 +303,9 @@ pub(crate) fn build_request_with_shell(
         })
         .collect::<Vec<_>>();
     if projection.has_tool("shell") {
-        let definition =
-            crate::agent::tools::shell::shell_tool_definition(&shell.display().to_string());
+        let definition = crate::agent::shell::shell_tool_definition(
+            &crate::agent::shell::authority_path_display(shell),
+        );
         tools.push(ResponsesToolDefinition {
             kind: "function",
             name: definition["name"].as_str().unwrap_or_default().to_string(),
@@ -341,7 +342,7 @@ pub(crate) fn build_request(
         projection,
         settings,
         policy,
-        &crate::agent::tools::shell::resolved_shell(),
+        &crate::agent::shell::resolved_shell(),
     )
 }
 
@@ -1087,10 +1088,8 @@ mod tests {
             &CallSettings::default(),
             test_policy(),
         );
-        let expected = crate::agent::tools::shell::shell_tool_definition(
-            &crate::agent::tools::shell::resolved_shell()
-                .display()
-                .to_string(),
+        let expected = crate::agent::shell::shell_tool_definition(
+            &crate::agent::shell::resolved_shell().display().to_string(),
         );
 
         assert_eq!(serde_json::to_value(&request.tools[0]).unwrap(), expected);

@@ -1,4 +1,4 @@
-use crate::agent::tools::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
+use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
 use crate::agent::types::{
     Item, ReasoningItemStatus, Session, ToolItemStatus, Turn, TurnStatus, UserTurn,
 };

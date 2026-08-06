@@ -1,7 +1,11 @@
 use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
-use crate::agent::protocol::{AgentError, AgentEvent, Command};
+use crate::agent::protocol::{
+    AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command,
+};
 use crate::agent::session_runtime::SessionRuntime;
-use crate::agent::tools::shell::{ShellResult, parse_shell_input, resolved_shell};
+use crate::agent::shell::{
+    ShellErrorCode, ShellResult, authority_path_display, parse_shell_input, resolved_shell,
+};
 use crate::agent::types::{CallSettings, ItemId, Session, ToolItemStatus};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
@@ -673,10 +677,12 @@ async fn process_idle_command(
             tool_item_id,
             approved,
         } => {
+            let mut prepared_session = session.clone();
+            let mut prepared_runtime = session_runtime.clone();
             let result = if approved {
-                session.approve_provider_shell_call(tool_item_id)
+                prepared_session.approve_provider_shell_call(tool_item_id)
             } else {
-                session
+                prepared_session
                     .settle_provider_shell_call(tool_item_id, ShellResult::denied("denied by user"))
             };
             if let Err(err) = result {
@@ -685,8 +691,25 @@ async fn process_idle_command(
                 }
                 return Ok(IdleAction::Continue);
             }
-            persist_boundary(session_runtime, session, event_tx).await;
+            if persist_required(&mut prepared_runtime, &prepared_session, event_tx)
+                .await
+                .is_err()
+            {
+                return Ok(IdleAction::Continue);
+            }
+            *session = prepared_session;
+            *session_runtime = prepared_runtime;
             if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            if !send_approval_batch(
+                event_tx,
+                tool_calls
+                    .as_ref()
+                    .and_then(|calls| calls.approval_batch(session)),
+            )
+            .await
+            {
                 return Ok(IdleAction::Shutdown);
             }
             Ok(IdleAction::Continue)
@@ -705,6 +728,9 @@ async fn process_idle_command(
             };
             match tool_calls.execute_approved(session) {
                 Ok(()) => {
+                    if !send_approval_batch(event_tx, None).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
                     for invocation in tool_calls.take_admissible() {
                         scheduler.admit(invocation);
                     }
@@ -743,6 +769,9 @@ async fn process_idle_command(
                 if !send_snapshot(event_tx, session).await {
                     return Ok(IdleAction::Shutdown);
                 }
+                if !send_approval_batch(event_tx, None).await {
+                    return Ok(IdleAction::Shutdown);
+                }
             }
             Ok(IdleAction::Continue)
         }
@@ -762,6 +791,9 @@ async fn process_idle_command(
             }
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
+            if !send_approval_batch(event_tx, None).await {
+                return Ok(IdleAction::Shutdown);
+            }
             if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
             }
@@ -823,6 +855,9 @@ async fn process_idle_command(
             *session_runtime = prepared_runtime;
             *session = next_session;
             *allow_startup_call = has_user_turn_provider_start(session);
+            if !send_approval_batch(event_tx, None).await {
+                return Ok(IdleAction::Shutdown);
+            }
             if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
             }
@@ -1330,6 +1365,9 @@ async fn handle_stream_event(
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
             }
+            if !send_approval_batch(event_tx, tool_calls.approval_batch(session)).await {
+                return Ok(StreamEventAction::Shutdown);
+            }
             Ok(StreamEventAction::DropStream)
         }
         Some(ProviderEvent::Error(err)) => {
@@ -1413,6 +1451,7 @@ struct ToolCallAssembly {
     next_admission: usize,
     ready: HashMap<usize, ToolInvocation>,
     shell_sequences: HashSet<usize>,
+    shell_inputs: HashMap<usize, (ItemId, crate::agent::shell::ShellInput)>,
     terminal: HashSet<usize>,
     terminal_update: bool,
     overflowed: bool,
@@ -1443,6 +1482,7 @@ impl ToolCallAssembly {
             next_sequence: 0,
             next_admission: 0,
             ready: HashMap::new(),
+            shell_inputs: HashMap::new(),
             shell_sequences: HashSet::new(),
             terminal: HashSet::new(),
             terminal_update: false,
@@ -1490,7 +1530,7 @@ impl ToolCallAssembly {
                     let _ = session.settle_provider_shell_call(
                         tool_item_id,
                         ShellResult::error(
-                            "invalid_arguments",
+                            ShellErrorCode::InvalidArguments,
                             "duplicate provider tool correlation",
                         ),
                     );
@@ -1554,7 +1594,7 @@ impl ToolCallAssembly {
                 let _ = session.settle_provider_shell_call(
                     tool_item_id,
                     ShellResult::error(
-                        "invalid_arguments",
+                        ShellErrorCode::InvalidArguments,
                         "provider tool arguments exceed configured limit",
                     ),
                 );
@@ -1613,11 +1653,12 @@ impl ToolCallAssembly {
                 let _ = session.settle_provider_shell_call(
                     tool_item_id,
                     ShellResult::error(
-                        "invalid_arguments",
+                        ShellErrorCode::InvalidArguments,
                         "conflicting provider tool arguments completion",
                     ),
                 );
                 self.ready.remove(&sequence);
+                self.shell_inputs.remove(&sequence);
                 self.mark_terminal(sequence);
             }
             return Err(format!(
@@ -1633,7 +1674,7 @@ impl ToolCallAssembly {
                 let _ = session.settle_provider_shell_call(
                     tool_item_id,
                     ShellResult::error(
-                        "invalid_arguments",
+                        ShellErrorCode::InvalidArguments,
                         "provider tool arguments exceed configured limit",
                     ),
                 );
@@ -1670,7 +1711,7 @@ impl ToolCallAssembly {
                         let _ = session.settle_provider_shell_call(
                             tool_item_id,
                             ShellResult::error(
-                                "unknown_tool",
+                                ShellErrorCode::UnknownTool,
                                 "shell is not eligible for this call",
                             ),
                         );
@@ -1685,12 +1726,13 @@ impl ToolCallAssembly {
                         ToolInvocation::shell(
                             sequence,
                             tool_item_id,
-                            input,
+                            input.clone(),
                             self.workspace_root.clone(),
                             self.shell.clone(),
                         ),
                     );
                     self.shell_sequences.insert(sequence);
+                    self.shell_inputs.insert(sequence, (tool_item_id, input));
                 }
                 Err(result) => {
                     session
@@ -1797,6 +1839,36 @@ impl ToolCallAssembly {
         Ok(())
     }
 
+    fn approval_batch(&self, session: &Session) -> Option<ApprovalBatch> {
+        let mut calls = self
+            .shell_inputs
+            .iter()
+            .filter_map(|(sequence, (tool_item_id, input))| {
+                let decision = match session.tool_item_status(*tool_item_id)? {
+                    ToolItemStatus::AwaitingApproval => ApprovalDecision::Awaiting,
+                    ToolItemStatus::Approved => ApprovalDecision::Approved,
+                    ToolItemStatus::Denied => ApprovalDecision::Denied,
+                    _ => return None,
+                };
+                Some((
+                    *sequence,
+                    ApprovalCall {
+                        tool_item_id: *tool_item_id,
+                        command: input.command.clone(),
+                        timeout_ms: input.timeout_ms,
+                        decision,
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        calls.sort_unstable_by_key(|(sequence, _)| *sequence);
+        (!calls.is_empty()).then(|| ApprovalBatch {
+            calls: calls.into_iter().map(|(_, call)| call).collect(),
+            workspace_root: authority_path_display(&self.workspace_root),
+            shell: authority_path_display(&self.shell),
+        })
+    }
+
     fn take_terminal_update(&mut self) -> bool {
         std::mem::take(&mut self.terminal_update)
     }
@@ -1823,7 +1895,10 @@ impl ToolCallAssembly {
                 {
                     let _ = session.settle_provider_shell_call(
                         tool_item_id,
-                        ShellResult::error("invalid_arguments", "incomplete provider tool call"),
+                        ShellResult::error(
+                            ShellErrorCode::InvalidArguments,
+                            "incomplete provider tool call",
+                        ),
                     );
                 } else {
                     let _ = session.finish_provider_tool_item(
@@ -1919,6 +1994,16 @@ async fn shutdown_without_stream(
 async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -> bool {
     event_tx
         .send(AgentEvent::SessionSnapshot(session.clone()))
+        .await
+        .is_ok()
+}
+
+async fn send_approval_batch(
+    event_tx: &mpsc::Sender<AgentEvent>,
+    batch: Option<ApprovalBatch>,
+) -> bool {
+    event_tx
+        .send(AgentEvent::ApprovalBatch(batch))
         .await
         .is_ok()
 }

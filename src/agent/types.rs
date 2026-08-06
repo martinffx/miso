@@ -1,4 +1,4 @@
-use crate::agent::tools::shell::ShellResult;
+use crate::agent::shell::ShellResult;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -1272,6 +1272,29 @@ impl Session {
                         {
                             return Err(SessionValidationError::DuplicateToolCorrelation);
                         }
+                        if matches!(
+                            tool.status,
+                            ToolItemStatus::Pending
+                                | ToolItemStatus::AwaitingApproval
+                                | ToolItemStatus::Approved
+                                | ToolItemStatus::Running
+                        ) && matches!(
+                            assistant.status,
+                            TurnStatus::Finalized | TurnStatus::Interrupted
+                        ) {
+                            return Err(SessionValidationError::InvalidToolLifecycle);
+                        }
+                        if tool.name != "shell"
+                            && matches!(
+                                tool.status,
+                                ToolItemStatus::AwaitingApproval
+                                    | ToolItemStatus::Approved
+                                    | ToolItemStatus::Denied
+                                    | ToolItemStatus::Interrupted
+                            )
+                        {
+                            return Err(SessionValidationError::InvalidToolLifecycle);
+                        }
                         match tool.status {
                             ToolItemStatus::Pending
                             | ToolItemStatus::AwaitingApproval
@@ -1299,6 +1322,26 @@ impl Session {
                             | ToolItemStatus::Cancelled
                             | ToolItemStatus::Denied
                             | ToolItemStatus::Interrupted => {}
+                        }
+                        if tool.name == "shell"
+                            && let Some(output) = tool.output.as_deref()
+                        {
+                            let Ok(result) = serde_json::from_str::<ShellResult>(output) else {
+                                return Err(SessionValidationError::InvalidShellResultLifecycle);
+                            };
+                            let agrees = matches!(
+                                (tool.status, result),
+                                (ToolItemStatus::Completed, ShellResult::Completed { .. })
+                                    | (ToolItemStatus::Failed, ShellResult::Error { .. })
+                                    | (ToolItemStatus::Denied, ShellResult::Denied { .. })
+                                    | (
+                                        ToolItemStatus::Interrupted,
+                                        ShellResult::Interrupted { .. }
+                                    )
+                            );
+                            if !agrees {
+                                return Err(SessionValidationError::InvalidShellResultLifecycle);
+                            }
                         }
                     }
                 }
@@ -1341,6 +1384,8 @@ pub enum SessionValidationError {
     DuplicateToolCorrelation,
     #[error("tool status and output do not agree")]
     InvalidToolLifecycle,
+    #[error("shell tool status and structured result do not agree")]
+    InvalidShellResultLifecycle,
 }
 
 #[cfg(test)]
@@ -1818,6 +1863,92 @@ mod tests {
         assert!(matches!(
             session.validate(),
             Err(SessionValidationError::MultipleActiveAssistantTurns)
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_shell_result_that_disagrees_with_tool_status() {
+        let (_, item) = tool_item(
+            ToolItemStatus::Completed,
+            Some(r#"{"status":"denied","message":"denied by user"}"#),
+        );
+        let Item::Tool(mut tool) = item else {
+            panic!("expected tool item");
+        };
+        tool.name = "shell".to_string();
+        let session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Finalized,
+                vec![Item::Tool(tool)],
+            )],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::InvalidShellResultLifecycle)
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_shell_result_with_unknown_error_code() {
+        let (_, item) = tool_item(
+            ToolItemStatus::Failed,
+            Some(r#"{"status":"error","code":"surprise","message":"bad input"}"#),
+        );
+        let Item::Tool(mut tool) = item else {
+            panic!("expected tool item");
+        };
+        tool.name = "shell".to_string();
+        let session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Finalized,
+                vec![Item::Tool(tool)],
+            )],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::InvalidShellResultLifecycle)
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_open_shell_state_in_a_terminal_assistant_turn() {
+        let (_, item) = tool_item(ToolItemStatus::Approved, None);
+        let Item::Tool(mut tool) = item else {
+            panic!("expected tool item");
+        };
+        tool.name = "shell".to_string();
+        let session = Session {
+            turns: vec![assistant_turn(
+                TurnStatus::Finalized,
+                vec![Item::Tool(tool)],
+            )],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::InvalidToolLifecycle)
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_shell_only_status_on_another_tool() {
+        let (_, item) = tool_item(
+            ToolItemStatus::Denied,
+            Some(r#"{"status":"denied","message":"no"}"#),
+        );
+        let session = Session {
+            turns: vec![assistant_turn(TurnStatus::Finalized, vec![item])],
+            ..Session::default()
+        };
+
+        assert!(matches!(
+            session.validate(),
+            Err(SessionValidationError::InvalidToolLifecycle)
         ));
     }
 

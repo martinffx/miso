@@ -1,28 +1,20 @@
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+#[cfg(test)]
+use crate::agent::shell::{DEFAULT_TIMEOUT_MS, parse_shell_input, shell_tool_definition};
+use crate::agent::shell::{ShellErrorCode, ShellInput, ShellOutputChunk, ShellResult};
+use std::fmt::Write as _;
 use std::io;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::Notify;
 
-pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-const MAX_COMMAND_BYTES: usize = 4 * 1024;
-const MAX_TIMEOUT_MS: u64 = 600_000;
 const MAX_OUTPUT_BYTES: usize = 4 * 1024;
 const STREAM_RESERVE_BYTES: usize = MAX_OUTPUT_BYTES / 2;
 const STREAM_CAPTURE_BYTES: usize = MAX_OUTPUT_BYTES;
 const MAX_LIVE_OUTPUT_BYTES: usize = 2 * 1024;
 const MAX_LIVE_OUTPUT_LINES: usize = 10;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShellOutputChunk {
-    Stdout(String),
-    Stderr(String),
-}
 
 #[derive(Default)]
 struct ShellOutputState {
@@ -178,146 +170,6 @@ fn chunk_text_mut(chunk: &mut ShellOutputChunk) -> &mut String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ShellInput {
-    pub command: String,
-    pub timeout_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawShellInput {
-    command: Option<String>,
-    timeout_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum ShellResult {
-    Completed {
-        stdout: String,
-        stderr: String,
-        exit_code: Option<i32>,
-        signal: Option<i32>,
-        timed_out: bool,
-        stdout_truncated: bool,
-        stderr_truncated: bool,
-    },
-    Denied {
-        message: String,
-    },
-    Error {
-        code: String,
-        message: String,
-    },
-    Interrupted {
-        stdout: String,
-        stderr: String,
-    },
-}
-
-impl ShellResult {
-    pub fn completed(
-        stdout: impl Into<String>,
-        stderr: impl Into<String>,
-        exit_code: Option<i32>,
-        signal: Option<i32>,
-        timed_out: bool,
-        stdout_truncated: bool,
-        stderr_truncated: bool,
-    ) -> Self {
-        Self::Completed {
-            stdout: stdout.into(),
-            stderr: stderr.into(),
-            exit_code,
-            signal,
-            timed_out,
-            stdout_truncated,
-            stderr_truncated,
-        }
-    }
-
-    pub fn denied(message: impl Into<String>) -> Self {
-        Self::Denied {
-            message: message.into(),
-        }
-    }
-
-    pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::Error {
-            code: code.into(),
-            message: message.into(),
-        }
-    }
-
-    pub fn interrupted(stdout: impl Into<String>, stderr: impl Into<String>) -> Self {
-        Self::Interrupted {
-            stdout: stdout.into(),
-            stderr: stderr.into(),
-        }
-    }
-}
-
-pub fn parse_shell_input(arguments: &str) -> Result<ShellInput, ShellResult> {
-    let raw: RawShellInput = serde_json::from_str(arguments)
-        .map_err(|_| ShellResult::error("invalid_arguments", "arguments must be a JSON object"))?;
-    let command = normalize_command(&raw.command.ok_or_else(|| {
-        ShellResult::error("invalid_arguments", "missing required field: command")
-    })?);
-    if command.len() > MAX_COMMAND_BYTES {
-        return Err(ShellResult::error(
-            "invalid_arguments",
-            "command must be at most 4096 bytes",
-        ));
-    }
-
-    let timeout_ms = raw.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
-    if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
-        return Err(ShellResult::error(
-            "invalid_arguments",
-            "timeout_ms must be between 1 and 600000",
-        ));
-    }
-
-    Ok(ShellInput {
-        command,
-        timeout_ms,
-    })
-}
-
-fn normalize_command(command: &str) -> String {
-    command
-        .chars()
-        .filter(|ch| matches!(ch, '\t' | '\n') || !ch.is_control())
-        .collect()
-}
-
-pub fn resolved_shell() -> PathBuf {
-    std::env::var_os("SHELL")
-        .filter(|shell| !shell.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/bin/sh"))
-}
-
-pub fn shell_tool_definition(resolved_shell: &str) -> Value {
-    json!({
-        "type": "function",
-        "name": "shell",
-        "description": format!(
-            "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. Every command requires user approval."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "command": { "type": "string" },
-                "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MS }
-            },
-            "required": ["command"],
-            "additionalProperties": false
-        }
-    })
-}
-
 struct BoundedCapture {
     stdout: String,
     stderr: String,
@@ -325,7 +177,7 @@ struct BoundedCapture {
     stderr_truncated: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct StreamCapture {
     total_bytes: usize,
     head: Vec<u8>,
@@ -409,21 +261,32 @@ pub(crate) async fn execute_shell_with_cancellation_and_output(
         Err(err) => return spawn_error(err),
     };
     let Some(process_group) = child.id().and_then(|id| i32::try_from(id).ok()) else {
-        return ShellResult::error("spawn_failed", "shell process did not provide an id");
+        return ShellResult::error(
+            ShellErrorCode::SpawnFailed,
+            "shell process did not provide an id",
+        );
     };
     let mut process_group_guard = ProcessGroupGuard::new(process_group);
     let Some(stdout) = child.stdout.take() else {
-        return ShellResult::error("io_failed", "shell stdout was not captured");
+        return ShellResult::error(ShellErrorCode::IoFailed, "shell stdout was not captured");
     };
     let Some(stderr) = child.stderr.take() else {
-        return ShellResult::error("io_failed", "shell stderr was not captured");
+        return ShellResult::error(ShellErrorCode::IoFailed, "shell stderr was not captured");
     };
+    let stdout_capture = Arc::new(Mutex::new(StreamCapture::default()));
+    let stderr_capture = Arc::new(Mutex::new(StreamCapture::default()));
     let stdout_task = tokio::spawn(read_stream(
         stdout,
         output.clone(),
         ShellOutputChunk::Stdout,
+        Arc::clone(&stdout_capture),
     ));
-    let stderr_task = tokio::spawn(read_stream(stderr, output, ShellOutputChunk::Stderr));
+    let stderr_task = tokio::spawn(read_stream(
+        stderr,
+        output,
+        ShellOutputChunk::Stderr,
+        Arc::clone(&stderr_capture),
+    ));
 
     enum WaitOutcome {
         Exited(io::Result<std::process::ExitStatus>),
@@ -442,61 +305,100 @@ pub(crate) async fn execute_shell_with_cancellation_and_output(
             _ = cancellation.cancelled() => WaitOutcome::Cancelled,
         }
     };
-    let timed_out = match outcome {
-        WaitOutcome::Exited(Ok(status)) => {
-            terminate_process_group_with_grace(process_group).await;
-            process_group_guard.disarm();
-            let (stdout, stderr) = match join_streams(stdout_task, stderr_task).await {
-                Ok(streams) => streams,
-                Err(result) => return result,
-            };
-            return completed_result(status, stdout, stderr, false);
-        }
-        WaitOutcome::Exited(Err(err)) => {
-            terminate_process_group_with_grace(process_group).await;
-            process_group_guard.disarm();
-            return ShellResult::error("io_failed", err.to_string());
-        }
-        WaitOutcome::TimedOut => true,
-        WaitOutcome::Cancelled => {
-            terminate_process_group_with_grace(process_group).await;
-            let _ = wait_for_child(&mut child).await;
-            process_group_guard.disarm();
-            let (stdout, stderr) = match join_streams(stdout_task, stderr_task).await {
-                Ok(streams) => streams,
-                Err(result) => return result,
-            };
-            let capture = bounded_stream_capture(&stdout, &stderr);
-            return ShellResult::interrupted(capture.stdout, capture.stderr);
-        }
-    };
+    let timed_out =
+        match outcome {
+            WaitOutcome::Exited(Ok(status)) => {
+                if let Err(result) = terminate_process_group_with_grace(process_group).await {
+                    return result;
+                }
+                process_group_guard.disarm();
+                let (stdout, stderr) =
+                    match join_streams(stdout_task, stderr_task, &stdout_capture, &stderr_capture)
+                        .await
+                    {
+                        Ok(streams) => streams,
+                        Err(result) => return result,
+                    };
+                return completed_result(status, stdout, stderr, false);
+            }
+            WaitOutcome::Exited(Err(err)) => {
+                if let Err(result) = terminate_process_group_with_grace(process_group).await {
+                    return result;
+                }
+                process_group_guard.disarm();
+                return ShellResult::error(ShellErrorCode::IoFailed, err.to_string());
+            }
+            WaitOutcome::TimedOut => true,
+            WaitOutcome::Cancelled => {
+                let cleanup_succeeded = terminate_process_group_with_grace(process_group)
+                    .await
+                    .is_ok();
+                let reap_succeeded = wait_for_child_bounded(&mut child).await.is_ok();
+                if cleanup_succeeded && reap_succeeded {
+                    process_group_guard.disarm();
+                }
+                let (stdout, stderr) = drain_streams_best_effort(
+                    stdout_task,
+                    stderr_task,
+                    &stdout_capture,
+                    &stderr_capture,
+                )
+                .await;
+                let capture = bounded_stream_capture(&stdout, &stderr);
+                return ShellResult::interrupted(capture.stdout, capture.stderr);
+            }
+        };
 
-    terminate_process_group_with_grace(process_group).await;
-    let status = match wait_for_child(&mut child).await {
+    if let Err(result) = terminate_process_group_with_grace(process_group).await {
+        return result;
+    }
+    let status = match wait_for_child_bounded(&mut child).await {
         Ok(status) => status,
         Err(result) => return result,
     };
     process_group_guard.disarm();
-    let (stdout, stderr) = match join_streams(stdout_task, stderr_task).await {
-        Ok(streams) => streams,
-        Err(result) => return result,
-    };
+    let (stdout, stderr) =
+        match join_streams(stdout_task, stderr_task, &stdout_capture, &stderr_capture).await {
+            Ok(streams) => streams,
+            Err(result) => return result,
+        };
     completed_result(status, stdout, stderr, timed_out)
 }
 
-async fn terminate_process_group_with_grace(process_group: i32) {
-    terminate_process_group(process_group, libc::SIGTERM);
-    if process_group_exists(process_group) {
-        tokio::time::sleep(DRAIN_TIMEOUT).await;
-        terminate_process_group(process_group, libc::SIGKILL);
+async fn terminate_process_group_with_grace(process_group: i32) -> Result<(), ShellResult> {
+    signal_process_group(process_group, libc::SIGTERM).map_err(cleanup_error)?;
+    let deadline = tokio::time::Instant::now() + DRAIN_TIMEOUT;
+    while process_group_exists(process_group).map_err(cleanup_error)? {
+        if tokio::time::Instant::now() >= deadline {
+            if process_group_exists(process_group).map_err(cleanup_error)? {
+                signal_process_group(process_group, libc::SIGKILL).map_err(cleanup_error)?;
+            }
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    Ok(())
 }
 
-async fn wait_for_child(child: &mut Child) -> Result<std::process::ExitStatus, ShellResult> {
-    child
-        .wait()
-        .await
-        .map_err(|err| ShellResult::error("io_failed", err.to_string()))
+fn cleanup_error(error: io::Error) -> ShellResult {
+    ShellResult::error(
+        ShellErrorCode::IoFailed,
+        format!("shell process-group cleanup failed: {error}"),
+    )
+}
+
+async fn wait_for_child_bounded(
+    child: &mut Child,
+) -> Result<std::process::ExitStatus, ShellResult> {
+    match tokio::time::timeout(DRAIN_TIMEOUT, child.wait()).await {
+        Ok(result) => {
+            result.map_err(|err| ShellResult::error(ShellErrorCode::IoFailed, err.to_string()))
+        }
+        Err(_) => Err(ShellResult::error(
+            ShellErrorCode::IoFailed,
+            "shell process did not exit after termination",
+        )),
+    }
 }
 
 fn spawn_shell(
@@ -532,24 +434,29 @@ async fn read_stream<R: tokio::io::AsyncRead + Unpin>(
     mut stream: R,
     output: Option<ShellOutputSink>,
     chunk: fn(String) -> ShellOutputChunk,
-) -> io::Result<StreamCapture> {
-    let mut capture = StreamCapture::default();
+    capture: Arc<Mutex<StreamCapture>>,
+) -> io::Result<()> {
     let mut buffer = [0; 8 * 1024];
     loop {
         let read = stream.read(&mut buffer).await?;
         if read == 0 {
-            return Ok(capture);
+            return Ok(());
         }
         if let Some(output) = &output {
             output.append(chunk(String::from_utf8_lossy(&buffer[..read]).into_owned()));
         }
-        capture.append(&buffer[..read]);
+        capture
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .append(&buffer[..read]);
     }
 }
 
 async fn join_streams(
-    mut stdout_task: tokio::task::JoinHandle<io::Result<StreamCapture>>,
-    mut stderr_task: tokio::task::JoinHandle<io::Result<StreamCapture>>,
+    mut stdout_task: tokio::task::JoinHandle<io::Result<()>>,
+    mut stderr_task: tokio::task::JoinHandle<io::Result<()>>,
+    stdout_capture: &Arc<Mutex<StreamCapture>>,
+    stderr_capture: &Arc<Mutex<StreamCapture>>,
 ) -> Result<(StreamCapture, StreamCapture), ShellResult> {
     let stdout = match tokio::time::timeout(DRAIN_TIMEOUT, &mut stdout_task).await {
         Ok(result) => result,
@@ -557,7 +464,7 @@ async fn join_streams(
             stdout_task.abort();
             stderr_task.abort();
             return Err(ShellResult::error(
-                "io_failed",
+                ShellErrorCode::IoFailed,
                 "shell output did not finish draining",
             ));
         }
@@ -567,18 +474,74 @@ async fn join_streams(
         Err(_) => {
             stderr_task.abort();
             return Err(ShellResult::error(
-                "io_failed",
+                ShellErrorCode::IoFailed,
                 "shell output did not finish draining",
             ));
         }
     };
+    stdout
+        .map_err(|err| {
+            ShellResult::error(
+                ShellErrorCode::IoFailed,
+                format!("stdout task failed: {err}"),
+            )
+        })?
+        .map_err(|err| {
+            ShellResult::error(
+                ShellErrorCode::IoFailed,
+                format!("stdout read failed: {err}"),
+            )
+        })?;
+    stderr
+        .map_err(|err| {
+            ShellResult::error(
+                ShellErrorCode::IoFailed,
+                format!("stderr task failed: {err}"),
+            )
+        })?
+        .map_err(|err| {
+            ShellResult::error(
+                ShellErrorCode::IoFailed,
+                format!("stderr read failed: {err}"),
+            )
+        })?;
+    Ok(capture_snapshots(stdout_capture, stderr_capture))
+}
+
+async fn drain_streams_best_effort(
+    mut stdout_task: tokio::task::JoinHandle<io::Result<()>>,
+    mut stderr_task: tokio::task::JoinHandle<io::Result<()>>,
+    stdout_capture: &Arc<Mutex<StreamCapture>>,
+    stderr_capture: &Arc<Mutex<StreamCapture>>,
+) -> (StreamCapture, StreamCapture) {
+    if tokio::time::timeout(DRAIN_TIMEOUT, &mut stdout_task)
+        .await
+        .is_err()
+    {
+        stdout_task.abort();
+    }
+    if tokio::time::timeout(DRAIN_TIMEOUT, &mut stderr_task)
+        .await
+        .is_err()
+    {
+        stderr_task.abort();
+    }
+    capture_snapshots(stdout_capture, stderr_capture)
+}
+
+fn capture_snapshots(
+    stdout: &Arc<Mutex<StreamCapture>>,
+    stderr: &Arc<Mutex<StreamCapture>>,
+) -> (StreamCapture, StreamCapture) {
     let stdout = stdout
-        .map_err(|err| ShellResult::error("io_failed", format!("stdout task failed: {err}")))?
-        .map_err(|err| ShellResult::error("io_failed", format!("stdout read failed: {err}")))?;
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     let stderr = stderr
-        .map_err(|err| ShellResult::error("io_failed", format!("stderr task failed: {err}")))?
-        .map_err(|err| ShellResult::error("io_failed", format!("stderr read failed: {err}")))?;
-    Ok((stdout, stderr))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    (stdout, stderr)
 }
 
 fn completed_result(
@@ -637,30 +600,125 @@ fn truncate_stream(capture: &StreamCapture, limit: usize) -> (String, bool) {
         return (complete, false);
     }
 
-    for kept in (0..capture.total_bytes.min(limit)).rev() {
-        let head = kept / 2;
-        let tail = kept - head;
-        let marker = format!(
-            "\n... [{} bytes omitted] ...\n",
-            capture.total_bytes.saturating_sub(kept)
-        );
-        let tail_bytes = &capture.tail[capture.tail.len() - tail..];
-        let mut output = String::from_utf8_lossy(&capture.head[..head]).into_owned();
-        output.push_str(&marker);
-        output.push_str(&String::from_utf8_lossy(tail_bytes));
-        if output.len() <= limit {
+    let head = LossySegment::new(&capture.head);
+    let tail = LossySegment::new(&capture.tail);
+    let kept = capture.total_bytes.min(limit);
+    let mut head_index = head.last_boundary_at_or_before(kept / 2);
+    let mut tail_index =
+        tail.first_boundary_at_or_after(tail.raw_len().saturating_sub(kept - kept / 2));
+
+    loop {
+        let head_boundary = head.boundaries[head_index];
+        let tail_boundary = tail.boundaries[tail_index];
+        let kept_raw = head_boundary.raw + tail.raw_len().saturating_sub(tail_boundary.raw);
+        let omitted = capture.total_bytes.saturating_sub(kept_raw);
+        let output_len = head_boundary.rendered
+            + marker_len(omitted)
+            + tail.rendered_len().saturating_sub(tail_boundary.rendered);
+        if output_len <= limit {
+            let mut output = String::with_capacity(output_len);
+            output.push_str(&head.text[..head_boundary.rendered]);
+            write!(&mut output, "\n... [{omitted} bytes omitted] ...\n")
+                .expect("writing to a String cannot fail");
+            output.push_str(&tail.text[tail_boundary.rendered..]);
             return (output, true);
+        }
+
+        let head_raw = head_boundary.raw;
+        let tail_raw = tail.raw_len().saturating_sub(tail_boundary.raw);
+        if head_raw >= tail_raw && head_index > 0 {
+            head_index -= 1;
+        } else if tail_index + 1 < tail.boundaries.len() {
+            tail_index += 1;
+        } else if head_index > 0 {
+            head_index -= 1;
+        } else {
+            unreachable!("the truncation marker fits within the stream budget");
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LossyBoundary {
+    raw: usize,
+    rendered: usize,
+}
+
+struct LossySegment {
+    text: String,
+    boundaries: Vec<LossyBoundary>,
+    raw_len: usize,
+}
+
+impl LossySegment {
+    fn new(bytes: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let mut boundaries = vec![LossyBoundary {
+            raw: 0,
+            rendered: 0,
+        }];
+        let mut raw = 0;
+        let mut rendered = 0;
+        for chunk in bytes.utf8_chunks() {
+            for character in chunk.valid().chars() {
+                let len = character.len_utf8();
+                raw += len;
+                rendered += len;
+                boundaries.push(LossyBoundary { raw, rendered });
+            }
+            if !chunk.invalid().is_empty() {
+                raw += chunk.invalid().len();
+                rendered += char::REPLACEMENT_CHARACTER.len_utf8();
+                boundaries.push(LossyBoundary { raw, rendered });
+            }
+        }
+        Self {
+            text,
+            boundaries,
+            raw_len: bytes.len(),
         }
     }
 
-    unreachable!("the truncation marker fits within the stream budget")
+    fn raw_len(&self) -> usize {
+        self.raw_len
+    }
+
+    fn rendered_len(&self) -> usize {
+        self.text.len()
+    }
+
+    fn last_boundary_at_or_before(&self, raw: usize) -> usize {
+        self.boundaries
+            .partition_point(|boundary| boundary.raw <= raw)
+            - 1
+    }
+
+    fn first_boundary_at_or_after(&self, raw: usize) -> usize {
+        self.boundaries
+            .partition_point(|boundary| boundary.raw < raw)
+    }
+}
+
+fn marker_len(omitted: usize) -> usize {
+    const PREFIX: &str = "\n... [";
+    const SUFFIX: &str = " bytes omitted] ...\n";
+    PREFIX.len() + decimal_digits(omitted) + SUFFIX.len()
+}
+
+fn decimal_digits(mut value: usize) -> usize {
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
 }
 
 fn spawn_error(error: io::Error) -> ShellResult {
     let code = if error.kind() == io::ErrorKind::NotFound {
-        "shell_unavailable"
+        ShellErrorCode::ShellUnavailable
     } else {
-        "spawn_failed"
+        ShellErrorCode::SpawnFailed
     };
     ShellResult::error(code, error.to_string())
 }
@@ -673,10 +731,30 @@ fn terminate_process_group(process_group: i32, signal: i32) {
 }
 
 #[cfg(unix)]
-fn process_group_exists(process_group: i32) -> bool {
-    unsafe {
-        libc::kill(-process_group, 0) == 0
-            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+fn signal_process_group(process_group: i32, signal: i32) -> io::Result<()> {
+    if unsafe { libc::kill(-process_group, signal) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+#[cfg(unix)]
+fn process_group_exists(process_group: i32) -> io::Result<bool> {
+    if unsafe { libc::kill(-process_group, 0) } == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        // Some Unix kernels report EPERM for a group containing only an
+        // unreaped zombie. There is no live process left for us to signal.
+        Some(libc::EPERM) => Ok(false),
+        _ => Err(error),
     }
 }
 
@@ -684,8 +762,13 @@ fn process_group_exists(process_group: i32) -> bool {
 fn terminate_process_group(_process_group: i32, _signal: i32) {}
 
 #[cfg(not(unix))]
-fn process_group_exists(_process_group: i32) -> bool {
-    false
+fn signal_process_group(_process_group: i32, _signal: i32) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn process_group_exists(_process_group: i32) -> io::Result<bool> {
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -698,21 +781,21 @@ mod tests {
         assert_eq!(
             parse_shell_input("{}"),
             Err(ShellResult::error(
-                "invalid_arguments",
+                ShellErrorCode::InvalidArguments,
                 "missing required field: command"
             ))
         );
         assert_eq!(
             parse_shell_input(r#"{"command":"pwd","timeout_ms":0}"#),
             Err(ShellResult::error(
-                "invalid_arguments",
+                ShellErrorCode::InvalidArguments,
                 "timeout_ms must be between 1 and 600000"
             ))
         );
         assert_eq!(
             parse_shell_input(&format!(r#"{{"command":"{}"}}"#, "x".repeat(4097))),
             Err(ShellResult::error(
-                "invalid_arguments",
+                ShellErrorCode::InvalidArguments,
                 "command must be at most 4096 bytes"
             ))
         );
@@ -741,7 +824,7 @@ mod tests {
         assert_eq!(
             parse_shell_input(r#"{"command":"pwd","cwd":"/tmp"}"#),
             Err(ShellResult::error(
-                "invalid_arguments",
+                ShellErrorCode::InvalidArguments,
                 "arguments must be a JSON object"
             ))
         );
@@ -759,13 +842,26 @@ mod tests {
             r#"{"status":"denied","message":"denied by user"}"#
         );
         assert_eq!(
-            serde_json::to_string(&ShellResult::error("invalid_arguments", "bad input")).unwrap(),
+            serde_json::to_string(&ShellResult::error(
+                ShellErrorCode::InvalidArguments,
+                "bad input",
+            ))
+            .unwrap(),
             r#"{"status":"error","code":"invalid_arguments","message":"bad input"}"#
         );
         assert_eq!(
             serde_json::to_string(&ShellResult::interrupted("partial", "")).unwrap(),
             r#"{"status":"interrupted","stdout":"partial","stderr":""}"#
         );
+    }
+
+    #[test]
+    fn shell_result_rejects_unknown_error_codes() {
+        let result = serde_json::from_str::<ShellResult>(
+            r#"{"status":"error","code":"surprise","message":"bad input"}"#,
+        );
+
+        assert!(result.is_err());
     }
 
     #[test]
@@ -852,15 +948,18 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(
-            result,
-            ShellResult::Completed {
-                exit_code: None,
-                signal: None,
-                timed_out: true,
-                ..
-            }
-        ));
+        assert!(
+            matches!(
+                &result,
+                ShellResult::Completed {
+                    exit_code: None,
+                    signal: None,
+                    timed_out: true,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]
@@ -876,15 +975,18 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(
-            result,
-            ShellResult::Completed {
-                exit_code: None,
-                signal: None,
-                timed_out: true,
-                ..
-            }
-        ));
+        assert!(
+            matches!(
+                &result,
+                ShellResult::Completed {
+                    exit_code: None,
+                    signal: None,
+                    timed_out: true,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -1011,7 +1113,10 @@ mod tests {
 
         assert_eq!(
             result,
-            ShellResult::error("spawn_failed", "Permission denied (os error 13)")
+            ShellResult::error(
+                ShellErrorCode::SpawnFailed,
+                "Permission denied (os error 13)",
+            )
         );
     }
 
@@ -1050,6 +1155,24 @@ mod tests {
             ShellResult::Interrupted { .. }
         ));
         wait_for_process_exit(pid, 300).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_stream_drain_keeps_partial_capture_when_a_reader_fails() {
+        let stdout_capture = Arc::new(Mutex::new(StreamCapture::default()));
+        stdout_capture.lock().unwrap().append(b"partial stdout");
+        let stderr_capture = Arc::new(Mutex::new(StreamCapture::default()));
+        stderr_capture.lock().unwrap().append(b"partial stderr");
+        let stdout_task = tokio::spawn(async { Err(io::Error::other("read failed")) });
+        let stderr_task = tokio::spawn(async { Ok(()) });
+
+        let (stdout, stderr) =
+            drain_streams_best_effort(stdout_task, stderr_task, &stdout_capture, &stderr_capture)
+                .await;
+        let capture = bounded_stream_capture(&stdout, &stderr);
+
+        assert_eq!(capture.stdout, "partial stdout");
+        assert_eq!(capture.stderr, "partial stderr");
     }
 
     #[test]
