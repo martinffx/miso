@@ -133,22 +133,36 @@ Credential setup:
 
 ## Workspace Tools
 
-Miso advertises native `read`, `write`, and exact-text `edit` tools to supported
+Miso advertises native `read`, `write`, exact-text `edit`, and `shell` tools to supported
 Providers. Tools operate only within the working directory captured at startup:
 paths that escape it, including traversal and symlink escapes, are rejected.
 `read` supports bounded UTF-8 text, while `write` creates or atomically replaces
 text files and `edit` replaces one exact match (or all matches when requested).
 
 Plan Mode advertises `read` only. Code Mode and custom Modes advertise all three
-tools. Tool calls and outputs are retained in the Session and Miso automatically
+file tools plus `shell`. Tool calls and outputs are retained in the Session and Miso automatically
 continues the Assistant Turn after requested tools settle.
 
-Tools do not list directories or support binary files, images, PDFs, shell
-execution, fuzzy edits, undo, or file watching. Workspace mutations execute without
-interactive approval. A crash after a mutation commits but before its result is
-persisted can leave the Session showing a cancelled tool even though the file changed.
-A write cancelled before commit does not create or replace its target, but parent
-directories created while preparing the write may remain.
+The `shell` tool runs a canonicalized command once from the Workspace Root: the
+Git worktree root, or the canonical launch directory outside Git. Miso resolves a
+non-empty `$SHELL`, defaulting to `/bin/sh` only before approval when `$SHELL` is
+unset or empty. If that interpreter cannot start, the call fails without trying a
+different interpreter.
+
+Every shell call requires explicit review and approval of the complete command,
+timeout, Workspace Root, and resolved interpreter. Approved commands run
+unsandboxed with Miso's full inherited environment and OS authority. Running cards
+show a bounded, ephemeral output tail; settled results are retained in the Session
+for Provider continuation, while the UI keeps only a concise settled summary.
+Cancellation interrupts the whole approval batch and controlled exits clean up
+the command's process group.
+
+Tools do not list directories or support binary files, images, PDFs, fuzzy edits,
+undo, or file watching. File-tool mutations execute without interactive approval.
+A crash after a mutation commits but before its result is persisted can leave the
+Session showing a cancelled tool even though the file changed. A write cancelled
+before commit does not create or replace its target, but parent directories created
+while preparing the write may remain.
 
 ## Themes
 

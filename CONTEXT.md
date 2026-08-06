@@ -37,7 +37,7 @@ The canonical directory where Miso executes a Shell Call: the Git worktree top-l
 _Avoid_: Project when referring to command execution.
 
 **Shell Tool**:
-The model-facing tool that requests an approved one-shot Shell Call from the Workspace Root.
+The model-facing tool that requests an approved one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user.
 _Avoid_: Bash mode, interactive shell.
 
 **Turn**:

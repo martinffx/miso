@@ -48,6 +48,8 @@ _Avoid_: Session status.
 The provider-facing input assembled from System Context, Session Turns, and native provider-continuity items such as Responses Reasoning Items and function calls with correlated outputs.
 _Avoid_: Session history when the provider-specific mapping matters.
 
+Settled Shell Calls project their correlated call and result. Awaiting, running, and interrupted Shell Calls do not enter Prompt Projection.
+
 **Responses Reasoning Item**:
 An OpenAI Responses native reasoning output item retained for future provider calls. It may carry encrypted reasoning content for continuity plus visible summary text for UI display.
 _Avoid_: Raw chain-of-thought, thinking text.

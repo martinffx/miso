@@ -32,6 +32,10 @@ _Avoid_: Event card, because Event refers to a live runtime signal.
 The UI-only visual classification used to style an ItemCard, such as thinking, shell, search, read, write, or edit.
 _Avoid_: EventKind, because Event refers to a live runtime signal.
 
+**Live Shell Output**:
+The bounded ephemeral output tail shown in a running Shell Call's ItemCard. It is runtime presentation, not durable Session content.
+_Avoid_: Tool result, Session output.
+
 **AnswerBlock**:
 The rendered assistant conclusion shown as plain prose after any preceding ItemCards.
 _Avoid_: Event card, tool output.

@@ -2190,7 +2190,7 @@ mod tests {
     }
 
     #[test]
-    fn settled_shell_result_renders_metadata_without_durable_streams() {
+    fn restored_shell_result_renders_like_the_persisted_session() {
         let mut session = Session::default();
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
@@ -2205,11 +2205,18 @@ mod tests {
             })],
         ));
 
-        let rendered = render_session_lines(&session);
-        let lines = line_texts(&rendered.lines);
+        let persisted_lines = line_texts(&render_session_lines(&session).lines);
+        let restored =
+            serde_json::from_str::<Session>(&serde_json::to_string(&session).unwrap()).unwrap();
+        let restored_lines = line_texts(&render_session_lines(&restored).lines);
 
-        assert!(lines.iter().any(|line| line.contains("exit code 1")));
-        assert!(!lines.iter().any(|line| line.contains("hidden")));
+        assert_eq!(restored_lines, persisted_lines);
+        assert!(
+            restored_lines
+                .iter()
+                .any(|line| line.contains("exit code 1"))
+        );
+        assert!(!restored_lines.iter().any(|line| line.contains("hidden")));
     }
 
     #[test]

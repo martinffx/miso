@@ -2,10 +2,11 @@ use async_stream::stream as async_stream;
 use chrono::{Duration, Utc};
 use futures::StreamExt;
 use futures::stream;
-use miso::agent::loop_task::agent_task_with_modes;
+use miso::agent::loop_task::{agent_task_with_modes, agent_task_with_modes_and_shell};
 use miso::agent::projection::{PromptProjection, PromptTurn};
 use miso::agent::protocol::{AgentError, AgentEvent, Command};
 use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
+use miso::agent::tools::shell::ShellOutputChunk;
 use miso::agent::types::{
     CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };
@@ -399,6 +400,31 @@ async fn wait_for_snapshot(
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
+        }
+    }
+}
+
+async fn wait_for_shell_output(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+    tool_item_id: ItemId,
+) -> Vec<ShellOutputChunk> {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            panic!("Timed out waiting for shell output");
+        }
+        match tokio::time::timeout(remaining, event_rx.recv()).await {
+            Ok(Some(AgentEvent::ShellOutput {
+                tool_item_id: output_item_id,
+                chunks,
+            })) if output_item_id == tool_item_id => return chunks,
+            Ok(Some(AgentEvent::SessionSnapshot(_)))
+            | Ok(Some(AgentEvent::ModeChanged(_)))
+            | Ok(Some(AgentEvent::ShellOutput { .. })) => {}
+            Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(None) => panic!("Event channel closed before expected shell output"),
+            Err(_) => panic!("Timed out waiting for shell output"),
         }
     }
 }
@@ -845,11 +871,12 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
                 },
                 ProviderEvent::ToolCallArgumentsDone {
                     item_id: "shell_1".to_string(),
-                    arguments: r#"{"timeout_ms":120000,"command":"printf shell-ok"}"#.to_string(),
+                    arguments: r#"{"timeout_ms":120000,"command":"printf shell-ok; sleep 0.1"}"#
+                        .to_string(),
                 },
                 ProviderEvent::ToolCallArgumentsDone {
                     item_id: "shell_1".to_string(),
-                    arguments: r#"{"command":"printf shell-\u0000ok"}"#.to_string(),
+                    arguments: r#"{"command":"printf shell-\u0000ok; sleep 0.1"}"#.to_string(),
                 },
                 ProviderEvent::Done {
                     stop_reason: StopReason::EndTurn,
@@ -867,12 +894,10 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     let settings = CallSettings::default();
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
-    let (runtime, session) = start_runtime_with_settings(
-        session_store(state.path()),
-        StartupSessionMode::New,
-        settings.clone(),
-    );
-    let handle = tokio::spawn(agent_task_with_modes(
+    let store = session_store(state.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes_and_shell(
         cmd_rx,
         event_tx,
         provider,
@@ -883,6 +908,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
         "code".to_string(),
         InstructionSet::default(),
         workspace.path().to_path_buf(),
+        PathBuf::from("/bin/sh"),
         ToolLimits::default(),
     ));
 
@@ -907,6 +933,13 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
         .unwrap();
     cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
 
+    let live_output = wait_for_shell_output(&mut event_rx, tool_item_id).await;
+    assert!(
+        live_output
+            .iter()
+            .any(|chunk| matches!(chunk, ShellOutputChunk::Stdout(output) if output == "shell-ok"))
+    );
+
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
             && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued")
@@ -920,7 +953,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     assert_eq!(tool.status(), ToolItemStatus::Completed);
     assert_eq!(
         tool.input(),
-        r#"{"command":"printf shell-ok","timeout_ms":120000}"#
+        r#"{"command":"printf shell-ok; sleep 0.1","timeout_ms":120000}"#
     );
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(tool.output().unwrap()).unwrap()["stdout"],
@@ -937,6 +970,226 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
             && name == "shell"
             && output_call_id == "call_shell"
     ));
+
+    let persisted = store.read(session.id()).unwrap();
+    let (_runtime, restored) =
+        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let persisted_tool = &provider_tool_items(&persisted.session.turns()[1])[0];
+    let restored_tool = &provider_tool_items(&restored.turns()[1])[0];
+    assert_eq!(persisted_tool, restored_tool);
+    assert_eq!(restored_tool.status(), ToolItemStatus::Completed);
+}
+
+#[tokio::test]
+async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let workspace = tempfile::tempdir().unwrap();
+    let marker = workspace.path().join("denied-marker");
+    let arguments = serde_json::json!({
+        "command": format!("printf denied > {}", marker.display())
+    })
+    .to_string();
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "shell_1".to_string(),
+                    call_id: "call_shell".to_string(),
+                    name: "shell".to_string(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "shell_1".to_string(),
+                    arguments,
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+            StreamScript::Finite(vec![
+                ProviderEvent::TextDelta("continued after denial".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+        ],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes_and_shell(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        PathBuf::from("/bin/sh"),
+        ToolLimits::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("do not run command")))
+        .unwrap();
+    let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status)
+            == Some(TurnStatus::AwaitingToolResponse)
+            && provider_tool_items(&session.turns()[1])
+                .first()
+                .is_some_and(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
+    })
+    .await;
+    let tool_item_id = provider_tool_items(&awaiting.turns()[1])[0].id();
+
+    cmd_tx
+        .send(Command::ToolApproval {
+            tool_item_id,
+            approved: false,
+        })
+        .unwrap();
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Denied)
+    })
+    .await;
+    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued after denial")
+    })
+    .await;
+
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
+
+    let tool = &provider_tool_items(&session.turns()[1])[0];
+    assert_eq!(tool.status(), ToolItemStatus::Denied);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(tool.output().unwrap()).unwrap()["status"],
+        "denied"
+    );
+    assert!(!marker.exists());
+    assert!(matches!(
+        observations.prompts.lock().unwrap()[1].as_slice(),
+        [
+            PromptTurn::User { .. },
+            PromptTurn::ToolCall { call_id, .. },
+            PromptTurn::ToolOutput { call_id: output_call_id, output },
+        ] if call_id == "call_shell"
+            && output_call_id == "call_shell"
+            && output.contains(r#""status":"denied""#)
+    ));
+    assert_eq!(
+        provider_tool_items(&store.read(session.id()).unwrap().session.turns()[1])[0].status(),
+        ToolItemStatus::Denied
+    );
+}
+
+#[tokio::test]
+async fn interrupted_shell_call_persists_partial_output_without_continuation() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![
+            ProviderEvent::ToolCallStarted {
+                item_id: "shell_1".to_string(),
+                call_id: "call_shell".to_string(),
+                name: "shell".to_string(),
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "shell_1".to_string(),
+                arguments: r#"{"command":"printf partial; sleep 30"}"#.to_string(),
+            },
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ])],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes_and_shell(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        PathBuf::from("/bin/sh"),
+        ToolLimits::default(),
+    ));
+
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("start command")))
+        .unwrap();
+    let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status)
+            == Some(TurnStatus::AwaitingToolResponse)
+            && provider_tool_items(&session.turns()[1])
+                .first()
+                .is_some_and(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
+    })
+    .await;
+    let tool_item_id = provider_tool_items(&awaiting.turns()[1])[0].id();
+    cmd_tx
+        .send(Command::ToolApproval {
+            tool_item_id,
+            approved: true,
+        })
+        .unwrap();
+    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
+
+    let live_output = wait_for_shell_output(&mut event_rx, tool_item_id).await;
+    assert!(
+        live_output
+            .iter()
+            .any(|chunk| matches!(chunk, ShellOutputChunk::Stdout(output) if output == "partial"))
+    );
+    cmd_tx.send(Command::Cancel).unwrap();
+
+    let session = wait_for_snapshot(&mut event_rx, 5_000, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+            && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Interrupted)
+    })
+    .await;
+
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
+
+    let output =
+        serde_json::from_str::<serde_json::Value>(session.tool_item_output(tool_item_id).unwrap())
+            .unwrap();
+    assert_eq!(output["status"], "interrupted");
+    assert_eq!(output["stdout"], "partial");
+    assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+    let persisted = store.read(session.id()).unwrap();
+    assert_eq!(
+        persisted.session.tool_item_status(tool_item_id),
+        Some(ToolItemStatus::Interrupted)
+    );
+    let (_runtime, restored) =
+        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    assert_eq!(
+        restored.tool_item_output(tool_item_id),
+        session.tool_item_output(tool_item_id)
+    );
 }
 
 #[tokio::test]
