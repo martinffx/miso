@@ -1080,6 +1080,15 @@ async fn handle_scheduler_event(
             }
             Ok(true)
         }
+        Some(SchedulerEvent::Output { item_id, chunks }) => {
+            match event_tx.try_send(AgentEvent::ShellOutput {
+                tool_item_id: item_id,
+                chunks,
+            }) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(true),
+                Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
+            }
+        }
         Some(SchedulerEvent::Finished {
             item_id,
             result,

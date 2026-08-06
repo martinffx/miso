@@ -1,3 +1,4 @@
+use crate::agent::tools::shell::ShellOutputChunk;
 use crate::agent::types::{ItemId, Session, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
@@ -39,6 +40,11 @@ pub enum Command {
 pub enum AgentEvent {
     /// The full session state, sent on every change.
     SessionSnapshot(Session),
+    /// Latest bounded shell output tail for a running call. Never persisted.
+    ShellOutput {
+        tool_item_id: ItemId,
+        chunks: Vec<ShellOutputChunk>,
+    },
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
     // ApprovalRequest is stubbed for v2
@@ -118,6 +124,10 @@ mod tests {
     #[test]
     fn agent_event_variants_exist() {
         let _ = AgentEvent::SessionSnapshot(Session::default());
+        let _ = AgentEvent::ShellOutput {
+            tool_item_id: Uuid::nil(),
+            chunks: vec![ShellOutputChunk::Stdout("output".to_string())],
+        };
         let _ = AgentEvent::ModeChanged("plan".to_string());
         let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
     }

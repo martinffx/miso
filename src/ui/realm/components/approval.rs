@@ -28,7 +28,6 @@ pub struct ApprovalSurfaceData {
     pub calls: Vec<ApprovalCall>,
     pub workspace_root: String,
     pub shell: String,
-    pub show_warning: bool,
 }
 
 pub struct ApprovalSurface {
@@ -64,13 +63,6 @@ impl ApprovalSurface {
         };
 
         let mut lines = Vec::new();
-        if data.show_warning {
-            lines.push(Line::styled(
-                "WARNING: commands run unsandboxed with Miso's full process authority.",
-                self.theme.badge_warn,
-            ));
-            lines.push(Line::default());
-        }
         lines.push(Line::styled(
             "Review every shell call before any approved command starts.",
             self.theme.secondary,
@@ -240,7 +232,6 @@ mod tests {
                     }],
                     workspace_root: "/workspace".to_string(),
                     shell: "/bin/zsh".to_string(),
-                    show_warning: true,
                 })
                 .unwrap(),
             ),
@@ -275,6 +266,6 @@ mod tests {
         assert!(rendered.contains("Timeout: 120000 ms"));
         assert!(rendered.contains("Workspace Root: /workspace"));
         assert!(rendered.contains("Shell: /bin/zsh -c"));
-        assert!(rendered.contains("unsandboxed"));
+        assert!(!rendered.contains("unsandboxed"));
     }
 }

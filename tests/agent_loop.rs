@@ -395,6 +395,7 @@ async fn wait_for_snapshot(
                 }
             }
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
@@ -409,6 +410,9 @@ async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -
             panic!("unexpected mode change before snapshot: {mode_id}")
         }
         Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+        Ok(Some(AgentEvent::ShellOutput { .. })) => {
+            panic!("unexpected shell output before snapshot")
+        }
         Ok(None) => panic!("Event channel closed before expected snapshot"),
         Err(_) => panic!("Timed out waiting for expected snapshot"),
     }
@@ -434,6 +438,7 @@ async fn wait_for_error(
             }
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(None) => panic!("Event channel closed before expected error"),
             Err(_) => panic!("Timed out waiting for expected agent error"),
         }
@@ -454,6 +459,7 @@ async fn wait_for_mode_changed(
         match tokio::time::timeout(remaining, event_rx.recv()).await {
             Ok(Some(AgentEvent::ModeChanged(mode_id))) => return mode_id,
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
+            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected mode change"),
             Err(_) => panic!("Timed out waiting for mode change"),
@@ -485,6 +491,7 @@ async fn wait_for_error_and_snapshot(
                 }
             }
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(_))) => saw_error = true,
             Ok(None) => panic!("Event channel closed before expected error and snapshot"),
             Err(_) => panic!("Timed out waiting for error and snapshot"),
@@ -4100,6 +4107,7 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
                 }
             }
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("event channel closed before new session completed"),
             Err(_) => panic!("timed out waiting for new session completion"),

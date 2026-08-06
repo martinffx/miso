@@ -2,9 +2,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
+use tokio::sync::Notify;
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const MAX_COMMAND_BYTES: usize = 4 * 1024;
@@ -12,7 +14,169 @@ const MAX_TIMEOUT_MS: u64 = 600_000;
 const MAX_OUTPUT_BYTES: usize = 4 * 1024;
 const STREAM_RESERVE_BYTES: usize = MAX_OUTPUT_BYTES / 2;
 const STREAM_CAPTURE_BYTES: usize = MAX_OUTPUT_BYTES;
+const MAX_LIVE_OUTPUT_BYTES: usize = 2 * 1024;
+const MAX_LIVE_OUTPUT_LINES: usize = 10;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellOutputChunk {
+    Stdout(String),
+    Stderr(String),
+}
+
+#[derive(Default)]
+struct ShellOutputState {
+    chunks: Vec<ShellOutputChunk>,
+    version: u64,
+    emitted_version: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct ShellOutputSink {
+    state: Arc<Mutex<ShellOutputState>>,
+    notify: Arc<Notify>,
+}
+
+pub(crate) struct ShellOutputMonitor {
+    state: Arc<Mutex<ShellOutputState>>,
+}
+
+pub(crate) fn shell_output_state(notify: Arc<Notify>) -> (ShellOutputSink, ShellOutputMonitor) {
+    let state = Arc::new(Mutex::new(ShellOutputState::default()));
+    (
+        ShellOutputSink {
+            state: Arc::clone(&state),
+            notify,
+        },
+        ShellOutputMonitor { state },
+    )
+}
+
+impl ShellOutputSink {
+    fn append(&self, chunk: ShellOutputChunk) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        append_live_output(&mut state.chunks, chunk);
+        state.version = state.version.wrapping_add(1);
+        drop(state);
+        self.notify.notify_one();
+    }
+}
+
+impl ShellOutputMonitor {
+    pub(crate) fn take_update(&self) -> Option<Vec<ShellOutputChunk>> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.version == state.emitted_version {
+            return None;
+        }
+        state.emitted_version = state.version;
+        Some(state.chunks.clone())
+    }
+}
+
+fn append_live_output(chunks: &mut Vec<ShellOutputChunk>, chunk: ShellOutputChunk) {
+    match (chunks.last_mut(), chunk) {
+        (Some(ShellOutputChunk::Stdout(previous)), ShellOutputChunk::Stdout(next))
+        | (Some(ShellOutputChunk::Stderr(previous)), ShellOutputChunk::Stderr(next)) => {
+            previous.push_str(&next);
+        }
+        (_, ShellOutputChunk::Stdout(text)) if !text.is_empty() => {
+            chunks.push(ShellOutputChunk::Stdout(text));
+        }
+        (_, ShellOutputChunk::Stderr(text)) if !text.is_empty() => {
+            chunks.push(ShellOutputChunk::Stderr(text));
+        }
+        _ => return,
+    }
+    trim_live_output(chunks);
+}
+
+fn trim_live_output(chunks: &mut Vec<ShellOutputChunk>) {
+    let mut lines = chunks.iter().map(chunk_line_count).sum::<usize>();
+    while lines > MAX_LIVE_OUTPUT_LINES {
+        let excess = lines - MAX_LIVE_OUTPUT_LINES;
+        let removed = trim_oldest_lines(chunks, excess);
+        if removed == 0 {
+            break;
+        }
+        lines = lines.saturating_sub(removed);
+    }
+
+    let mut bytes = chunks.iter().map(chunk_text).map(str::len).sum::<usize>();
+    while bytes > MAX_LIVE_OUTPUT_BYTES {
+        let removed = trim_oldest_bytes(chunks, bytes - MAX_LIVE_OUTPUT_BYTES);
+        if removed == 0 {
+            break;
+        }
+        bytes = bytes.saturating_sub(removed);
+    }
+}
+
+fn trim_oldest_lines(chunks: &mut Vec<ShellOutputChunk>, lines: usize) -> usize {
+    let Some(chunk) = chunks.first_mut() else {
+        return 0;
+    };
+    let text = chunk_text_mut(chunk);
+    let available = text.lines().count().max(1);
+    if lines >= available {
+        chunks.remove(0);
+        return available;
+    }
+
+    let mut removed = 0;
+    let mut boundary = 0;
+    for (index, character) in text.char_indices() {
+        if character == '\n' {
+            removed += 1;
+            boundary = index + character.len_utf8();
+            if removed == lines {
+                break;
+            }
+        }
+    }
+    text.drain(..boundary);
+    removed
+}
+
+fn trim_oldest_bytes(chunks: &mut Vec<ShellOutputChunk>, bytes: usize) -> usize {
+    let Some(chunk) = chunks.first_mut() else {
+        return 0;
+    };
+    let text = chunk_text_mut(chunk);
+    if bytes >= text.len() {
+        let removed = text.len();
+        chunks.remove(0);
+        return removed;
+    }
+
+    let mut boundary = bytes;
+    while !text.is_char_boundary(boundary) {
+        boundary += 1;
+    }
+    text.drain(..boundary);
+    boundary
+}
+
+fn chunk_line_count(chunk: &ShellOutputChunk) -> usize {
+    chunk_text(chunk).lines().count().max(1)
+}
+
+fn chunk_text(chunk: &ShellOutputChunk) -> &str {
+    match chunk {
+        ShellOutputChunk::Stdout(text) | ShellOutputChunk::Stderr(text) => text,
+    }
+}
+
+fn chunk_text_mut(chunk: &mut ShellOutputChunk) -> &mut String {
+    match chunk {
+        ShellOutputChunk::Stdout(text) | ShellOutputChunk::Stderr(text) => text,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ShellInput {
@@ -229,6 +393,17 @@ pub async fn execute_shell_with_cancellation(
     shell: &std::path::Path,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> ShellResult {
+    execute_shell_with_cancellation_and_output(input, workspace_root, shell, cancellation, None)
+        .await
+}
+
+pub(crate) async fn execute_shell_with_cancellation_and_output(
+    input: &ShellInput,
+    workspace_root: &std::path::Path,
+    shell: &std::path::Path,
+    cancellation: tokio_util::sync::CancellationToken,
+    output: Option<ShellOutputSink>,
+) -> ShellResult {
     let mut child = match spawn_shell(shell, workspace_root, &input.command) {
         Ok(child) => child,
         Err(err) => return spawn_error(err),
@@ -243,8 +418,12 @@ pub async fn execute_shell_with_cancellation(
     let Some(stderr) = child.stderr.take() else {
         return ShellResult::error("io_failed", "shell stderr was not captured");
     };
-    let stdout_task = tokio::spawn(read_stream(stdout));
-    let stderr_task = tokio::spawn(read_stream(stderr));
+    let stdout_task = tokio::spawn(read_stream(
+        stdout,
+        output.clone(),
+        ShellOutputChunk::Stdout,
+    ));
+    let stderr_task = tokio::spawn(read_stream(stderr, output, ShellOutputChunk::Stderr));
 
     enum WaitOutcome {
         Exited(io::Result<std::process::ExitStatus>),
@@ -349,13 +528,20 @@ fn spawn_shell(
     process.spawn()
 }
 
-async fn read_stream<R: tokio::io::AsyncRead + Unpin>(mut stream: R) -> io::Result<StreamCapture> {
+async fn read_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut stream: R,
+    output: Option<ShellOutputSink>,
+    chunk: fn(String) -> ShellOutputChunk,
+) -> io::Result<StreamCapture> {
     let mut capture = StreamCapture::default();
     let mut buffer = [0; 8 * 1024];
     loop {
         let read = stream.read(&mut buffer).await?;
         if read == 0 {
             return Ok(capture);
+        }
+        if let Some(output) = &output {
+            output.append(chunk(String::from_utf8_lossy(&buffer[..read]).into_owned()));
         }
         capture.append(&buffer[..read]);
     }
@@ -726,7 +912,8 @@ mod tests {
                 ..
             }
         ));
-        wait_for_process_exit(read_pid(&pid_file), 300).await;
+        let pid = wait_for_pid(&pid_file).await;
+        wait_for_process_exit(pid, 300).await;
     }
 
     #[cfg(unix)]
@@ -746,7 +933,7 @@ mod tests {
             execute_shell(&input, &workspace_root, Path::new("/bin/sh")).await
         });
 
-        wait_for_file(&pid_file).await;
+        let pid = wait_for_pid(&pid_file).await;
         let result = execution.await.unwrap();
 
         assert!(matches!(
@@ -756,7 +943,7 @@ mod tests {
                 ..
             }
         ));
-        wait_for_process_exit(read_pid(&pid_file), 300).await;
+        wait_for_process_exit(pid, 300).await;
     }
 
     #[cfg(unix)]
@@ -776,10 +963,10 @@ mod tests {
             execute_shell(&input, &workspace_root, Path::new("/bin/sh")).await
         });
 
-        wait_for_file(&pid_file).await;
+        let pid = wait_for_pid(&pid_file).await;
         execution.abort();
         let _ = execution.await;
-        wait_for_process_exit(read_pid(&pid_file), 100).await;
+        wait_for_process_exit(pid, 100).await;
     }
 
     #[tokio::test]
@@ -855,14 +1042,63 @@ mod tests {
             }
         });
 
-        wait_for_file(&pid_file).await;
+        let pid = wait_for_pid(&pid_file).await;
         cancellation.cancel();
 
         assert!(matches!(
             execution.await.unwrap(),
             ShellResult::Interrupted { .. }
         ));
-        wait_for_process_exit(read_pid(&pid_file), 300).await;
+        wait_for_process_exit(pid, 300).await;
+    }
+
+    #[test]
+    fn live_output_tail_retains_the_newest_ten_lines() {
+        let mut chunks = Vec::new();
+        let output = (0..12)
+            .map(|index| format!("line {index}\n"))
+            .collect::<String>();
+
+        append_live_output(&mut chunks, ShellOutputChunk::Stdout(output));
+
+        assert_eq!(chunks.len(), 1);
+        assert!(
+            matches!(&chunks[0], ShellOutputChunk::Stdout(text) if text.starts_with("line 2\n") && text.lines().count() == 10)
+        );
+    }
+
+    #[test]
+    fn live_output_tail_retains_a_utf8_safe_two_kib_suffix() {
+        let mut chunks = Vec::new();
+        let output = format!("{}tail", "é".repeat(1_500));
+
+        append_live_output(&mut chunks, ShellOutputChunk::Stdout(output));
+
+        assert_eq!(chunks.len(), 1);
+        assert!(
+            matches!(&chunks[0], ShellOutputChunk::Stdout(text) if text.len() <= MAX_LIVE_OUTPUT_BYTES && text.ends_with("tail"))
+        );
+    }
+
+    #[test]
+    fn live_output_tail_preserves_observed_stream_order() {
+        let mut chunks = Vec::new();
+
+        append_live_output(&mut chunks, ShellOutputChunk::Stdout("first\n".to_string()));
+        append_live_output(
+            &mut chunks,
+            ShellOutputChunk::Stderr("second\n".to_string()),
+        );
+        append_live_output(&mut chunks, ShellOutputChunk::Stdout("third\n".to_string()));
+
+        assert_eq!(
+            chunks,
+            vec![
+                ShellOutputChunk::Stdout("first\n".to_string()),
+                ShellOutputChunk::Stderr("second\n".to_string()),
+                ShellOutputChunk::Stdout("third\n".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -924,11 +1160,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn read_pid(path: &Path) -> i32 {
-        std::fs::read_to_string(path).unwrap().parse().unwrap()
-    }
-
-    #[cfg(unix)]
     fn process_exists(pid: i32) -> bool {
         unsafe {
             libc::kill(pid, 0) == 0
@@ -937,14 +1168,35 @@ mod tests {
     }
 
     #[cfg(unix)]
-    async fn wait_for_file(path: &Path) {
+    async fn wait_for_pid(path: &Path) -> i32 {
         for _ in 0..100 {
-            if path.exists() {
-                return;
+            if let Ok(pid) = std::fs::read_to_string(path).and_then(|contents| {
+                contents
+                    .trim()
+                    .parse()
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+            }) {
+                return pid;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("shell did not create {}", path.display());
+        panic!("shell did not write a pid to {}", path.display());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_for_pid_waits_for_parseable_contents() {
+        let workspace = tempfile::tempdir().unwrap();
+        let pid_file = workspace.path().join("delayed.pid");
+        std::fs::write(&pid_file, "").unwrap();
+        let writer_path = pid_file.clone();
+        let writer = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            std::fs::write(writer_path, "42").unwrap();
+        });
+
+        assert_eq!(wait_for_pid(&pid_file).await, 42);
+        writer.await.unwrap();
     }
 
     #[cfg(unix)]

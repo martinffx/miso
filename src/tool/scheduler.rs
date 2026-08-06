@@ -1,4 +1,7 @@
-use crate::agent::tools::shell::{ShellInput, ShellResult, execute_shell_with_cancellation};
+use crate::agent::tools::shell::{
+    ShellInput, ShellOutputChunk, ShellOutputMonitor, ShellOutputSink, ShellResult,
+    execute_shell_with_cancellation_and_output, shell_output_state,
+};
 use crate::agent::types::ItemId;
 use crate::tool::{
     ResolvedPath, ToolArguments, ToolEffect, ToolFailure, edit_file_with_cancellation, read_file,
@@ -14,6 +17,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -24,6 +28,10 @@ const MAX_SHELL_CONCURRENCY: usize = 20;
 const ACTIVE: u8 = 0;
 const CANCELLED: u8 = 1;
 const COMMITTING: u8 = 2;
+
+type MutationKey = Option<PathBuf>;
+type StartingInvocations = HashMap<ItemId, (MutationKey, ToolCancellation, ToolInvocation)>;
+type RunningInvocations = HashMap<ItemId, RunningInvocation>;
 
 #[derive(Clone)]
 pub(crate) struct ToolCancellation {
@@ -71,7 +79,7 @@ pub(crate) struct ToolInvocation {
     sequence: usize,
     item_id: ItemId,
     effect: ToolEffect,
-    mutation_key: Option<PathBuf>,
+    mutation_key: MutationKey,
     cancellation: ToolCancellation,
     run: InvocationRun,
 }
@@ -79,7 +87,7 @@ pub(crate) struct ToolInvocation {
 #[allow(dead_code)]
 enum InvocationRun {
     File(Box<dyn FnOnce(&ToolCancellation) -> ToolResult + Send>),
-    Shell(Box<dyn FnOnce(CancellationToken) -> ShellFuture + Send>),
+    Shell(Box<dyn FnOnce(CancellationToken, ShellOutputSink) -> ShellFuture + Send>),
 }
 
 type ShellFuture = Pin<Box<dyn Future<Output = ShellResult> + Send>>;
@@ -134,10 +142,16 @@ impl ToolInvocation {
             effect: ToolEffect::Read,
             mutation_key: None,
             cancellation: ToolCancellation::new(),
-            run: InvocationRun::Shell(Box::new(move |cancellation| {
+            run: InvocationRun::Shell(Box::new(move |cancellation, output| {
                 Box::pin(async move {
-                    execute_shell_with_cancellation(&input, &workspace_root, &shell, cancellation)
-                        .await
+                    execute_shell_with_cancellation_and_output(
+                        &input,
+                        &workspace_root,
+                        &shell,
+                        cancellation,
+                        Some(output),
+                    )
+                    .await
                 })
             })),
         }
@@ -165,6 +179,10 @@ pub(crate) enum SchedulerEvent {
         sequence: usize,
         item_id: ItemId,
     },
+    Output {
+        item_id: ItemId,
+        chunks: Vec<ShellOutputChunk>,
+    },
     Finished {
         sequence: usize,
         item_id: ItemId,
@@ -178,6 +196,7 @@ pub(crate) struct Scheduler {
     queued: VecDeque<ExecutionPhase>,
     tasks: JoinSet<Completion>,
     events: VecDeque<SchedulerEvent>,
+    output_notify: Arc<Notify>,
     cancelled: bool,
     max_concurrency: usize,
 }
@@ -194,6 +213,7 @@ impl Scheduler {
             queued: VecDeque::new(),
             tasks: JoinSet::new(),
             events: VecDeque::new(),
+            output_notify: Arc::new(Notify::new()),
             cancelled: false,
             max_concurrency: max_concurrency.get(),
         }
@@ -229,8 +249,8 @@ impl Scheduler {
         }
         self.cancelled = true;
         let retire_active = if let Some(active) = &mut self.active {
-            for (_, cancellation) in active.running.values() {
-                cancellation.cancel();
+            for running in active.running.values() {
+                running.cancellation.cancel();
             }
             self.events.extend(
                 std::mem::take(&mut active.pending)
@@ -264,25 +284,42 @@ impl Scheduler {
             return self.pop_event();
         }
 
-        let completion = self.tasks.join_next().await?.ok()?;
-        let active = self
-            .active
-            .as_mut()
-            .expect("a completed task requires an active phase");
-        active.running.remove(&completion.item_id);
-        self.events.push_back(SchedulerEvent::Finished {
-            sequence: completion.sequence,
-            item_id: completion.item_id,
-            result: completion.result,
-            outcome: completion.outcome,
-        });
-        if active.running.is_empty() && active.starting.is_empty() && active.pending.is_empty() {
-            self.active = None;
-            self.start_next_phase();
-        } else {
-            self.start_ready();
+        loop {
+            let output_notify = Arc::clone(&self.output_notify);
+            tokio::select! {
+                biased;
+                _ = output_notify.notified() => {
+                    self.collect_shell_output();
+                    if !self.events.is_empty() {
+                        return self.pop_event();
+                    }
+                }
+                completion = self.tasks.join_next() => {
+                    let completion = completion?.ok()?;
+                    let active = self
+                        .active
+                        .as_mut()
+                        .expect("a completed task requires an active phase");
+                    active.running.remove(&completion.item_id);
+                    self.events.push_back(SchedulerEvent::Finished {
+                        sequence: completion.sequence,
+                        item_id: completion.item_id,
+                        result: completion.result,
+                        outcome: completion.outcome,
+                    });
+                    if active.running.is_empty()
+                        && active.starting.is_empty()
+                        && active.pending.is_empty()
+                    {
+                        self.active = None;
+                        self.start_next_phase();
+                    } else {
+                        self.start_ready();
+                    }
+                    return self.pop_event();
+                }
+            }
         }
-        self.pop_event()
     }
 
     pub(crate) fn is_idle(&self) -> bool {
@@ -300,14 +337,47 @@ impl Scheduler {
         else {
             return self.cancelled;
         };
-        active.running.insert(item_id, (mutation_key, cancellation));
         if invocation.is_shell() {
-            self.tasks.spawn(Completion::from_shell(invocation));
+            let (output, monitor) = shell_output_state(Arc::clone(&self.output_notify));
+            active.running.insert(
+                item_id,
+                RunningInvocation {
+                    mutation_key,
+                    cancellation,
+                    shell_output: Some(monitor),
+                },
+            );
+            self.tasks.spawn(Completion::from_shell(invocation, output));
         } else {
+            active.running.insert(
+                item_id,
+                RunningInvocation {
+                    mutation_key,
+                    cancellation,
+                    shell_output: None,
+                },
+            );
             self.tasks
                 .spawn_blocking(move || Completion::from_file(invocation));
         }
         true
+    }
+
+    fn collect_shell_output(&mut self) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        self.events
+            .extend(active.running.iter().filter_map(|(item_id, running)| {
+                running
+                    .shell_output
+                    .as_ref()
+                    .and_then(ShellOutputMonitor::take_update)
+                    .map(|chunks| SchedulerEvent::Output {
+                        item_id: *item_id,
+                        chunks,
+                    })
+            }));
     }
 
     fn start_next_phase(&mut self) {
@@ -336,7 +406,7 @@ impl Scheduler {
                 active
                     .running
                     .values()
-                    .any(|(running_key, _)| running_key.as_ref() == Some(key))
+                    .any(|running| running.mutation_key.as_ref() == Some(key))
                     || active
                         .starting
                         .values()
@@ -389,8 +459,14 @@ fn cancelled_event(invocation: ToolInvocation) -> SchedulerEvent {
 struct ExecutionPhase {
     kind: PhaseKind,
     pending: VecDeque<ToolInvocation>,
-    starting: HashMap<ItemId, (Option<PathBuf>, ToolCancellation, ToolInvocation)>,
-    running: HashMap<ItemId, (Option<PathBuf>, ToolCancellation)>,
+    starting: StartingInvocations,
+    running: RunningInvocations,
+}
+
+struct RunningInvocation {
+    mutation_key: MutationKey,
+    cancellation: ToolCancellation,
+    shell_output: Option<ShellOutputMonitor>,
 }
 
 impl ExecutionPhase {
@@ -442,7 +518,7 @@ impl Completion {
         }
     }
 
-    async fn from_shell(invocation: ToolInvocation) -> Self {
+    async fn from_shell(invocation: ToolInvocation, output: ShellOutputSink) -> Self {
         let ToolInvocation {
             sequence,
             item_id,
@@ -453,7 +529,7 @@ impl Completion {
         let InvocationRun::Shell(run) = run else {
             unreachable!("file invocations run on a blocking thread");
         };
-        let outcome = CompletionOutcome::Shell(run(cancellation.token()).await);
+        let outcome = CompletionOutcome::Shell(run(cancellation.token(), output).await);
         Self {
             sequence,
             item_id,
@@ -534,7 +610,7 @@ mod tests {
             effect: ToolEffect::Read,
             mutation_key: None,
             cancellation: ToolCancellation::new(),
-            run: InvocationRun::Shell(Box::new(run)),
+            run: InvocationRun::Shell(Box::new(move |cancellation, _output| run(cancellation))),
         }
     }
 
@@ -963,6 +1039,11 @@ mod tests {
         scheduler.admit(invocation);
 
         let _ = next_scheduler_event(&mut scheduler).await;
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Output { chunks, .. })
+                if chunks == vec![ShellOutputChunk::Stdout("scheduler-shell".to_string())]
+        ));
         assert!(matches!(
             next_scheduler_event(&mut scheduler).await,
             Some(SchedulerEvent::Finished {

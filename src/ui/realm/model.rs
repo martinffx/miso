@@ -7,6 +7,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use crate::agent::protocol::{AgentEvent, Command};
+use crate::agent::tools::shell::ShellOutputChunk;
 use crate::agent::types::{Item, ReasoningItemStatus, Session, ToolItemStatus, Turn, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
@@ -19,7 +20,10 @@ use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
     rank_file_references,
 };
-use crate::ui::realm::projection::{plan_line_commit, render_session_lines_with_style_and_tick};
+use crate::ui::realm::projection::{
+    plan_line_commit, render_session_lines_with_live_shell_output,
+    render_session_lines_with_style_and_tick,
+};
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, SlashOutcome, commands, dispatch,
     mode_catalog, model_catalog, render_picker_inline, theme_catalog,
@@ -196,7 +200,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
     approval_confirmed: bool,
-    shell_warning_shown: bool,
+    shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -304,7 +308,7 @@ impl<T: MisoTerminal> Model<T> {
             spawn_file_reference_search: true,
             startup_banner_inserted: false,
             approval_confirmed: false,
-            shell_warning_shown: false,
+            shell_output: std::collections::HashMap::new(),
         };
         model.refresh_themed_components();
         Ok(model)
@@ -345,7 +349,7 @@ impl<T: MisoTerminal> Model<T> {
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
             approval_confirmed: false,
-            shell_warning_shown: false,
+            shell_output: std::collections::HashMap::new(),
         };
         model.refresh_themed_components();
         Ok(model)
@@ -543,17 +547,25 @@ impl<T: MisoTerminal> Model<T> {
             self.pending_model = None;
         }
         self.latest_session = Some(session.clone());
+        self.shell_output.retain(|tool_item_id, _| {
+            session.turns().iter().any(|turn| matches!(turn,
+                Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
+                    Item::Tool(tool) if tool.id() == *tool_item_id && tool.status == ToolItemStatus::Running
+                ))
+            ))
+        });
         self.refresh_approval_surface();
         self.replan_session(&session);
     }
 
     fn replan_latest_session(&mut self) {
         let Some(rendered) = self.latest_session.as_ref().map(|session| {
-            render_session_lines_with_style_and_tick(
+            render_session_lines_with_live_shell_output(
                 session,
                 &self.theme,
                 self.current_stream_width(),
                 self.status_tick,
+                &self.shell_output,
             )
         }) else {
             return;
@@ -580,11 +592,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn replan_session(&mut self, session: &Session) {
-        let rendered = render_session_lines_with_style_and_tick(
+        let rendered = render_session_lines_with_live_shell_output(
             session,
             &self.theme,
             self.current_stream_width(),
             self.status_tick,
+            &self.shell_output,
         );
         self.apply_rendered_session(rendered);
     }
@@ -709,6 +722,23 @@ impl<T: MisoTerminal> Model<T> {
                 self.refresh_status();
                 self.redraw = true;
             }
+            UiMsg::Agent(AgentEvent::ShellOutput {
+                tool_item_id,
+                chunks,
+            }) => {
+                let running = self.latest_session.as_ref().is_some_and(|session| {
+                    session.turns().iter().any(|turn| matches!(turn,
+                        Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
+                            Item::Tool(tool) if tool.id() == tool_item_id && tool.status == ToolItemStatus::Running
+                        ))
+                    ))
+                });
+                if running {
+                    self.shell_output.insert(tool_item_id, chunks);
+                    self.replan_latest_session();
+                    self.redraw = true;
+                }
+            }
             UiMsg::Agent(AgentEvent::ModeChanged(mode_id)) => {
                 self.selection_metadata.current_mode = mode_id;
                 self.redraw = true;
@@ -812,13 +842,10 @@ impl<T: MisoTerminal> Model<T> {
         {
             self.approval_confirmed = false;
         }
-        let show_warning = !self.shell_warning_shown;
-        self.shell_warning_shown = true;
         let data = ApprovalSurfaceData {
             calls: calls.into_iter().map(|(_, call)| call).collect(),
             workspace_root: self.selection_metadata.current_working_directory.clone(),
             shell: self.selection_metadata.shell.clone(),
-            show_warning,
         };
         if let Ok(data) = serde_json::to_string(&data) {
             let _ = self.app.attr(
@@ -2738,7 +2765,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_approval_surface_renders_command_context_and_warning_once() {
+    fn shell_approval_surface_renders_command_context_without_warning() {
         let terminal = TestBackendTerminal::new(80, 24);
         let mut session = Session::default();
         session.turns.push(assistant_turn_with_items(
@@ -2774,7 +2801,7 @@ mod tests {
         assert!(first_render.contains("printf hello"));
         assert!(first_render.contains("Timeout: 50 ms"));
         assert!(first_render.contains("Workspace Root:"));
-        assert!(first_render.contains("unsandboxed"));
+        assert!(!first_render.contains("unsandboxed"));
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
         model.view().unwrap();
@@ -2790,6 +2817,53 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect::<String>();
         assert!(!second_render.contains("unsandboxed"));
+    }
+
+    #[test]
+    fn shell_output_is_ignored_after_the_tool_settles() {
+        let tool_id = uuid::Uuid::new_v4();
+        let shell_item = |status, output| {
+            Item::Tool(ToolItem {
+                id: tool_id,
+                provider_item_id: None,
+                call_id: None,
+                name: "shell".to_string(),
+                status,
+                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
+                output,
+            })
+        };
+        let mut running = Session::default();
+        running.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![shell_item(ToolItemStatus::Running, None)],
+        ));
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
+        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+            tool_item_id: tool_id,
+            chunks: vec![ShellOutputChunk::Stdout("hello".to_string())],
+        }));
+        assert!(model.shell_output.contains_key(&tool_id));
+
+        let mut settled = Session::default();
+        settled.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![shell_item(
+                ToolItemStatus::Completed,
+                Some(r#"{"status":"completed","stdout":"hello","stderr":"","exit_code":0,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string()),
+            )],
+        ));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
+        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+            tool_item_id: tool_id,
+            chunks: vec![ShellOutputChunk::Stdout("late".to_string())],
+        }));
+
+        assert!(!model.shell_output.contains_key(&tool_id));
     }
 
     #[test]
@@ -4322,7 +4396,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(rendered.contains("! for bash mode"));
+        assert!(!rendered.contains("! for bash mode"));
         assert!(rendered.contains("/ for commands"));
         assert!(rendered.contains("@ for file paths"));
         assert!(rendered.contains("? for help menu"));
