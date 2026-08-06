@@ -59,7 +59,9 @@ pub async fn agent_task_with_modes<P: Provider>(
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
 
-    if !session.turns().is_empty() && !send_snapshot(&event_tx, &session).await {
+    if (!session.turns().is_empty() || session_runtime.has_restored_user_turns())
+        && !send_snapshot(&event_tx, &session).await
+    {
         shutdown_active_work(
             &mut session,
             &mut session_runtime,
@@ -68,6 +70,9 @@ pub async fn agent_task_with_modes<P: Provider>(
             &mut allow_startup_call,
         )
         .await?;
+        return Ok(());
+    }
+    if !send_restored_user_turns(&event_tx, &mut session_runtime).await {
         return Ok(());
     }
 
@@ -548,8 +553,8 @@ async fn wait_for_stream_start<P: Provider>(
                     }
                     Some(Command::SwitchSession(session_id)) => {
                         let mut prepared_runtime = session_runtime.clone();
-                        let mut next_session = match prepared_runtime.switch_to(session_id) {
-                            Ok(next_session) => next_session,
+                        let prepared_recovery = match prepared_runtime.prepare_switch(session_id) {
+                            Ok(prepared_recovery) => prepared_recovery,
                             Err(err) => {
                                 if !send_snapshot(event_tx, session).await {
                                     return Ok(StartupAction::Shutdown);
@@ -576,11 +581,17 @@ async fn wait_for_stream_start<P: Provider>(
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
+                        let mut next_session = prepared_runtime
+                            .activate_switch(prepared_recovery)
+                            .map_err(|err| AgentError::Other(err.to_string()))?;
                         next_session.replace_settings(runtime_settings.clone());
                         *session_runtime = prepared_runtime;
                         *session = next_session;
                         *allow_startup_call = has_user_turn_provider_start(session);
                         if !send_snapshot(event_tx, session).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                        if !send_restored_user_turns(event_tx, session_runtime).await {
                             return Ok(StartupAction::Shutdown);
                         }
                         return Ok(StartupAction::Aborted);
@@ -728,8 +739,8 @@ async fn process_idle_command(
         }
         Command::SwitchSession(session_id) => {
             let mut prepared_runtime = session_runtime.clone();
-            let mut next_session = match prepared_runtime.switch_to(session_id) {
-                Ok(next_session) => next_session,
+            let prepared_recovery = match prepared_runtime.prepare_switch(session_id) {
+                Ok(prepared_recovery) => prepared_recovery,
                 Err(err) => {
                     if !send_snapshot(event_tx, session).await {
                         return Ok(IdleAction::Shutdown);
@@ -752,11 +763,17 @@ async fn process_idle_command(
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
             }
+            let mut next_session = prepared_runtime
+                .activate_switch(prepared_recovery)
+                .map_err(|err| AgentError::Other(err.to_string()))?;
             next_session.replace_settings(runtime_settings.clone());
             *session_runtime = prepared_runtime;
             *session = next_session;
             *allow_startup_call = has_user_turn_provider_start(session);
             if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            if !send_restored_user_turns(event_tx, session_runtime).await {
                 return Ok(IdleAction::Shutdown);
             }
             Ok(IdleAction::Continue)
@@ -893,8 +910,8 @@ async fn process_stream_command(
         }
         Some(Command::SwitchSession(session_id)) => {
             let mut prepared_runtime = session_runtime.clone();
-            let mut next_session = match prepared_runtime.switch_to(session_id) {
-                Ok(next_session) => next_session,
+            let prepared_recovery = match prepared_runtime.prepare_switch(session_id) {
+                Ok(prepared_recovery) => prepared_recovery,
                 Err(err) => {
                     if !send_snapshot(event_tx, session).await {
                         return Ok(StreamCommandAction::Shutdown {
@@ -923,11 +940,19 @@ async fn process_stream_command(
                 session.interrupt_assistant_turn();
             }
             persist_required(session_runtime, session, event_tx).await?;
+            let mut next_session = prepared_runtime
+                .activate_switch(prepared_recovery)
+                .map_err(|err| AgentError::Other(err.to_string()))?;
             next_session.replace_settings(runtime_settings.clone());
             *session_runtime = prepared_runtime;
             *session = next_session;
             *allow_startup_call = has_user_turn_provider_start(session);
             if !send_snapshot(event_tx, session).await {
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
+            }
+            if !send_restored_user_turns(event_tx, session_runtime).await {
                 return Ok(StreamCommandAction::Shutdown {
                     emit_snapshot: false,
                 });
@@ -1676,6 +1701,25 @@ async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -
         .send(AgentEvent::SessionSnapshot(session.clone()))
         .await
         .is_ok()
+}
+
+async fn send_restored_user_turns(
+    event_tx: &mpsc::Sender<AgentEvent>,
+    session_runtime: &mut SessionRuntime,
+) -> bool {
+    for restored in session_runtime.take_restored_user_turns() {
+        if event_tx
+            .send(AgentEvent::UserTurnRestored {
+                turn_id: restored.turn_id,
+                items: restored.items,
+            })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+    true
 }
 
 async fn send_mode_changed(event_tx: &mpsc::Sender<AgentEvent>, mode_id: String) -> bool {

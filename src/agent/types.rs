@@ -70,6 +70,12 @@ pub struct UserItem {
     pub(crate) text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RestoredUserTurn {
+    pub(crate) turn_id: TurnId,
+    pub(crate) items: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum UserTurnStatus {
     #[default]
@@ -612,6 +618,27 @@ impl Session {
         }
         self.submitting_batch.clear();
         self.open_accumulation_turn_id = None;
+    }
+
+    pub(crate) fn recover_materializing_user_turns(&mut self) -> Vec<RestoredUserTurn> {
+        let mut restored = Vec::new();
+        self.turns.retain(|turn| {
+            let Turn::User(user) = turn else {
+                return true;
+            };
+            if user.status != UserTurnStatus::Materializing {
+                return true;
+            }
+            restored.push(RestoredUserTurn {
+                turn_id: user.id,
+                items: user.items.iter().map(|item| item.text.clone()).collect(),
+            });
+            false
+        });
+        if !restored.is_empty() {
+            self.open_accumulation_turn_id = None;
+        }
+        restored
     }
 
     pub fn start_assistant_turn(&mut self) {
@@ -1773,6 +1800,45 @@ mod tests {
             ["first", "second"]
         );
         assert!(session.turns.is_empty());
+    }
+
+    #[test]
+    fn recovery_removes_materializing_turns_and_returns_their_items_in_order() {
+        let first = user_turn(UserTurnStatus::Materializing);
+        let second = user_turn(UserTurnStatus::Materializing);
+        let Turn::User(first_user) = &first else {
+            unreachable!();
+        };
+        let Turn::User(second_user) = &second else {
+            unreachable!();
+        };
+        let first_id = first_user.id;
+        let second_id = second_user.id;
+        let mut session = Session {
+            turns: vec![first, user_turn(UserTurnStatus::Ready), second],
+            ..Session::default()
+        };
+
+        let restored = session.recover_materializing_user_turns();
+
+        assert_eq!(
+            restored,
+            vec![
+                RestoredUserTurn {
+                    turn_id: first_id,
+                    items: vec!["hello".to_string()],
+                },
+                RestoredUserTurn {
+                    turn_id: second_id,
+                    items: vec!["hello".to_string()],
+                },
+            ]
+        );
+        assert_eq!(session.turns.len(), 1);
+        assert_eq!(
+            user_turn_status(&session.turns[0]),
+            Some(UserTurnStatus::Ready)
+        );
     }
 
     #[test]

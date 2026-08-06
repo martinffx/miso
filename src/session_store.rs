@@ -62,6 +62,17 @@ impl SessionStore {
         Ok(())
     }
 
+    pub(crate) fn checkpoint_recovery(
+        &self,
+        record: &SessionRecord,
+        session: Session,
+    ) -> Result<(), SessionStoreError> {
+        self.write(&SessionRecord {
+            session,
+            ..record.clone()
+        })
+    }
+
     pub fn read(&self, session_id: Uuid) -> Result<SessionRecord, SessionStoreError> {
         let path = self.session_path(session_id);
         let contents = fs::read_to_string(&path).map_err(|err| match err.kind() {

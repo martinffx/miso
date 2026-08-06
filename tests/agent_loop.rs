@@ -340,6 +340,18 @@ fn finalized_session(user_text: &str, assistant_text: &str) -> Session {
     session
 }
 
+fn materializing_session(items: &[&str]) -> (Session, Uuid) {
+    let mut session = Session::default();
+    let turn_id = session.create_pending_user_turn(UserMessage::new(items[0]));
+    for item in &items[1..] {
+        session
+            .append_to_user_turn(turn_id, UserMessage::new(*item))
+            .unwrap();
+    }
+    session.start_user_turn_materialization(turn_id).unwrap();
+    (session, turn_id)
+}
+
 fn paused_tool_session(
     user_text: &str,
     assistant_text: &str,
@@ -3476,6 +3488,43 @@ async fn resumed_startup_emits_initial_session_snapshot() {
 }
 
 #[tokio::test]
+async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (session, turn_id) = materializing_session(&["first", "second"]);
+    let record = stored_record(session, Utc::now());
+    store.write(&record).unwrap();
+    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id));
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        session,
+        runtime,
+    ));
+
+    let snapshot = next_snapshot(&mut event_rx).await;
+    let restored = event_rx.recv().await.unwrap();
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert!(snapshot.turns().is_empty());
+    assert_eq!(
+        restored,
+        AgentEvent::UserTurnRestored {
+            turn_id,
+            items: vec!["first".to_string(), "second".to_string()],
+        }
+    );
+}
+
+#[tokio::test]
 async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
@@ -4029,6 +4078,52 @@ async fn switching_sessions_loads_requested_record_and_emits_snapshot() {
     let _ = handle.await;
 
     assert_eq!(session.id(), second.id());
+}
+
+#[tokio::test]
+async fn switching_sessions_emits_cleaned_snapshot_before_restored_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let current = finalized_session("current", "history");
+    let (next, turn_id) = materializing_session(&["restore me"]);
+    let next_id = next.id();
+    store
+        .write(&stored_record(current.clone(), Utc::now()))
+        .unwrap();
+    store
+        .write(&stored_record(next, Utc::now() + Duration::seconds(1)))
+        .unwrap();
+    let settings = CallSettings::default();
+    let (runtime, session) = start_runtime_with_settings(
+        store,
+        StartupSessionMode::Resume(current.id()),
+        settings.clone(),
+    );
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    let _ = next_snapshot(&mut event_rx).await;
+    cmd_tx.send(Command::SwitchSession(next_id)).unwrap();
+    let snapshot = next_snapshot(&mut event_rx).await;
+    let restored = event_rx.recv().await.unwrap();
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(snapshot.id(), next_id);
+    assert!(snapshot.turns().is_empty());
+    assert_eq!(
+        restored,
+        AgentEvent::UserTurnRestored {
+            turn_id,
+            items: vec!["restore me".to_string()],
+        }
+    );
 }
 
 #[tokio::test]

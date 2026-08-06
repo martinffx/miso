@@ -1,4 +1,4 @@
-use crate::agent::types::{CallSettings, Session, Turn, TurnStatus};
+use crate::agent::types::{CallSettings, RestoredUserTurn, Session, Turn, TurnStatus};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -15,6 +15,19 @@ pub enum StartupSessionMode {
 pub struct SessionRuntime {
     store: SessionStore,
     active_record: Option<ActiveRecord>,
+    restored_user_turns: Vec<RestoredUserTurn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionRecovery {
+    session: Session,
+    restored_user_turns: Vec<RestoredUserTurn>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedSessionRecovery {
+    record: SessionRecord,
+    recovery: SessionRecovery,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +77,7 @@ impl SessionRuntime {
                 Self {
                     store,
                     active_record: None,
+                    restored_user_turns: Vec::new(),
                 },
                 Session::default(),
             )),
@@ -71,23 +85,11 @@ impl SessionRuntime {
                 let record = store
                     .latest()?
                     .expect("validated startup mode guarantees latest session exists");
-                Ok((
-                    Self {
-                        store,
-                        active_record: Some(ActiveRecord::from_record(&record)),
-                    },
-                    recover_startup_session(record.session),
-                ))
+                start_from_record(store, record)
             }
             StartupSessionMode::Resume(session_id) => {
                 let record = store.read(session_id)?;
-                Ok((
-                    Self {
-                        store,
-                        active_record: Some(ActiveRecord::from_record(&record)),
-                    },
-                    recover_startup_session(record.session),
-                ))
+                start_from_record(store, record)
             }
         }
     }
@@ -114,15 +116,58 @@ impl SessionRuntime {
         Session::with_settings(settings)
     }
 
-    pub fn switch_to(&mut self, session_id: Uuid) -> Result<Session, SessionRuntimeError> {
+    pub(crate) fn prepare_switch(
+        &self,
+        session_id: Uuid,
+    ) -> Result<PreparedSessionRecovery, SessionRuntimeError> {
         let record = self.store.read(session_id)?;
+        let recovery = recover_startup_session(record.session.clone());
+        Ok(PreparedSessionRecovery { record, recovery })
+    }
+
+    pub(crate) fn activate_switch(
+        &mut self,
+        prepared: PreparedSessionRecovery,
+    ) -> Result<Session, SessionRuntimeError> {
+        let PreparedSessionRecovery { record, recovery } = prepared;
+        if recovery.session != record.session {
+            self.store
+                .checkpoint_recovery(&record, recovery.session.clone())?;
+        }
         self.active_record = Some(ActiveRecord::from_record(&record));
-        Ok(recover_startup_session(record.session))
+        self.restored_user_turns = recovery.restored_user_turns;
+        Ok(recovery.session)
+    }
+
+    pub(crate) fn has_restored_user_turns(&self) -> bool {
+        !self.restored_user_turns.is_empty()
+    }
+
+    pub(crate) fn take_restored_user_turns(&mut self) -> Vec<RestoredUserTurn> {
+        std::mem::take(&mut self.restored_user_turns)
     }
 
     pub fn store(&self) -> &SessionStore {
         &self.store
     }
+}
+
+fn start_from_record(
+    store: SessionStore,
+    record: SessionRecord,
+) -> Result<(SessionRuntime, Session), SessionRuntimeError> {
+    let recovery = recover_startup_session(record.session.clone());
+    if recovery.session != record.session {
+        store.checkpoint_recovery(&record, recovery.session.clone())?;
+    }
+    Ok((
+        SessionRuntime {
+            store,
+            active_record: Some(ActiveRecord::from_record(&record)),
+            restored_user_turns: recovery.restored_user_turns,
+        },
+        recovery.session,
+    ))
 }
 
 impl ActiveRecord {
@@ -152,10 +197,14 @@ fn durable_session(session: &Session) -> Session {
     durable
 }
 
-fn recover_startup_session(mut session: Session) -> Session {
+fn recover_startup_session(mut session: Session) -> SessionRecovery {
     session.recover_submitting_user_turns();
     let _ = session.recover_open_tool_response_turns();
-    session
+    let restored_user_turns = session.recover_materializing_user_turns();
+    SessionRecovery {
+        session,
+        restored_user_turns,
+    }
 }
 
 #[cfg(test)]
@@ -339,6 +388,95 @@ mod tests {
     }
 
     #[test]
+    fn resume_checkpoints_materializing_removal_and_exposes_restoration() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let mut session = Session::default();
+        let turn_id = session
+            .create_pending_user_turn(UserMessage::new("retry @\"missing file.txt\" explicitly"));
+        session
+            .append_to_user_turn(turn_id, UserMessage::new("keep this too"))
+            .unwrap();
+        session.start_user_turn_materialization(turn_id).unwrap();
+        let record = record_for(session, Utc::now());
+        store.write(&record).unwrap();
+
+        let (mut runtime, resumed) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(record.id)).unwrap();
+
+        assert!(resumed.turns().is_empty());
+        assert_eq!(
+            runtime.take_restored_user_turns(),
+            vec![RestoredUserTurn {
+                turn_id,
+                items: vec![
+                    "retry @\"missing file.txt\" explicitly".to_string(),
+                    "keep this too".to_string(),
+                ],
+            }]
+        );
+        assert!(store.read(record.id).unwrap().session.turns().is_empty());
+    }
+
+    #[test]
+    fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let mut session = Session::default();
+        let first = session.create_pending_user_turn(UserMessage::new("first"));
+        let second = session.create_pending_user_turn(UserMessage::new("second"));
+        session.mark_user_turn_ready(first).unwrap();
+        session.mark_user_turn_ready(second).unwrap();
+        assert_eq!(session.select_ready_user_turns(), vec![first, second]);
+        let snapshotted = session.create_pending_user_turn(UserMessage::new("snapshotted"));
+        session
+            .start_user_turn_materialization(snapshotted)
+            .unwrap();
+        session
+            .attach_user_turn_snapshots(
+                snapshotted,
+                vec![ToolItem {
+                    id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: Some("user_read_1".to_string()),
+                    name: "read".to_string(),
+                    status: ToolItemStatus::Completed,
+                    input: r#"{"path":"notes.txt","offset":1,"limit":2000}"#.to_string(),
+                    output: Some("1:durable".to_string()),
+                }],
+            )
+            .unwrap();
+        let ready_before = serde_json::to_vec(&session.turns()[2]).unwrap();
+        let record = record_for(session, Utc::now());
+        store.write(&record).unwrap();
+
+        let (_runtime, resumed) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(record.id)).unwrap();
+
+        assert_eq!(resumed.turns().len(), 3);
+        assert_eq!(
+            user_turn_text(&resumed.turns()[0]).as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            user_turn_text(&resumed.turns()[1]).as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            user_turn_status(&resumed.turns()[0]),
+            Some(UserTurnStatus::Ready)
+        );
+        assert_eq!(
+            user_turn_status(&resumed.turns()[1]),
+            Some(UserTurnStatus::Ready)
+        );
+        assert_eq!(
+            serde_json::to_vec(&resumed.turns()[2]).unwrap(),
+            ready_before
+        );
+    }
+
+    #[test]
     fn persist_creates_record_on_first_boundary_and_preserves_created_at() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
@@ -384,7 +522,8 @@ mod tests {
 
         assert_eq!(session.id(), first.id);
 
-        let switched = runtime.switch_to(second.id).unwrap();
+        let prepared = runtime.prepare_switch(second.id).unwrap();
+        let switched = runtime.activate_switch(prepared).unwrap();
 
         assert_eq!(switched.id(), second.id);
     }
@@ -403,13 +542,42 @@ mod tests {
         let (mut runtime, _) =
             SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();
 
-        let switched = runtime.switch_to(second.id).unwrap();
+        let prepared = runtime.prepare_switch(second.id).unwrap();
+        let switched = runtime.activate_switch(prepared).unwrap();
 
         assert_eq!(switched.submitting_user_turn_id(), None);
         assert_eq!(
             user_turn_status(&switched.turns()[0]),
             Some(UserTurnStatus::Ready)
         );
+    }
+
+    #[test]
+    fn preparing_switch_does_not_checkpoint_target_before_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let first = record_for(finalized_session("first"), Utc::now());
+        let mut target_session = Session::default();
+        let target_turn = target_session.create_pending_user_turn(UserMessage::new("restore me"));
+        target_session
+            .start_user_turn_materialization(target_turn)
+            .unwrap();
+        let target = record_for(target_session, Utc::now() + Duration::seconds(1));
+        store.write(&first).unwrap();
+        store.write(&target).unwrap();
+        let (mut runtime, _) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(first.id)).unwrap();
+
+        let prepared = runtime.prepare_switch(target.id).unwrap();
+
+        assert_eq!(
+            user_turn_status(&store.read(target.id).unwrap().session.turns()[0]),
+            Some(UserTurnStatus::Materializing)
+        );
+
+        let _ = runtime.activate_switch(prepared).unwrap();
+
+        assert!(store.read(target.id).unwrap().session.turns().is_empty());
     }
 
     #[test]
@@ -445,7 +613,8 @@ mod tests {
         let (mut runtime, _) =
             SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();
 
-        let switched = runtime.switch_to(second.id).unwrap();
+        let prepared = runtime.prepare_switch(second.id).unwrap();
+        let switched = runtime.activate_switch(prepared).unwrap();
 
         let Turn::Assistant(assistant) = switched.turns().last().unwrap() else {
             panic!("expected assistant turn");
