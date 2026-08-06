@@ -1,7 +1,11 @@
+use crate::agent::file_reference::parse_file_references;
+use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
-use crate::agent::protocol::{AgentError, AgentEvent, Command};
+use crate::agent::protocol::{AgentError, AgentEvent, Command, SubmissionId};
 use crate::agent::session_runtime::SessionRuntime;
-use crate::agent::types::{CallSettings, ItemId, Session, ToolItemStatus, UserMessage};
+use crate::agent::types::{
+    CallSettings, ItemId, Session, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
+};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
@@ -50,6 +54,7 @@ pub async fn agent_task_with_modes<P: Provider>(
         AgentError::Config("tools.limits.concurrent_tools must be greater than zero".to_string())
     })?;
     let mut scheduler = Scheduler::with_max_concurrency(max_concurrency);
+    let mut materialization = None;
     let mut calls_this_turn = 0;
     let mut interrupt_after_tools_settle = false;
     let mut runtime_settings = initial_settings;
@@ -75,6 +80,31 @@ pub async fn agent_task_with_modes<P: Provider>(
     if !send_restored_user_turns(&event_tx, &mut session_runtime).await {
         return Ok(());
     }
+    if let Some(turn_id) = session.pending_user_turn_id() {
+        let has_file_references = session.turns().iter().any(|turn| match turn {
+            Turn::User(user) if user.id == turn_id => user
+                .items
+                .iter()
+                .any(|item| !parse_file_references(&item.text).is_empty()),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => false,
+        });
+        prepare_user_turn(
+            &mut session,
+            &mut session_runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut materialization,
+            &workspace_root,
+            &tool_limits,
+            &mut allow_startup_call,
+            turn_id,
+            has_file_references,
+        )
+        .await?;
+        if !send_snapshot(&event_tx, &session).await {
+            return Ok(());
+        }
+    }
 
     loop {
         if allow_startup_call
@@ -94,6 +124,9 @@ pub async fn agent_task_with_modes<P: Provider>(
                 &instruction_set,
                 &mut allow_startup_call,
                 &mut scheduler,
+                &mut materialization,
+                &workspace_root,
+                &tool_limits,
             )
             .await?
             {
@@ -154,9 +187,6 @@ pub async fn agent_task_with_modes<P: Provider>(
                             ).await?;
                             return Ok(());
                         };
-                        if matches!(cmd, Command::Enqueue { .. }) {
-                            allow_startup_call = true;
-                        }
                         match process_idle_command(
                             &mut session,
                             &mut session_runtime,
@@ -167,6 +197,9 @@ pub async fn agent_task_with_modes<P: Provider>(
                             &mut active_mode_id,
                             &mut allow_startup_call,
                             &mut scheduler,
+                            &mut materialization,
+                            &workspace_root,
+                            &tool_limits,
                         ).await? {
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => {
@@ -249,9 +282,6 @@ pub async fn agent_task_with_modes<P: Provider>(
                     return Ok(());
                 }
             };
-            if matches!(cmd, Command::Enqueue { .. }) {
-                allow_startup_call = true;
-            }
             match process_idle_command(
                 &mut session,
                 &mut session_runtime,
@@ -262,6 +292,9 @@ pub async fn agent_task_with_modes<P: Provider>(
                 &mut active_mode_id,
                 &mut allow_startup_call,
                 &mut scheduler,
+                &mut materialization,
+                &workspace_root,
+                &tool_limits,
             )
             .await?
             {
@@ -308,6 +341,9 @@ pub async fn agent_task_with_modes<P: Provider>(
                     &mut active_mode_id,
                     &mut allow_startup_call,
                     &mut scheduler,
+                    &mut materialization,
+                    &workspace_root,
+                    &tool_limits,
                 ).await? {
                     StreamCommandAction::Continue => {}
                     StreamCommandAction::DropStream => {
@@ -397,23 +433,168 @@ enum StartupAction {
     Shutdown,
 }
 
-fn append_pending_user_turn(session: &mut Session, message: UserMessage) -> Result<(), AgentError> {
-    if let Some(turn_id) = session.open_accumulation_turn_id() {
+fn append_pending_user_turn(
+    session: &mut Session,
+    message: UserMessage,
+) -> Result<crate::agent::types::TurnId, AgentError> {
+    let turn_id = if let Some(turn_id) = session.open_accumulation_turn_id() {
         session
             .append_to_user_turn(turn_id, message)
             .map_err(map_user_turn_update_error)?;
+        turn_id
     } else {
-        session.create_pending_user_turn(message);
+        session.create_pending_user_turn(message)
+    };
+    Ok(turn_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enqueue_user_message(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
+    allow_startup_call: &mut bool,
+    submission_id: SubmissionId,
+    message: UserMessage,
+) -> Result<bool, AgentError> {
+    let turn_id = append_pending_user_turn(session, message)?;
+    persist_required(session_runtime, session, event_tx).await?;
+    if event_tx
+        .send(AgentEvent::SubmissionAccepted { submission_id })
+        .await
+        .is_err()
+    {
+        return Ok(false);
     }
+
+    let has_file_references = session
+        .turns()
+        .iter()
+        .find_map(|turn| match turn {
+            Turn::User(user) if user.id == turn_id => Some(
+                user.items
+                    .last()
+                    .is_some_and(|item| !parse_file_references(&item.text).is_empty()),
+            ),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+        .ok_or_else(|| AgentError::Other("enqueued user turn is missing".to_string()))?;
+    prepare_user_turn(
+        session,
+        session_runtime,
+        event_tx,
+        scheduler,
+        materialization,
+        workspace_root,
+        tool_limits,
+        allow_startup_call,
+        turn_id,
+        has_file_references,
+    )
+    .await?;
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_user_turn(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
+    allow_startup_call: &mut bool,
+    turn_id: crate::agent::types::TurnId,
+    has_file_references: bool,
+) -> Result<(), AgentError> {
+    let status = session
+        .turns()
+        .iter()
+        .find_map(|turn| match turn {
+            Turn::User(user) if user.id == turn_id => Some(user.status),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+        .ok_or_else(|| AgentError::Other("preparing user turn is missing".to_string()))?;
+    if !has_file_references {
+        if status == UserTurnStatus::Pending {
+            session
+                .mark_user_turn_ready(turn_id)
+                .map_err(map_user_turn_update_error)?;
+        }
+        persist_required(session_runtime, session, event_tx).await?;
+        *allow_startup_call = has_user_turn_provider_start(session);
+        return Ok(());
+    }
+    if materialization
+        .as_ref()
+        .is_none_or(|coordinator| coordinator.turn_id() != turn_id)
+    {
+        *materialization = Some(MaterializationCoordinator::new(turn_id));
+    }
+    let resolver = WorkspaceResolver::new(workspace_root).map_err(|failure| {
+        AgentError::Other(format!(
+            "file reference workspace initialization failed: {}",
+            failure.code()
+        ))
+    })?;
+    let turn = session
+        .turns()
+        .iter()
+        .find_map(|turn| match turn {
+            Turn::User(user) if user.id == turn_id => Some(user),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+        .ok_or_else(|| AgentError::Other("materializing user turn is missing".to_string()))?;
+    let update = materialization
+        .as_mut()
+        .expect("materialization coordinator was initialized")
+        .prepare(turn, &resolver, tool_limits);
+    let has_invocations = !update.invocations.is_empty();
+    for invocation in update.invocations {
+        scheduler
+            .admit_user_materialization(invocation)
+            .map_err(|_| {
+                AgentError::Other("file reference materialization must use read tools".to_string())
+            })?;
+    }
+    match update.outcome {
+        Some(MaterializationOutcome::Ready(snapshots)) if snapshots.is_empty() => {
+            if status == UserTurnStatus::Pending {
+                session
+                    .mark_user_turn_ready(turn_id)
+                    .map_err(map_user_turn_update_error)?;
+            }
+        }
+        Some(MaterializationOutcome::Ready(snapshots)) => {
+            if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
+                session
+                    .start_user_turn_materialization(turn_id)
+                    .map_err(map_user_turn_update_error)?;
+            }
+            session
+                .attach_user_turn_snapshots(turn_id, snapshots)
+                .map_err(map_user_turn_update_error)?;
+        }
+        Some(MaterializationOutcome::Rejected(_) | MaterializationOutcome::Cancelled) | None => {
+            if has_invocations || matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready)
+            {
+                session
+                    .start_user_turn_materialization(turn_id)
+                    .map_err(map_user_turn_update_error)?;
+            }
+        }
+    }
+    persist_required(session_runtime, session, event_tx).await?;
+    *allow_startup_call = has_user_turn_provider_start(session);
     Ok(())
 }
 
 fn select_pending_user_turn(session: &mut Session) -> Result<(), AgentError> {
-    if let Some(turn_id) = session.pending_user_turn_id() {
-        session
-            .mark_user_turn_ready(turn_id)
-            .map_err(map_user_turn_update_error)?;
-    }
     session.select_ready_user_turns();
     Ok(())
 }
@@ -437,11 +618,18 @@ async fn wait_for_stream_start<P: Provider>(
     instruction_set: &InstructionSet,
     allow_startup_call: &mut bool,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
 ) -> Result<StartupAction, AgentError> {
     let continuation_start = session.has_assistant_continuation_ready();
 
     if !continuation_start && !session.has_submitting_user_turn() {
         select_pending_user_turn(session)?;
+        persist_required(session_runtime, session, event_tx).await?;
+        if !send_snapshot(event_tx, session).await {
+            return Ok(StartupAction::Shutdown);
+        }
     }
     let startup_mode = prompt_modes
         .get(active_mode_id)
@@ -461,9 +649,21 @@ async fn wait_for_stream_start<P: Provider>(
             _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
             cmd = command_rx.recv() => {
                 match cmd {
-                    Some(Command::Enqueue { message, .. }) => {
-                        append_pending_user_turn(session, message)?;
-                        persist_boundary(session_runtime, session, event_tx).await;
+                    Some(Command::Enqueue { submission_id, message }) => {
+                        if !enqueue_user_message(
+                            session,
+                            session_runtime,
+                            event_tx,
+                            scheduler,
+                            materialization,
+                            workspace_root,
+                            tool_limits,
+                            allow_startup_call,
+                            submission_id,
+                            message,
+                        ).await? {
+                            return Ok(StartupAction::Shutdown);
+                        }
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
                         }
@@ -629,19 +829,31 @@ async fn process_idle_command(
     active_mode_id: &mut String,
     allow_startup_call: &mut bool,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
 ) -> Result<IdleAction, AgentError> {
     match cmd {
-        Command::Enqueue { message, .. } => {
-            if session.has_active_assistant_turn() || session.has_actionable_user_turn() {
-                append_pending_user_turn(session, message)?;
-            } else {
-                let turn_id = session.create_pending_user_turn(message);
-                session
-                    .mark_user_turn_ready(turn_id)
-                    .map_err(map_user_turn_update_error)?;
-                session.select_ready_user_turns();
+        Command::Enqueue {
+            submission_id,
+            message,
+        } => {
+            if !enqueue_user_message(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                materialization,
+                workspace_root,
+                tool_limits,
+                allow_startup_call,
+                submission_id,
+                message,
+            )
+            .await?
+            {
+                return Ok(IdleAction::Shutdown);
             }
-            persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
             }
@@ -798,11 +1010,33 @@ async fn process_stream_command(
     active_mode_id: &mut String,
     allow_startup_call: &mut bool,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
-        Some(Command::Enqueue { message, .. }) => {
-            append_pending_user_turn(session, message)?;
-            persist_boundary(session_runtime, session, event_tx).await;
+        Some(Command::Enqueue {
+            submission_id,
+            message,
+        }) => {
+            if !enqueue_user_message(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                materialization,
+                workspace_root,
+                tool_limits,
+                allow_startup_call,
+                submission_id,
+                message,
+            )
+            .await?
+            {
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
+            }
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown {
                     emit_snapshot: false,
@@ -1644,13 +1878,13 @@ fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Resu
 }
 
 fn can_start_provider_call(session: &Session) -> bool {
-    ((session.has_actionable_user_turn() || session.has_submitting_user_turn())
+    ((session.has_ready_user_turn() || session.has_submitting_user_turn())
         && !session.has_active_assistant_turn())
         || session.has_assistant_continuation_ready()
 }
 
 fn has_user_turn_provider_start(session: &Session) -> bool {
-    session.has_actionable_user_turn() || session.has_submitting_user_turn()
+    session.has_ready_user_turn() || session.has_submitting_user_turn()
 }
 
 fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError> {
