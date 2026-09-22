@@ -640,11 +640,6 @@ async fn prepare_user_turn(
     Ok(rejection)
 }
 
-fn select_pending_user_turn(session: &mut Session) -> Result<(), AgentError> {
-    session.select_ready_user_turns();
-    Ok(())
-}
-
 fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError> {
     session
         .revert_submitting_user_turns_to_ready(&session.submitting_user_turn_ids())
@@ -671,7 +666,7 @@ async fn wait_for_stream_start<P: Provider>(
     let continuation_start = session.has_assistant_continuation_ready();
 
     if !continuation_start && !session.has_submitting_user_turn() {
-        select_pending_user_turn(session)?;
+        session.select_ready_user_turns();
         persist_required(session_runtime, session, event_tx).await?;
         if !send_snapshot(event_tx, session).await {
             return Ok(StartupAction::Shutdown);
@@ -724,6 +719,7 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::Cancel) => {
+                        restore_cancelled_materialization(session, session_runtime, event_tx, materialization).await?;
                         cancel_and_drain_scheduler(
                             session,
                             session_runtime,
@@ -855,6 +851,14 @@ async fn wait_for_stream_start<P: Provider>(
                     continuation_start,
                 });
             }
+            scheduler_event = scheduler.next_event(), if !scheduler.is_idle() => {
+                if !handle_scheduler_event(
+                    session, session_runtime, event_tx, scheduler, materialization,
+                    allow_startup_call, scheduler_event, true,
+                ).await? {
+                    return Ok(StartupAction::Shutdown);
+                }
+            }
         }
     }
 }
@@ -927,7 +931,14 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::Cancel => {
-            if session.has_active_assistant_turn() {
+            let had_materialization = restore_cancelled_materialization(
+                session,
+                session_runtime,
+                event_tx,
+                materialization,
+            )
+            .await?;
+            if session.has_active_assistant_turn() || had_materialization {
                 cancel_and_drain_scheduler(
                     session,
                     session_runtime,
@@ -1099,6 +1110,8 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::Cancel) => {
+            restore_cancelled_materialization(session, session_runtime, event_tx, materialization)
+                .await?;
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
@@ -1426,6 +1439,37 @@ async fn handle_scheduler_event(
     }
 }
 
+async fn restore_cancelled_materialization(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    materialization: &mut Option<MaterializationCoordinator>,
+) -> Result<bool, AgentError> {
+    let Some(coordinator) = materialization.take() else {
+        return Ok(false);
+    };
+    let turn_id = coordinator.turn_id();
+    if !session.turns().iter().any(|turn| {
+        matches!(turn, Turn::User(user)
+        if user.id == turn_id && user.status() == UserTurnStatus::Materializing)
+    }) {
+        return Ok(false);
+    }
+    let items = session
+        .reject_user_turn(turn_id)
+        .map_err(map_user_turn_update_error)?
+        .into_iter()
+        .map(|item| item.text)
+        .collect();
+    persist_required(session_runtime, session, event_tx).await?;
+    if send_snapshot(event_tx, session).await {
+        let _ = event_tx
+            .send(AgentEvent::UserTurnRestored { turn_id, items })
+            .await;
+    }
+    Ok(true)
+}
+
 async fn cancel_and_drain_scheduler(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -1434,6 +1478,9 @@ async fn cancel_and_drain_scheduler(
     materialization: &mut Option<MaterializationCoordinator>,
     allow_startup_call: &mut bool,
 ) -> Result<(), AgentError> {
+    // Detach before draining: a completed read may still have an undelivered result.
+    // Switch and shutdown retain durable Materializing text for activation recovery.
+    *materialization = None;
     let had_scheduler_work = !scheduler.is_idle();
     scheduler.cancel();
     let mut first_error = None;
@@ -1623,6 +1670,18 @@ async fn handle_stream_event(
         }
         Some(ProviderEvent::Error(err)) => {
             tool_calls.fail_incomplete(session);
+            if session.has_submitting_user_turn() && !session.is_in_flight() {
+                revert_submitting_user_turns(session)?;
+                *allow_startup_call = false;
+                persist_required(session_runtime, session, event_tx).await?;
+                if !send_snapshot(event_tx, session).await {
+                    return Ok(StreamEventAction::Shutdown);
+                }
+                if !send_error(event_tx, AgentError::Provider(err)).await {
+                    return Ok(StreamEventAction::Shutdown);
+                }
+                return Ok(StreamEventAction::DropStream);
+            }
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
@@ -1632,18 +1691,6 @@ async fn handle_stream_event(
                 allow_startup_call,
             )
             .await?;
-            if session.has_submitting_user_turn() && !session.is_in_flight() {
-                revert_submitting_user_turns(session)?;
-                *allow_startup_call = false;
-                persist_boundary(session_runtime, session, event_tx).await;
-                if !send_snapshot(event_tx, session).await {
-                    return Ok(StreamEventAction::Shutdown);
-                }
-                if !send_error(event_tx, AgentError::Provider(err)).await {
-                    return Ok(StreamEventAction::Shutdown);
-                }
-                return Ok(StreamEventAction::DropStream);
-            }
             session.interrupt_assistant_turn();
             *allow_startup_call = session.has_ready_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
@@ -1657,6 +1704,15 @@ async fn handle_stream_event(
         }
         None => {
             tool_calls.fail_incomplete(session);
+            if session.has_submitting_user_turn() && !session.is_in_flight() {
+                revert_submitting_user_turns(session)?;
+                *allow_startup_call = false;
+                persist_required(session_runtime, session, event_tx).await?;
+                if !send_snapshot(event_tx, session).await {
+                    return Ok(StreamEventAction::Shutdown);
+                }
+                return Ok(StreamEventAction::DropStream);
+            }
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
@@ -1666,15 +1722,6 @@ async fn handle_stream_event(
                 allow_startup_call,
             )
             .await?;
-            if session.has_submitting_user_turn() && !session.is_in_flight() {
-                revert_submitting_user_turns(session)?;
-                *allow_startup_call = false;
-                persist_boundary(session_runtime, session, event_tx).await;
-                if !send_snapshot(event_tx, session).await {
-                    return Ok(StreamEventAction::Shutdown);
-                }
-                return Ok(StreamEventAction::DropStream);
-            }
             session.interrupt_assistant_turn();
             *allow_startup_call = session.has_ready_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
@@ -2118,4 +2165,83 @@ async fn persist_required(
         return Err(err);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::session_runtime::StartupSessionMode;
+    use crate::project::Project;
+    use crate::session_store::SessionStore;
+
+    #[tokio::test]
+    async fn drained_materialization_ignores_late_success_and_preserves_durable_text() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("context.txt"), "context").unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(workspace.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (event_tx, _event_rx) = mpsc::channel(64);
+        let mut scheduler = Scheduler::new();
+        let mut materialization = None;
+        let mut allow_startup = false;
+        enqueue_user_message(
+            &mut session,
+            &mut runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut materialization,
+            workspace.path(),
+            &ToolLimits::default(),
+            &mut allow_startup,
+            uuid::Uuid::new_v4(),
+            UserMessage::new("read @context.txt"),
+        )
+        .await
+        .unwrap();
+        let Some(SchedulerEvent::Started { item_id, .. }) = scheduler.next_event().await else {
+            panic!("expected read start")
+        };
+        assert!(scheduler.acknowledge_started(item_id));
+        let late_success = scheduler.next_event().await;
+        assert!(matches!(
+            &late_success,
+            Some(SchedulerEvent::Finished { result: Ok(_), .. })
+        ));
+        cancel_and_drain_scheduler(
+            &mut session,
+            &mut runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut materialization,
+            &mut allow_startup,
+        )
+        .await
+        .unwrap();
+        handle_scheduler_event(
+            &mut session,
+            &mut runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut materialization,
+            &mut allow_startup,
+            late_success,
+            true,
+        )
+        .await
+        .unwrap();
+        let Turn::User(user) = &session.turns()[0] else {
+            panic!("expected user")
+        };
+        assert_eq!(user.status(), UserTurnStatus::Materializing);
+        assert!(user.tool_items().is_empty());
+        assert_eq!(
+            store.read(session.id()).unwrap().session.turns(),
+            session.turns()
+        );
+    }
 }

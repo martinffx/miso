@@ -588,7 +588,12 @@ impl Session {
             }
         }
         if !selected.is_empty() {
-            self.open_accumulation_turn_id = None;
+            if self
+                .open_accumulation_turn_id
+                .is_some_and(|id| selected.contains(&id))
+            {
+                self.open_accumulation_turn_id = None;
+            }
             self.submitting_batch = selected.clone();
         }
         selected
@@ -1637,6 +1642,20 @@ mod tests {
             user_turn_status(&session.turns[0]),
             Some(UserTurnStatus::Ready)
         );
+    }
+
+    #[test]
+    fn selecting_ready_batch_preserves_unselected_materializing_accumulation() {
+        let mut session = Session::default();
+        let ready = session.create_pending_user_turn(UserMessage::new("ready"));
+        session.mark_user_turn_ready(ready).unwrap();
+        let preparing = session.create_pending_user_turn(UserMessage::new("@context.txt"));
+        session.start_user_turn_materialization(preparing).unwrap();
+        assert_eq!(session.select_ready_user_turns(), vec![ready]);
+        assert_eq!(session.open_accumulation_turn_id(), Some(preparing));
+        session
+            .append_to_user_turn(preparing, UserMessage::new("more context"))
+            .unwrap();
     }
 
     #[test]

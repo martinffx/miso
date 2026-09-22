@@ -110,6 +110,19 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
                 if !content.is_empty() {
                     prompt.push(PromptTurn::User { content });
                 }
+                for tool in user.tool_items() {
+                    if let (Some(call_id), Some(output)) = (&tool.call_id, &tool.output) {
+                        prompt.push(PromptTurn::ToolCall {
+                            call_id: call_id.clone(),
+                            name: tool.name.clone(),
+                            arguments: tool.input.clone(),
+                        });
+                        prompt.push(PromptTurn::ToolOutput {
+                            call_id: call_id.clone(),
+                            output: output.clone(),
+                        });
+                    }
+                }
             }
             Turn::Assistant(assistant) if assistant.status != TurnStatus::Streaming => {
                 prompt.extend(prompt_assistant_turns(assistant));
@@ -292,6 +305,65 @@ mod tests {
             items,
             status,
         })
+    }
+
+    #[test]
+    fn user_snapshots_project_as_ordered_native_pairs_without_rereading() {
+        let mut turns = Vec::new();
+        let mut expected = Vec::new();
+        for (index, status) in [
+            UserTurnStatus::Done,
+            UserTurnStatus::Submitting,
+            UserTurnStatus::Submitting,
+            UserTurnStatus::Pending,
+            UserTurnStatus::Materializing,
+            UserTurnStatus::Ready,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // These paths do not exist; projection must use stored output verbatim.
+            let text = format!("use @missing-{index}.txt");
+            let Turn::User(mut user) = user_turn(&text, status) else {
+                unreachable!()
+            };
+            if matches!(status, UserTurnStatus::Done | UserTurnStatus::Submitting) {
+                expected.push(PromptTurn::User { content: text });
+            }
+            for sequence in 0..2 {
+                let call_id = format!("synthetic-{index}-{sequence}");
+                let input = format!(
+                    r#"{{"path":"missing-{index}-{sequence}.txt","offset":1,"limit":2000}}"#
+                );
+                let output = format!("stored snapshot {index}-{sequence}\n{}", "x".repeat(25_000));
+                user.tool_items.push(ToolItem {
+                    id: Uuid::new_v4(),
+                    provider_item_id: None,
+                    call_id: Some(call_id.clone()),
+                    name: "read".to_string(),
+                    input: input.clone(),
+                    output: Some(output.clone()),
+                    status: ToolItemStatus::Completed,
+                });
+                if matches!(status, UserTurnStatus::Done | UserTurnStatus::Submitting) {
+                    expected.push(PromptTurn::ToolCall {
+                        call_id: call_id.clone(),
+                        name: "read".to_string(),
+                        arguments: input,
+                    });
+                    expected.push(PromptTurn::ToolOutput { call_id, output });
+                }
+            }
+            turns.push(Turn::User(user));
+        }
+        let session = Session {
+            turns,
+            ..Session::default()
+        };
+        let serialized = serde_json::to_string(&session).unwrap();
+        let resumed: Session = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(prompt_turns_for_pending_call(&session), expected);
+        assert_eq!(prompt_turns_for_pending_call(&resumed), expected);
     }
 
     #[test]
