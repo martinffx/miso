@@ -76,6 +76,14 @@ _Avoid_: Hidden chain-of-thought, raw reasoning tokens, ordinary assistant respo
 A durable Item that represents one tool interaction, including request, status, and result.
 _Avoid_: Tool call event, tool result event as separate durable units.
 
+**Shell Call**:
+One Provider-requested Shell Tool invocation, represented by a Tool Item and correlated by its Provider call identity. Its canonical command and resolved interpreter are fixed before approval.
+_Avoid_: Shell session, background job.
+
+**Approval Batch**:
+The immutable Agent-owned DTO for Shell Calls emitted by one Provider response, including item identities, canonical commands, timeouts, decisions, Workspace Root, and resolved shell. The UI reviews this data before approved calls execute.
+_Avoid_: Provider stream, permission policy.
+
 **Tool Answer**:
 A user-authored or tool-produced response recorded on the matching Tool Item inside the current Assistant Turn.
 _Avoid_: Pending User Turn, steering input, standalone item.
@@ -118,6 +126,9 @@ _Avoid_: Turn, Item.
 - `Submitting User Turn` checks exist for recovery and control paths only. If the request is cancelled, switched away, shut down, or fails before the first Provider Event, the Agent converts the submitting turn back to the single `Pending User Turn`.
 - The `Session` owns that submitting-to-pending recovery merge because it enforces the durable single-pending-turn invariant. If separate steering input already exists, recovery merges it into the recovered pending turn rather than leaving two pending user turns.
 - Stored `Awaiting Tool Response` turns recover as `Interrupted` on startup or session switch. Only open `Pending` or `Running` tool items are marked `Cancelled`; terminal tool items keep their status and output.
+- A Shell Call moves from `AwaitingApproval` through durable `Approved` authority before it can run. Restoring an awaiting, approved, or running Shell Call records a structured `Interrupted` result and never preserves execution authority.
+- An approval decision commits in memory only after its Session Record is durably written. A persistence failure retains the previous decision and permits retry.
+- Open Tool Item states are valid only inside an active Assistant Turn. Approval-only lifecycle states belong to Shell Calls and are rejected on other tool kinds during Session validation.
 - `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
 
 ## Diagram

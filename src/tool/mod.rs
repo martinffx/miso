@@ -11,6 +11,8 @@ pub(crate) use catalog::{
 };
 pub(crate) use edit::edit_file_with_cancellation;
 pub(crate) use read::read_file;
-pub(crate) use scheduler::{Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation};
+pub(crate) use scheduler::{
+    CompletionOutcome, Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation,
+};
 pub(crate) use workspace::{ResolvedPath, WorkspaceResolver};
 pub(crate) use write::write_file_with_cancellation;

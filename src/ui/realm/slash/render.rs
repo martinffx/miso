@@ -38,15 +38,10 @@ pub fn render_picker_inline(
     theme: &UiTheme,
 ) {
     if picker.kind() == PickerKind::Help {
-        let lines = [
-            "! for bash mode",
-            "/ for commands",
-            "@ for file paths",
-            "? for help menu",
-        ]
-        .into_iter()
-        .map(|line| Line::from(Span::styled(line, theme.secondary)))
-        .collect::<Vec<_>>();
+        let lines = ["/ for commands", "@ for file paths", "? for help menu"]
+            .into_iter()
+            .map(|line| Line::from(Span::styled(line, theme.secondary)))
+            .collect::<Vec<_>>();
         frame.render_widget(Paragraph::new(lines), area);
         return;
     }

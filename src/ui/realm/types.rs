@@ -9,6 +9,7 @@ use tuirealm::application::Application;
 pub enum Id {
     Activity,
     Composer,
+    Approval,
     Stream,
     Status,
     GlobalEvents,
@@ -17,6 +18,8 @@ pub enum Id {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
     SubmitComposer(String),
+    ApprovalDecide(usize, bool),
+    ApprovalConfirm,
     ComposerChanged(usize),
     OpenPicker(PickerKind),
     PickerAppend(char),
@@ -79,12 +82,13 @@ mod tests {
     fn component_ids_cover_initial_realm_components() {
         let ids = [
             Id::Activity,
+            Id::Approval,
             Id::Composer,
             Id::Stream,
             Id::Status,
             Id::GlobalEvents,
         ];
-        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.len(), 6);
     }
 
     #[test]

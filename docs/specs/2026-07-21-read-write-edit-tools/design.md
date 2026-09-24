@@ -83,10 +83,10 @@ without rewriting a whole file.
 
 ### US-4: Confine Tools To The Workspace
 
-As a user, I want filesystem tools restricted to Miso's startup working directory
+As a user, I want filesystem tools restricted to Miso's Workspace Root
 so model-generated paths cannot access unrelated files.
 
-- Relative paths resolve from the canonical startup working directory.
+- Relative paths resolve from the Workspace Root (the Git worktree root, or canonical launch directory outside Git).
 - Absolute paths are accepted only when canonically contained within that
   directory.
 - Traversal and symlink escapes are rejected.
@@ -246,7 +246,7 @@ read A -> read B -> write C -> edit D -> read E
 
 ### Workspace Resolver
 
-The Workspace Resolver owns a canonical startup working directory. It:
+The Workspace Resolver owns a Workspace Root (the Git worktree root, or canonical launch directory outside Git). It:
 
 - resolves relative paths from that directory;
 - accepts absolute paths only when canonically contained by it;
@@ -546,7 +546,7 @@ persisted.
 
 ### Workspace State
 
-The canonical startup working directory is runtime configuration, not Session data.
+The Workspace Root (the Git worktree root, or canonical launch directory outside Git) is runtime configuration, not Session data.
 A resumed Session executes future tools against the current Miso process's startup
 workspace, matching current Provider and Mode runtime-setting behavior.
 

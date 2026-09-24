@@ -3,8 +3,7 @@ use crate::project::Project;
 use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
 use std::fs;
-use std::io;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
@@ -51,12 +50,16 @@ impl SessionStore {
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("session path has no parent"))?;
-        fs::create_dir_all(parent)?;
+        create_private_directory(parent)?;
+        repair_private_directory(parent)?;
+        reject_symlink(&path)?;
         let json = serde_json::to_string_pretty(record)?;
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
         temporary.write_all(json.as_bytes())?;
+        repair_private_file(temporary.path())?;
         temporary.as_file().sync_all()?;
         temporary.persist(&path).map_err(|error| error.error)?;
+        repair_private_file(&path)?;
         #[cfg(unix)]
         fs::File::open(parent)?.sync_all()?;
         Ok(())
@@ -64,6 +67,22 @@ impl SessionStore {
 
     pub fn read(&self, session_id: Uuid) -> Result<SessionRecord, SessionStoreError> {
         let path = self.session_path(session_id);
+        if let Some(parent) = path.parent() {
+            repair_private_directory(parent).map_err(|err| match err.kind() {
+                io::ErrorKind::NotFound => SessionStoreError::NotFound {
+                    session_id,
+                    project_key: self.project.key().as_str().to_string(),
+                },
+                _ => SessionStoreError::Io(err),
+            })?;
+        }
+        repair_private_file(&path).map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => SessionStoreError::NotFound {
+                session_id,
+                project_key: self.project.key().as_str().to_string(),
+            },
+            _ => SessionStoreError::Io(err),
+        })?;
         let contents = fs::read_to_string(&path).map_err(|err| match err.kind() {
             io::ErrorKind::NotFound => SessionStoreError::NotFound {
                 session_id,
@@ -83,14 +102,21 @@ impl SessionStore {
 
     pub fn latest(&self) -> Result<Option<SessionRecord>, SessionStoreError> {
         let dir = self.project_dir();
-        if !dir.exists() {
-            return Ok(None);
+        match fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
         }
+        repair_private_directory(&dir)?;
 
         let mut latest: Option<SessionRecord> = None;
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            if !entry.file_type()?.is_file() {
+            let file_type = entry.file_type()?;
+            if file_type.is_symlink() {
+                repair_private_file(&entry.path())?;
+            }
+            if !file_type.is_file() {
                 continue;
             }
             let Some(expected_id) = entry
@@ -101,6 +127,7 @@ impl SessionStore {
             else {
                 continue;
             };
+            repair_private_file(&entry.path())?;
             let contents = fs::read_to_string(entry.path())?;
             let record = serde_json::from_str::<SessionRecord>(&contents)?;
             if record.id != expected_id {
@@ -123,6 +150,74 @@ impl SessionStore {
     fn project_dir(&self) -> PathBuf {
         self.root.join("sessions").join(self.project.key().as_str())
     }
+}
+
+#[cfg(unix)]
+fn create_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
+    fs::create_dir_all(path)
+}
+
+#[cfg(unix)]
+fn repair_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
+    repair_private_permissions(path, 0o700)
+}
+
+#[cfg(not(unix))]
+fn repair_private_directory(_path: &std::path::Path) -> Result<(), io::Error> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn repair_private_file(path: &std::path::Path) -> Result<(), io::Error> {
+    repair_private_permissions(path, 0o600)
+}
+
+#[cfg(unix)]
+fn repair_private_permissions(path: &std::path::Path, mode: u32) -> Result<(), io::Error> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to repair permissions on symbolic link",
+        ));
+    }
+    if metadata.permissions().mode() & 0o7777 != mode {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn reject_symlink(path: &std::path::Path) -> Result<(), io::Error> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to replace symbolic link",
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(unix))]
+fn reject_symlink(_path: &std::path::Path) -> Result<(), io::Error> {
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn repair_private_file(_path: &std::path::Path) -> Result<(), io::Error> {
+    Ok(())
 }
 
 #[derive(Debug, Error)]
@@ -245,6 +340,30 @@ mod tests {
     }
 
     #[test]
+    fn read_reports_missing_session_files_as_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let record = session_record(Utc::now());
+        store.write(&record).unwrap();
+
+        assert!(matches!(
+            store.read(Uuid::new_v4()),
+            Err(SessionStoreError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn read_reports_missing_project_directory_as_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("missing").join("root"), project());
+
+        assert!(matches!(
+            store.read(Uuid::new_v4()),
+            Err(SessionStoreError::NotFound { .. })
+        ));
+    }
+
+    #[test]
     fn session_store_creates_parent_directories_as_needed() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().join("missing").join("root"), project());
@@ -253,6 +372,190 @@ mod tests {
         store.write(&record).unwrap();
 
         assert!(store.session_path(record.id).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_store_repairs_private_unix_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("root"), project());
+        let record = session_record(Utc::now());
+
+        store.write(&record).unwrap();
+
+        let path = store.session_path(record.id);
+        let project_dir = path.parent().unwrap();
+        assert_eq!(
+            fs::metadata(project_dir).unwrap().permissions().mode() & 0o7777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+
+        fs::set_permissions(project_dir, fs::Permissions::from_mode(0o4700)).unwrap();
+        fs::set_permissions(
+            store.session_path(record.id),
+            fs::Permissions::from_mode(0o4600),
+        )
+        .unwrap();
+
+        store.read(record.id).unwrap();
+
+        assert_eq!(
+            fs::metadata(project_dir).unwrap().permissions().mode() & 0o7777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(store.session_path(record.id))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_private_file_leaves_compliant_mode_metadata_unchanged() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::time::Duration;
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::set_permissions(file.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        let before = fs::metadata(file.path()).unwrap();
+
+        std::thread::sleep(Duration::from_millis(10));
+        repair_private_file(file.path()).unwrap();
+
+        let after = fs::metadata(file.path()).unwrap();
+        assert_eq!(
+            (before.ctime(), before.ctime_nsec()),
+            (after.ctime(), after.ctime_nsec())
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn latest_returns_none_when_project_directory_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("root"), project());
+
+        assert_eq!(store.latest().unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_rejects_symlinked_session_files_without_repairing_the_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("root"), project());
+        let record = session_record(Utc::now());
+        let target = dir.path().join("target.json");
+        fs::write(&target, serde_json::to_string_pretty(&record).unwrap()).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        let path = store.session_path(record.id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(&target, &path).unwrap();
+
+        assert!(matches!(
+            store.read(record.id),
+            Err(SessionStoreError::Io(_))
+        ));
+        assert_eq!(
+            fs::metadata(target).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn latest_rejects_symlinked_project_directories_without_repairing_the_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("root"), project());
+        let record = session_record(Utc::now());
+        let target = dir.path().join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(
+            target.join(format!("{}.json", record.id)),
+            serde_json::to_string_pretty(&record).unwrap(),
+        )
+        .unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let project_dir = store
+            .session_path(record.id)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        fs::create_dir_all(project_dir.parent().unwrap()).unwrap();
+        symlink(&target, project_dir).unwrap();
+
+        assert!(matches!(store.latest(), Err(SessionStoreError::Io(_))));
+        assert_eq!(
+            fs::metadata(target).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn latest_rejects_symlinked_session_files_without_repairing_the_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("root"), project());
+        let record = session_record(Utc::now());
+        let target = dir.path().join("target.json");
+        fs::write(&target, serde_json::to_string_pretty(&record).unwrap()).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        let path = store.session_path(record.id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&target, path).unwrap();
+
+        assert!(matches!(store.latest(), Err(SessionStoreError::Io(_))));
+        assert_eq!(
+            fs::metadata(target).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_rejects_existing_symlinked_session_files() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("root"), project());
+        let record = session_record(Utc::now());
+        let target = dir.path().join("target.json");
+        fs::write(&target, "original").unwrap();
+        let path = store.session_path(record.id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(&target, &path).unwrap();
+
+        assert!(matches!(
+            store.write(&record),
+            Err(SessionStoreError::Io(_))
+        ));
+        assert!(fs::symlink_metadata(path).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(target).unwrap(), "original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn latest_returns_none_when_project_directory_is_missing_on_unix() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("root"), project());
+
+        assert_eq!(store.latest().unwrap(), None);
     }
 
     #[test]

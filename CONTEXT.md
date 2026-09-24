@@ -32,6 +32,18 @@ _Avoid_: Worktree, clone when the storage scope matters.
 The storage-safe identifier derived from a `Project` and used in session-store paths.
 _Avoid_: Project, branch name.
 
+**Workspace Root**:
+The canonical root for file tools, the file picker, and Shell Call execution: the Git worktree top-level, or canonical launch directory outside Git.
+_Avoid_: Project when referring to command execution.
+
+**Shell Tool**:
+The model-facing tool that requests an approved one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user.
+_Avoid_: Bash mode, interactive shell.
+
+**Approval Batch**:
+The immutable Agent-owned review record for one Provider response's Shell Calls, including item identities, canonical commands, timeouts, decisions, Workspace Root, and resolved shell.
+_Avoid_: UI execution state, permission policy.
+
 **Turn**:
 The canonical ordered unit inside a Session.
 _Avoid_: Entry, message when referring to the product-level session model.

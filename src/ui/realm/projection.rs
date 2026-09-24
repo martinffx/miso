@@ -1,3 +1,4 @@
+use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
 use crate::agent::types::{
     Item, ReasoningItemStatus, Session, ToolItemStatus, Turn, TurnStatus, UserTurn,
 };
@@ -5,6 +6,7 @@ use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use std::collections::HashMap;
 use unicode_width::UnicodeWidthChar;
 
 const SESSION_WRAP_RIGHT_MARGIN: usize = 1;
@@ -175,10 +177,14 @@ impl BadgeRender {
     fn from_status(status: ToolItemStatus) -> Self {
         match status {
             ToolItemStatus::Pending => Self::new("pending", BadgeTone::Warn),
+            ToolItemStatus::AwaitingApproval => Self::new("awaiting approval", BadgeTone::Warn),
+            ToolItemStatus::Approved => Self::new("approved", BadgeTone::Info),
             ToolItemStatus::Running => Self::new("running", BadgeTone::Info),
             ToolItemStatus::Completed => Self::new("completed", BadgeTone::Ok),
             ToolItemStatus::Failed => Self::new("failed", BadgeTone::Bad),
             ToolItemStatus::Cancelled => Self::new("cancelled", BadgeTone::Warn),
+            ToolItemStatus::Denied => Self::new("denied", BadgeTone::Warn),
+            ToolItemStatus::Interrupted => Self::new("interrupted", BadgeTone::Warn),
         }
     }
 }
@@ -213,7 +219,16 @@ fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
     }
 }
 
+#[cfg(test)]
 fn project_assistant_blocks(items: &[Item], thinking_tick: usize) -> Vec<ProjectedAssistantBlock> {
+    project_assistant_blocks_with_live_shell_output(items, thinking_tick, &HashMap::new())
+}
+
+fn project_assistant_blocks_with_live_shell_output(
+    items: &[Item],
+    thinking_tick: usize,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+) -> Vec<ProjectedAssistantBlock> {
     let mut blocks = Vec::new();
     let mut response_buffer = String::new();
     let mut state = AssistantProjectionState::default();
@@ -230,7 +245,9 @@ fn project_assistant_blocks(items: &[Item], thinking_tick: usize) -> Vec<Project
             }
             Item::Reasoning(_) | Item::Tool(_) => {
                 flush_response_buffer(&mut blocks, &mut response_buffer);
-                if let Some(block) = project_assistant_item_block(item, state, thinking_tick) {
+                if let Some(block) =
+                    project_assistant_item_block(item, state, thinking_tick, live_shell_output)
+                {
                     blocks.push(block);
                 }
             }
@@ -263,6 +280,7 @@ fn project_assistant_item_block(
     item: &Item,
     state: AssistantProjectionState,
     thinking_tick: usize,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
 ) -> Option<ProjectedAssistantBlock> {
     match item {
         Item::Response(_) => None,
@@ -307,13 +325,17 @@ fn project_assistant_item_block(
             let kind = ItemKind::from_tool_name(&tool.name);
             let classify_diff_lines = kind == ItemKind::Edit;
             let mut body = Vec::new();
-            if !tool.input.is_empty() {
+            if tool.name == "shell" {
+                body = shell_body(tool, live_shell_output.get(&tool.id()));
+            } else if !tool.input.is_empty() {
                 body.push(RenderedContentBlock::Pre(pre_block(
                     &tool.input,
                     classify_diff_lines,
                 )));
             }
-            if let Some(output) = tool.output.as_deref().filter(|output| !output.is_empty()) {
+            if tool.name != "shell"
+                && let Some(output) = tool.output.as_deref().filter(|output| !output.is_empty())
+            {
                 body.push(RenderedContentBlock::Pre(pre_block(
                     output,
                     classify_diff_lines,
@@ -324,7 +346,13 @@ fn project_assistant_item_block(
                 block: RenderBlock::ItemCard(ItemCard {
                     kind,
                     title: tool_title(&tool.name, kind),
-                    summary: summarize_tool_input(&tool.input),
+                    summary: if tool.name == "shell" {
+                        parse_shell_input(&tool.input)
+                            .ok()
+                            .map(|input| input.command)
+                    } else {
+                        summarize_tool_input(&tool.input)
+                    },
                     badge: Some(BadgeRender::from_status(tool.status)),
                     body,
                 }),
@@ -337,6 +365,68 @@ fn project_assistant_item_block(
             })
         }
     }
+}
+
+fn shell_body(
+    tool: &crate::agent::types::ToolItem,
+    live_output: Option<&Vec<ShellOutputChunk>>,
+) -> Vec<RenderedContentBlock> {
+    let mut body =
+        live_output
+            .filter(|output| !output.is_empty())
+            .map_or_else(Vec::new, |output| {
+                let text = output
+                    .iter()
+                    .map(|chunk| match chunk {
+                        ShellOutputChunk::Stdout(text) => format!("stdout: {text}\n"),
+                        ShellOutputChunk::Stderr(text) => format!("stderr: {text}\n"),
+                    })
+                    .collect::<String>();
+                vec![RenderedContentBlock::Pre(pre_block(&text, false))]
+            });
+    if tool.status == ToolItemStatus::Running {
+        return body;
+    }
+
+    let Some(output) = tool.output.as_deref().filter(|output| !output.is_empty()) else {
+        return body;
+    };
+    let Ok(result) = serde_json::from_str::<ShellResult>(output) else {
+        body.push(RenderedContentBlock::Pre(pre_block(output, false)));
+        return body;
+    };
+    let summary = match result {
+        ShellResult::Completed {
+            exit_code,
+            signal,
+            timed_out,
+            stdout_truncated,
+            stderr_truncated,
+            ..
+        } => {
+            let mut details = Vec::new();
+            if timed_out {
+                details.push("timed out".to_string());
+            }
+            if let Some(code) = exit_code.filter(|code| *code != 0) {
+                details.push(format!("exit code {code}"));
+            }
+            if let Some(signal) = signal {
+                details.push(format!("signal {signal}"));
+            }
+            if stdout_truncated || stderr_truncated {
+                details.push("output truncated".to_string());
+            }
+            (!details.is_empty()).then(|| details.join(", "))
+        }
+        ShellResult::Denied { message } => Some(format!("denied: {message}")),
+        ShellResult::Error { code, message } => Some(format!("{code}: {message}")),
+        ShellResult::Interrupted { .. } => Some("interrupted".to_string()),
+    };
+    if let Some(text) = summary {
+        body.push(RenderedContentBlock::Paragraph(ParagraphBlock { text }));
+    }
+    body
 }
 
 fn tool_title(name: &str, kind: ItemKind) -> String {
@@ -564,7 +654,13 @@ fn render_item_card_body(
     width: u16,
 ) -> (Vec<RenderedLine>, usize) {
     let mut lines = Vec::new();
-    let mut remaining_logical_lines = 5;
+    let mut remaining_logical_lines = matches!(
+        card.body.first(),
+        Some(RenderedContentBlock::Pre(PreBlock { lines }))
+            if lines.first().is_some_and(|line| line.text.starts_with("stdout: ") || line.text.starts_with("stderr: "))
+    )
+    .then_some(10)
+    .unwrap_or(5);
     let mut hidden_logical_lines = 0;
 
     for block in &card.body {
@@ -873,6 +969,22 @@ pub(crate) fn render_session_lines_with_style_and_tick(
     width: u16,
     thinking_tick: usize,
 ) -> RenderedSession {
+    render_session_lines_with_live_shell_output(
+        session,
+        theme,
+        width,
+        thinking_tick,
+        &HashMap::new(),
+    )
+}
+
+pub(crate) fn render_session_lines_with_live_shell_output(
+    session: &Session,
+    theme: &UiTheme,
+    width: u16,
+    thinking_tick: usize,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+) -> RenderedSession {
     let mut rendered = RenderedSession::default();
     let mut stable_prefix_open = true;
 
@@ -902,7 +1014,11 @@ pub(crate) fn render_session_lines_with_style_and_tick(
             }
             Turn::Assistant(assistant) => {
                 let mut turn_started = false;
-                for projected in project_assistant_blocks(&assistant.items, thinking_tick) {
+                for projected in project_assistant_blocks_with_live_shell_output(
+                    &assistant.items,
+                    thinking_tick,
+                    live_shell_output,
+                ) {
                     let ProjectedAssistantBlock {
                         block,
                         stable_while_streaming,
@@ -2028,6 +2144,103 @@ mod tests {
         let rendered = render_session_lines(&session);
 
         assert_eq!(rendered.stable_line_count, 0);
+    }
+
+    #[test]
+    fn live_shell_output_is_rendered_without_persisting_streams() {
+        let mut session = Session::default();
+        let tool_id = Uuid::new_v4();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![Item::Tool(ToolItem {
+                id: tool_id,
+                provider_item_id: None,
+                call_id: None,
+                name: "shell".to_string(),
+                status: ToolItemStatus::Running,
+                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
+                output: None,
+            })],
+        ));
+
+        let rendered = render_session_lines_with_live_shell_output(
+            &session,
+            &default_theme(),
+            80,
+            0,
+            &HashMap::from([(
+                tool_id,
+                vec![
+                    ShellOutputChunk::Stdout("stdout".to_string()),
+                    ShellOutputChunk::Stderr("stderr".to_string()),
+                ],
+            )]),
+        );
+
+        assert!(
+            line_texts(&rendered.lines)
+                .iter()
+                .any(|line| line.contains("stdout"))
+        );
+        assert!(
+            line_texts(&rendered.lines)
+                .iter()
+                .any(|line| line.contains("stderr"))
+        );
+    }
+
+    #[test]
+    fn restored_shell_result_renders_like_the_persisted_session() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![Item::Tool(ToolItem {
+                id: Uuid::new_v4(),
+                provider_item_id: None,
+                call_id: None,
+                name: "shell".to_string(),
+                status: ToolItemStatus::Completed,
+                input: r#"{"command":"false","timeout_ms":50}"#.to_string(),
+                output: Some(r#"{"status":"completed","stdout":"hidden","stderr":"also hidden","exit_code":1,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string()),
+            })],
+        ));
+
+        let persisted_lines = line_texts(&render_session_lines(&session).lines);
+        let restored =
+            serde_json::from_str::<Session>(&serde_json::to_string(&session).unwrap()).unwrap();
+        let restored_lines = line_texts(&render_session_lines(&restored).lines);
+
+        assert_eq!(restored_lines, persisted_lines);
+        assert!(
+            restored_lines
+                .iter()
+                .any(|line| line.contains("exit code 1"))
+        );
+        assert!(!restored_lines.iter().any(|line| line.contains("hidden")));
+    }
+
+    #[test]
+    fn malformed_shell_result_has_safe_fallback() {
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![Item::Tool(ToolItem {
+                id: Uuid::new_v4(),
+                provider_item_id: None,
+                call_id: None,
+                name: "shell".to_string(),
+                status: ToolItemStatus::Failed,
+                input: "not json".to_string(),
+                output: Some("\u{1b}[31mbad result".to_string()),
+            })],
+        ));
+
+        let rendered = render_session_lines(&session);
+        assert!(
+            line_texts(&rendered.lines)
+                .iter()
+                .any(|line| line.contains("bad result"))
+        );
     }
 
     #[test]

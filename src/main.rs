@@ -78,6 +78,7 @@ async fn resolve_startup_state(
     config: &miso::config::Config,
     auth_path: &std::path::Path,
     auth_store: &miso::auth::AuthStore,
+    shell: std::path::PathBuf,
 ) -> std::io::Result<(
     miso::provider::factory::ActiveProvider,
     miso::agent::types::CallSettings,
@@ -85,8 +86,13 @@ async fn resolve_startup_state(
     let resolved_auth = miso::auth::resolve_credentials_for_startup(config, auth_store, auth_path)
         .await
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
-    let provider = miso::provider::factory::build_provider(config, &resolved_auth, auth_path)
-        .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
+    let provider = miso::provider::factory::build_provider_with_shell(
+        config,
+        &resolved_auth,
+        auth_path,
+        shell,
+    )
+    .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
     let initial_settings = miso::agent::types::CallSettings {
         model: config.model.clone(),
         reasoning_effort: config.reasoning_effort,
@@ -204,7 +210,7 @@ fn main() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to resolve current working directory");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
-    let workspace_root = current_working_directory.canonicalize().map_err(|e| {
+    let canonical_launch_cwd = current_working_directory.canonicalize().map_err(|e| {
         tracing::error!(error = %e, "failed to canonicalize startup working directory");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
@@ -213,6 +219,8 @@ fn main() -> std::io::Result<()> {
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
     let project_repo_root = project.repo_root().map(std::path::Path::to_path_buf);
+    let workspace_root = project.workspace_root(&canonical_launch_cwd).to_path_buf();
+    let shell = miso::agent::shell::resolved_shell();
     let session_store = miso::session_store::SessionStore::from_config_root(
         config_path
             .parent()
@@ -251,7 +259,12 @@ fn main() -> std::io::Result<()> {
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     let (provider, initial_settings) = runtime
-        .block_on(resolve_startup_state(&config, &auth_path, &auth_store))
+        .block_on(resolve_startup_state(
+            &config,
+            &auth_path,
+            &auth_store,
+            shell.clone(),
+        ))
         .map_err(|e| {
             tracing::error!(error = %e, "failed to resolve startup state");
             e
@@ -266,6 +279,7 @@ fn main() -> std::io::Result<()> {
             prompt_modes,
             instruction_set,
             workspace_root,
+            shell,
         }))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
@@ -311,6 +325,7 @@ struct AppOpts {
     prompt_modes: miso::prompt::PromptModeRegistry,
     instruction_set: miso::instructions::InstructionSet,
     workspace_root: std::path::PathBuf,
+    shell: std::path::PathBuf,
 }
 
 async fn run_app(opts: AppOpts) -> std::io::Result<()> {
@@ -323,6 +338,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         prompt_modes,
         instruction_set,
         workspace_root,
+        shell,
     } = opts;
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
@@ -338,6 +354,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         prompt_modes,
         instruction_set,
         workspace_root,
+        shell,
     })?;
     tracing::info!("app created, running");
     app.run().await?;
@@ -426,9 +443,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let (_provider, settings) = resolve_startup_state(&config, &path, &auth_store)
-            .await
-            .unwrap();
+        let (_provider, settings) = resolve_startup_state(
+            &config,
+            &path,
+            &auth_store,
+            std::path::PathBuf::from("/bin/sh"),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(settings.model, "moonshotai/kimi-k2.6");
         assert_eq!(settings.reasoning_effort, Some(Effort::High));
@@ -444,9 +466,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let err = resolve_startup_state(&config, &path, &AuthStore::default())
-            .await
-            .unwrap_err();
+        let err = resolve_startup_state(
+            &config,
+            &path,
+            &AuthStore::default(),
+            std::path::PathBuf::from("/bin/sh"),
+        )
+        .await
+        .unwrap_err();
 
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(

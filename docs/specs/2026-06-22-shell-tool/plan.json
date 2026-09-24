@@ -1,0 +1,157 @@
+{
+  "feature": "shell-tool",
+  "spec": "docs/specs/2026-06-22-shell-tool/design.md",
+  "goal": "Ship an approved, bounded model-facing shell tool with reusable Provider tool plumbing, durable results, and private Session persistence.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Execution And Persistence Foundations",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Resolve Workspace Root and private Session Store paths",
+          "depends_on": [],
+          "inputs": ["Workspace Root and privacy decisions in design.md", "src/project.rs", "src/session_store.rs"],
+          "description": "Expose the canonical Git worktree root or canonical non-Git launch directory separately from Project identity. Create and repair Unix Session Store directories as 0700 and record files as 0600 without changing Session serialization.",
+          "files": {"create": [], "modify": ["src/project.rs", "src/session_store.rs", "src/session_runtime.rs"]},
+          "validation": {"tests": ["Git worktrees expose their own canonical Workspace Root while retaining shared Project Keys", "non-Git launches use canonical cwd", "new and existing Session Store paths repair to owner-only Unix modes"], "acceptance": ["Shell runtime can receive Workspace Root without rediscovering Git", "Session Store remains readable after permission repair"]}
+        },
+        {
+          "id": "T2",
+          "name": "Add durable tool call identity and lifecycle states",
+          "depends_on": [],
+          "inputs": ["Tool Item lifecycle in design.md", "src/agent/types.rs", "Session validation and persistence behavior"],
+          "description": "Add provider call correlation to Tool Items and represent AwaitingApproval, Denied, and Interrupted states. Reconcile stale in-flight shell Items to Interrupted when loading a Session.",
+          "files": {"create": [], "modify": ["src/agent/types.rs", "src/agent/session_runtime.rs", "src/agent/projection.rs"]},
+          "validation": {"tests": ["Tool Items serialize call IDs and new statuses", "stale awaiting/running shell Items become interrupted on restore", "non-shell Tool Items retain existing behavior"], "acceptance": ["A resumed Session cannot restart a prior runtime operation", "Tool results can be correlated with Provider calls"]}
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Shell Contract And Runtime",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Define shell schemas and bounded result envelopes",
+          "depends_on": ["T1", "T2"],
+          "inputs": ["Tool contract and result requirements in design.md", "Provider request and Tool Item serialization patterns"],
+          "description": "Create the `shell` input validation, resolved-shell description, and stable JSON envelopes for completed, denied, error, and interrupted outcomes. Enforce 4 KiB commands and timeout range before approval.",
+          "files": {"create": ["src/agent/tools/mod.rs", "src/agent/tools/shell.rs"], "modify": ["src/agent/mod.rs", "src/lib.rs"]},
+          "validation": {"tests": ["schema requires command and constrains timeout", "invalid arguments produce coded error envelopes", "result envelopes serialize deterministically", "tool description names the resolved shell"], "acceptance": ["Provider and durable Tool Items use one result representation", "invalid calls never reach approval or process spawning"]}
+        },
+        {
+          "id": "T4",
+          "name": "Implement one-shot shell execution and bounded capture",
+          "depends_on": ["T3"],
+          "inputs": ["Shell runtime rules in design.md", "Workspace Root from T1", "Shell schemas from T3"],
+          "description": "Resolve a non-empty user SHELL or default to /bin/sh before approval, then run that interpreter with non-login `-c` and never retry with a different interpreter. Capture separate lossy UTF-8 streams with the 4 KiB shared head-and-tail budget after conversion, map exits/signals/timeouts, and use Tokio and process-wrap for immediate best-effort process-group termination with bounded reaping and stream draining.",
+          "files": {"create": [], "modify": ["src/agent/tools/shell.rs", "Cargo.toml", "Cargo.lock"]},
+          "validation": {"tests": ["uses Workspace Root", "defaults to /bin/sh only when SHELL is absent or empty and never retries after a spawn failure", "non-zero and signal exits remain completed outcomes", "timeout reports null signal and exit code", "stream budgeting, borrowing, markers, and truncation flags are correct", "timeout/cancellation terminate process-group descendants"], "acceptance": ["Cancellation attempts library-managed group termination without promising cleanup of detached or OS-protected descendants", "runtime never merges stdout and stderr"]}
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Reusable Provider Tool Plumbing",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Advertise and normalize Provider tool calls",
+          "depends_on": ["T3"],
+          "inputs": ["Responses Endpoint wire format", "ProviderEvent contract", "shell schema from T3"],
+          "description": "Advertise the resolved `shell` definition on all supported Responses requests. Normalize completed function calls, retaining Provider call IDs and raw arguments, and convert malformed arguments into Agent-handleable calls rather than terminating the stream.",
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/provider/types.rs", "src/provider/responses_client.rs", "src/provider/openai.rs", "src/provider/openrouter.rs"]},
+          "validation": {"tests": ["requests include shell definition", "SSE function calls normalize with call ID", "malformed shell arguments remain recoverable", "text, done, and error events retain current behavior"], "acceptance": ["Agent never parses Provider wire JSON", "both Responses backends share one tool protocol"]}
+        },
+        {
+          "id": "T6",
+          "name": "Project durable tool calls and results to Provider requests",
+          "depends_on": ["T2", "T5"],
+          "inputs": ["Prompt Projection rules in design.md", "Tool call event shape from T5", "Tool Item call IDs from T2"],
+          "description": "Extend Prompt Projection and Responses request construction to include call/result pairs for settled Tool Items and exclude AwaitingApproval, Running, and Interrupted Items.",
+          "files": {"create": [], "modify": ["src/agent/projection.rs", "src/agent/types.rs", "src/provider/responses_client.rs"]},
+          "validation": {"tests": ["completed, denied, and failed pairs project with original call IDs", "in-flight and interrupted Items are excluded", "existing text-only prompt projection is unchanged"], "acceptance": ["Provider continuations receive exact durable result JSON", "resumed Sessions retain valid result projection"]}
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Approval And Agent Integration",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Add Agent approval-batch lifecycle",
+          "depends_on": ["T2", "T4", "T5", "T6"],
+          "inputs": ["Approval Batch decisions in design.md", "Agent protocol and loop", "Shell runtime from T4"],
+          "description": "Create durable AwaitingApproval Tool Items from Provider calls, accept per-call approve/deny decisions plus explicit batch execution confirmation, run approved calls in waves of 20, and continue Provider interaction only after all settled results are persisted.",
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/agent/protocol.rs", "src/agent/types.rs", "src/agent/tools/shell.rs"]},
+          "validation": {"tests": ["denial returns result and continues", "all decisions precede execution", "approved calls run concurrently in waves", "calls are independent", "malformed calls become failed Tool Items", "result continuation waits for the batch"], "acceptance": ["No model-generated command runs before explicit final approval", "Provider call order remains durable even when completion order differs"]}
+        },
+        {
+          "id": "T8",
+          "name": "Preserve interruption and shutdown semantics",
+          "depends_on": ["T7"],
+          "inputs": ["Cancellation rules in design.md", "existing Agent interruption boundaries", "process lifecycle from T4"],
+          "description": "Interrupt approval batches on Agent cancellation, cancel all process groups for a running batch, persist bounded partial outputs, mark affected Tool Items Interrupted, and persist the enclosing Assistant Turn at the correct boundary.",
+          "files": {"create": [], "modify": ["src/agent/loop_task.rs", "src/agent/tools/shell.rs", "src/agent/session_runtime.rs"]},
+          "validation": {"tests": ["cancelling approval interrupts undecided calls", "cancelling execution terminates every batch member", "partial output persists but is excluded from Prompt Projection", "shutdown leaves no stale running items"], "acceptance": ["Controlled cancellation never leaves a Session permanently in-flight", "abrupt-crash reconciliation remains safe on next load"]}
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Approval And Result UI",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Render scrollable approval batches",
+          "depends_on": ["T7"],
+          "inputs": ["Approval UI requirements in design.md", "Realm composer and transient UI patterns"],
+          "description": "Replace normal Composer input while approval is pending with a scrollable dedicated approval surface that exposes full command, timeout, Workspace Root, shell, decisions, and final batch confirmation. Show the unsandboxed warning once per MisoApp run.",
+          "files": {"create": [], "modify": ["src/ui/realm/model.rs", "src/ui/realm/components/composer.rs", "src/ui/realm/render.rs", "src/agent/protocol.rs"]},
+          "validation": {"tests": ["full multiline command is scrollable", "normal Composer submission is unavailable during approval", "individual decisions and final confirmation map to Agent commands", "authority warning appears once per run"], "acceptance": ["The user can inspect every byte of a proposed command before execution", "UI does not execute commands"]}
+        },
+        {
+          "id": "T10",
+          "name": "Render structured shell Tool Items and remove bang hint",
+          "depends_on": ["T3", "T7"],
+          "inputs": ["Shell result rendering requirements in design.md", "existing ItemCard projection"],
+          "description": "Parse persisted shell result JSON for ItemCards, render bounded ephemeral stream tails only while calls run, render concise exceptional metadata after settlement without replaying durable streams, preserve a raw-text fallback, and remove the unsupported bang-mode help text.",
+          "files": {"create": [], "modify": ["src/ui/realm/projection.rs", "src/ui/realm/slash/render.rs", "src/ui/realm/model.rs"]},
+          "validation": {"tests": ["running output renders a bounded labeled live tail", "settled output hides durable streams and summarizes timeout, signal, non-zero, truncation, denial, failure, and interruption distinctly", "invalid stored JSON falls back safely", "bang-mode hint is absent"], "acceptance": ["Live output is ephemeral and resumed Sessions render the same settled shell summary", "no raw JSON is required for normal UI reading"]}
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Documentation And End-To-End Verification",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Document shell behavior and verify end-to-end flow",
+          "depends_on": ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10"],
+          "inputs": ["Approved design.md", "ADRs", "all preceding implementation tasks"],
+          "description": "Synchronize the approved design, shell ADRs, user documentation, and canonical contexts with the remediated behavior: canonical command fidelity, pre-approval interpreter resolution without runtime fallback, durable approval, best-effort library-managed cleanup, ephemeral output tails, and hardened Session Store repair. Add focused fake-Provider coverage through approval or denial, execution or interruption, persistence, Provider continuation, session restoration, and live plus settled UI projection.",
+          "files": {"create": [], "modify": ["README.md", "CONTEXT.md", "docs/adr/0001-approved-unsandboxed-shell-execution.md", "docs/adr/0002-private-session-store-permissions.md", "docs/specs/2026-06-22-shell-tool/design.md", "docs/specs/2026-06-22-shell-tool/plan.json", "src/agent/CONTEXT.md", "src/provider/CONTEXT.md", "src/ui/CONTEXT.md", "src/ui/realm/projection.rs", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["fake-Provider approved command flow covers canonical input, live output, execution, persistence, continuation, and settled restoration", "fake-Provider denied command flow proves no execution and correlated continuation", "fake-Provider cancelled batch persists structured partial interruption without continuation", "restored settled and stale in-flight calls retain safe UI projection and cannot regain execution authority", "cargo fmt --check", "cargo test", "cargo clippy -- -D warnings"], "acceptance": ["Focused fake-Provider flows prove approval, execution, interruption, persistence, continuation, restoration, and live UI projection", "documentation, contexts, and ADRs match delivered behavior"]}
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "Review Remediation",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Resolve validated shell tool review findings",
+          "depends_on": ["T11"],
+          "inputs": ["Approved code-review rs decisions", "Shell authority and cleanup rules in design.md", "Delivered Agent, scheduler, Session Store, and UI implementation"],
+          "description": "Make approval decisions transactional and emit immutable Agent-owned approval batches; show the unsandboxed warning once per run; separate the reusable shell contract from its Unix executor; close and validate result lifecycles; retire scheduler JoinErrors; coalesce live-output projection; linearize lossy truncation; type missing Session Store records; and document Unix-only, managed-process-group, and accepted tab-display boundaries. Do not offload synchronous persistence without evidence of starvation.",
+          "files": {"create": ["src/agent/shell.rs"], "modify": ["src/agent/mod.rs", "src/agent/protocol.rs", "src/agent/loop_task.rs", "src/agent/types.rs", "src/agent/tools/shell.rs", "src/tool/scheduler.rs", "src/session_store.rs", "src/provider/responses_client.rs", "src/ui/realm/model.rs", "src/ui/realm/projection.rs", "src/ui/realm/components/approval.rs", "src/lib.rs", "README.md", "CONTEXT.md", "docs/adr/0001-approved-unsandboxed-shell-execution.md", "docs/specs/2026-06-22-shell-tool/design.md", "docs/specs/2026-06-22-shell-tool/plan.json", "src/agent/CONTEXT.md", "src/provider/CONTEXT.md", "src/ui/CONTEXT.md", "tests/agent_loop.rs"]},
+          "validation": {"tests": ["failed approval persistence retains AwaitingApproval and cannot execute", "Agent approval DTOs carry immutable invocation facts and the UI renders them without Session reconstruction", "the unsandboxed warning remains visible throughout the first approval batch and is omitted from later batches", "shell result status and closed error codes validate on Session load", "scheduler JoinErrors settle and retire their task", "bursts of live shell output reproject once per render", "lossy UTF-8 truncation remains bounded without repeated rescans", "missing project directories return typed NotFound", "managed process-group cancellation and end-to-end Provider flows remain correct"], "acceptance": ["No executable approval authority exists without a successful durable write", "Provider and UI depend on the shell contract rather than the Unix executor", "Miso has an explicit Unix-only build contract", "Documentation matches managed-process-group cleanup and accepted tab display behavior", "cargo fmt --check, cargo test, cargo check, cargo clippy -- -D warnings, and cargo build pass"]}
+        }
+      ]
+    }
+  ]
+}

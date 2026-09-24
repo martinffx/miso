@@ -6,19 +6,24 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::{Item, ReasoningItemStatus, Session, UserMessage};
+use crate::agent::protocol::{AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command};
+use crate::agent::shell::ShellOutputChunk;
+use crate::agent::types::{Item, ReasoningItemStatus, Session, ToolItemStatus, Turn, UserMessage};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::{
-    COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
-    COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
-    Composer, GlobalEvents, StatusLine, StreamView,
+    APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalSurface, COMPOSER_CMD_CLEAR,
+    COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
+    COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR, Composer, GlobalEvents,
+    StatusLine, StreamView,
 };
 use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
     rank_file_references,
 };
-use crate::ui::realm::projection::{plan_line_commit, render_session_lines_with_style_and_tick};
+use crate::ui::realm::projection::{
+    plan_line_commit, render_session_lines_with_live_shell_output,
+    render_session_lines_with_style_and_tick,
+};
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, SlashOutcome, commands, dispatch,
     mode_catalog, model_catalog, render_picker_inline, theme_catalog,
@@ -190,6 +195,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
+    approval_confirmed: bool,
+    approval_batch: Option<ApprovalBatch>,
+    shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    shell_output_projection_dirty: bool,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -296,6 +305,10 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: true,
             startup_banner_inserted: false,
+            approval_confirmed: false,
+            approval_batch: None,
+            shell_output: std::collections::HashMap::new(),
+            shell_output_projection_dirty: false,
         };
         model.refresh_themed_components();
         Ok(model)
@@ -335,6 +348,10 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
+            approval_confirmed: false,
+            approval_batch: None,
+            shell_output: std::collections::HashMap::new(),
+            shell_output_projection_dirty: false,
         };
         model.refresh_themed_components();
         Ok(model)
@@ -355,6 +372,7 @@ impl<T: MisoTerminal> Model<T> {
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
         app.mount(Id::Composer, Box::new(composer), Vec::new())?;
+        app.mount(Id::Approval, Box::new(ApprovalSurface::new()), Vec::new())?;
         app.mount(Id::Stream, Box::new(StreamView::new()), Vec::new())?;
         app.mount(Id::Activity, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(Id::Status, Box::new(StatusLine::new("")), Vec::new())?;
@@ -531,22 +549,32 @@ impl<T: MisoTerminal> Model<T> {
             self.pending_model = None;
         }
         self.latest_session = Some(session.clone());
+        self.shell_output.retain(|tool_item_id, _| {
+            session.turns().iter().any(|turn| matches!(turn,
+                Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
+                    Item::Tool(tool) if tool.id() == *tool_item_id && tool.status == ToolItemStatus::Running
+                ))
+            ))
+        });
         self.replan_session(&session);
+        self.shell_output_projection_dirty = false;
     }
 
     fn replan_latest_session(&mut self) {
         let Some(rendered) = self.latest_session.as_ref().map(|session| {
-            render_session_lines_with_style_and_tick(
+            render_session_lines_with_live_shell_output(
                 session,
                 &self.theme,
                 self.current_stream_width(),
                 self.status_tick,
+                &self.shell_output,
             )
         }) else {
             return;
         };
 
         self.apply_rendered_session(rendered);
+        self.shell_output_projection_dirty = false;
     }
 
     fn latest_session_needs_tick_reprojection(&self) -> bool {
@@ -567,11 +595,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn replan_session(&mut self, session: &Session) {
-        let rendered = render_session_lines_with_style_and_tick(
+        let rendered = render_session_lines_with_live_shell_output(
             session,
             &self.theme,
             self.current_stream_width(),
             self.status_tick,
+            &self.shell_output,
         );
         self.apply_rendered_session(rendered);
     }
@@ -650,6 +679,8 @@ impl<T: MisoTerminal> Model<T> {
     pub fn update(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
+            UiMsg::ApprovalDecide(index, approved) => self.decide_approval(index, approved),
+            UiMsg::ApprovalConfirm => self.confirm_approvals(),
             UiMsg::Tick => self.tick(),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
@@ -694,6 +725,28 @@ impl<T: MisoTerminal> Model<T> {
                 self.refresh_status();
                 self.redraw = true;
             }
+            UiMsg::Agent(AgentEvent::ShellOutput {
+                tool_item_id,
+                chunks,
+            }) => {
+                let running = self.latest_session.as_ref().is_some_and(|session| {
+                    session.turns().iter().any(|turn| matches!(turn,
+                        Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
+                            Item::Tool(tool) if tool.id() == tool_item_id && tool.status == ToolItemStatus::Running
+                        ))
+                    ))
+                });
+                if running {
+                    self.shell_output.insert(tool_item_id, chunks);
+                    self.shell_output_projection_dirty = true;
+                    self.redraw = true;
+                }
+            }
+            UiMsg::Agent(AgentEvent::ApprovalBatch(batch)) => {
+                self.approval_batch = batch;
+                self.refresh_approval_surface();
+                self.redraw = true;
+            }
             UiMsg::Agent(AgentEvent::ModeChanged(mode_id)) => {
                 self.selection_metadata.current_mode = mode_id;
                 self.redraw = true;
@@ -709,6 +762,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn submit_composer(&mut self, text: String) {
+        if self.approval_active() {
+            return;
+        }
         if let Some(outcome) = dispatch(&text) {
             if self.apply_slash_outcome(outcome) {
                 self.clear_composer();
@@ -732,6 +788,78 @@ impl<T: MisoTerminal> Model<T> {
         self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
+    }
+
+    fn approval_calls(&self) -> &[ApprovalCall] {
+        self.approval_batch
+            .as_ref()
+            .map_or(&[], |batch| batch.calls.as_slice())
+    }
+
+    fn approval_active(&self) -> bool {
+        !self.approval_calls().is_empty()
+    }
+
+    fn refresh_approval_surface(&mut self) {
+        let calls = self.approval_calls();
+        if calls.is_empty() {
+            self.approval_confirmed = false;
+            let _ = self.app.attr(
+                &Id::Approval,
+                Attribute::Custom(APPROVAL_SURFACE_ATTR),
+                AttrValue::String("null".to_string()),
+            );
+            if self.app.focus() == Some(&Id::Approval) {
+                let _ = self.app.active(&Id::Composer);
+            }
+            return;
+        }
+        if calls
+            .iter()
+            .any(|call| call.decision == ApprovalDecision::Awaiting)
+        {
+            self.approval_confirmed = false;
+        }
+        if let Ok(data) = serde_json::to_string(
+            self.approval_batch
+                .as_ref()
+                .expect("non-empty approval calls require a batch"),
+        ) {
+            let _ = self.app.attr(
+                &Id::Approval,
+                Attribute::Custom(APPROVAL_SURFACE_ATTR),
+                AttrValue::String(data),
+            );
+        }
+        let _ = self.app.active(&Id::Approval);
+    }
+
+    fn decide_approval(&mut self, index: usize, approved: bool) {
+        let Some(call) = self.approval_calls().get(index).cloned() else {
+            return;
+        };
+        if call.decision != ApprovalDecision::Awaiting {
+            return;
+        }
+        self.send_agent_command_or_error(Command::ToolApproval {
+            tool_item_id: call.tool_item_id,
+            approved,
+        });
+    }
+
+    fn confirm_approvals(&mut self) {
+        let calls = self.approval_calls();
+        if self.approval_confirmed
+            || calls.is_empty()
+            || calls
+                .iter()
+                .any(|call| call.decision == ApprovalDecision::Awaiting)
+        {
+            return;
+        }
+        if self.send_agent_command_or_error(Command::ExecuteApprovedTools) {
+            self.approval_confirmed = true;
+        }
     }
 
     fn open_picker(&mut self, kind: PickerKind) {
@@ -1166,6 +1294,11 @@ impl<T: MisoTerminal> Model<T> {
     fn refresh_themed_components(&mut self) {
         let theme_name = self.current_theme_name().to_string();
         let _ = self.app.attr(
+            &Id::Approval,
+            Attribute::Custom(APPROVAL_THEME_ATTR),
+            AttrValue::String(theme_name.clone()),
+        );
+        let _ = self.app.attr(
             &Id::Composer,
             Attribute::Custom(COMPOSER_THEME_ATTR),
             AttrValue::String(theme_name),
@@ -1406,6 +1539,10 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub fn view(&mut self) -> io::Result<()> {
+        if self.shell_output_projection_dirty {
+            self.replan_latest_session();
+        }
+        let approval_active = self.approval_active();
         let composer_line_count = self.composer_line_count();
         let activity_visible = self.activity_visible();
         let picker = self.picker.clone();
@@ -1422,9 +1559,18 @@ impl<T: MisoTerminal> Model<T> {
             activity_visible,
             picker.as_ref(),
         );
+        let viewport_height = if approval_active {
+            terminal_height
+        } else {
+            metrics.viewport_height
+        };
 
         let app = &mut self.app;
-        terminal.draw_with_height(metrics.viewport_height, |frame| {
+        terminal.draw_with_height(viewport_height, |frame| {
+            if approval_active {
+                app.view(&Id::Approval, frame, frame.area());
+                return;
+            }
             let areas = Self::layout_areas(frame.area(), metrics);
 
             app.view(&Id::Stream, frame, areas.stream);
@@ -2529,6 +2675,243 @@ mod tests {
         assert_eq!(model.turn, TurnSummary::AwaitingToolResponse);
         assert_eq!(activity_text(&model), "awaiting tool response");
         assert_eq!(status_text(&model), "");
+    }
+
+    #[test]
+    fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let first_id = uuid::Uuid::new_v4();
+        let second_id = uuid::Uuid::new_v4();
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::AwaitingToolResponse,
+            vec![
+                Item::Tool(ToolItem {
+                    id: first_id,
+                    provider_item_id: None,
+                    call_id: None,
+                    name: "shell".to_string(),
+                    status: ToolItemStatus::AwaitingApproval,
+                    input: r#"{"command":"printf first","timeout_ms":50}"#.to_string(),
+                    output: None,
+                }),
+                Item::Tool(ToolItem {
+                    id: second_id,
+                    provider_item_id: None,
+                    call_id: None,
+                    name: "shell".to_string(),
+                    status: ToolItemStatus::AwaitingApproval,
+                    input: r#"{"command":"printf second"}"#.to_string(),
+                    output: None,
+                }),
+            ],
+        ));
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![
+                    ApprovalCall {
+                        tool_item_id: first_id,
+                        command: "printf first".to_string(),
+                        timeout_ms: 50,
+                        decision: ApprovalDecision::Awaiting,
+                    },
+                    ApprovalCall {
+                        tool_item_id: second_id,
+                        command: "printf second".to_string(),
+                        timeout_ms: 120_000,
+                        decision: ApprovalDecision::Awaiting,
+                    },
+                ],
+                workspace_root: "/workspace".to_string(),
+                shell: "/bin/sh".to_string(),
+            },
+        ))));
+        model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
+        model.update(UiMsg::ApprovalDecide(0, true));
+
+        assert_eq!(model.app.focus(), Some(&Id::Approval));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::ToolApproval {
+                tool_item_id: first_id,
+                approved: true,
+            }
+        );
+        assert!(rx.try_recv().is_err());
+
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![
+                    ApprovalCall {
+                        tool_item_id: first_id,
+                        command: "printf first".to_string(),
+                        timeout_ms: 50,
+                        decision: ApprovalDecision::Approved,
+                    },
+                    ApprovalCall {
+                        tool_item_id: second_id,
+                        command: "printf second".to_string(),
+                        timeout_ms: 120_000,
+                        decision: ApprovalDecision::Denied,
+                    },
+                ],
+                workspace_root: "/workspace".to_string(),
+                shell: "/bin/sh".to_string(),
+            },
+        ))));
+        model.update(UiMsg::ApprovalConfirm);
+
+        assert_eq!(rx.try_recv().unwrap(), Command::ExecuteApprovedTools);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn shell_approval_surface_renders_agent_context_and_warns_once() {
+        let terminal = TestBackendTerminal::new(80, 24);
+        let tool_item_id = uuid::Uuid::new_v4();
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::AwaitingToolResponse,
+            vec![Item::Tool(ToolItem {
+                id: tool_item_id,
+                provider_item_id: None,
+                call_id: None,
+                name: "shell".to_string(),
+                status: ToolItemStatus::AwaitingApproval,
+                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
+                output: None,
+            })],
+        ));
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![ApprovalCall {
+                    tool_item_id,
+                    command: "printf hello".to_string(),
+                    timeout_ms: 50,
+                    decision: ApprovalDecision::Awaiting,
+                }],
+                workspace_root: "/agent-workspace".to_string(),
+                shell: "/bin/agent-shell".to_string(),
+            },
+        ))));
+        model.view().unwrap();
+        let first_render = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(first_render.contains("printf hello"));
+        assert!(first_render.contains("Timeout: 50 ms"));
+        assert!(first_render.contains("Workspace Root: /agent-workspace"));
+        assert!(first_render.contains("Shell: /bin/agent-shell -c"));
+        assert!(first_render.contains("run unsandboxed"));
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        model.update(UiMsg::Tick);
+        model.view().unwrap();
+        let second_render = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(second_render.contains("run unsandboxed"));
+
+        let mut next_batch = model.approval_batch.clone().unwrap();
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+        next_batch.calls[0].tool_item_id = uuid::Uuid::new_v4();
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(next_batch))));
+        model.view().unwrap();
+        let later_batch_render = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(!later_batch_render.contains("run unsandboxed"));
+    }
+
+    #[test]
+    fn shell_output_is_ignored_after_the_tool_settles() {
+        let tool_id = uuid::Uuid::new_v4();
+        let shell_item = |status, output| {
+            Item::Tool(ToolItem {
+                id: tool_id,
+                provider_item_id: None,
+                call_id: None,
+                name: "shell".to_string(),
+                status,
+                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
+                output,
+            })
+        };
+        let mut running = Session::default();
+        running.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![shell_item(ToolItemStatus::Running, None)],
+        ));
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
+        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+            tool_item_id: tool_id,
+            chunks: vec![ShellOutputChunk::Stdout("hello".to_string())],
+        }));
+        assert!(model.shell_output.contains_key(&tool_id));
+        assert!(model.shell_output_projection_dirty);
+        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+            tool_item_id: tool_id,
+            chunks: vec![ShellOutputChunk::Stdout("hello again".to_string())],
+        }));
+        assert!(model.shell_output_projection_dirty);
+        model.view().unwrap();
+        assert!(!model.shell_output_projection_dirty);
+
+        let mut settled = Session::default();
+        settled.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![shell_item(
+                ToolItemStatus::Completed,
+                Some(r#"{"status":"completed","stdout":"hello","stderr":"","exit_code":0,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string()),
+            )],
+        ));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
+        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+            tool_item_id: tool_id,
+            chunks: vec![ShellOutputChunk::Stdout("late".to_string())],
+        }));
+
+        assert!(!model.shell_output.contains_key(&tool_id));
     }
 
     #[test]
@@ -4059,7 +4442,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(rendered.contains("! for bash mode"));
+        assert!(!rendered.contains("! for bash mode"));
         assert!(rendered.contains("/ for commands"));
         assert!(rendered.contains("@ for file paths"));
         assert!(rendered.contains("? for help menu"));
