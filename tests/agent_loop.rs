@@ -27,6 +27,7 @@ use uuid::Uuid;
 enum StreamScript {
     Finite(Vec<ProviderEvent>),
     Hanging(Vec<ProviderEvent>),
+    BlockedStartup,
 }
 
 #[derive(Clone, Default)]
@@ -275,6 +276,7 @@ impl Provider for ScriptedProvider {
 
         async move {
             match script {
+                StreamScript::BlockedStartup => futures::future::pending().await,
                 StreamScript::Finite(events) => Box::pin(stream::iter(events))
                     as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
                 StreamScript::Hanging(events) => {
@@ -4068,6 +4070,138 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
 
     let persisted = store.read(active.id()).unwrap();
     assert!(provider_tools_are_terminal(&persisted.session, 1, 8));
+}
+
+#[tokio::test]
+async fn switching_prepares_durable_pending_input_from_every_runtime_state() {
+    for state in ["idle", "streaming", "startup"] {
+        for text in ["saved", "saved @src/lib.rs"] {
+            let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+            let observations = ProviderObservations::default();
+            let scripts = match state {
+                "streaming" => vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
+                    "working".into(),
+                )])],
+                "startup" => vec![StreamScript::BlockedStartup],
+                _ => vec![],
+            };
+            let provider = ScriptedProvider::new(scripts, observations.clone());
+            let dir = tempfile::tempdir().unwrap();
+            let store = session_store(dir.path());
+            let mut target = Session::default();
+            target.create_pending_user_turn(UserMessage::new(text));
+            store
+                .write(&stored_record(target.clone(), Utc::now()))
+                .unwrap();
+            let (runtime, session) = start_runtime(store, StartupSessionMode::New);
+            let handle = tokio::spawn(agent_task(
+                cmd_rx,
+                event_tx,
+                provider,
+                CallSettings::default(),
+                session,
+                runtime,
+            ));
+            if state != "idle" {
+                cmd_tx
+                    .send(Command::Enqueue {
+                        submission_id: Uuid::new_v4(),
+                        message: UserMessage::new("source"),
+                    })
+                    .unwrap();
+                if state == "streaming" {
+                    wait_for_snapshot(&mut event_rx, 2_000, |session| {
+                        session.has_active_assistant_turn()
+                    })
+                    .await;
+                } else {
+                    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        while observations.session_ids.lock().unwrap().is_empty() {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                }
+            }
+            cmd_tx.send(Command::SwitchSession(target.id())).unwrap();
+            wait_for_snapshot(&mut event_rx, 2_000, |session| {
+                session.id() == target.id() && session.turns().iter().any(|turn| matches!(turn, Turn::Assistant(assistant) if assistant.status() == TurnStatus::Finalized))
+            }).await;
+            cmd_tx
+                .send(Command::Enqueue {
+                    submission_id: Uuid::new_v4(),
+                    message: UserMessage::new("next"),
+                })
+                .unwrap();
+            let completed = wait_for_snapshot(&mut event_rx, 2_000, |session| {
+                session.turns().iter().filter(|turn| matches!(turn, Turn::Assistant(assistant) if assistant.status() == TurnStatus::Finalized)).count() == 2
+            }).await;
+            assert!(completed.validate().is_ok());
+            {
+                let prompts = observations.prompts.lock().unwrap();
+                let target_prompt = &prompts[usize::from(state != "idle")];
+                assert!(
+                    target_prompt.iter().any(
+                        |turn| matches!(turn, PromptTurn::User { content } if content == text)
+                    )
+                );
+                assert_eq!(
+                    target_prompt
+                        .iter()
+                        .filter(|turn| matches!(turn, PromptTurn::ToolOutput { .. }))
+                        .count(),
+                    usize::from(text.contains('@'))
+                );
+            }
+            drop(cmd_tx);
+            handle.await.unwrap().unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn switching_to_pending_invalid_reference_restores_text_before_any_provider_call() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(vec![], observations.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let mut target = Session::default();
+    let turn_id = target.create_pending_user_turn(UserMessage::new("use @../outside"));
+    store
+        .write(&stored_record(target.clone(), Utc::now()))
+        .unwrap();
+    let (runtime, session) = start_runtime(store.clone(), StartupSessionMode::New);
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        session,
+        runtime,
+    ));
+    cmd_tx.send(Command::SwitchSession(target.id())).unwrap();
+    let cleaned = wait_for_snapshot(&mut event_rx, 2_000, |session| {
+        session.id() == target.id() && session.turns().is_empty()
+    })
+    .await;
+    let event = event_rx.recv().await.unwrap();
+    let AgentEvent::UserTurnsRestored {
+        turns, failures, ..
+    } = event
+    else {
+        panic!("expected restoration")
+    };
+    assert_eq!(turns[0].turn_id, turn_id);
+    assert_eq!(turns[0].items, ["use @../outside"]);
+    assert_eq!(failures.len(), 1);
+    assert!(observations.prompts.lock().unwrap().is_empty());
+    assert_eq!(store.read(target.id()).unwrap().session, cleaned);
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
 }
 
 #[tokio::test]

@@ -81,35 +81,28 @@ pub async fn agent_task_with_modes<P: Provider>(
     if !send_restored_user_turns(&event_tx, &session).await {
         return Ok(());
     }
-    if let Some(turn_id) = session.pending_user_turn_id() {
-        let has_file_references = session.turns().iter().any(|turn| match turn {
-            Turn::User(user) if user.id == turn_id => user
-                .items
-                .iter()
-                .any(|item| !parse_file_references(&item.text).is_empty()),
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => false,
-        });
-        let rejection = prepare_user_turn(
+    if !prepare_activated_session(
+        &mut session,
+        &mut session_runtime,
+        &event_tx,
+        &mut scheduler,
+        &mut materialization,
+        &workspace_root,
+        &tool_limits,
+        &mut allow_startup_call,
+    )
+    .await?
+    {
+        shutdown_active_work(
             &mut session,
             &mut session_runtime,
             &event_tx,
             &mut scheduler,
             &mut materialization,
-            &workspace_root,
-            &tool_limits,
             &mut allow_startup_call,
-            turn_id,
-            has_file_references,
         )
         .await?;
-        if !send_snapshot(&event_tx, &session).await {
-            return Ok(());
-        }
-        if let Some(event) = rejection
-            && event_tx.send(event).await.is_err()
-        {
-            return Ok(());
-        }
+        return Ok(());
     }
 
     loop {
@@ -451,6 +444,53 @@ enum StartupAction {
     },
     Aborted,
     Shutdown,
+}
+
+// Recovered Pending input has never been submitted, so it can still accumulate
+// input while preparation runs. Ready snapshots from earlier submissions stay closed.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_activated_session(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
+    allow_startup_call: &mut bool,
+) -> Result<bool, AgentError> {
+    *allow_startup_call = has_user_turn_provider_start(session);
+    let Some(turn_id) = session.pending_user_turn_id() else {
+        return Ok(true);
+    };
+    session.open_accumulation_turn_id = Some(turn_id);
+    let has_file_references = session.turns().iter().any(|turn| match turn {
+        Turn::User(user) if user.id == turn_id => user
+            .items
+            .iter()
+            .any(|item| !parse_file_references(&item.text).is_empty()),
+        _ => false,
+    });
+    let rejection = prepare_user_turn(
+        session,
+        session_runtime,
+        event_tx,
+        scheduler,
+        materialization,
+        workspace_root,
+        tool_limits,
+        allow_startup_call,
+        turn_id,
+        has_file_references,
+    )
+    .await?;
+    if !send_snapshot(event_tx, session).await {
+        return Ok(false);
+    }
+    if let Some(event) = rejection {
+        return Ok(event_tx.send(event).await.is_ok());
+    }
+    Ok(true)
 }
 
 fn append_pending_user_turn(
@@ -857,7 +897,12 @@ async fn wait_for_stream_start<P: Provider>(
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
                         }
-                        if !send_restored_user_turns(event_tx, session).await {
+                        if !send_restored_user_turns(event_tx, session).await
+                            || !prepare_activated_session(
+                                session, session_runtime, event_tx, scheduler, materialization,
+                                workspace_root, tool_limits, allow_startup_call,
+                            ).await?
+                        {
                             return Ok(StartupAction::Shutdown);
                         }
                         return Ok(StartupAction::Aborted);
@@ -1074,7 +1119,19 @@ async fn process_idle_command(
             if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
             }
-            if !send_restored_user_turns(event_tx, session).await {
+            if !send_restored_user_turns(event_tx, session).await
+                || !prepare_activated_session(
+                    session,
+                    session_runtime,
+                    event_tx,
+                    scheduler,
+                    materialization,
+                    workspace_root,
+                    tool_limits,
+                    allow_startup_call,
+                )
+                .await?
+            {
                 return Ok(IdleAction::Shutdown);
             }
             Ok(IdleAction::Continue)
@@ -1283,7 +1340,19 @@ async fn process_stream_command(
                     emit_snapshot: false,
                 });
             }
-            if !send_restored_user_turns(event_tx, session).await {
+            if !send_restored_user_turns(event_tx, session).await
+                || !prepare_activated_session(
+                    session,
+                    session_runtime,
+                    event_tx,
+                    scheduler,
+                    materialization,
+                    workspace_root,
+                    tool_limits,
+                    allow_startup_call,
+                )
+                .await?
+            {
                 return Ok(StreamCommandAction::Shutdown {
                     emit_snapshot: false,
                 });
@@ -2267,6 +2336,93 @@ mod tests {
             !recovered.has_ready_user_turn(),
             "unread references must not be provider eligible"
         );
+    }
+
+    #[tokio::test]
+    async fn activated_pending_references_keep_accumulating_while_reads_are_running() {
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("first.txt"), "first").unwrap();
+        std::fs::write(workspace.path().join("second.txt"), "second").unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(workspace.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let turn_id = session.create_pending_user_turn(UserMessage::new("@first.txt"));
+        runtime.persist(&session).unwrap();
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        assert_eq!(session.open_accumulation_turn_id(), None);
+        let (tx, _rx) = mpsc::channel(128);
+        let mut scheduler = Scheduler::new();
+        let mut coordinator = None;
+        let mut allow = false;
+        prepare_activated_session(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut coordinator,
+            workspace.path(),
+            &ToolLimits::default(),
+            &mut allow,
+        )
+        .await
+        .unwrap();
+        // Start the recovered read, but enqueue more input before consuming completion.
+        let event = scheduler.next_event().await;
+        handle_scheduler_event(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut coordinator,
+            &mut allow,
+            event,
+            true,
+        )
+        .await
+        .unwrap();
+        enqueue_user_message(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut coordinator,
+            workspace.path(),
+            &ToolLimits::default(),
+            &mut allow,
+            uuid::Uuid::new_v4(),
+            UserMessage::new("also @second.txt"),
+        )
+        .await
+        .unwrap();
+        while !scheduler.is_idle() {
+            let event = scheduler.next_event().await;
+            handle_scheduler_event(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut coordinator,
+                &mut allow,
+                event,
+                true,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(session.turns().len(), 1);
+        let Turn::User(user) = &session.turns()[0] else {
+            unreachable!()
+        };
+        assert_eq!(user.id, turn_id);
+        assert_eq!(user.status(), UserTurnStatus::Ready);
+        assert_eq!(user.items.len(), 2);
+        assert_eq!(user.tool_items().len(), 2);
+        assert!(session.validate().is_ok());
     }
 
     #[tokio::test]
