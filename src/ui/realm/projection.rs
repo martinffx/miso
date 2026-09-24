@@ -1053,15 +1053,11 @@ pub(crate) fn plan_line_commit(
         Vec::new()
     };
 
-    let visible_start = next_committed_line_count.min(rendered.lines.len());
-    let mut visible_tail = rendered.lines[visible_start..].to_vec();
-    if visible_tail.len() > stream_height {
-        let start = visible_tail.len() - stream_height;
-        let omitted_until = visible_start + start;
-        if omitted_until <= rendered.stable_line_count {
-            visible_tail = visible_tail[start..].to_vec();
-        }
-    }
+    // Viewport clipping does not commit or discard the hidden unstable lines.
+    let visible_start = next_committed_line_count
+        .max(rendered.lines.len().saturating_sub(stream_height))
+        .min(rendered.lines.len());
+    let visible_tail = rendered.lines[visible_start..].to_vec();
 
     LineCommitPlan {
         newly_committed,
@@ -1317,10 +1313,7 @@ mod tests {
         let plan = plan_line_commit(&rendered, 0, 1);
 
         assert_eq!(line_texts(&plan.newly_committed), ["> hello"]);
-        assert_eq!(
-            line_texts(&plan.visible_tail),
-            ["", "⏺ Hello! How can I help?"]
-        );
+        assert_eq!(line_texts(&plan.visible_tail), ["⏺ Hello! How can I help?"]);
     }
 
     #[test]
@@ -1371,8 +1364,8 @@ mod tests {
     }
 
     #[test]
-    fn commit_plan_does_not_drop_uncommitted_unstable_lines() {
-        let rendered = RenderedSession {
+    fn commit_plan_clips_the_viewport_but_retains_unstable_lines_for_later_commit() {
+        let mut rendered = RenderedSession {
             lines: [
                 "stable one",
                 "stable two",
@@ -1393,10 +1386,14 @@ mod tests {
             ["stable one", "stable two"]
         );
         assert_eq!(plan.next_committed_line_count, 2);
+        assert_eq!(line_texts(&plan.visible_tail), ["partial"]);
+        rendered.stable_line_count = rendered.lines.len();
+        let accepted = plan_line_commit(&rendered, plan.next_committed_line_count, 1);
         assert_eq!(
-            line_texts(&plan.visible_tail),
+            line_texts(&accepted.newly_committed),
             ["unstable one", "unstable two", "partial"]
         );
+        assert!(accepted.visible_tail.is_empty());
     }
 
     #[test]
@@ -1518,7 +1515,7 @@ mod tests {
 
         let plan = plan_line_commit(&rendered, 0, 1);
         assert_eq!(line_texts(&plan.newly_committed), ["> first"]);
-        assert_eq!(line_texts(&plan.visible_tail), ["", "> follow up"]);
+        assert_eq!(line_texts(&plan.visible_tail), ["> follow up"]);
     }
 
     #[test]
