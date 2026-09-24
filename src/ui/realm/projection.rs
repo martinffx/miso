@@ -879,6 +879,9 @@ pub(crate) fn render_session_lines_with_style_and_tick(
     for turn in &session.turns {
         match turn {
             Turn::User(user) => {
+                if user.status != crate::agent::types::UserTurnStatus::Done {
+                    stable_prefix_open = false;
+                }
                 let text = user_turn_text(user);
                 if text.is_empty() {
                     continue;
@@ -1176,6 +1179,42 @@ mod tests {
     }
 
     #[test]
+    fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
+        for status in [
+            crate::agent::types::UserTurnStatus::Pending,
+            crate::agent::types::UserTurnStatus::Materializing,
+            crate::agent::types::UserTurnStatus::Ready,
+            crate::agent::types::UserTurnStatus::Submitting,
+        ] {
+            let mut session = Session::default();
+            session.create_pending_user_turn(crate::agent::types::UserMessage::new("rejectable"));
+            let Turn::User(user) = &mut session.turns[0] else {
+                panic!("user");
+            };
+            user.status = status;
+            session
+                .turns
+                .push(assistant_turn(TurnStatus::Finalized, &["later"]));
+            let rendered = render_session_lines_with_style_and_tick(
+                &session,
+                &crate::ui::theme::default_theme(),
+                80,
+                0,
+            );
+            assert_eq!(rendered.stable_line_count, 0);
+            assert!(!rendered.lines.is_empty());
+            session.turns.remove(0);
+            let after = render_session_lines_with_style_and_tick(
+                &session,
+                &crate::ui::theme::default_theme(),
+                80,
+                0,
+            );
+            assert!(after.stable_line_count > 0);
+        }
+    }
+
+    #[test]
     fn finalized_user_and_assistant_turns_render_as_stable_lines() {
         let mut session = Session::default();
         session.turns.push(user_turn(Uuid::new_v4(), "hello"));
@@ -1386,6 +1425,7 @@ mod tests {
                     text: "assistant asks:".to_string(),
                 }),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -1559,6 +1599,7 @@ mod tests {
             TurnStatus::Finalized,
             vec![
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: Some("fc_write".to_string()),
                     call_id: Some("call_write".to_string()),
@@ -1568,6 +1609,7 @@ mod tests {
                     output: Some("created new.txt".to_string()),
                 }),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: Some("fc_edit".to_string()),
                     call_id: Some("call_edit".to_string()),
@@ -1620,6 +1662,7 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
+                source_sha256: None,
                 id: Uuid::new_v4(),
                 provider_item_id: None,
                 call_id: None,
@@ -1649,6 +1692,7 @@ mod tests {
             TurnStatus::Finalized,
             vec![
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -1658,6 +1702,7 @@ mod tests {
                     output: Some("+passed\n-rw-r--r--".to_string()),
                 }),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -1825,6 +1870,7 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
+                source_sha256: None,
                 id: Uuid::new_v4(),
                 provider_item_id: None,
                 call_id: None,
@@ -1886,6 +1932,7 @@ mod tests {
             vec![
                 thinking_item("first", ReasoningItemStatus::Completed),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -2017,6 +2064,7 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Streaming,
             vec![Item::Tool(ToolItem {
+                source_sha256: None,
                 id: Uuid::new_v4(),
                 provider_item_id: None,
                 call_id: None,
@@ -2075,6 +2123,7 @@ mod tests {
                     text: String::new(),
                 }),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -2396,7 +2445,7 @@ mod tests {
                     ReasoningItemStatus::Completed,
                 )),
                 Item::Tool(ToolItem {
-                    id: Uuid::new_v4(),
+                    source_sha256: None,                    id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "bash".to_string(),
@@ -2405,7 +2454,7 @@ mod tests {
                     output: Some("FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string()),
                 }),
                 Item::Tool(ToolItem {
-                    id: Uuid::new_v4(),
+                    source_sha256: None,                    id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "apply_patch".to_string(),

@@ -2,7 +2,9 @@ use crate::agent::file_reference::{ParsedFileReference, parse_file_references};
 use crate::agent::protocol::{FileReferenceFailure as ProtocolFailure, FileReferenceFailureReason};
 use crate::agent::types::{ItemId, ToolItem, ToolItemStatus, TurnId, UserTurn};
 use crate::config::ToolLimits;
-use crate::tool::{ReadArguments, ToolArguments, ToolFailure, ToolInvocation, WorkspaceResolver};
+use crate::tool::{
+    ReadArguments, ToolArguments, ToolFailure, ToolInvocation, ToolOutput, WorkspaceResolver,
+};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -156,7 +158,7 @@ impl MaterializationCoordinator {
     pub(crate) fn settle(
         &mut self,
         item_id: ItemId,
-        result: Result<String, ToolFailure>,
+        result: Result<ToolOutput, ToolFailure>,
     ) -> Option<MaterializationOutcome> {
         let pending = self.in_flight.remove(&item_id)?;
         match result {
@@ -184,7 +186,7 @@ impl MaterializationCoordinator {
         let mut total_output_bytes = self.stored_output_bytes;
         let mut aggregate_failure_recorded = false;
         for read in &self.settled {
-            total_output_bytes = total_output_bytes.saturating_add(read.output.len());
+            total_output_bytes = total_output_bytes.saturating_add(read.output.text.len());
             if total_output_bytes > MAX_AGGREGATE_OUTPUT_BYTES && !aggregate_failure_recorded {
                 self.failures.push(OrderedFailure {
                     sequence: read.pending.sequence,
@@ -216,12 +218,13 @@ impl MaterializationCoordinator {
                     .insert(read.pending.normalized_path.clone());
                 ToolItem {
                     id: read.pending.item_id,
+                    source_sha256: read.output.source_sha256,
                     provider_item_id: None,
                     call_id: Some(format!("call_miso_read_{}", read.pending.item_id.simple())),
                     name: "read".to_string(),
                     status: ToolItemStatus::Completed,
                     input: read.pending.input,
-                    output: Some(read.output),
+                    output: Some(read.output.text),
                 }
             })
             .collect();
@@ -239,7 +242,7 @@ struct PendingRead {
 
 struct SettledRead {
     pending: PendingRead,
-    output: String,
+    output: ToolOutput,
 }
 
 struct OrderedFailure {
@@ -361,11 +364,11 @@ mod tests {
 
         assert!(
             coordinator
-                .settle(started[&1], Ok("second output".to_string()))
+                .settle(started[&1], Ok("second output".to_string().into()))
                 .is_none()
         );
         let outcome = coordinator
-            .settle(started[&0], Ok("first output".to_string()))
+            .settle(started[&0], Ok("first output".to_string().into()))
             .unwrap();
         let MaterializationOutcome::Ready(snapshots) = outcome else {
             panic!("expected successful materialization");
@@ -447,8 +450,14 @@ mod tests {
         let second = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
         let second_id = one_started_item(second.invocations);
 
-        assert!(coordinator.settle(first_id, Ok("a".to_string())).is_none());
-        let outcome = coordinator.settle(second_id, Ok("b".to_string())).unwrap();
+        assert!(
+            coordinator
+                .settle(first_id, Ok("a".to_string().into()))
+                .is_none()
+        );
+        let outcome = coordinator
+            .settle(second_id, Ok("b".to_string().into()))
+            .unwrap();
         let MaterializationOutcome::Ready(snapshots) = outcome else {
             panic!("expected successful materialization");
         };
@@ -573,7 +582,7 @@ mod tests {
         let item_id = one_started_item(update.invocations);
 
         let outcome = coordinator
-            .settle(item_id, Ok("secret contents".to_string()))
+            .settle(item_id, Ok("secret contents".to_string().into()))
             .unwrap();
 
         assert_eq!(
@@ -597,7 +606,7 @@ mod tests {
         let first_id = one_started_item(first.invocations);
 
         let first_outcome = coordinator
-            .settle(first_id, Ok("x".repeat(256 * 1024)))
+            .settle(first_id, Ok("x".repeat(256 * 1024).into()))
             .unwrap();
         assert!(matches!(first_outcome, MaterializationOutcome::Ready(_)));
 
@@ -606,7 +615,9 @@ mod tests {
         });
         let second = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
         let second_id = one_started_item(second.invocations);
-        let outcome = coordinator.settle(second_id, Ok("y".to_string())).unwrap();
+        let outcome = coordinator
+            .settle(second_id, Ok("y".to_string().into()))
+            .unwrap();
 
         assert_eq!(
             outcome,

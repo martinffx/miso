@@ -97,7 +97,7 @@ fn parse_path(text: &str, start: usize) -> Option<(usize, String)> {
     (end > 0).then(|| (start + end, rest[..end].to_string()))
 }
 
-fn normalize_path(path: &str) -> Result<String, FileReferenceFailureKind> {
+pub(crate) fn normalize_path(path: &str) -> Result<String, FileReferenceFailureKind> {
     if path.is_empty() {
         return Err(FileReferenceFailureKind::EmptyPath);
     }

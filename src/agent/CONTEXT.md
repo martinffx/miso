@@ -12,6 +12,14 @@ _Avoid_: UI, product.
 A durable conversation context owned by the Agent.
 _Avoid_: Transcript, in-memory state only.
 
+**Pending Restoration**:
+A durable Session record retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections.
+_Avoid_: User Turn, persisted Composer draft.
+
+**Source Hash**:
+The SHA-256 of the complete raw file bytes used to produce a bounded File Reference snapshot. Optional Tool Item metadata used to deduplicate unchanged user-owned snapshots in Prompt Projection.
+_Avoid_: Hash of truncated output, shared file cache.
+
 **Session Store**:
 The durable storage boundary for Sessions.
 _Avoid_: Auth store, config file.
@@ -124,12 +132,15 @@ _Avoid_: Turn, Item.
 
 ## Operational Rules
 
-- The UI retains submitted Composer text until the Agent durably creates its `Pending User Turn`. File Reference preparation then advances the turn through `Materializing` and `Ready` without risking the submitted text.
+- The UI retains and locks submitted Composer text until the Agent acknowledges its durable enqueue. A correlated submission failure preserves the text and unlocks editing. Appending a recognized reference to an open Ready turn atomically checkpoints the new text and Materializing status before acknowledgment.
 - Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.
 - A Provider call may select an ordered batch of `Ready User Turn`s. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
 - If a Provider call fails before its first Event, every selected `Submitting User Turn` returns to `Ready` without merging with later Turns.
 - User-requested File Reference reads may run while Assistant work is active. They have priority over queued Provider-requested tools but never preempt running work or a mutation commit.
 - User-requested Tool Items have no Provider Item identity because the Provider did not originate them. Their persisted Call identity correlates native call/output projection.
+- After an accepted Provider stream fails or ends unexpectedly, cancel only Provider tool work, drain committing mutations, and interrupt the previous Assistant Turn. User-requested reads continue; the next durably Ready batch submits automatically. Pre-acceptance failure retains Ready snapshots without an automatic retry loop.
+- Rejection, cancellation, and activation recovery atomically remove the affected User Turn and enqueue a Pending Restoration. Emit the cleaned snapshot before the ordered session-scoped restoration batch. Remove records only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Recovery never rereads files automatically.
+- Each new User Turn reads its files and stores full bounded snapshots with whole-source hashes. Prompt Projection omits a user-owned native pair only if the latest included snapshot for its normalized path matches hash, read options, and output. A → B → A emits all versions; distinct paths and Sessions remain separate. Provider write/edit activity invalidates affected paths, or all paths for an unknown target. Legacy unhashed snapshots emit normally. Replay requires no filesystem access.
 - Stored `Awaiting Tool Response` turns recover as `Interrupted` on startup or session switch. Only open `Pending` or `Running` tool items are marked `Cancelled`; terminal tool items keep their status and output.
 - `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
 

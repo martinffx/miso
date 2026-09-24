@@ -20,6 +20,8 @@ Turn so the model receives the selected source without requesting another read.
 - Durably model Pending, Materializing, Ready, Submitting, and Done User Turns.
 - Persist File Reference snapshots on their owning User Turn and replay them
   without reopening files.
+- Deduplicate unchanged file snapshots across User Turns in the current
+  Session's Prompt Projection, using whole-source SHA-256.
 - Submit all currently Ready User Turns as one ordered Provider request batch.
 - Give user-requested reads non-preemptive priority over queued
   Provider-requested tools.
@@ -33,8 +35,8 @@ Turn so the model receives the selected source without requesting another read.
 - Rendering automatic File Reference reads as UI tool cards.
 - File paths containing literal double quotes or control characters.
 - Per-User-Item tool ownership or a unified item stream for all Turns.
-- Content hashing or deduplication across User Turns, Assistant Turns, aliases,
-  or distinct paths with identical content.
+- Deduplication of stored snapshots, Provider-requested tools, distinct paths
+  or aliases, or content across Sessions.
 - Compaction implementation.
 - A prose fallback for Providers that reject synthetic native tool history.
 
@@ -65,8 +67,9 @@ Session records the context supplied to the model.
 
 As a user, I do not want submission or materialization failures to lose text.
 
-- The UI retains Composer text until the Agent acknowledges a required Pending
-  User Turn checkpoint.
+- The UI retains Composer text until the Agent acknowledges the required
+  enqueue checkpoint (Pending for new input, Materializing for Ready appends
+  containing references).
 - After acknowledgment, the Composer clears and remains available for a newer
   draft while files materialize.
 - A materialization failure removes the rejected User Turn and restores its
@@ -91,7 +94,9 @@ As a user, I want predictable context when references repeat or files change.
 
 - The first occurrence of a normalized workspace-relative path wins within one
   User Turn.
-- A later User Turn reads the same path again and stores a fresh snapshot.
+- A later User Turn reads the same path again and stores a fresh snapshot and
+  source hash. Prompt Projection omits redundant contents when the latest
+  included snapshot for that path has the same hash, read options, and output.
 - Different paths remain distinct even if they resolve to one canonical target
   or contain identical bytes.
 - Successful outputs follow first textual-reference order, independent of
@@ -113,7 +118,8 @@ continues, without making Steering preemptive.
 
 As a user, I want the Session UI focused on instructions and responses.
 
-- Pending, Materializing, and Ready text appears as an uncommitted User Block.
+- Pending, Materializing, Ready, and Submitting text appears as an uncommitted
+  User Block. Only Done User Turns enter Native Scrollback.
 - The Activity Row may show `Reading files...` while materialization runs.
 - User-owned read Tool Items are durable and model-visible but do not render as
   separate cards.
@@ -129,11 +135,14 @@ As a user, I want the Session UI focused on instructions and responses.
 - `tools.limits.calls_per_turn` limits unique normalized File Reference paths in
   one User Turn.
 - `tools.limits.concurrent_tools` limits concurrent File Reference reads.
-- Provider-visible File Reference output is capped at 256 KiB per User Turn.
+- Stored bounded File Reference output is capped at 256 KiB per User Turn,
+  including snapshots later omitted by Prompt Projection deduplication.
 - Existing serialized Sessions must remain readable.
 - User-owned reads never preempt running tool work or a mutation commit section.
 
-## Context
+## Original Implementation Context
+
+These constraints describe the starting point before this feature.
 
 - The File Reference picker is UI-local. Picker-selected, pasted, and typed
   references all become ordinary text at the Agent boundary.
@@ -202,19 +211,22 @@ The UI and Agent use a correlated submission acknowledgment:
 
 ```text
 Composer -- Enqueue(id, text) --> Agent
-Agent -- required Pending checkpoint --> Session Store
+Agent -- required enqueue checkpoint --> Session Store
 Agent -- SubmissionAccepted(id) --> UI
 UI -- clear matching Composer text --> Composer
 ```
 
 - The Composer cannot submit or edit the retained text again while awaiting its
   local acknowledgment.
-- Channel-send or persistence failure leaves or restores the Composer text.
-- File materialization begins only after the Pending checkpoint.
+- Channel-send failure or correlated `SubmissionFailed` preserves the Composer
+  text and unlocks editing. Paste and picker replacement are also blocked while
+  acknowledgment is pending.
+- File materialization begins only after the required enqueue checkpoint.
 - The Composer becomes editable again while materialization and Provider work
   continue.
-- `SubmissionId` correlates only `Enqueue` with `SubmissionAccepted`. It is not
-  persisted on the User Turn or User Item and has no role after acceptance.
+- `SubmissionId` correlates `Enqueue` with `SubmissionAccepted` or
+  `SubmissionFailed`. It is not persisted on the User Turn or User Item and has
+  no role after acceptance.
 
 ### Reference Grammar
 
@@ -263,7 +275,7 @@ Materializing User Turn
     v parse and resolve unique paths
 Priority read batch in Tool Scheduler
     |
-    +-- failure or >256 KiB --> remove turn, checkpoint, restore text
+    +-- failure or >256 KiB --> atomically remove turn and queue restoration
     |
     v attach completed Tool Items in textual order
 Ready User Turn
@@ -275,12 +287,14 @@ Ready User Turn
   user-owned Tool Items.
 - Reads use `offset = 1` and `limit = 2000`.
 - All recognized references are attempted so rejection can report all failures.
-- The aggregate budget counts exact provider-visible output bytes after normal
-  read truncation and before persistence.
+- The aggregate budget counts exact bounded read output bytes after normal
+  truncation and before persistence, including snapshots later omitted by
+  Prompt Projection deduplication.
 - All results attach only after every read and the aggregate budget succeed.
-- An open, never-submitted Ready Steering turn can return to Materializing when
-  a later User Item adds a new unique path; text and prior completed snapshots
-  stay durable while the new batch runs.
+- Before checkpointing an append containing a recognized reference, move the
+  open, never-submitted Ready Steering turn to Materializing. Persist the text
+  and status together, preserving prior snapshots. Duplicate-only references
+  need no new reads and return the turn to Ready.
 - If any incremental batch fails, the whole accumulated Steering turn is
   rejected and restored.
 
@@ -346,12 +360,18 @@ Done A + Done B + one new Assistant Turn
 - If Steering was already Materializing when startup failed, its later Ready
   transition automatically re-enables startup and batches all then-Ready turns.
 - A selected batch never changes after Provider startup begins.
-- Provider failure after the first event follows existing Assistant Turn error
-  recovery and is not a File Reference rejection.
+- After an accepted stream errors or ends unexpectedly, cancel only its
+  queued and cancellable Provider tools. Preserve user-requested reads and
+  their coordinator. Let committing mutations settle, record actual outcomes,
+  then mark the previous Assistant Turn Interrupted. Process user-read results
+  during this drain and automatically submit the next durably Ready batch.
+- Preparation failure uses restoration. If the next request fails before
+  acceptance, retain its Ready snapshots without an automatic retry loop.
 
 ### Prompt Projection
 
-Each User Turn projects as:
+Each included User Turn projects its original message followed by the native
+pairs that remain after deduplication:
 
 ```text
 user message containing original @paths
@@ -362,7 +382,8 @@ read function_call_output #2
 ```
 
 - Ready turns are excluded until selected for a Submitting batch.
-- Every selected User Turn retains its own message and ordered tool pairs.
+- Every selected User Turn retains its own message and the relative order of
+  emitted tool pairs.
 - A user-owned Tool Item has `provider_item_id = None` because the Provider did
   not originate it.
 - It has a non-empty persisted synthetic `call_id` used for native call/output
@@ -371,6 +392,29 @@ read function_call_output #2
   arguments.
 - Output is the exact bounded read result.
 - Replay never resolves paths or reads files.
+
+### Cross-Turn Snapshot Deduplication
+
+- Hash the complete raw source bytes with the existing `sha2` dependency from
+  the same buffer used for bounded read output. Carry the digest through the
+  typed scheduler result into optional `ToolItem::source_sha256` metadata.
+- Keep the complete bounded snapshot on every owning User Turn. Deduplication
+  changes Prompt Projection only; it does not reduce Session Record storage.
+- Walk included turns in order, tracking the latest user snapshot for each
+  normalized workspace-relative path. Omit its synthetic call/output pair only
+  when source hash, read options, and output all match. Keep the original text.
+- A changed version replaces the comparison baseline: A → B → A emits all
+  three versions. Distinct lexical paths and Sessions never share a baseline.
+- Provider-requested tools remain intact. An intervening Provider `write` or
+  `edit` invalidates the affected path; an unknown target clears the map.
+- Pending, Materializing, unselected Ready, and rejected turns cannot establish
+  a baseline. Build the map anew from the history included in each request.
+- Legacy snapshots without hashes emit normally. Never infer a whole-source
+  hash from bounded output. Replay and retries require no filesystem access.
+- Each later turn still reads under existing call, source-size, and output
+  limits. A failed read rejects the submission rather than reusing old content.
+- The earlier emitted copy still travels in each full-history request. This
+  prevents additional copies; it does not remove the original context.
 
 ### Interruption And Recovery
 
@@ -383,10 +427,21 @@ read function_call_output #2
 - When that Session next becomes active, Miso removes the Materializing turn
   durably and restores its text for explicit resubmission; it never rereads
   automatically.
-- Activation recovery returns the normalized Session and the ordered removed
-  User Turns. After checkpointing removal, the Agent emits the cleaned Session
-  snapshot before emitting restoration events, so text is never presented as
-  both a User Block and Composer content.
+- Rejection, cancellation, and activation recovery atomically remove the turn
+  and add its Turn ID and ordered text to `Session::pending_restorations`.
+  These records are excluded from conversation rendering and Provider prompts.
+- Emit the cleaned Session snapshot before a session-scoped ordered restoration
+  batch. The UI prepends restored text before the newer draft, deduplicates by
+  Session ID and Turn ID, and acknowledges only after insertion. It buffers
+  restoration while another submission awaits acceptance.
+- Delete restoration records durably only after acknowledgment. Duplicate
+  acknowledgments are harmless; delayed acknowledgments update the originating
+  Session without activating it. Failed delivery or acknowledgment leaves text
+  recoverable on activation.
+- After acknowledgment, restored Composer content is an ordinary unsaved draft.
+- Preparation and pending submission count as active work for Ctrl-C even after
+  a Provider error. An unaccepted User Block closes the stable scrollback prefix
+  so later lines cannot become committed ahead of it.
 - Ready turns retain immutable snapshots through switch, restart, and Provider
   startup failure.
 
@@ -405,22 +460,27 @@ AgentEvent::SubmissionAccepted {
     submission_id: SubmissionId,
 }
 
-AgentEvent::UserTurnRejected {
-    turn_id: TurnId,
-    items: Vec<String>,
+AgentEvent::SubmissionFailed {
+    submission_id: SubmissionId,
+    error: AgentError,
+}
+
+AgentEvent::UserTurnsRestored {
+    session_id: Uuid,
+    turns: Vec<RestoredUserTurn>,
     failures: Vec<FileReferenceFailure>,
 }
 
-AgentEvent::UserTurnRestored {
-    turn_id: TurnId,
-    items: Vec<String>,
+Command::AcknowledgeRestoration {
+    session_id: Uuid,
+    turn_ids: Vec<TurnId>,
 }
 ```
 
-- Acceptance means the Pending User Turn checkpoint succeeded, not that the
-  Provider accepted the turn.
-- `SubmissionId` correlation ends with `SubmissionAccepted`; accepted
-  submissions may later accumulate into one User Turn.
+- Acceptance means the enqueue checkpoint succeeded, not that the Provider
+  accepted the turn. A Ready append with references checkpoints as Materializing.
+- `SubmissionId` correlation ends with `SubmissionAccepted` or
+  `SubmissionFailed`; accepted submissions may accumulate into one User Turn.
 - Rejection and recovery restoration identify the durable accumulated User Turn
   rather than one of its accepted submissions.
 - Rejection identifies each original token and a concise existing
@@ -443,8 +503,14 @@ struct ToolItem {
     status: ToolStatus,
     input: String,
     output: Option<String>,
+    #[serde(default)]
+    source_sha256: Option<String>,
 }
 ```
+
+`Session::pending_restorations` is an ordered `Vec<RestoredUserTurn>` with a
+serde default of empty. Each record stores a Turn ID and ordered User Item text.
+Missing `source_sha256` defaults to `None` for existing records.
 
 Validation depends on ownership:
 
@@ -485,8 +551,9 @@ weakened.
 ### Stored Snapshots
 
 Persisted outputs make history reproducible and resume-safe but increase Session
-Record and Prompt Projection size. The 256 KiB aggregate cap bounds one User
-Turn without introducing another configuration setting.
+Record size. Prompt Projection omits unchanged repeated snapshots while keeping
+full stored outputs on each turn. The 256 KiB aggregate cap bounds one User Turn
+without introducing another configuration setting.
 
 ### Completed-Only Tool Persistence
 
@@ -527,7 +594,7 @@ contents into user prose when this contract is unavailable.
 - Parser tests cover boundaries, opening and closing punctuation, quoted paths,
   escaped literals, malformed input, control characters, and email-like text.
 - Picker tests prove unsupported quote/control-character paths are omitted.
-- Submission tests prove the Composer clears only after a required Pending
+- Submission tests prove the Composer clears only after the required enqueue
   checkpoint and failures preserve both rejected and newer text.
 - State tests cover every User Turn transition, incremental Steering
   materialization, closure after Provider selection and rollback, whole-turn
@@ -543,6 +610,13 @@ contents into user prose when this contract is unavailable.
 - Provider-start tests cover immutable multi-turn batches, first-event
   acceptance, startup rollback, immediate retry of existing Ready turns, and
   automatic retry when in-flight materialization becomes Ready.
+- Crash tests cover append checkpoints before reads and restoration checkpoints
+  before delivery and acknowledgment, including closed event channels.
+- Deduplication tests cover unchanged, changed, and A → B → A sources, changes
+  outside bounded output, aliases, multiple selected turns, legacy hashes,
+  Provider mutations, separate Sessions, and filesystem-free replay.
+- Provider failure tests cover error and EOF during user reads, cancellable
+  tools and committing mutations, and automatic next-turn submission.
 - Projection tests verify exact user/call/output ordering, absent user-owned
   provider IDs, stable synthetic call IDs, and filesystem-free replay.
 - UI tests verify uncommitted User Blocks, hidden user-owned reads, activity

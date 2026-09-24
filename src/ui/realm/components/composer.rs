@@ -154,6 +154,7 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
 }
 
 pub struct Composer {
+    locked: bool,
     component: TextArea<'static>,
     theme: UiTheme,
     line_count: usize,
@@ -163,6 +164,8 @@ pub struct Composer {
     cursor_index_hint: Option<usize>,
 }
 
+pub const COMPOSER_LOCKED_ATTR: &str = "miso.composer.locked";
+pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
 pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
@@ -269,6 +272,7 @@ impl Composer {
 
     pub fn with_theme(theme: UiTheme) -> Self {
         Self {
+            locked: false,
             component: Self::textarea(theme.clone()),
             theme,
             line_count: 1,
@@ -657,6 +661,27 @@ impl Component for Composer {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if attr == Attribute::Custom(COMPOSER_LOCKED_ATTR) {
+            if let AttrValue::Flag(locked) = value {
+                self.locked = locked;
+            }
+            return;
+        }
+        if attr == Attribute::Custom(COMPOSER_TEXT_ATTR) {
+            if let AttrValue::String(text) = value {
+                self.clear();
+                self.component.paste(&text);
+                self.line_count = Self::line_count_from_state(self.state()).unwrap_or(1);
+                self.cursor_index_hint = Some(text.chars().count());
+                self.cursor_column_hint =
+                    Some(text.rsplit('\n').next().unwrap_or_default().chars().count());
+            }
+            return;
+        }
+        if self.locked && attr == Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR) {
+            return;
+        }
+
         if attr == Attribute::Custom(COMPOSER_THEME_ATTR)
             && let AttrValue::String(theme_name) = value
         {
@@ -708,6 +733,12 @@ impl Component for Composer {
 
 impl AppComponent<UiMsg, AgentEvent> for Composer {
     fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
+        if self.locked {
+            return ev.as_keyboard().and_then(key_to_action).and_then(|action| {
+                matches!(action, ComposerAction::Interrupt).then_some(UiMsg::Interrupt)
+            });
+        }
+
         if let Event::Paste(text) = ev {
             let sanitized = sanitize_terminal_text(text);
             let previous_text = self.current_text();
@@ -885,6 +916,43 @@ mod tests {
 
     fn key_event(code: Key, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent { code, modifiers }
+    }
+
+    #[test]
+    fn locked_composer_preserves_text_and_only_allows_interrupt() {
+        let mut composer = Composer::new();
+        composer.on(&Event::Paste("submitted".into()));
+        composer.attr(
+            Attribute::Custom(COMPOSER_LOCKED_ATTR),
+            AttrValue::Flag(true),
+        );
+        assert_eq!(composer.on(&Event::Paste("more".into())), None);
+        assert_eq!(
+            composer.on(&Event::Keyboard(KeyEvent {
+                code: Key::Enter,
+                modifiers: KeyModifiers::NONE
+            })),
+            None
+        );
+        assert_eq!(
+            composer.on(&Event::Keyboard(KeyEvent {
+                code: Key::Char('x'),
+                modifiers: KeyModifiers::NONE
+            })),
+            None
+        );
+        assert_eq!(
+            composer.on(&Event::Keyboard(KeyEvent {
+                code: Key::Char('c'),
+                modifiers: KeyModifiers::CONTROL
+            })),
+            Some(UiMsg::Interrupt)
+        );
+        composer.attr(
+            Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
+            AttrValue::String("changed".into()),
+        );
+        assert_eq!(composer.current_text(), "submitted");
     }
 
     #[test]

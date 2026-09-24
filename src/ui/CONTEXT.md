@@ -101,6 +101,13 @@ _Avoid_: Config editor, provider discovery.
 The transient Status Area replacement that lets the user choose the live UI Theme.
 _Avoid_: Persistent settings screen, Agent control.
 
+## Operational Rules
+
+- Retain submitted Composer text and block edits, paste, picker replacement, and duplicate submission until its matching acceptance. Send failure or correlated submission failure preserves text and unlocks editing.
+- Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.
+- Pending submission and File Reference preparation count as active work for Ctrl-C. Show `Reading files...` during materialization, including preparation continuing after a Provider error.
+- Only Done User Blocks may enter Native Scrollback. An unaccepted User Block closes the stable prefix, so later lines cannot commit ahead of it. User-owned read Tool Items remain hidden.
+
 ## Diagram
 
 ### UI Rendering Flow

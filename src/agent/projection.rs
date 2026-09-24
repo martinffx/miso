@@ -1,8 +1,12 @@
+use std::collections::HashMap;
+
+use crate::agent::file_reference::normalize_path;
 use crate::agent::types::{
     AssistantTurn, Item, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurnStatus,
 };
 use crate::instructions::InstructionSet;
 use crate::prompt::{PLAN_MODE_ID, PromptMode, SystemContext};
+use crate::tool::ReadArguments;
 
 const MAX_TOOL_INPUT_CHARS: usize = 8_000;
 const MAX_TOOL_OUTPUT_CHARS: usize = 24_000;
@@ -95,6 +99,7 @@ fn all_tool_names() -> Vec<String> {
 
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     let mut prompt = Vec::new();
+    let mut snapshots = HashMap::new();
 
     for turn in &session.turns {
         match turn {
@@ -112,6 +117,21 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
                 }
                 for tool in user.tool_items() {
                     if let (Some(call_id), Some(output)) = (&tool.call_id, &tool.output) {
+                        if tool.name == "read"
+                            && let Ok(arguments) =
+                                serde_json::from_str::<ReadArguments>(&tool.input)
+                            && let Ok(path) = normalize_path(&arguments.path)
+                        {
+                            if let Some(hash) = tool.source_sha256.as_deref() {
+                                let snapshot =
+                                    (hash, arguments.offset, arguments.limit, output.as_str());
+                                if snapshots.insert(path, snapshot) == Some(snapshot) {
+                                    continue;
+                                }
+                            } else {
+                                snapshots.remove(&path);
+                            }
+                        }
                         prompt.push(PromptTurn::ToolCall {
                             call_id: call_id.clone(),
                             name: tool.name.clone(),
@@ -126,6 +146,32 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
             }
             Turn::Assistant(assistant) if assistant.status != TurnStatus::Streaming => {
                 prompt.extend(prompt_assistant_turns(assistant));
+                for item in &assistant.items {
+                    let Item::Tool(tool) = item else { continue };
+                    if !matches!(tool.name.as_str(), "write" | "edit")
+                        || matches!(
+                            tool.status,
+                            ToolItemStatus::Pending | ToolItemStatus::Running
+                        )
+                    {
+                        continue;
+                    }
+                    // Failed or cancelled mutations may still have changed a file before
+                    // their outcome became durable; conservatively invalidate reuse.
+                    let path = serde_json::from_str::<serde_json::Value>(&tool.input)
+                        .ok()
+                        .and_then(|arguments| {
+                            arguments
+                                .get("path")?
+                                .as_str()
+                                .and_then(|path| normalize_path(path).ok())
+                        });
+                    if let Some(path) = path {
+                        snapshots.remove(&path);
+                    } else {
+                        snapshots.clear();
+                    }
+                }
             }
             Turn::Assistant(_) | Turn::Summary(_) => {}
         }
@@ -307,6 +353,182 @@ mod tests {
         })
     }
 
+    fn snapshot_turn(path: &str, hash: Option<&str>, output: &str, status: UserTurnStatus) -> Turn {
+        let Turn::User(mut user) = user_turn(&format!("use @{path}"), status) else {
+            unreachable!()
+        };
+        user.tool_items.push(ToolItem {
+            id: Uuid::new_v4(),
+            provider_item_id: None,
+            call_id: Some(Uuid::new_v4().to_string()),
+            name: "read".to_string(),
+            input: serde_json::to_string(&crate::tool::ReadArguments::new(path)).unwrap(),
+            output: Some(output.to_string()),
+            source_sha256: hash.map(str::to_string),
+            status: ToolItemStatus::Completed,
+        });
+        Turn::User(user)
+    }
+
+    fn projected_outputs(turns: Vec<Turn>) -> Vec<String> {
+        prompt_turns_for_pending_call(&Session {
+            turns,
+            ..Session::default()
+        })
+        .into_iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::ToolOutput { output, .. } => Some(output),
+            _ => None,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn unchanged_snapshots_reuse_normalized_path_across_submitting_turns_and_replay() {
+        let session = Session {
+            turns: vec![
+                snapshot_turn("missing/file", Some("a"), "A", UserTurnStatus::Done),
+                snapshot_turn(
+                    "./missing//file",
+                    Some("a"),
+                    "A",
+                    UserTurnStatus::Submitting,
+                ),
+                snapshot_turn("missing/file", Some("a"), "A", UserTurnStatus::Submitting),
+            ],
+            ..Session::default()
+        };
+        let restored: Session =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        let prompt = prompt_turns_for_pending_call(&restored);
+        assert_eq!(prompt.len(), 5); // Three User messages and one call/output pair.
+        assert_eq!(
+            prompt
+                .iter()
+                .filter(|turn| matches!(turn, PromptTurn::User { .. }))
+                .count(),
+            3
+        );
+        assert_eq!(prompt, prompt_turns_for_pending_call(&session));
+    }
+
+    #[test]
+    fn file_versions_compare_with_latest_snapshot_including_reversions() {
+        assert_eq!(
+            projected_outputs(vec![
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Done),
+                snapshot_turn("file", Some("b"), "B", UserTurnStatus::Done),
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Submitting),
+            ]),
+            ["A", "B", "A"]
+        );
+    }
+
+    #[test]
+    fn snapshots_require_matching_options_output_and_whole_file_hash() {
+        let mut offset = snapshot_turn("file", Some("b"), "A", UserTurnStatus::Done);
+        let Turn::User(user) = &mut offset else {
+            unreachable!()
+        };
+        user.tool_items[0].input = r#"{"path":"file","offset":2,"limit":2000}"#.to_string();
+        let mut limit = snapshot_turn("file", Some("b"), "A", UserTurnStatus::Done);
+        let Turn::User(user) = &mut limit else {
+            unreachable!()
+        };
+        user.tool_items[0].input = r#"{"path":"file","offset":2,"limit":100}"#.to_string();
+        assert_eq!(
+            projected_outputs(vec![
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Done),
+                snapshot_turn("file", Some("b"), "A", UserTurnStatus::Done),
+                offset,
+                limit,
+                snapshot_turn("file", Some("b"), "A", UserTurnStatus::Done),
+                snapshot_turn(
+                    "file",
+                    Some("b"),
+                    "different rendering",
+                    UserTurnStatus::Submitting
+                ),
+            ]),
+            ["A", "A", "A", "A", "A", "different rendering"]
+        );
+    }
+
+    #[test]
+    fn legacy_snapshots_invalidate_reuse_and_distinct_paths_remain_distinct() {
+        assert_eq!(
+            projected_outputs(vec![
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Done),
+                snapshot_turn("file", None, "A", UserTurnStatus::Done),
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Done),
+                snapshot_turn("alias", Some("a"), "A", UserTurnStatus::Submitting),
+            ]),
+            ["A", "A", "A", "A"]
+        );
+        assert_eq!(
+            projected_outputs(vec![snapshot_turn(
+                "file",
+                Some("a"),
+                "A",
+                UserTurnStatus::Submitting
+            )]),
+            ["A"]
+        );
+    }
+
+    #[test]
+    fn excluded_turns_do_not_establish_or_replace_snapshot_baselines() {
+        assert_eq!(
+            projected_outputs(vec![
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Pending),
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Materializing),
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Ready),
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Done),
+                snapshot_turn("file", Some("b"), "B", UserTurnStatus::Ready),
+                snapshot_turn("file", Some("a"), "A", UserTurnStatus::Submitting),
+            ]),
+            ["A"]
+        );
+    }
+
+    #[test]
+    fn provider_mutations_invalidate_only_identifiable_paths() {
+        for (name, input, expected) in [
+            (
+                "write",
+                r#"{"path":"./file","content":"A"}"#,
+                vec!["A", "B", "written", "A"],
+            ),
+            (
+                "edit",
+                r#"{"path":"file","old_string":"A","new_string":"A"}"#,
+                vec!["A", "B", "written", "A"],
+            ),
+            ("write", "invalid", vec!["A", "B", "written", "A", "B"]),
+        ] {
+            let mutation = Item::Tool(ToolItem {
+                id: Uuid::new_v4(),
+                provider_item_id: None,
+                source_sha256: None,
+                call_id: Some("mutation".to_string()),
+                name: name.to_string(),
+                input: input.to_string(),
+                output: Some("written".to_string()),
+                status: ToolItemStatus::Completed,
+            });
+            assert_eq!(
+                projected_outputs(vec![
+                    snapshot_turn("file", Some("a"), "A", UserTurnStatus::Done),
+                    snapshot_turn("other", Some("b"), "B", UserTurnStatus::Done),
+                    assistant_turn(TurnStatus::Finalized, vec![mutation]),
+                    snapshot_turn("file", Some("a"), "A", UserTurnStatus::Submitting),
+                    snapshot_turn("other", Some("b"), "B", UserTurnStatus::Submitting),
+                ]),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn user_snapshots_project_as_ordered_native_pairs_without_rereading() {
         let mut turns = Vec::new();
@@ -339,6 +561,7 @@ mod tests {
                 user.tool_items.push(ToolItem {
                     id: Uuid::new_v4(),
                     provider_item_id: None,
+                    source_sha256: None,
                     call_id: Some(call_id.clone()),
                     name: "read".to_string(),
                     input: input.clone(),
@@ -477,6 +700,7 @@ mod tests {
                         Item::Tool(ToolItem {
                             id: Uuid::new_v4(),
                             provider_item_id: None,
+                            source_sha256: None,
                             call_id: None,
                             name: "approval".to_string(),
                             status: ToolItemStatus::Completed,
@@ -542,6 +766,7 @@ mod tests {
                         Item::Tool(ToolItem {
                             id: Uuid::new_v4(),
                             provider_item_id: None,
+                            source_sha256: None,
                             call_id: None,
                             name: "bash".to_string(),
                             status: ToolItemStatus::Running,
@@ -671,6 +896,7 @@ mod tests {
                         Item::Tool(ToolItem {
                             id: Uuid::new_v4(),
                             provider_item_id: None,
+                            source_sha256: None,
                             call_id: None,
                             name: "bash".to_string(),
                             status: ToolItemStatus::Completed,
@@ -712,6 +938,7 @@ mod tests {
                 vec![Item::Tool(ToolItem {
                     id: Uuid::new_v4(),
                     provider_item_id: None,
+                    source_sha256: None,
                     call_id: None,
                     name: "read".to_string(),
                     status: ToolItemStatus::Completed,
@@ -741,6 +968,7 @@ mod tests {
                     Item::Tool(ToolItem {
                         id: Uuid::new_v4(),
                         provider_item_id: Some("fc_1".to_string()),
+                        source_sha256: None,
                         call_id: Some("call_1".to_string()),
                         name: "read".to_string(),
                         status: ToolItemStatus::Completed,
@@ -751,6 +979,7 @@ mod tests {
                     Item::Tool(ToolItem {
                         id: Uuid::new_v4(),
                         provider_item_id: Some("fc_2".to_string()),
+                        source_sha256: None,
                         call_id: Some("call_2".to_string()),
                         name: "write".to_string(),
                         status: ToolItemStatus::Failed,

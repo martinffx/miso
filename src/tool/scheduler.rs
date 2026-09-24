@@ -1,7 +1,7 @@
 use crate::agent::types::ItemId;
 use crate::tool::{
-    ResolvedPath, ToolArguments, ToolEffect, ToolFailure, edit_file_with_cancellation, read_file,
-    write_file_with_cancellation,
+    ResolvedPath, ToolArguments, ToolEffect, ToolFailure, edit_file_with_cancellation,
+    read_file_with_metadata, write_file_with_cancellation,
 };
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
@@ -13,7 +13,28 @@ use std::sync::{
 };
 use tokio::task::JoinSet;
 
-pub(crate) type ToolResult = Result<String, ToolFailure>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolOutput {
+    pub(crate) text: String,
+    pub(crate) source_sha256: Option<String>,
+}
+
+impl From<String> for ToolOutput {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            source_sha256: None,
+        }
+    }
+}
+
+impl From<&str> for ToolOutput {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+pub(crate) type ToolResult = Result<ToolOutput, ToolFailure>;
 
 const ACTIVE: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -245,6 +266,54 @@ impl Scheduler {
         }
     }
 
+    pub(crate) fn cancel_provider_tools(&mut self) {
+        if let Some(active) = &mut self.active
+            && active.work == SchedulerWork::ProviderTool
+        {
+            for (_, cancellation) in active.running.values() {
+                cancellation.cancel();
+            }
+            self.events.extend(
+                std::mem::take(&mut active.pending)
+                    .into_iter()
+                    .map(|invocation| cancelled_event(invocation, active.work)),
+            );
+            let starting = std::mem::take(&mut active.starting);
+            self.events.retain(|event| {
+                !matches!(event,
+                SchedulerEvent::Started { item_id, .. } if starting.contains_key(item_id))
+            });
+            self.events.extend(
+                starting
+                    .into_values()
+                    .map(|(_, _, invocation)| cancelled_event(invocation, active.work)),
+            );
+            if active.running.is_empty() {
+                self.active = None;
+            }
+        }
+        while let Some(mut phase) = self.queued.pop_front() {
+            self.events.extend(
+                phase
+                    .pending
+                    .drain(..)
+                    .map(|invocation| cancelled_event(invocation, phase.work)),
+            );
+        }
+        self.start_next_phase();
+    }
+
+    pub(crate) fn has_provider_work(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|phase| phase.work == SchedulerWork::ProviderTool)
+            || !self.queued.is_empty()
+            || self
+                .events
+                .iter()
+                .any(|event| !event.is_user_materialization())
+    }
+
     pub(crate) async fn next_event(&mut self) -> Option<SchedulerEvent> {
         if !self.events.is_empty() {
             return self.pop_event();
@@ -428,9 +497,9 @@ fn execute_tool(
     edit_result_bytes: usize,
 ) -> ToolResult {
     match arguments {
-        ToolArguments::Read(arguments) => read_file(&arguments, &path),
+        ToolArguments::Read(arguments) => read_file_with_metadata(&arguments, &path),
         ToolArguments::Write(arguments) => {
-            write_file_with_cancellation(&arguments, &path, cancellation)
+            write_file_with_cancellation(&arguments, &path, cancellation).map(Into::into)
         }
         ToolArguments::Edit(arguments) => edit_file_with_cancellation(
             &arguments,
@@ -438,7 +507,8 @@ fn execute_tool(
             cancellation,
             edit_source_bytes,
             edit_result_bytes,
-        ),
+        )
+        .map(Into::into),
     }
 }
 
@@ -453,7 +523,7 @@ mod tests {
         sequence: usize,
         effect: ToolEffect,
         mutation_key: Option<&str>,
-        run: impl FnOnce() -> ToolResult + Send + 'static,
+        run: impl FnOnce() -> Result<String, ToolFailure> + Send + 'static,
     ) -> ToolInvocation {
         ToolInvocation {
             sequence,
@@ -461,7 +531,7 @@ mod tests {
             effect,
             mutation_key: mutation_key.map(PathBuf::from),
             cancellation: ToolCancellation::new(),
-            run: Box::new(move |_| run()),
+            run: Box::new(move |_| run().map(Into::into)),
         }
     }
 
@@ -471,6 +541,172 @@ mod tests {
             assert!(scheduler.acknowledge_started(*item_id));
         }
         event
+    }
+
+    #[tokio::test]
+    async fn provider_cancellation_preserves_user_work_and_discards_unstarted_provider_work() {
+        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
+        scheduler.admit(invocation(0, ToolEffect::Read, None, || {
+            panic!("must not run")
+        }));
+        scheduler.admit(invocation(1, ToolEffect::Read, None, || {
+            panic!("must not run")
+        }));
+        scheduler.admit(invocation(2, ToolEffect::Mutation, Some("file"), || {
+            panic!("must not run")
+        }));
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(3, ToolEffect::Read, None, || Ok(
+                    "user".into()
+                )))
+                .is_ok()
+        );
+        scheduler.cancel_provider_tools();
+        scheduler.cancel_provider_tools();
+        assert!(scheduler.has_provider_work());
+        let mut cancelled = Vec::new();
+        let mut user_finished = false;
+        while let Some(event) = next_scheduler_event(&mut scheduler).await {
+            match event {
+                SchedulerEvent::Finished {
+                    sequence,
+                    result: Err(ToolFailure::Cancelled),
+                    work: SchedulerWork::ProviderTool,
+                    ..
+                } => cancelled.push(sequence),
+                SchedulerEvent::Started {
+                    work: SchedulerWork::UserMaterialization,
+                    ..
+                } => {}
+                SchedulerEvent::Finished {
+                    result: Ok(_),
+                    work: SchedulerWork::UserMaterialization,
+                    ..
+                } => user_finished = true,
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        cancelled.sort_unstable();
+        assert_eq!(cancelled, [0, 1, 2]);
+        assert!(user_finished);
+        assert!(!scheduler.has_provider_work());
+        scheduler.admit(invocation(4, ToolEffect::Read, None, || {
+            Ok("new provider".into())
+        }));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 4, .. })
+        ));
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Finished { result: Ok(_), .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn provider_cancellation_preserves_running_user_reads_and_their_pending_events() {
+        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::new(2).unwrap());
+        let (release, wait) = mpsc::channel();
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(0, ToolEffect::Read, None, move || {
+                    wait.recv().unwrap();
+                    Ok("running user".into())
+                }))
+                .is_ok()
+        );
+        assert!(
+            scheduler
+                .admit_user_materialization(invocation(1, ToolEffect::Read, None, || Ok(
+                    "starting user".into()
+                )))
+                .is_ok()
+        );
+        assert!(matches!(
+            next_scheduler_event(&mut scheduler).await,
+            Some(SchedulerEvent::Started { sequence: 0, .. })
+        ));
+        scheduler.admit(invocation(2, ToolEffect::Read, None, || {
+            panic!("cancelled provider")
+        }));
+        scheduler.cancel_provider_tools();
+        assert!(!scheduler.cancelled);
+        release.send(()).unwrap();
+        let mut finished = Vec::new();
+        while let Some(event) = next_scheduler_event(&mut scheduler).await {
+            if let SchedulerEvent::Finished {
+                sequence, result, ..
+            } = event
+            {
+                assert_eq!(result.is_ok(), sequence != 2);
+                finished.push(sequence);
+            }
+        }
+        finished.sort_unstable();
+        assert_eq!(finished, [0, 1, 2]);
+        assert!(!scheduler.has_provider_work());
+    }
+
+    #[tokio::test]
+    async fn provider_cancellation_drains_running_tools_and_keeps_committing_results() {
+        for committing in [false, true] {
+            let mut scheduler = Scheduler::new();
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release, wait) = mpsc::channel();
+            let mut provider = invocation(0, ToolEffect::Mutation, Some("file"), || unreachable!());
+            provider.run = Box::new(move |cancellation| {
+                if committing {
+                    cancellation.begin_commit()?;
+                }
+                entered_tx.send(()).unwrap();
+                wait.recv().unwrap();
+                Ok("actual mutation result".into())
+            });
+            scheduler.admit(provider);
+            assert!(matches!(
+                next_scheduler_event(&mut scheduler).await,
+                Some(SchedulerEvent::Started { sequence: 0, .. })
+            ));
+            entered_rx.recv().unwrap();
+            assert!(
+                scheduler
+                    .admit_user_materialization(invocation(1, ToolEffect::Read, None, || Ok(
+                        "user".into()
+                    )))
+                    .is_ok()
+            );
+            scheduler.cancel_provider_tools();
+            assert!(scheduler.has_provider_work());
+            release.send(()).unwrap();
+            let Some(SchedulerEvent::Finished {
+                result,
+                sequence: 0,
+                ..
+            }) = next_scheduler_event(&mut scheduler).await
+            else {
+                panic!("expected provider completion");
+            };
+            if committing {
+                assert_eq!(result, Ok("actual mutation result".into()));
+            } else {
+                assert_eq!(result, Err(ToolFailure::Cancelled));
+            }
+            assert!(!scheduler.has_provider_work());
+            assert!(matches!(
+                next_scheduler_event(&mut scheduler).await,
+                Some(SchedulerEvent::Started { sequence: 1, .. })
+            ));
+            assert!(matches!(
+                next_scheduler_event(&mut scheduler).await,
+                Some(SchedulerEvent::Finished {
+                    sequence: 1,
+                    result: Ok(_),
+                    ..
+                })
+            ));
+            assert_eq!(scheduler.next_event().await, None);
+        }
     }
 
     #[test]

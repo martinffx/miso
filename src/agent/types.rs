@@ -15,6 +15,8 @@ pub type ItemId = Uuid;
 pub struct Session {
     pub(crate) id: Uuid,
     pub(crate) turns: Vec<Turn>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pending_restorations: Vec<RestoredUserTurn>,
     #[serde(skip, default)]
     pub(crate) settings: CallSettings,
     #[serde(skip, default)]
@@ -70,10 +72,10 @@ pub struct UserItem {
     pub(crate) text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RestoredUserTurn {
-    pub(crate) turn_id: TurnId,
-    pub(crate) items: Vec<String>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoredUserTurn {
+    pub turn_id: TurnId,
+    pub items: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -131,6 +133,8 @@ pub struct ToolItem {
     pub(crate) status: ToolItemStatus,
     pub(crate) input: String,
     pub(crate) output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_sha256: Option<String>,
 }
 
 impl ToolItem {
@@ -345,6 +349,7 @@ impl Default for Session {
             settings: CallSettings::default(),
             open_accumulation_turn_id: None,
             submitting_batch: Vec::new(),
+            pending_restorations: Vec::new(),
         }
     }
 }
@@ -379,6 +384,15 @@ impl Session {
 
     pub fn turns(&self) -> &[Turn] {
         &self.turns
+    }
+
+    pub fn pending_restorations(&self) -> &[RestoredUserTurn] {
+        &self.pending_restorations
+    }
+
+    pub(crate) fn acknowledge_restorations(&mut self, turn_ids: &[TurnId]) {
+        self.pending_restorations
+            .retain(|turn| !turn_ids.contains(&turn.turn_id));
     }
 
     pub fn open_accumulation_turn_id(&self) -> Option<TurnId> {
@@ -542,7 +556,15 @@ impl Session {
     }
 
     pub fn mark_user_turn_ready(&mut self, turn_id: TurnId) -> Result<(), UserTurnUpdateError> {
-        self.transition_user_turn(turn_id, UserTurnStatus::Pending, UserTurnStatus::Ready)
+        let user = self.user_turn_mut(turn_id)?;
+        if !matches!(
+            user.status,
+            UserTurnStatus::Pending | UserTurnStatus::Materializing
+        ) {
+            return Err(UserTurnUpdateError::InvalidUserTurnStatus);
+        }
+        user.status = UserTurnStatus::Ready;
+        Ok(())
     }
 
     pub fn reject_user_turn(
@@ -565,6 +587,10 @@ impl Session {
         if self.open_accumulation_turn_id == Some(turn_id) {
             self.open_accumulation_turn_id = None;
         }
+        self.pending_restorations.push(RestoredUserTurn {
+            turn_id,
+            items: user.items.iter().map(|item| item.text.clone()).collect(),
+        });
         Ok(user.items)
     }
 
@@ -643,6 +669,7 @@ impl Session {
         if !restored.is_empty() {
             self.open_accumulation_turn_id = None;
         }
+        self.pending_restorations.extend(restored.iter().cloned());
         restored
     }
 
@@ -791,6 +818,7 @@ impl Session {
         let id = Uuid::new_v4();
         assistant.items.push(Item::Tool(ToolItem {
             id,
+            source_sha256: None,
             provider_item_id: None,
             call_id: None,
             name: name.into(),
@@ -824,6 +852,7 @@ impl Session {
         let id = Uuid::new_v4();
         assistant.items.push(Item::Tool(ToolItem {
             id,
+            source_sha256: None,
             provider_item_id: Some(provider_item_id),
             call_id: Some(call_id),
             name: name.into(),
@@ -1190,20 +1219,6 @@ impl Session {
         })
     }
 
-    fn transition_user_turn(
-        &mut self,
-        turn_id: TurnId,
-        from: UserTurnStatus,
-        to: UserTurnStatus,
-    ) -> Result<(), UserTurnUpdateError> {
-        let user = self.user_turn_mut(turn_id)?;
-        if user.status != from {
-            return Err(UserTurnUpdateError::InvalidUserTurnStatus);
-        }
-        user.status = to;
-        Ok(())
-    }
-
     fn transition_submitting_batch(
         &mut self,
         turn_ids: &[TurnId],
@@ -1464,6 +1479,7 @@ mod tests {
             id,
             Item::Tool(ToolItem {
                 id,
+                source_sha256: None,
                 provider_item_id: None,
                 call_id: None,
                 name: "approval".to_string(),
@@ -1477,6 +1493,7 @@ mod tests {
     fn user_read_tool_item(call_id: &str) -> ToolItem {
         ToolItem {
             id: Uuid::new_v4(),
+            source_sha256: None,
             provider_item_id: None,
             call_id: Some(call_id.to_string()),
             name: "read".to_string(),
@@ -1489,6 +1506,7 @@ mod tests {
     fn provider_tool_item(call_id: &str) -> Item {
         Item::Tool(ToolItem {
             id: Uuid::new_v4(),
+            source_sha256: None,
             provider_item_id: Some("fc_1".to_string()),
             call_id: Some(call_id.to_string()),
             name: "read".to_string(),
@@ -1576,6 +1594,7 @@ mod tests {
             settings: CallSettings::with_model("openai/gpt-5.5"),
             open_accumulation_turn_id: None,
             submitting_batch: Vec::new(),
+            pending_restorations: Vec::new(),
         };
 
         let json = serde_json::to_string(&session).unwrap();
@@ -1965,6 +1984,7 @@ mod tests {
                 tool_items: vec![
                     ToolItem {
                         id: Uuid::new_v4(),
+                        source_sha256: None,
                         provider_item_id: None,
                         call_id: Some("user_read_1".to_string()),
                         name: "read".to_string(),
@@ -1974,6 +1994,7 @@ mod tests {
                     },
                     ToolItem {
                         id: Uuid::new_v4(),
+                        source_sha256: None,
                         provider_item_id: None,
                         call_id: Some("user_read_1".to_string()),
                         name: "read".to_string(),
@@ -2460,6 +2481,7 @@ mod tests {
                     response_item("hello"),
                     Item::Tool(ToolItem {
                         id: Uuid::new_v4(),
+                        source_sha256: None,
                         provider_item_id: None,
                         call_id: None,
                         name: "bash".to_string(),

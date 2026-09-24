@@ -413,8 +413,8 @@ async fn wait_for_snapshot(
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnRejected { .. }
-                | AgentEvent::UserTurnRestored { .. },
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected snapshot"),
@@ -431,8 +431,8 @@ async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -
         }
         Ok(Some(
             AgentEvent::SubmissionAccepted { .. }
-            | AgentEvent::UserTurnRejected { .. }
-            | AgentEvent::UserTurnRestored { .. },
+            | AgentEvent::UserTurnsRestored { .. }
+            | AgentEvent::SubmissionFailed { .. },
         )) => panic!("unexpected User Turn event before snapshot"),
         Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
         Ok(None) => panic!("Event channel closed before expected snapshot"),
@@ -462,8 +462,8 @@ async fn wait_for_error(
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnRejected { .. }
-                | AgentEvent::UserTurnRestored { .. },
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(None) => panic!("Event channel closed before expected error"),
             Err(_) => panic!("Timed out waiting for expected agent error"),
@@ -487,8 +487,8 @@ async fn wait_for_mode_changed(
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnRejected { .. }
-                | AgentEvent::UserTurnRestored { .. },
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected mode change"),
@@ -510,7 +510,9 @@ async fn wait_for_submission_accepted(
             }
             Ok(Some(AgentEvent::SubmissionAccepted { .. } | AgentEvent::SessionSnapshot(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
-            Ok(Some(AgentEvent::UserTurnRejected { .. } | AgentEvent::UserTurnRestored { .. })) => {
+            Ok(Some(
+                AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. },
+            )) => {
                 panic!("unexpected User Turn event before submission acceptance")
             }
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
@@ -546,8 +548,8 @@ async fn wait_for_error_and_snapshot(
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnRejected { .. }
-                | AgentEvent::UserTurnRestored { .. },
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(_))) => saw_error = true,
             Ok(None) => panic!("Event channel closed before expected error and snapshot"),
@@ -3542,9 +3544,13 @@ async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
     assert!(snapshot.turns().is_empty());
     assert_eq!(
         restored,
-        AgentEvent::UserTurnRestored {
-            turn_id,
-            items: vec!["first".to_string(), "second".to_string()],
+        AgentEvent::UserTurnsRestored {
+            session_id: snapshot.id(),
+            turns: vec![miso::agent::types::RestoredUserTurn {
+                turn_id,
+                items: vec!["first".to_string(), "second".to_string()]
+            }],
+            failures: vec![],
         }
     );
 }
@@ -4144,9 +4150,13 @@ async fn switching_sessions_emits_cleaned_snapshot_before_restored_turn() {
     assert!(snapshot.turns().is_empty());
     assert_eq!(
         restored,
-        AgentEvent::UserTurnRestored {
-            turn_id,
-            items: vec!["restore me".to_string()],
+        AgentEvent::UserTurnsRestored {
+            session_id: next_id,
+            turns: vec![miso::agent::types::RestoredUserTurn {
+                turn_id,
+                items: vec!["restore me".to_string()]
+            }],
+            failures: vec![],
         }
     );
 }
@@ -4310,8 +4320,8 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnRejected { .. }
-                | AgentEvent::UserTurnRestored { .. },
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("event channel closed before new session completed"),
@@ -5371,15 +5381,15 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
 
     assert_eq!(store.read(removed.id()).unwrap().session, removed);
     match rejection {
-        AgentEvent::UserTurnRejected {
-            turn_id: rejected_id,
-            items,
-            failures,
+        AgentEvent::UserTurnsRestored {
+            turns, failures, ..
         } => {
-            assert_eq!(rejected_id, turn_id);
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0].turn_id, turn_id);
+            let items = &turns[0].items;
             assert_eq!(
                 items,
-                vec!["keep this text and missing @does-not-exist.txt"]
+                &vec!["keep this text and missing @does-not-exist.txt"]
             );
             assert_eq!(failures.len(), 1);
         }
@@ -5470,7 +5480,9 @@ async fn enqueue_checkpoint_failure_emits_no_acceptance_or_provider_call() {
     let event = event_rx.recv().await.unwrap();
     let result = handle.await.unwrap();
 
-    assert!(matches!(event, AgentEvent::Error(_)));
+    assert!(
+        matches!(event, AgentEvent::SubmissionFailed {submission_id: id, ..} if id == submission_id)
+    );
     assert!(result.is_err());
     assert!(event_rx.try_recv().is_err());
     assert!(observations.prompts.lock().unwrap().is_empty());
@@ -5730,8 +5742,11 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
     ));
     let restored = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while let Some(event) = event_rx.recv().await {
-            if let AgentEvent::UserTurnRestored { items, .. } = event {
-                return items;
+            if let AgentEvent::UserTurnsRestored { turns, .. } = event {
+                return turns
+                    .into_iter()
+                    .flat_map(|turn| turn.items)
+                    .collect::<Vec<_>>();
             }
         }
         panic!("missing restoration")
@@ -5800,7 +5815,7 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     while let Ok(event) = event_rx.try_recv() {
         assert!(!matches!(
             event,
-            AgentEvent::UserTurnRejected { .. } | AgentEvent::UserTurnRestored { .. }
+            AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. }
         ));
     }
     let (recovered_runtime, recovered) = start_runtime_with_settings(
@@ -5827,7 +5842,7 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
         Some(AgentEvent::SessionSnapshot(_))
     ));
     assert!(
-        matches!(events_rx.recv().await, Some(AgentEvent::UserTurnRestored { items, .. }) if items == vec!["read @context.txt"])
+        matches!(events_rx.recv().await, Some(AgentEvent::UserTurnsRestored { turns, .. }) if turns.len() == 1 && turns[0].items == vec!["read @context.txt"])
     );
 }
 
@@ -5884,7 +5899,7 @@ async fn switch_materialization_preserves_old_text_and_does_not_change_target() 
     while let Ok(event) = event_rx.try_recv() {
         assert!(!matches!(
             event,
-            AgentEvent::UserTurnRejected { .. } | AgentEvent::UserTurnRestored { .. }
+            AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. }
         ));
     }
     let (recovered_runtime, recovered) = start_runtime_with_settings(
@@ -5911,7 +5926,7 @@ async fn switch_materialization_preserves_old_text_and_does_not_change_target() 
         Some(AgentEvent::SessionSnapshot(_))
     ));
     assert!(
-        matches!(events_rx.recv().await, Some(AgentEvent::UserTurnRestored { items, .. }) if items == vec!["read @context.txt"])
+        matches!(events_rx.recv().await, Some(AgentEvent::UserTurnsRestored { turns, .. }) if turns.len() == 1 && turns[0].items == vec!["read @context.txt"])
     );
 }
 

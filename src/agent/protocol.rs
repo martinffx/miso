@@ -1,4 +1,4 @@
-use crate::agent::types::{ItemId, Session, TurnId, UserMessage};
+use crate::agent::types::{ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
 
@@ -34,6 +34,11 @@ pub enum Command {
         submission_id: SubmissionId,
         message: UserMessage,
     },
+    /// Confirm that restored text was installed in the Composer.
+    AcknowledgeRestoration {
+        session_id: Uuid,
+        turn_ids: Vec<TurnId>,
+    },
     /// Answer a tool or assistant user-input request explicitly.
     ToolResponse {
         tool_item_id: ItemId,
@@ -61,16 +66,19 @@ pub enum AgentEvent {
     SessionSnapshot(Session),
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
-    /// A submission was durably stored as a Pending User Turn.
+    /// Submitted text and its preparation state were durably stored.
     SubmissionAccepted { submission_id: SubmissionId },
-    /// Materialization rejected an entire User Turn.
-    UserTurnRejected {
-        turn_id: TurnId,
-        items: Vec<String>,
+    /// A submission could not be durably accepted.
+    SubmissionFailed {
+        submission_id: SubmissionId,
+        error: AgentError,
+    },
+    /// Ordered text to restore after rejection, cancellation, or recovery.
+    UserTurnsRestored {
+        session_id: Uuid,
+        turns: Vec<RestoredUserTurn>,
         failures: Vec<FileReferenceFailure>,
     },
-    /// Recovery restored an interrupted User Turn for explicit resubmission.
-    UserTurnRestored { turn_id: TurnId, items: Vec<String> },
     // ApprovalRequest is stubbed for v2
     /// Something went wrong.
     Error(AgentError),
@@ -153,17 +161,24 @@ mod tests {
         let _ = AgentEvent::SubmissionAccepted {
             submission_id: Uuid::nil(),
         };
-        let _ = AgentEvent::UserTurnRejected {
-            turn_id: Uuid::nil(),
-            items: vec!["hello".to_string()],
+        let _ = AgentEvent::UserTurnsRestored {
+            session_id: Uuid::nil(),
+            turns: vec![RestoredUserTurn {
+                turn_id: Uuid::nil(),
+                items: vec!["hello".to_string()],
+            }],
             failures: vec![FileReferenceFailure {
                 token: "@missing.rs".to_string(),
                 reason: FileReferenceFailureReason::MissingFile,
             }],
         };
-        let _ = AgentEvent::UserTurnRestored {
-            turn_id: Uuid::nil(),
-            items: vec!["hello".to_string()],
+        let _ = AgentEvent::UserTurnsRestored {
+            session_id: Uuid::nil(),
+            turns: vec![RestoredUserTurn {
+                turn_id: Uuid::nil(),
+                items: vec!["hello".to_string()],
+            }],
+            failures: vec![],
         };
         let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
     }
@@ -185,15 +200,18 @@ mod tests {
             token: "@missing.rs".to_string(),
             reason: FileReferenceFailureReason::MissingFile,
         };
-        let event = AgentEvent::UserTurnRejected {
-            turn_id: Uuid::nil(),
-            items: vec!["read @missing.rs".to_string()],
+        let event = AgentEvent::UserTurnsRestored {
+            session_id: Uuid::nil(),
+            turns: vec![RestoredUserTurn {
+                turn_id: Uuid::nil(),
+                items: vec!["read @missing.rs".to_string()],
+            }],
             failures: vec![failure.clone()],
         };
 
         assert!(matches!(
             event,
-            AgentEvent::UserTurnRejected { failures, .. } if failures == vec![failure]
+            AgentEvent::UserTurnsRestored { failures, .. } if failures == vec![failure]
         ));
     }
 

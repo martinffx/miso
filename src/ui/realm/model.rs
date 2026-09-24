@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{
@@ -6,9 +7,12 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::agent::protocol::{AgentEvent, Command};
-use crate::agent::types::{Item, ReasoningItemStatus, Session, UserMessage};
+use crate::agent::protocol::{AgentEvent, Command, FileReferenceFailureReason};
+use crate::agent::types::{
+    Item, ReasoningItemStatus, RestoredUserTurn, Session, Turn, UserMessage, UserTurnStatus,
+};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
+use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_TEXT_ATTR};
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
     COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
@@ -168,6 +172,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     command_sink: Option<AgentCommandSink>,
     agent_events: Option<AgentEventSource>,
     latest_session: Option<Session>,
+    pending_submission: Option<uuid::Uuid>,
+    agent_disconnected: bool,
+    buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
+    inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
     projection: RenderProjection,
     turn: TurnSummary,
     status_tick: usize,
@@ -274,6 +282,10 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            pending_submission: None,
+            agent_disconnected: false,
+            buffered_restorations: Vec::new(),
+            inserted_restorations: HashSet::new(),
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -313,6 +325,10 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            pending_submission: None,
+            agent_disconnected: false,
+            buffered_restorations: Vec::new(),
+            inserted_restorations: HashSet::new(),
             projection: RenderProjection::default(),
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -387,6 +403,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn activity_text(&self) -> String {
+        if self.agent_disconnected {
+            return String::new();
+        }
+        if self.is_materializing() {
+            return "Reading files...".into();
+        }
         match &self.turn {
             TurnSummary::Streaming => {
                 crate::ui::realm::thinking_indicator::live_activity_status(self.status_tick)
@@ -411,6 +433,7 @@ impl<T: MisoTerminal> Model<T> {
         if session.is_in_flight()
             || session.has_pending_user_turn()
             || session.has_submitting_user_turn()
+            || session.turns.iter().any(|turn| matches!(turn, Turn::User(user) if matches!(user.status, UserTurnStatus::Materializing | UserTurnStatus::Ready)))
         {
             TurnSummary::Streaming
         } else if session.has_active_assistant_turn() {
@@ -502,7 +525,18 @@ impl<T: MisoTerminal> Model<T> {
         }
 
         if drain.disconnected {
-            self.quit = true;
+            self.agent_events = None;
+            self.agent_disconnected = true;
+            self.finish_submission(false);
+            if self.composer_text().is_empty() {
+                self.quit = true;
+            } else {
+                if !matches!(self.turn, TurnSummary::Error(_)) {
+                    self.turn = TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into());
+                }
+                self.refresh_activity();
+                self.refresh_status();
+            }
         }
 
         drained
@@ -698,11 +732,58 @@ impl<T: MisoTerminal> Model<T> {
                 self.selection_metadata.current_mode = mode_id;
                 self.redraw = true;
             }
-            UiMsg::Agent(
-                AgentEvent::SubmissionAccepted { .. }
-                | AgentEvent::UserTurnRejected { .. }
-                | AgentEvent::UserTurnRestored { .. },
-            ) => {}
+            UiMsg::Agent(AgentEvent::SubmissionAccepted { submission_id }) => {
+                if self.pending_submission == Some(submission_id) {
+                    self.finish_submission(true);
+                }
+            }
+            UiMsg::Agent(AgentEvent::SubmissionFailed {
+                submission_id,
+                error,
+            }) => {
+                if self.pending_submission == Some(submission_id) {
+                    self.finish_submission(false);
+                    self.update(UiMsg::Agent(AgentEvent::Error(error)));
+                }
+            }
+            UiMsg::Agent(AgentEvent::UserTurnsRestored {
+                session_id,
+                turns,
+                failures,
+            }) => {
+                self.buffered_restorations.push((session_id, turns));
+                self.flush_restorations();
+                if !failures.is_empty() {
+                    self.turn = TurnSummary::Error(
+                        failures
+                            .iter()
+                            .map(|failure| {
+                                format!(
+                                    "{}: {}",
+                                    failure.token,
+                                    match failure.reason {
+                                        FileReferenceFailureReason::InvalidPath => "invalid path",
+                                        FileReferenceFailureReason::OutsideWorkspace =>
+                                            "outside workspace",
+                                        FileReferenceFailureReason::MissingFile => "file not found",
+                                        FileReferenceFailureReason::NotAFile => "not a file",
+                                        FileReferenceFailureReason::InvalidUtf8 => "not UTF-8 text",
+                                        FileReferenceFailureReason::TooLarge => "file too large",
+                                        FileReferenceFailureReason::ReadFailed => "read failed",
+                                        FileReferenceFailureReason::CallLimitExceeded =>
+                                            "too many file references",
+                                        FileReferenceFailureReason::AggregateLimitExceeded =>
+                                            "combined file output too large",
+                                    }
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    );
+                    self.refresh_status();
+                }
+                self.redraw = true;
+            }
             UiMsg::Agent(AgentEvent::Error(err)) => {
                 self.turn = TurnSummary::Error(err.to_string());
                 self.refresh_activity();
@@ -713,7 +794,82 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
+    fn set_composer_locked(&mut self, locked: bool) {
+        let _ = self.app.attr(
+            &Id::Composer,
+            Attribute::Custom(COMPOSER_LOCKED_ATTR),
+            AttrValue::Flag(locked),
+        );
+    }
+
+    fn finish_submission(&mut self, accepted: bool) {
+        if self.pending_submission.take().is_some() {
+            self.set_composer_locked(false);
+            if accepted {
+                self.clear_composer();
+            }
+        }
+        self.flush_restorations();
+        self.redraw = true;
+    }
+
+    fn flush_restorations(&mut self) {
+        if self.pending_submission.is_some() {
+            return;
+        }
+        let batches = std::mem::take(&mut self.buffered_restorations);
+        let mut text = Vec::new();
+        let mut newly_inserted = Vec::new();
+        for (session_id, turns) in &batches {
+            for turn in turns {
+                if self
+                    .inserted_restorations
+                    .insert((*session_id, turn.turn_id))
+                {
+                    newly_inserted.push((*session_id, turn.turn_id));
+                    text.extend(turn.items.iter().cloned());
+                }
+            }
+        }
+        if !text.is_empty() {
+            let draft = self.composer_text();
+            if !draft.is_empty() {
+                text.push(draft);
+            }
+            if self
+                .app
+                .attr(
+                    &Id::Composer,
+                    Attribute::Custom(COMPOSER_TEXT_ATTR),
+                    AttrValue::String(text.join("\n\n")),
+                )
+                .is_err()
+            {
+                for key in newly_inserted {
+                    self.inserted_restorations.remove(&key);
+                }
+                self.buffered_restorations = batches;
+                return;
+            }
+            self.composer_line_count = self.composer_text().split('\n').count();
+        }
+        for (session_id, turns) in batches {
+            self.send_agent_command_or_error(Command::AcknowledgeRestoration {
+                session_id,
+                turn_ids: turns.iter().map(|turn| turn.turn_id).collect(),
+            });
+        }
+    }
+
+    fn is_materializing(&self) -> bool {
+        self.latest_session.as_ref().is_some_and(|session| session.turns.iter().any(|turn| matches!(turn, Turn::User(user) if user.status == UserTurnStatus::Materializing)))
+    }
+
     fn submit_composer(&mut self, text: String) {
+        if self.pending_submission.is_some() {
+            return;
+        }
+
         if let Some(outcome) = dispatch(&text) {
             if self.apply_slash_outcome(outcome) {
                 self.clear_composer();
@@ -727,15 +883,18 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         self.last_interrupt = None;
+        let submission_id = uuid::Uuid::new_v4();
         if self.command_sink.is_some()
             && !self.send_agent_command_or_error(Command::Enqueue {
-                submission_id: uuid::Uuid::new_v4(),
-                message: UserMessage::new(text.clone()),
+                submission_id,
+                message: UserMessage::new(text),
             })
         {
             return;
         }
-        self.clear_composer();
+        self.close_picker();
+        self.pending_submission = Some(submission_id);
+        self.set_composer_locked(true);
         self.turn = TurnSummary::Streaming;
         self.refresh_activity();
         self.refresh_status();
@@ -743,6 +902,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn open_picker(&mut self, kind: PickerKind) {
+        if self.pending_submission.is_some() {
+            return;
+        }
         tracing::debug!(
             target: "miso::file_reference",
             kind = ?kind,
@@ -1051,6 +1213,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_select(&mut self) {
+        if self.pending_submission.is_some() {
+            return;
+        }
         let kind = self.picker.as_ref().map(PickerState::kind);
         let selected = self
             .picker
@@ -1237,11 +1402,18 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self) {
-        let has_active_work = matches!(
-            self.turn,
-            TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
-        );
-        if has_active_work {
+        let has_active_work = self.pending_submission.is_some()
+            || self.latest_session.as_ref().is_some_and(|session| {
+                matches!(
+                    Self::turn_from_session(session),
+                    TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
+                )
+            })
+            || matches!(
+                self.turn,
+                TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
+            );
+        if has_active_work && !self.agent_disconnected {
             if self.command_sink.is_some() && !self.send_agent_command_or_error(Command::Cancel) {
                 self.redraw = true;
                 return;
@@ -1453,7 +1625,8 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn activity_visible(&self) -> bool {
-        matches!(self.turn, TurnSummary::Streaming)
+        !self.agent_disconnected
+            && (self.is_materializing() || matches!(self.turn, TurnSummary::Streaming))
     }
 
     fn composer_height(
@@ -1945,6 +2118,47 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_after_submission_failure_keeps_draft_available() {
+        let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = tokio::sync::mpsc::channel(4);
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme())
+                .with_command_sink(command_tx)
+                .with_agent_events(AgentEventSource::new(event_rx)),
+        )
+        .unwrap();
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("keep me".into()));
+        model.update(UiMsg::SubmitComposer("keep me".into()));
+        let Command::Enqueue { submission_id, .. } = command_rx.try_recv().unwrap() else {
+            panic!("enqueue");
+        };
+        event_tx
+            .try_send(AgentEvent::SubmissionFailed {
+                submission_id,
+                error: crate::agent::protocol::AgentError::Other("disk full".into()),
+            })
+            .unwrap();
+        drop(event_tx);
+        drop(command_rx);
+        model.drain_agent_events();
+        assert!(!model.quit);
+        assert_eq!(model.composer_text(), "keep me");
+        assert_eq!(status_text(&model), "error: disk full");
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("!".into()));
+        assert_eq!(model.composer_text(), "keep me!");
+        model.update(UiMsg::Interrupt);
+        assert_eq!(model.composer_text(), "");
+    }
+
+    #[test]
     fn drain_agent_events_quits_when_agent_channel_disconnects() {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         drop(tx);
@@ -2327,7 +2541,7 @@ mod tests {
                     ReasoningItemStatus::Completed,
                 )),
                 Item::Tool(ToolItem {
-                    id: uuid::Uuid::new_v4(),
+                    source_sha256: None,                    id: uuid::Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "bash".to_string(),
@@ -2336,7 +2550,7 @@ mod tests {
                     output: Some("FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string()),
                 }),
                 Item::Tool(ToolItem {
-                    id: uuid::Uuid::new_v4(),
+                    source_sha256: None,                    id: uuid::Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "apply_patch".to_string(),
@@ -2549,6 +2763,165 @@ mod tests {
     }
 
     #[test]
+    fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("submitted".into()));
+        model.update(UiMsg::SubmitComposer("submitted".into()));
+        let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+            panic!("enqueue");
+        };
+        let session_id = uuid::Uuid::new_v4();
+        let turn_id = uuid::Uuid::new_v4();
+        let event = AgentEvent::UserTurnsRestored {
+            session_id,
+            turns: vec![RestoredUserTurn {
+                turn_id,
+                items: vec!["first".into(), "second".into()],
+            }],
+            failures: vec![],
+        };
+        model.update(UiMsg::Agent(event.clone()));
+        // The Composer is global: delayed delivery still belongs to its original session.
+        model.update(UiMsg::Agent(
+            AgentEvent::SessionSnapshot(Session::default()),
+        ));
+        assert_eq!(model.composer_text(), "submitted");
+        assert!(rx.try_recv().is_err());
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id,
+        }));
+        assert_eq!(model.composer_text(), "first\n\nsecond");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::AcknowledgeRestoration {
+                session_id,
+                turn_ids: vec![turn_id]
+            }
+        );
+        model.update(UiMsg::Agent(event));
+        assert_eq!(model.composer_text(), "first\n\nsecond");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::AcknowledgeRestoration {
+                session_id,
+                turn_ids: vec![turn_id]
+            }
+        );
+    }
+
+    #[test]
+    fn failed_submission_preserves_draft_before_buffered_restoration() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("new draft".into()));
+        model.update(UiMsg::SubmitComposer("new draft".into()));
+        let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+            panic!("enqueue");
+        };
+        model.update(UiMsg::Agent(AgentEvent::UserTurnsRestored {
+            session_id: uuid::Uuid::new_v4(),
+            turns: vec![RestoredUserTurn {
+                turn_id: uuid::Uuid::new_v4(),
+                items: vec!["old".into()],
+            }],
+            failures: vec![],
+        }));
+        model.update(UiMsg::Agent(AgentEvent::SubmissionFailed {
+            submission_id,
+            error: crate::agent::protocol::AgentError::Other("disk full".into()),
+        }));
+        assert_eq!(model.composer_text(), "old\n\nnew draft");
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("!".into()));
+        assert_eq!(model.composer_text(), "old\n\nnew draft!");
+    }
+
+    #[test]
+    fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        let mut session = Session::default();
+        session.create_pending_user_turn(UserMessage::new("@file"));
+        let Turn::User(user) = &mut session.turns[0] else {
+            panic!("user");
+        };
+        user.status = UserTurnStatus::Materializing;
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        model.update(UiMsg::Agent(AgentEvent::Error(
+            crate::agent::protocol::AgentError::Other("provider".into()),
+        )));
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("newer".into()));
+        assert_eq!(model.activity_text(), "Reading files...");
+        assert!(model.activity_visible());
+        model.update(UiMsg::Interrupt);
+        assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+        assert_eq!(model.composer_text(), "newer");
+    }
+
+    #[test]
+    fn submission_waits_for_matching_acceptance() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("hello".into()));
+        model.update(UiMsg::SubmitComposer("hello".into()));
+        let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+            panic!("enqueue");
+        };
+        assert_eq!(model.composer_text(), "hello");
+        model.update(UiMsg::Agent(AgentEvent::Error(
+            crate::agent::protocol::AgentError::Other("previous provider failed".into()),
+        )));
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("ignored".into()));
+        assert_eq!(model.composer_text(), "hello");
+        model.update(UiMsg::SubmitComposer("duplicate".into()));
+        assert!(rx.try_recv().is_err());
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id: uuid::Uuid::new_v4(),
+        }));
+        assert_eq!(model.composer_text(), "hello");
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id,
+        }));
+        assert_eq!(model.composer_text(), "");
+    }
+
+    #[test]
     fn submit_composer_sends_enqueue_command() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Model::<RealmTerminal>::new_test(
@@ -2613,7 +2986,7 @@ mod tests {
     }
 
     #[test]
-    fn submit_clears_and_refocuses_composer() {
+    fn accepted_submit_clears_and_refocuses_composer() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Model::<RealmTerminal>::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
@@ -2629,6 +3002,9 @@ mod tests {
 
         model.update(UiMsg::SubmitComposer("a".to_string()));
 
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id: model.pending_submission.unwrap(),
+        }));
         assert_eq!(model.composer_text(), "");
         assert_eq!(model.app.focus(), Some(&Id::Composer));
         assert!(

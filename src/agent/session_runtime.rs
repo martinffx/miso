@@ -1,4 +1,4 @@
-use crate::agent::types::{CallSettings, RestoredUserTurn, Session, Turn, TurnStatus};
+use crate::agent::types::{CallSettings, Session, Turn, TurnId, TurnStatus};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -15,13 +15,11 @@ pub enum StartupSessionMode {
 pub struct SessionRuntime {
     store: SessionStore,
     active_record: Option<ActiveRecord>,
-    restored_user_turns: Vec<RestoredUserTurn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionRecovery {
     session: Session,
-    restored_user_turns: Vec<RestoredUserTurn>,
 }
 
 #[derive(Debug, Clone)]
@@ -77,7 +75,6 @@ impl SessionRuntime {
                 Self {
                     store,
                     active_record: None,
-                    restored_user_turns: Vec::new(),
                 },
                 Session::default(),
             )),
@@ -135,16 +132,32 @@ impl SessionRuntime {
                 .checkpoint_recovery(&record, recovery.session.clone())?;
         }
         self.active_record = Some(ActiveRecord::from_record(&record));
-        self.restored_user_turns = recovery.restored_user_turns;
         Ok(recovery.session)
     }
 
-    pub(crate) fn has_restored_user_turns(&self) -> bool {
-        !self.restored_user_turns.is_empty()
-    }
-
-    pub(crate) fn take_restored_user_turns(&mut self) -> Vec<RestoredUserTurn> {
-        std::mem::take(&mut self.restored_user_turns)
+    pub(crate) fn acknowledge_restorations(
+        &mut self,
+        session: &mut Session,
+        session_id: Uuid,
+        turn_ids: &[TurnId],
+    ) -> Result<(), SessionRuntimeError> {
+        if session.id() == session_id {
+            let mut acknowledged = session.clone();
+            acknowledged.acknowledge_restorations(turn_ids);
+            if acknowledged != *session {
+                self.persist(&acknowledged)?;
+                *session = acknowledged;
+            }
+        } else {
+            // The UI may acknowledge a batch after a Session Switch command.
+            let record = self.store.read(session_id)?;
+            let mut acknowledged = record.session.clone();
+            acknowledged.acknowledge_restorations(turn_ids);
+            if acknowledged != record.session {
+                self.store.checkpoint_recovery(&record, acknowledged)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn store(&self) -> &SessionStore {
@@ -164,7 +177,6 @@ fn start_from_record(
         SessionRuntime {
             store,
             active_record: Some(ActiveRecord::from_record(&record)),
-            restored_user_turns: recovery.restored_user_turns,
         },
         recovery.session,
     ))
@@ -200,18 +212,16 @@ fn durable_session(session: &Session) -> Session {
 fn recover_startup_session(mut session: Session) -> SessionRecovery {
     session.recover_submitting_user_turns();
     let _ = session.recover_open_tool_response_turns();
-    let restored_user_turns = session.recover_materializing_user_turns();
-    SessionRecovery {
-        session,
-        restored_user_turns,
-    }
+    session.recover_materializing_user_turns();
+    SessionRecovery { session }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::types::{
-        AssistantTurn, Item, ToolItem, ToolItemStatus, UserMessage, UserTurnStatus,
+        AssistantTurn, Item, RestoredUserTurn, ToolItem, ToolItemStatus, UserMessage,
+        UserTurnStatus,
     };
     use crate::project::Project;
     use chrono::Duration;
@@ -242,6 +252,7 @@ mod tests {
             ended_at: None,
             items: vec![Item::Tool(ToolItem {
                 id: tool_id,
+                source_sha256: None,
                 provider_item_id: None,
                 call_id: None,
                 name: "approval".to_string(),
@@ -401,12 +412,12 @@ mod tests {
         let record = record_for(session, Utc::now());
         store.write(&record).unwrap();
 
-        let (mut runtime, resumed) =
+        let (_runtime, resumed) =
             SessionRuntime::start(store.clone(), StartupSessionMode::Resume(record.id)).unwrap();
 
         assert!(resumed.turns().is_empty());
         assert_eq!(
-            runtime.take_restored_user_turns(),
+            resumed.pending_restorations(),
             vec![RestoredUserTurn {
                 turn_id,
                 items: vec![
@@ -416,6 +427,91 @@ mod tests {
             }]
         );
         assert!(store.read(record.id).unwrap().session.turns().is_empty());
+    }
+
+    #[test]
+    fn recovery_text_survives_restart_before_ui_receives_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let mut session = Session::default();
+        let id = session.create_pending_user_turn(UserMessage::new("recover @missing.txt"));
+        session.start_user_turn_materialization(id).unwrap();
+        let record = record_for(session, Utc::now());
+        store.write(&record).unwrap();
+        let _ =
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(record.id)).unwrap();
+        let (_, resumed) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(record.id)).unwrap();
+        assert!(
+            !resumed.pending_restorations().is_empty(),
+            "cleanup must retain a durable restoration copy"
+        );
+    }
+
+    #[test]
+    fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let turn_id = session.create_pending_user_turn(UserMessage::new("restore me"));
+        session.reject_user_turn(turn_id).unwrap();
+        runtime.persist(&session).unwrap();
+        let original = session.id();
+        let before = store.read(original).unwrap();
+        let mut other = runtime.begin_new_session(CallSettings::default());
+        runtime.persist(&other).unwrap();
+        runtime
+            .acknowledge_restorations(&mut other, original, &[turn_id])
+            .unwrap();
+        runtime
+            .acknowledge_restorations(&mut other, original, &[turn_id])
+            .unwrap();
+        let after = store.read(original).unwrap();
+        assert!(after.session.pending_restorations().is_empty());
+        assert_eq!(
+            after.updated_at, before.updated_at,
+            "ack must not change which session is latest"
+        );
+        assert_ne!(other.id(), original);
+        let other_id = other.create_pending_user_turn(UserMessage::new("other text"));
+        other.reject_user_turn(other_id).unwrap();
+        runtime.persist(&other).unwrap();
+        let id = other.id();
+        runtime
+            .acknowledge_restorations(&mut other, id, &[other_id])
+            .unwrap();
+        let (_, resumed) = SessionRuntime::start(store, StartupSessionMode::Resume(id)).unwrap();
+        assert!(resumed.pending_restorations().is_empty());
+    }
+
+    #[test]
+    fn failed_restoration_acknowledgment_keeps_memory_and_disk_recoverable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let turn_id = session.create_pending_user_turn(UserMessage::new("restore me"));
+        session.reject_user_turn(turn_id).unwrap();
+        runtime.persist(&session).unwrap();
+        let original_path = store.session_path(session.id());
+        // Preserve the record at a backup path and force the atomic replace to fail.
+        let backup = original_path.with_extension("backup");
+        std::fs::rename(&original_path, &backup).unwrap();
+        std::fs::create_dir(&original_path).unwrap();
+        let id = session.id();
+        assert!(
+            runtime
+                .acknowledge_restorations(&mut session, id, &[turn_id])
+                .is_err()
+        );
+        assert_eq!(session.pending_restorations().len(), 1);
+        let durable: SessionRecord =
+            serde_json::from_slice(&std::fs::read(backup).unwrap()).unwrap();
+        assert_eq!(
+            durable.session.pending_restorations(),
+            session.pending_restorations()
+        );
     }
 
     #[test]
@@ -437,6 +533,7 @@ mod tests {
                 snapshotted,
                 vec![ToolItem {
                     id: Uuid::new_v4(),
+                    source_sha256: None,
                     provider_item_id: None,
                     call_id: Some("user_read_1".to_string()),
                     name: "read".to_string(),
