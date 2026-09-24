@@ -246,6 +246,65 @@ mod tests {
     }
 
     #[test]
+    fn nested_git_startup_scopes_tools_and_picker_to_the_whole_worktree() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let launch = root.join("nested");
+        std::fs::create_dir(&launch).unwrap();
+        std::fs::write(root.join("sibling.txt"), "sibling").unwrap();
+        let repo_root = crate::project::resolve_git_repo_root(&launch)
+            .unwrap()
+            .unwrap();
+        let project = Project::from_git_paths(&repo_root, &root.join(".git"), None).unwrap();
+        let workspace_root = project.workspace_root(&launch).to_path_buf();
+        let state = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let app = MisoApp::new(MisoAppInputs {
+            theme: crate::ui::theme::default_theme(),
+            provider: ActiveProvider::OpenAi(
+                OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+            ),
+            initial_settings: CallSettings::default(),
+            session_store: SessionStore::new(state.path().to_path_buf(), project),
+            startup_mode: StartupSessionMode::New,
+            config: &config,
+            prompt_modes: PromptModeRegistry::built_in(),
+            instruction_set: InstructionSet::default(),
+            workspace_root,
+            shell: PathBuf::from("/bin/sh"),
+        })
+        .unwrap();
+
+        assert_eq!(app.agent.workspace_root, root);
+        assert_eq!(
+            app.ui.selection_metadata.current_working_directory,
+            root.display().to_string()
+        );
+        let resolver = crate::tool::WorkspaceResolver::new(&app.agent.workspace_root).unwrap();
+        assert_eq!(
+            resolver.resolve("sibling.txt").unwrap().execution_path(),
+            root.join("sibling.txt")
+        );
+        assert_eq!(
+            resolver.resolve("new.txt").unwrap().execution_path(),
+            root.join("new.txt")
+        );
+        let outside = state.path().canonicalize().unwrap().join("outside.txt");
+        assert!(matches!(
+            resolver.resolve(outside),
+            Err(crate::tool::ToolFailure::OutsideWorkspace)
+        ));
+    }
+
+    #[test]
     fn app_construction_passes_selection_metadata_into_ui_state() {
         let provider = ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),

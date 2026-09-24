@@ -134,8 +134,10 @@ Credential setup:
 ## Workspace Tools
 
 Miso advertises native `read`, `write`, exact-text `edit`, and `shell` tools to supported
-Providers. Tools operate only within the working directory captured at startup:
-paths that escape it, including traversal and symlink escapes, are rejected.
+Providers. File tools and the file picker use the Workspace Root: the Git worktree
+root, or the canonical launch directory outside Git. File tool paths that escape
+it, including traversal and symlink escapes, are rejected. Shell commands are
+unsandboxed and can access paths outside this root.
 `read` supports bounded UTF-8 text, while `write` creates or atomically replaces
 text files and `edit` replaces one exact match (or all matches when requested).
 
@@ -154,9 +156,12 @@ timeout, Workspace Root, and resolved interpreter. Approved commands run
 unsandboxed with Miso's full inherited environment and OS authority. Running cards
 show a bounded, ephemeral output tail; settled results are retained in the Session
 for Provider continuation, while the UI keeps only a concise settled summary.
-Cancellation interrupts the whole approval batch and controlled exits clean up
-descendants that remain in the command's managed process group. Deliberately
-detached descendants are outside that cleanup guarantee. Literal command tabs are
+The authority warning remains visible throughout the first approval batch.
+Cancellation interrupts the whole approval batch. Tokio and process-wrap manage
+each command's process group, with immediate best-effort termination on completion,
+timeout, cancellation, or task drop. Cleanup failures are logged separately and
+do not replace completed output or exit status. Detached descendants, OS-denied
+signals, and abrupt Miso termination can prevent cleanup. Literal command tabs are
 shown as spaces in the approval terminal, as indicated by its label; execution
 still receives the canonical command unchanged. Non-UTF-8 Unix shell and workspace
 paths are shown as reversible `unix-bytes:` hexadecimal values.

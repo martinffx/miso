@@ -1450,7 +1450,6 @@ struct ToolCallAssembly {
     next_sequence: usize,
     next_admission: usize,
     ready: HashMap<usize, ToolInvocation>,
-    shell_sequences: HashSet<usize>,
     shell_inputs: HashMap<usize, (ItemId, crate::agent::shell::ShellInput)>,
     terminal: HashSet<usize>,
     terminal_update: bool,
@@ -1483,7 +1482,6 @@ impl ToolCallAssembly {
             next_admission: 0,
             ready: HashMap::new(),
             shell_inputs: HashMap::new(),
-            shell_sequences: HashSet::new(),
             terminal: HashSet::new(),
             terminal_update: false,
             overflowed: false,
@@ -1731,7 +1729,6 @@ impl ToolCallAssembly {
                             self.shell.clone(),
                         ),
                     );
-                    self.shell_sequences.insert(sequence);
                     self.shell_inputs.insert(sequence, (tool_item_id, input));
                 }
                 Err(result) => {
@@ -1810,7 +1807,10 @@ impl ToolCallAssembly {
     }
 
     fn execute_approved(&mut self, session: &Session) -> Result<(), String> {
-        let mut sequences = self.shell_sequences.iter().copied().collect::<Vec<_>>();
+        let mut sequences = self.shell_inputs.keys().copied().collect::<Vec<_>>();
+        if sequences.is_empty() {
+            return Err("no shell calls await execution".to_string());
+        }
         sequences.sort_unstable();
         for sequence in &sequences {
             let item_id = self
@@ -2155,6 +2155,45 @@ mod tests {
         assert_eq!(shell_error(&session, item_id)["status"], "error");
         assert!(assembly.take_admissible().is_empty());
         assert!(assembly.execute_approved(&session).is_err());
+    }
+
+    #[test]
+    fn conflicting_shell_completion_does_not_block_other_approved_calls() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let mut assembly = shell_assembly(vec!["shell".to_string()], ToolLimits::default());
+        for name in ["failed", "valid"] {
+            assembly
+                .start(
+                    &mut session,
+                    name.to_string(),
+                    format!("call_{name}"),
+                    "shell".to_string(),
+                )
+                .unwrap();
+            assembly
+                .complete(&mut session, name, r#"{"command":"pwd"}"#.to_string())
+                .unwrap();
+        }
+        assert!(
+            assembly
+                .complete(
+                    &mut session,
+                    "failed",
+                    r#"{"command":"whoami"}"#.to_string()
+                )
+                .is_err()
+        );
+        let valid_id = assembly.item_ids["valid"];
+        session.approve_provider_shell_call(valid_id).unwrap();
+
+        let batch = assembly.approval_batch(&session).unwrap();
+        assert_eq!(batch.calls.len(), 1);
+        assert_eq!(batch.calls[0].tool_item_id, valid_id);
+        assembly.execute_approved(&session).unwrap();
+        let admitted = assembly.take_admissible();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(admitted[0].item_id(), valid_id);
     }
 
     #[test]

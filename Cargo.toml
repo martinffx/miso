@@ -44,6 +44,7 @@ tuirealm = "4"
 tui-realm-textarea = "4"
 unicode-width = "0.2"
 libc = "0.2"
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
 
 [dev-dependencies]
 wiremock = "0.6"

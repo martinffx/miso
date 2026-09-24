@@ -804,6 +804,11 @@ impl<T: MisoTerminal> Model<T> {
         let calls = self.approval_calls();
         if calls.is_empty() {
             self.approval_confirmed = false;
+            let _ = self.app.attr(
+                &Id::Approval,
+                Attribute::Custom(APPROVAL_SURFACE_ATTR),
+                AttrValue::String("null".to_string()),
+            );
             if self.app.focus() == Some(&Id::Approval) {
                 let _ = self.app.active(&Id::Composer);
             }
@@ -2820,6 +2825,7 @@ mod tests {
         assert!(first_render.contains("run unsandboxed"));
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        model.update(UiMsg::Tick);
         model.view().unwrap();
         let second_render = model
             .terminal
@@ -2832,7 +2838,25 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(!second_render.contains("run unsandboxed"));
+        assert!(second_render.contains("run unsandboxed"));
+
+        let mut next_batch = model.approval_batch.clone().unwrap();
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+        next_batch.calls[0].tool_item_id = uuid::Uuid::new_v4();
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(next_batch))));
+        model.view().unwrap();
+        let later_batch_render = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(!later_batch_render.contains("run unsandboxed"));
     }
 
     #[test]

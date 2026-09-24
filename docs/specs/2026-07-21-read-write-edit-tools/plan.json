@@ -153,9 +153,9 @@
           "name": "Inject startup workspace into the Tool runtime",
           "depends_on": ["T1", "T2"],
           "inputs": ["Canonical startup workspace contract", "Tool Catalog and Workspace Resolver"],
-          "description": "Canonicalize the startup working directory once and pass it into Agent-owned Tool runtime state. Do not apply Mode-specific advertisement policy in this task.",
+          "description": "Resolve the Workspace Root once as the Git worktree root, or canonical launch directory outside Git and pass it into Agent-owned Tool runtime state. Do not apply Mode-specific advertisement policy in this task.",
           "files": {"create": [], "modify": ["src/main.rs", "src/app.rs", "src/agent/loop_task.rs", "tests/agent_loop.rs"]},
-          "validation": {"tests": ["Verify a supplied canonical root is retained by the Agent Tool runtime", "Verify later process working-directory changes are not consulted"], "acceptance": ["Future tool invocations can resolve against an explicit startup root", "Project root is not substituted for Tool root"]}
+          "validation": {"tests": ["Verify a supplied canonical root is retained by the Agent Tool runtime", "Verify later process working-directory changes are not consulted"], "acceptance": ["Future tool invocations can resolve against an explicit startup root", "Shared Project storage identity is not substituted for Workspace Root"]}
         },
         {
           "id": "T12",
@@ -204,9 +204,9 @@
           "name": "Pass startup workspace and Mode Tool policy",
           "depends_on": ["T1", "T2", "T11", "T11A", "T14"],
           "inputs": ["Startup working directory", "PLAN_MODE_ID", "Active Mode selection"],
-          "description": "Canonicalize the startup working directory once and pass it to the Agent and Tool runtime. Derive tool availability from the active Mode in the Prompt Projection, then filter the Provider request's canonical Tool Catalog at every Provider-call boundary. Plan Mode advertises read only; Code and custom Modes advertise read, write, and edit in catalog order.",
+          "description": "Resolve the Workspace Root once as the Git worktree root, or canonical launch directory outside Git and pass it to the Agent and Tool runtime. Derive tool availability from the active Mode in the Prompt Projection, then filter the Provider request's canonical Tool Catalog at every Provider-call boundary. Plan Mode advertises read only; Code and custom Modes advertise read, write, and edit in catalog order.",
           "files": {"create": [], "modify": ["src/main.rs", "src/app.rs", "src/agent/projection.rs", "src/agent/loop_task.rs", "src/prompt.rs", "src/provider/responses_client.rs", "tests/agent_loop.rs"]},
-          "validation": {"tests": ["Verify no later process current directory is consulted", "Verify Plan, Code, and custom Mode tool visibility and Mode changes", "Verify Assistant Continuations use the active Mode's tool availability"], "acceptance": ["Resumed Sessions use the current process startup workspace", "Project root is not substituted for the Tool root", "Provider tool schemas remain the canonical catalog schemas in deterministic order"]}
+          "validation": {"tests": ["Verify no later process current directory is consulted", "Verify Plan, Code, and custom Mode tool visibility and Mode changes", "Verify Assistant Continuations use the active Mode's tool availability"], "acceptance": ["Resumed Sessions use the current process startup workspace", "Shared Project storage identity is not substituted for Workspace Root", "Provider tool schemas remain the canonical catalog schemas in deterministic order"]}
         },
         {
           "id": "T17",

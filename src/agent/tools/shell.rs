@@ -1,12 +1,13 @@
 #[cfg(test)]
 use crate::agent::shell::{DEFAULT_TIMEOUT_MS, parse_shell_input, shell_tool_definition};
 use crate::agent::shell::{ShellErrorCode, ShellInput, ShellOutputChunk, ShellResult};
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use std::fmt::Write as _;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::Notify;
 
 const MAX_OUTPUT_BYTES: usize = 4 * 1024;
@@ -184,32 +185,36 @@ struct StreamCapture {
     tail: Vec<u8>,
 }
 
-struct ProcessGroupGuard {
-    process_group: i32,
-    armed: bool,
+struct ShellProcess {
+    child: Box<dyn ChildWrapper>,
+    cleanup_pending: bool,
 }
 
-impl ProcessGroupGuard {
-    fn new(process_group: i32) -> Self {
+impl ShellProcess {
+    fn new(child: Box<dyn ChildWrapper>) -> Self {
         Self {
-            process_group,
-            armed: true,
+            child,
+            cleanup_pending: true,
         }
     }
 
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for ProcessGroupGuard {
-    fn drop(&mut self) {
-        if !self.armed {
+    fn terminate_group(&mut self) {
+        if !std::mem::take(&mut self.cleanup_pending) {
             return;
         }
+        // The group may already be gone after a normal exit. Other cleanup
+        // failures are diagnostic and must not replace the command's result.
+        if let Err(error) = self.child.start_kill()
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            tracing::warn!(%error, "shell process-group cleanup failed");
+        }
+    }
+}
 
-        terminate_process_group(self.process_group, libc::SIGTERM);
-        terminate_process_group(self.process_group, libc::SIGKILL);
+impl Drop for ShellProcess {
+    fn drop(&mut self) {
+        self.terminate_group();
     }
 }
 
@@ -256,21 +261,23 @@ pub(crate) async fn execute_shell_with_cancellation_and_output(
     cancellation: tokio_util::sync::CancellationToken,
     output: Option<ShellOutputSink>,
 ) -> ShellResult {
-    let mut child = match spawn_shell(shell, workspace_root, &input.command) {
-        Ok(child) => child,
+    let process = match spawn_shell(shell, workspace_root, &input.command) {
+        Ok(process) => process,
         Err(err) => return spawn_error(err),
     };
-    let Some(process_group) = child.id().and_then(|id| i32::try_from(id).ok()) else {
-        return ShellResult::error(
-            ShellErrorCode::SpawnFailed,
-            "shell process did not provide an id",
-        );
-    };
-    let mut process_group_guard = ProcessGroupGuard::new(process_group);
-    let Some(stdout) = child.stdout.take() else {
+    execute_spawned_shell(process, input.timeout_ms, cancellation, output).await
+}
+
+async fn execute_spawned_shell(
+    mut process: ShellProcess,
+    timeout_ms: u64,
+    cancellation: tokio_util::sync::CancellationToken,
+    output: Option<ShellOutputSink>,
+) -> ShellResult {
+    let Some(stdout) = process.child.stdout().take() else {
         return ShellResult::error(ShellErrorCode::IoFailed, "shell stdout was not captured");
     };
-    let Some(stderr) = child.stderr.take() else {
+    let Some(stderr) = process.child.stderr().take() else {
         return ShellResult::error(ShellErrorCode::IoFailed, "shell stderr was not captured");
     };
     let stdout_capture = Arc::new(Mutex::new(StreamCapture::default()));
@@ -295,7 +302,7 @@ pub(crate) async fn execute_shell_with_cancellation_and_output(
     }
 
     let outcome = {
-        let wait = tokio::time::timeout(Duration::from_millis(input.timeout_ms), child.wait());
+        let wait = tokio::time::timeout(Duration::from_millis(timeout_ms), process.child.wait());
         tokio::pin!(wait);
         tokio::select! {
             result = &mut wait => match result {
@@ -305,58 +312,53 @@ pub(crate) async fn execute_shell_with_cancellation_and_output(
             _ = cancellation.cancelled() => WaitOutcome::Cancelled,
         }
     };
-    let timed_out =
-        match outcome {
-            WaitOutcome::Exited(Ok(status)) => {
-                if let Err(result) = terminate_process_group_with_grace(process_group).await {
-                    return result;
-                }
-                process_group_guard.disarm();
-                let (stdout, stderr) =
-                    match join_streams(stdout_task, stderr_task, &stdout_capture, &stderr_capture)
-                        .await
-                    {
-                        Ok(streams) => streams,
-                        Err(result) => return result,
-                    };
-                return completed_result(status, stdout, stderr, false);
-            }
-            WaitOutcome::Exited(Err(err)) => {
-                if let Err(result) = terminate_process_group_with_grace(process_group).await {
-                    return result;
-                }
-                process_group_guard.disarm();
-                return ShellResult::error(ShellErrorCode::IoFailed, err.to_string());
-            }
-            WaitOutcome::TimedOut => true,
-            WaitOutcome::Cancelled => {
-                let cleanup_succeeded = terminate_process_group_with_grace(process_group)
-                    .await
-                    .is_ok();
-                let reap_succeeded = wait_for_child_bounded(&mut child).await.is_ok();
-                if cleanup_succeeded && reap_succeeded {
-                    process_group_guard.disarm();
-                }
-                let (stdout, stderr) = drain_streams_best_effort(
-                    stdout_task,
-                    stderr_task,
-                    &stdout_capture,
-                    &stderr_capture,
-                )
+    process.terminate_group();
+    let timed_out = match outcome {
+        WaitOutcome::Exited(Ok(status)) => {
+            let (stdout, stderr) = match join_streams(
+                stdout_task,
+                stderr_task,
+                &stdout_capture,
+                &stderr_capture,
+            )
+            .await
+            {
+                Ok(streams) => streams,
+                Err(result) => return result,
+            };
+            return completed_result(status, stdout, stderr, false);
+        }
+        WaitOutcome::Exited(Err(err)) => {
+            let _ = wait_for_child_bounded(process.child.as_mut()).await;
+            drain_streams_best_effort(stdout_task, stderr_task, &stdout_capture, &stderr_capture)
                 .await;
-                let capture = bounded_stream_capture(&stdout, &stderr);
-                return ShellResult::interrupted(capture.stdout, capture.stderr);
+            return ShellResult::error(ShellErrorCode::IoFailed, err.to_string());
+        }
+        WaitOutcome::TimedOut => true,
+        WaitOutcome::Cancelled => {
+            if let Err(error) = wait_for_child_bounded(process.child.as_mut()).await {
+                tracing::warn!(?error, "interrupted shell did not finish reaping");
             }
-        };
-
-    if let Err(result) = terminate_process_group_with_grace(process_group).await {
-        return result;
-    }
-    let status = match wait_for_child_bounded(&mut child).await {
-        Ok(status) => status,
-        Err(result) => return result,
+            let (stdout, stderr) = drain_streams_best_effort(
+                stdout_task,
+                stderr_task,
+                &stdout_capture,
+                &stderr_capture,
+            )
+            .await;
+            let capture = bounded_stream_capture(&stdout, &stderr);
+            return ShellResult::interrupted(capture.stdout, capture.stderr);
+        }
     };
-    process_group_guard.disarm();
+
+    let status = match wait_for_child_bounded(process.child.as_mut()).await {
+        Ok(status) => status,
+        Err(result) => {
+            drain_streams_best_effort(stdout_task, stderr_task, &stdout_capture, &stderr_capture)
+                .await;
+            return result;
+        }
+    };
     let (stdout, stderr) =
         match join_streams(stdout_task, stderr_task, &stdout_capture, &stderr_capture).await {
             Ok(streams) => streams,
@@ -365,30 +367,8 @@ pub(crate) async fn execute_shell_with_cancellation_and_output(
     completed_result(status, stdout, stderr, timed_out)
 }
 
-async fn terminate_process_group_with_grace(process_group: i32) -> Result<(), ShellResult> {
-    signal_process_group(process_group, libc::SIGTERM).map_err(cleanup_error)?;
-    let deadline = tokio::time::Instant::now() + DRAIN_TIMEOUT;
-    while process_group_exists(process_group).map_err(cleanup_error)? {
-        if tokio::time::Instant::now() >= deadline {
-            if process_group_exists(process_group).map_err(cleanup_error)? {
-                signal_process_group(process_group, libc::SIGKILL).map_err(cleanup_error)?;
-            }
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    Ok(())
-}
-
-fn cleanup_error(error: io::Error) -> ShellResult {
-    ShellResult::error(
-        ShellErrorCode::IoFailed,
-        format!("shell process-group cleanup failed: {error}"),
-    )
-}
-
 async fn wait_for_child_bounded(
-    child: &mut Child,
+    child: &mut dyn ChildWrapper,
 ) -> Result<std::process::ExitStatus, ShellResult> {
     match tokio::time::timeout(DRAIN_TIMEOUT, child.wait()).await {
         Ok(result) => {
@@ -405,7 +385,7 @@ fn spawn_shell(
     shell: &std::path::Path,
     workspace_root: &std::path::Path,
     command: &str,
-) -> io::Result<Child> {
+) -> io::Result<ShellProcess> {
     let mut process = Command::new(shell);
     process
         .arg("-c")
@@ -414,20 +394,11 @@ fn spawn_shell(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    #[cfg(unix)]
-    {
-        // Each call owns a process group so timeout cleanup also reaches descendants.
-        unsafe {
-            process.pre_exec(|| {
-                if libc::setpgid(0, 0) == -1 {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            });
-        }
-    }
-    process.spawn()
+    CommandWrap::from(process)
+        .wrap(ProcessGroup::leader())
+        .wrap(KillOnDrop)
+        .spawn()
+        .map(ShellProcess::new)
 }
 
 async fn read_stream<R: tokio::io::AsyncRead + Unpin>(
@@ -723,54 +694,6 @@ fn spawn_error(error: io::Error) -> ShellResult {
     ShellResult::error(code, error.to_string())
 }
 
-#[cfg(unix)]
-fn terminate_process_group(process_group: i32, signal: i32) {
-    unsafe {
-        libc::kill(-process_group, signal);
-    }
-}
-
-#[cfg(unix)]
-fn signal_process_group(process_group: i32, signal: i32) -> io::Result<()> {
-    if unsafe { libc::kill(-process_group, signal) } == 0 {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        Ok(())
-    } else {
-        Err(error)
-    }
-}
-
-#[cfg(unix)]
-fn process_group_exists(process_group: i32) -> io::Result<bool> {
-    if unsafe { libc::kill(-process_group, 0) } == 0 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::ESRCH) => Ok(false),
-        // Some Unix kernels report EPERM for a group containing only an
-        // unreaped zombie. There is no live process left for us to signal.
-        Some(libc::EPERM) => Ok(false),
-        _ => Err(error),
-    }
-}
-
-#[cfg(not(unix))]
-fn terminate_process_group(_process_group: i32, _signal: i32) {}
-
-#[cfg(not(unix))]
-fn signal_process_group(_process_group: i32, _signal: i32) -> io::Result<()> {
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn process_group_exists(_process_group: i32) -> io::Result<bool> {
-    Ok(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -933,6 +856,78 @@ mod tests {
             result,
             ShellResult::completed("", "failure", Some(7), None, false, false, false)
         );
+    }
+
+    #[tokio::test]
+    async fn cleanup_failure_preserves_completed_output_and_logs_diagnostic() {
+        #[derive(Debug)]
+        struct FailingCleanup(Box<dyn ChildWrapper>);
+
+        impl ChildWrapper for FailingCleanup {
+            fn inner(&self) -> &dyn ChildWrapper {
+                self.0.as_ref()
+            }
+            fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+                self.0.as_mut()
+            }
+            fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+                self.0
+            }
+            fn start_kill(&mut self) -> io::Result<()> {
+                Err(io::Error::from_raw_os_error(libc::EPERM))
+            }
+        }
+
+        #[derive(Clone)]
+        struct LogWriter(Arc<Mutex<Vec<u8>>>);
+        impl io::Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let logs = LogWriter(Arc::new(Mutex::new(Vec::new())));
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        let workspace = tempfile::tempdir().unwrap();
+        let child = CommandWrap::with_new("/bin/sh", |command| {
+            command
+                .arg("-c")
+                .arg("printf output; printf failure >&2; exit 7")
+                .current_dir(workspace.path())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+        })
+        .wrap(ProcessGroup::leader())
+        .wrap(KillOnDrop)
+        .spawn()
+        .unwrap();
+
+        let result = execute_spawned_shell(
+            ShellProcess::new(Box::new(FailingCleanup(child))),
+            DEFAULT_TIMEOUT_MS,
+            tokio_util::sync::CancellationToken::new(),
+            None,
+        )
+        .await;
+
+        assert_eq!(
+            result,
+            ShellResult::completed("output", "failure", Some(7), None, false, false, false)
+        );
+        let log = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("shell process-group cleanup failed"), "{log}");
+        assert!(log.contains("Operation not permitted"), "{log}");
     }
 
     #[tokio::test]

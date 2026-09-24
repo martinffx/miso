@@ -1016,6 +1016,113 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
 }
 
 #[tokio::test]
+async fn conflicting_shell_call_does_not_block_valid_call_or_continuation() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let mut events = Vec::new();
+    for (id, command) in [
+        ("failed", "printf forbidden > forbidden.txt"),
+        ("valid", "printf shell-ok"),
+    ] {
+        events.push(ProviderEvent::ToolCallStarted {
+            item_id: id.to_string(),
+            call_id: format!("call_{id}"),
+            name: "shell".to_string(),
+        });
+        events.push(ProviderEvent::ToolCallArgumentsDone {
+            item_id: id.to_string(),
+            arguments: serde_json::json!({"command": command}).to_string(),
+        });
+    }
+    events.push(ProviderEvent::ToolCallArgumentsDone {
+        item_id: "failed".to_string(),
+        arguments: r#"{"command":"pwd"}"#.to_string(),
+    });
+    events.push(ProviderEvent::Done {
+        stop_reason: StopReason::EndTurn,
+    });
+    let provider = ScriptedProvider::new(
+        vec![
+            StreamScript::Finite(events),
+            StreamScript::Finite(vec![
+                ProviderEvent::TextDelta("continued".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+        ],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes_and_shell(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        PathBuf::from("/bin/sh"),
+        ToolLimits::default(),
+    ));
+    cmd_tx
+        .send(Command::Enqueue(UserMessage::new("run commands")))
+        .unwrap();
+    wait_for_error(&mut event_rx, 500, |error| {
+        error.contains("conflicting tool arguments completion")
+    })
+    .await;
+    let batch = wait_for_approval_batch(&mut event_rx).await;
+    assert_eq!(batch.calls.len(), 1);
+    assert_eq!(batch.calls[0].command, "printf shell-ok");
+    cmd_tx
+        .send(Command::ToolApproval {
+            tool_item_id: batch.calls[0].tool_item_id,
+            approved: true,
+        })
+        .unwrap();
+    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
+    let session = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+            && assistant_turn_text(&session.turns()[1]).as_deref() == Some("continued")
+    })
+    .await;
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
+
+    let tools = provider_tool_items(&session.turns()[1]);
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0].status(), ToolItemStatus::Failed);
+    assert_eq!(tools[1].status(), ToolItemStatus::Completed);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(tools[1].output().unwrap()).unwrap()["stdout"],
+        "shell-ok"
+    );
+    assert!(!workspace.path().join("forbidden.txt").exists());
+    let stored = store.read(session.id()).unwrap();
+    assert_eq!(provider_tool_items(&stored.session.turns()[1]), tools);
+    let prompts = observations.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    let outputs = prompts[1]
+        .iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::ToolOutput { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(outputs, ["call_failed", "call_valid"]);
+}
+
+#[tokio::test]
 async fn approval_persistence_failure_keeps_call_awaiting_and_allows_retry() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);

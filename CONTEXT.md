@@ -33,7 +33,7 @@ The storage-safe identifier derived from a `Project` and used in session-store p
 _Avoid_: Project, branch name.
 
 **Workspace Root**:
-The canonical directory where Miso executes a Shell Call: the Git worktree top-level, or canonical launch directory outside Git.
+The canonical root for file tools, the file picker, and Shell Call execution: the Git worktree top-level, or canonical launch directory outside Git.
 _Avoid_: Project when referring to command execution.
 
 **Shell Tool**:

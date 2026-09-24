@@ -20,7 +20,7 @@ pub struct ApprovalSurface {
     selected: usize,
     scroll: u16,
     theme: UiTheme,
-    warning_shown: bool,
+    warning_consumed: bool,
 }
 
 impl ApprovalSurface {
@@ -30,7 +30,7 @@ impl ApprovalSurface {
             selected: 0,
             scroll: 0,
             theme: default_theme(),
-            warning_shown: false,
+            warning_consumed: false,
         }
     }
 
@@ -44,19 +44,18 @@ impl ApprovalSurface {
         })
     }
 
-    fn lines(&mut self) -> Vec<Line<'static>> {
+    fn lines(&self) -> Vec<Line<'static>> {
         let Some(data) = &self.data else {
             return Vec::new();
         };
 
         let mut lines = Vec::new();
-        if !self.warning_shown {
+        if !self.warning_consumed {
             lines.push(Line::styled(
                 "Warning: approved commands run unsandboxed with Miso's full OS authority and inherited environment.",
                 self.theme.secondary,
             ));
             lines.push(Line::default());
-            self.warning_shown = true;
         }
         lines.push(Line::styled(
             "Review every shell call before any approved command starts.",
@@ -151,10 +150,16 @@ impl Component for ApprovalSurface {
         }
         if attr == Attribute::Custom(APPROVAL_SURFACE_ATTR)
             && let AttrValue::String(value) = value
-            && let Ok(data) = serde_json::from_str::<ApprovalBatch>(&value)
+            && let Ok(data) = serde_json::from_str::<Option<ApprovalBatch>>(&value)
         {
-            self.selected = self.selected.min(data.calls.len().saturating_sub(1));
-            self.data = Some(data);
+            if let Some(data) = &data {
+                self.selected = self.selected.min(data.calls.len().saturating_sub(1));
+            } else {
+                self.warning_consumed |= self.data.is_some();
+                self.selected = 0;
+                self.scroll = 0;
+            }
+            self.data = data;
         }
     }
 
@@ -278,6 +283,37 @@ mod tests {
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(!second_render.contains("run unsandboxed"));
+        assert!(second_render.contains("run unsandboxed"));
+
+        let mut next_batch = surface.data.clone().unwrap();
+        next_batch.calls[0].decision = ApprovalDecision::Approved;
+        surface.attr(
+            Attribute::Custom(APPROVAL_SURFACE_ATTR),
+            AttrValue::String(serde_json::to_string(&next_batch).unwrap()),
+        );
+        assert!(
+            surface
+                .lines()
+                .iter()
+                .any(|line| line.to_string().contains("run unsandboxed"))
+        );
+
+        surface.attr(
+            Attribute::Custom(APPROVAL_SURFACE_ATTR),
+            AttrValue::String("null".to_string()),
+        );
+        assert!(surface.lines().is_empty());
+        next_batch.calls[0].tool_item_id = uuid::Uuid::new_v4();
+        next_batch.calls[0].decision = ApprovalDecision::Awaiting;
+        surface.attr(
+            Attribute::Custom(APPROVAL_SURFACE_ATTR),
+            AttrValue::String(serde_json::to_string(&next_batch).unwrap()),
+        );
+        assert!(
+            !surface
+                .lines()
+                .iter()
+                .any(|line| line.to_string().contains("run unsandboxed"))
+        );
     }
 }

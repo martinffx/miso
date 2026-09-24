@@ -24,7 +24,7 @@ Out of scope:
 
 ## Domain Terms
 
-**Workspace Root**: The canonical directory from which a shell command executes. It is the Git worktree top-level when Miso launches inside Git, otherwise the canonical launch working directory. It is not the `Project`, which is the shared Session Store identity across linked worktrees.
+**Workspace Root**: The canonical root for file tools, the file picker, and shell command execution. It is the Git worktree top-level when Miso launches inside Git, otherwise the canonical launch working directory. It is not the `Project`, which is the shared Session Store identity across linked worktrees.
 
 **Shell Call**: One Provider-requested `shell` invocation, correlated by a Provider-issued `call_id` and represented durably by one Tool Item.
 
@@ -48,7 +48,7 @@ Out of scope:
 - Every valid Shell Call requires explicit user approval. Commands run unsandboxed with Miso's process authority and inherit its complete environment.
 - The Agent emits an immutable Approval Batch DTO containing each Tool Item identity, canonical command, requested timeout, decision, Workspace Root, and resolved shell. The UI presents that Agent-owned data and has no independent execution context. Non-UTF-8 Unix execution paths use a reversible `unix-bytes:` hexadecimal representation rather than lossy text; valid UTF-8 paths that occupy a reserved encoding namespace are escaped as `utf8-bytes:`.
 - The entire command is scrollable before a decision. Literal tabs display as spaces, as stated by the approval label.
-- The UI shows the unsandboxed-authority warning once per MisoApp run.
+- The UI keeps the unsandboxed-authority warning visible throughout the first approval batch of each MisoApp run, including redraws and decision changes. Later batches omit it.
 - The user may approve or deny each call but cannot edit it. Approval is persisted as a durable `Approved` state. If persistence fails, the Agent retains the prior `AwaitingApproval` state, reports the failure, and accepts a retry. After all calls are decided, a separate explicit confirmation starts approved calls.
 - A denied call becomes a durable `Denied` Tool Item and returns a structured denial to the Provider, which may continue the Assistant Turn.
 - Agent cancellation while awaiting approval interrupts the Assistant Turn and marks every undecided call Interrupted.
@@ -57,7 +57,7 @@ Out of scope:
 
 - Approved calls from one Approval Batch run concurrently, with at most 20 active calls; larger batches execute in Provider order in waves.
 - Calls are independent: failure or non-zero exit of one does not stop others. The Provider receives results only after the complete batch settles.
-- Every call has its own POSIX process group. All controlled completion paths terminate descendants that remain in the managed group with `SIGTERM`, poll ownership during a grace period of up to two seconds, then send `SIGKILL` only after an immediate final existence check. Post-kill reaping and output draining are bounded. Descendants that deliberately detach into another process group are outside this guarantee.
+- Every call uses Tokio with process-wrap's process-group and kill-on-drop wrappers. Completion, timeout, cancellation, and task drop attempt immediate group termination through the library. Reaping and output draining are bounded. Cleanup is best effort: detached descendants, OS-denied signals, and abrupt Miso termination can prevent it. Miso does not enumerate descendants or verify that every process has died. Cleanup failures are logged separately without replacing a completed command's output or exit status.
 - Dropping an in-process shell task performs immediate best-effort process-group cleanup. Cleanup after abrupt Miso process termination remains best effort only.
 - User cancellation during execution stops the whole batch, persists bounded partial output for unfinished calls, marks them Interrupted, and interrupts the Assistant Turn.
 
@@ -104,7 +104,7 @@ The Shell Runtime owns process spawning, process-group lifecycle, bounded captur
 - A Shell Call always runs from the current Workspace Root after explicit approval.
 - The approved canonical command and resolved interpreter are the pair used for execution; Miso never retries with a different interpreter. The approval renderer's documented tab expansion is display-only.
 - Denial and runtime errors remain model-visible structured outcomes without executing a command.
-- Running commands and descendants are cleaned up on controlled cancellation paths.
+- Controlled cancellation attempts library-managed group termination; regression tests cover ordinary descendants, bounded waiting, and completed results surviving cleanup errors.
 - Resumed Sessions render settled Shell Calls and cannot revive stale in-flight work.
 - Live shell output remains bounded and ephemeral while restored settled output renders from the durable result.
 - Session Store content and directories are owner-only on Unix.
