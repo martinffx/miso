@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use tokio::task::JoinHandle;
 
-use crate::agent::loop_task::agent_task_with_modes;
+use crate::agent::loop_task::agent_task_with_modes_and_shell;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::types::{CallSettings, Session};
@@ -34,6 +34,7 @@ impl MisoApp {
             prompt_modes,
             instruction_set,
             workspace_root,
+            shell,
         } = inputs;
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
@@ -53,9 +54,7 @@ impl MisoApp {
                     provider_profile: config.provider.clone(),
                     current_model: config.model.clone(),
                     current_theme,
-                    current_working_directory: std::env::current_dir()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|_| ".".to_string()),
+                    current_working_directory: workspace_root.display().to_string(),
                     modes: mode_entries,
                     current_mode: config.mode.clone(),
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
@@ -70,6 +69,7 @@ impl MisoApp {
                 config.mode.clone(),
                 instruction_set,
                 workspace_root,
+                shell,
                 config.tools.limits.clone(),
             )?,
         })
@@ -115,6 +115,7 @@ pub struct MisoAppInputs<'a> {
     pub prompt_modes: PromptModeRegistry,
     pub instruction_set: InstructionSet,
     pub workspace_root: PathBuf,
+    pub shell: PathBuf,
 }
 
 pub struct MisoUi {
@@ -149,6 +150,7 @@ pub struct MisoAgent {
     initial_mode_id: String,
     instruction_set: InstructionSet,
     workspace_root: PathBuf,
+    shell: PathBuf,
     tool_limits: ToolLimits,
 }
 
@@ -166,6 +168,7 @@ impl MisoAgent {
         initial_mode_id: String,
         instruction_set: InstructionSet,
         workspace_root: PathBuf,
+        shell: PathBuf,
         tool_limits: ToolLimits,
     ) -> io::Result<Self> {
         let (session_runtime, mut initial_session) =
@@ -181,6 +184,7 @@ impl MisoAgent {
             initial_mode_id,
             instruction_set,
             workspace_root,
+            shell,
             tool_limits,
         })
     }
@@ -190,7 +194,7 @@ impl MisoAgent {
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
         event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
     ) -> JoinHandle<Result<(), AgentError>> {
-        tokio::spawn(agent_task_with_modes(
+        tokio::spawn(agent_task_with_modes_and_shell(
             command_rx,
             event_tx,
             self.provider,
@@ -201,6 +205,7 @@ impl MisoAgent {
             self.initial_mode_id,
             self.instruction_set,
             self.workspace_root,
+            self.shell,
             self.tool_limits,
         ))
     }
@@ -241,6 +246,65 @@ mod tests {
     }
 
     #[test]
+    fn nested_git_startup_scopes_tools_and_picker_to_the_whole_worktree() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let launch = root.join("nested");
+        std::fs::create_dir(&launch).unwrap();
+        std::fs::write(root.join("sibling.txt"), "sibling").unwrap();
+        let repo_root = crate::project::resolve_git_repo_root(&launch)
+            .unwrap()
+            .unwrap();
+        let project = Project::from_git_paths(&repo_root, &root.join(".git"), None).unwrap();
+        let workspace_root = project.workspace_root(&launch).to_path_buf();
+        let state = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let app = MisoApp::new(MisoAppInputs {
+            theme: crate::ui::theme::default_theme(),
+            provider: ActiveProvider::OpenAi(
+                OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+            ),
+            initial_settings: CallSettings::default(),
+            session_store: SessionStore::new(state.path().to_path_buf(), project),
+            startup_mode: StartupSessionMode::New,
+            config: &config,
+            prompt_modes: PromptModeRegistry::built_in(),
+            instruction_set: InstructionSet::default(),
+            workspace_root,
+            shell: PathBuf::from("/bin/sh"),
+        })
+        .unwrap();
+
+        assert_eq!(app.agent.workspace_root, root);
+        assert_eq!(
+            app.ui.selection_metadata.current_working_directory,
+            root.display().to_string()
+        );
+        let resolver = crate::tool::WorkspaceResolver::new(&app.agent.workspace_root).unwrap();
+        assert_eq!(
+            resolver.resolve("sibling.txt").unwrap().execution_path(),
+            root.join("sibling.txt")
+        );
+        assert_eq!(
+            resolver.resolve("new.txt").unwrap().execution_path(),
+            root.join("new.txt")
+        );
+        let outside = state.path().canonicalize().unwrap().join("outside.txt");
+        assert!(matches!(
+            resolver.resolve(outside),
+            Err(crate::tool::ToolFailure::OutsideWorkspace)
+        ));
+    }
+
+    #[test]
     fn app_construction_passes_selection_metadata_into_ui_state() {
         let provider = ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
@@ -267,6 +331,7 @@ mod tests {
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
+            shell: PathBuf::from("/bin/sh"),
         })
         .unwrap();
 
@@ -279,6 +344,11 @@ mod tests {
             "moonshotai/kimi-k2.6"
         );
         assert_eq!(app.ui.selection_metadata.current_mode, "code");
+        assert_eq!(
+            app.ui.selection_metadata.current_working_directory,
+            "/tmp/projects/miso"
+        );
+        assert_eq!(app.agent.shell, PathBuf::from("/bin/sh"));
         assert_eq!(app.agent.tool_limits.concurrent_tools, 2);
         assert_eq!(
             app.ui
@@ -313,6 +383,7 @@ mod tests {
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
+            shell: PathBuf::from("/bin/sh"),
         })
         .unwrap();
 
@@ -352,6 +423,7 @@ mod tests {
             "code".to_string(),
             InstructionSet::default(),
             PathBuf::from("/tmp/projects/miso"),
+            PathBuf::from("/bin/sh"),
             ToolLimits::default(),
         )
         .unwrap();
@@ -382,6 +454,7 @@ mod tests {
             "review".to_string(),
             InstructionSet::default(),
             PathBuf::from("/tmp/projects/miso"),
+            PathBuf::from("/bin/sh"),
             ToolLimits::default(),
         )
         .unwrap();
@@ -410,6 +483,7 @@ mod tests {
             "code".to_string(),
             instructions.clone(),
             PathBuf::from("/tmp/projects/miso"),
+            PathBuf::from("/bin/sh"),
             ToolLimits::default(),
         )
         .unwrap();
@@ -433,6 +507,7 @@ mod tests {
             "code".to_string(),
             InstructionSet::default(),
             workspace_root.clone(),
+            PathBuf::from("/bin/sh"),
             ToolLimits::default(),
         )
         .unwrap();

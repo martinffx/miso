@@ -1,0 +1,19 @@
+# ADR-0001: Approved Unsandboxed Shell Execution
+
+## Status
+
+Accepted
+
+## Context
+
+Miso needs a model-facing shell tool, but has neither a sandbox nor a general permission system. Executing model-generated commands immediately would silently grant the model all authority of the Miso process.
+
+## Decision
+
+Every shell call requires explicit user approval. Approved commands execute unsandboxed with Miso's normal OS authority and complete inherited environment. Before approval, Miso canonicalizes the command and resolves the interpreter from a non-empty `$SHELL`, or `/bin/sh` when `$SHELL` is absent or empty. The Agent sends the UI an immutable approval record containing the canonical command, interpreter, timeout, Workspace Root, item identity, and decision. The terminal expands literal tabs to spaces for display and labels that behavior; all other canonical command content is shown unchanged. The surface warns about unsandboxed execution once per MisoApp run.
+
+Approval is persisted before execution. A failed persistence attempt leaves the call awaiting approval and can be retried. If the resolved interpreter cannot start, the call fails instead of retrying with a different interpreter. Restoring an in-flight call revokes its prior execution authority and records an interruption; execution requires a new Provider call and approval. Tokio and process-wrap manage each call's process group. Completion, timeout, cancellation, and task drop attempt immediate group termination, with bounded reaping and output draining. Cleanup is best effort: detached descendants, OS-denied signals, and abrupt Miso termination can prevent it. Miso does not enumerate or verify descendant processes. Cleanup failures are logged separately without replacing completed output or exit status. The authority warning stays visible throughout the first approval batch. Non-UTF-8 execution paths are shown with reversible hexadecimal encoding. Miso is Unix-only.
+
+## Consequences
+
+Miso has a clear user-controlled authority boundary without introducing a sandbox or policy language. Approval adds a durable Agent/UI lifecycle and does not prevent commands from accessing any credential already present in Miso's environment. Canonicalization and one-time interpreter resolution ensure the approved command/interpreter pair is the pair that executes; tab expansion is an accepted display-only difference.

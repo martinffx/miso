@@ -4,9 +4,9 @@ Status: approved
 
 ## Problem
 
-Miso's help menu already advertises `@ for file paths`, but the Composer does not currently implement `@` file reference discovery. Users need a fast way to reference files from the current working directory without manually typing exact paths.
+Miso's help menu already advertises `@ for file paths`, but the Composer does not currently implement `@` file reference discovery. Users need a fast way to reference files from the Workspace Root without manually typing exact paths.
 
-The first version should follow the agreed direction from Codex/OpenCode/Zerostack research: typing `@` at a token boundary opens a file picker, the picker fuzzy-matches regular file names or paths scoped to the working directory, and selecting an entry inserts an `@`-prefixed relative path token into the Composer. Structured file attachment or provider-side context injection is out of scope for the initial design unless later research changes that conclusion.
+The first version should follow the agreed direction from Codex/OpenCode/Zerostack research: typing `@` at a token boundary opens a file picker, the picker fuzzy-matches regular file names or paths scoped to the Workspace Root, and selecting an entry inserts an `@`-prefixed relative path token into the Composer. Structured file attachment or provider-side context injection is out of scope for the initial design unless later research changes that conclusion.
 
 ## Research
 
@@ -48,8 +48,8 @@ The first version should follow the agreed direction from Codex/OpenCode/Zerosta
 ### Current Working Directory Context
 
 - Startup metadata includes `current_working_directory`, displayed in the startup banner.
-- `app.rs` populates that metadata from `std::env::current_dir()`.
-- The project/session model is scoped by repository identity, but the user's request explicitly scopes file references to the working directory. File search should use the runtime current working directory shown in the startup banner, not the project key, worktree namespace, or repository root.
+- `app.rs` populates that metadata from the resolved Workspace Root.
+- File search uses the Workspace Root: the Git worktree root, or canonical launch directory outside Git. The startup banner's `current_working_directory` metadata carries this same root. Shared Project storage identity does not define file search scope.
 
 ### Dependency Context
 
@@ -91,7 +91,7 @@ The first version should follow the agreed direction from Codex/OpenCode/Zerosta
 ### Implications For This Spec
 
 - V1 can be UI-local: select a relative file path and insert it into the Composer, then let the existing text-only Agent submission path handle it as ordinary user text.
-- File search should be scoped to the current working directory and should return relative display/insertion paths.
+- File search should be scoped to the Workspace Root and should return relative display/insertion paths.
 - V1 should return regular files only; directory insertion and directory expansion are out of scope.
 - Selecting a path containing whitespace should insert a quoted File Reference such as `@"path with space.rs"` so it remains one visible reference token.
 - Closing the File Reference picker with `Esc` or `Ctrl-C` should leave the typed `@query` text in the Composer unchanged.

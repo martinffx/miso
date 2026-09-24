@@ -14,10 +14,10 @@
           "inputs": [
             "File Reference behavior from docs/specs/2026-06-27-file-references/design.md",
             "UI vocabulary from src/ui/CONTEXT.md",
-            "Runtime cwd source from StartupSelectionMetadata.current_working_directory",
+            "Workspace Root from StartupSelectionMetadata.current_working_directory",
             "Current dependency list in Cargo.toml"
           ],
-          "description": "Create a UI-local file reference search module that scans the runtime current working directory and returns regular files as relative paths. The scanner must respect .gitignore, include hidden files and dot-directories except VCS metadata directories, not follow symlinks, and cap scan work/results to avoid pathological large-directory behavior. Add ignore and nucleo dependencies if needed for this feature slice.",
+          "description": "Create a UI-local file reference search module that scans the Workspace Root and returns regular files as relative paths. The scanner must respect .gitignore, include hidden files and dot-directories except VCS metadata directories, not follow symlinks, and cap scan work/results to avoid pathological large-directory behavior. Add ignore and nucleo dependencies if needed for this feature slice.",
           "files": {
             "create": [
               "src/ui/realm/file_reference.rs"
@@ -39,7 +39,7 @@
             ],
             "acceptance": [
               "File discovery returns regular files only",
-              "Search root is the runtime current working directory, not the project key or repository root",
+              "Search root is the Git worktree root, or canonical launch directory outside Git",
               "Discovery has explicit caps for large working directories"
             ]
           }
@@ -126,7 +126,7 @@
             "StartupSelectionMetadata.current_working_directory",
             "No-match Enter and close behavior from design.md"
           ],
-          "description": "Teach Model how to open and maintain a File Reference picker. The picker should use the runtime current working directory, show results immediately for a bare @, update results as the query changes, and close without submitting the Composer when no file match is selected.",
+          "description": "Teach Model how to open and maintain a File Reference picker. The picker should use the Workspace Root, show results immediately for a bare @, update results as the query changes, and close without submitting the Composer when no file match is selected.",
           "files": {
             "create": [],
             "modify": [

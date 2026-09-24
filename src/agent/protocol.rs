@@ -1,3 +1,4 @@
+use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
@@ -26,6 +27,29 @@ pub enum FileReferenceFailureReason {
     AggregateLimitExceeded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Awaiting,
+    Approved,
+    Denied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ApprovalCall {
+    pub tool_item_id: ItemId,
+    pub command: String,
+    pub timeout_ms: u64,
+    pub decision: ApprovalDecision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ApprovalBatch {
+    pub calls: Vec<ApprovalCall>,
+    pub workspace_root: String,
+    pub shell: String,
+}
+
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -44,6 +68,13 @@ pub enum Command {
         tool_item_id: ItemId,
         response: UserMessage,
     },
+    /// Decide one shell call in the current approval batch.
+    ToolApproval {
+        tool_item_id: ItemId,
+        approved: bool,
+    },
+    /// Start the approved calls after every call in the batch has a decision.
+    ExecuteApprovedTools,
     /// Abort the in-flight model call.
     Cancel,
     /// Persist state and shut the agent down gracefully.
@@ -64,6 +95,13 @@ pub enum Command {
 pub enum AgentEvent {
     /// The full session state, sent on every change.
     SessionSnapshot(Session),
+    /// Latest bounded shell output tail for a running call. Never persisted.
+    ShellOutput {
+        tool_item_id: ItemId,
+        chunks: Vec<ShellOutputChunk>,
+    },
+    /// Immutable Agent-owned facts for the current shell approval batch.
+    ApprovalBatch(Option<ApprovalBatch>),
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
     /// Submitted text and its preparation state were durably stored.
@@ -113,6 +151,11 @@ mod tests {
             tool_item_id: Uuid::nil(),
             response: UserMessage::new("hello"),
         };
+        let _ = Command::ToolApproval {
+            tool_item_id: Uuid::nil(),
+            approved: true,
+        };
+        let _ = Command::ExecuteApprovedTools;
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
         let _ = Command::NewSession;
@@ -157,6 +200,10 @@ mod tests {
     #[test]
     fn agent_event_variants_exist() {
         let _ = AgentEvent::SessionSnapshot(Session::default());
+        let _ = AgentEvent::ShellOutput {
+            tool_item_id: Uuid::nil(),
+            chunks: vec![ShellOutputChunk::Stdout("output".to_string())],
+        };
         let _ = AgentEvent::ModeChanged("plan".to_string());
         let _ = AgentEvent::SubmissionAccepted {
             submission_id: Uuid::nil(),
@@ -180,6 +227,16 @@ mod tests {
             }],
             failures: vec![],
         };
+        let _ = AgentEvent::ApprovalBatch(Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: Uuid::nil(),
+                command: "pwd".to_string(),
+                timeout_ms: 120_000,
+                decision: ApprovalDecision::Awaiting,
+            }],
+            workspace_root: "/workspace".to_string(),
+            shell: "/bin/sh".to_string(),
+        }));
         let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
     }
 

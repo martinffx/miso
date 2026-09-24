@@ -323,6 +323,7 @@ mod tests {
                     started.insert(sequence, item_id);
                 }
                 SchedulerEvent::Finished { .. } => break,
+                SchedulerEvent::Output { .. } => panic!("user reads cannot emit shell output"),
             }
         }
         started

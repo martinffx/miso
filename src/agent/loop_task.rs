@@ -1,8 +1,13 @@
 use crate::agent::file_reference::parse_file_references;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
-use crate::agent::protocol::{AgentError, AgentEvent, Command, SubmissionId};
+use crate::agent::protocol::{
+    AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, SubmissionId,
+};
 use crate::agent::session_runtime::SessionRuntime;
+use crate::agent::shell::{
+    ShellErrorCode, ShellResult, authority_path_display, parse_shell_input, resolved_shell,
+};
 use crate::agent::types::{
     CallSettings, ItemId, Session, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
 };
@@ -12,8 +17,8 @@ use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 use crate::tool::{
-    ResolvedPath, Scheduler, SchedulerEvent, ToolArguments, ToolCatalog, ToolFailure,
-    ToolInvocation, WorkspaceResolver,
+    CompletionOutcome, ResolvedPath, Scheduler, SchedulerEvent, ToolArguments, ToolCatalog,
+    ToolFailure, ToolInvocation, WorkspaceResolver,
 };
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
@@ -31,6 +36,37 @@ use tokio::sync::mpsc;
 /// so cancellation can be handled mid-stream.
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_task_with_modes<P: Provider>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    workspace_root: PathBuf,
+    tool_limits: ToolLimits,
+) -> Result<(), AgentError> {
+    agent_task_with_modes_and_shell(
+        command_rx,
+        event_tx,
+        provider,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        workspace_root,
+        resolved_shell(),
+        tool_limits,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_task_with_modes_and_shell<P: Provider>(
     mut command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
@@ -41,6 +77,7 @@ pub async fn agent_task_with_modes<P: Provider>(
     initial_mode_id: String,
     instruction_set: InstructionSet,
     workspace_root: PathBuf,
+    shell: PathBuf,
     tool_limits: ToolLimits,
 ) -> Result<(), AgentError> {
     if prompt_modes.get(&initial_mode_id).is_none() {
@@ -139,6 +176,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                     }
                     tool_calls = Some(ToolCallAssembly::new(
                         workspace_root.clone(),
+                        shell.clone(),
                         tool_names,
                         tool_limits.clone(),
                         calls_this_turn,
@@ -202,6 +240,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                             &mut materialization,
                             &workspace_root,
                             &tool_limits,
+                            &mut tool_calls,
                         ).await? {
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => {
@@ -302,6 +341,7 @@ pub async fn agent_task_with_modes<P: Provider>(
                 &mut materialization,
                 &workspace_root,
                 &tool_limits,
+                &mut tool_calls,
             )
             .await?
             {
@@ -383,7 +423,6 @@ pub async fn agent_task_with_modes<P: Provider>(
                         calls_this_turn = tool_calls
                             .as_ref()
                             .map_or(calls_this_turn, ToolCallAssembly::calls_seen);
-                        tool_calls = None;
                         active_stream = None;
                     }
                     StreamEventAction::Shutdown => {
@@ -770,7 +809,11 @@ async fn wait_for_stream_start<P: Provider>(
                     Some(Command::AcknowledgeRestoration { session_id, turn_ids }) => {
                         acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids).await;
                     }
-                    Some(Command::ToolResponse { .. }) => {
+                    Some(
+                        Command::ToolResponse { .. }
+                        | Command::ToolApproval { .. }
+                        | Command::ExecuteApprovedTools,
+                    ) => {
                         if !send_error(
                             event_tx,
                             AgentError::Other(
@@ -951,6 +994,7 @@ async fn process_idle_command(
     materialization: &mut Option<MaterializationCoordinator>,
     workspace_root: &std::path::Path,
     tool_limits: &ToolLimits,
+    tool_calls: &mut Option<ToolCallAssembly>,
 ) -> Result<IdleAction, AgentError> {
     match cmd {
         Command::AcknowledgeRestoration {
@@ -1007,6 +1051,86 @@ async fn process_idle_command(
             }
             Ok(IdleAction::Continue)
         }
+        Command::ToolApproval {
+            tool_item_id,
+            approved,
+        } => {
+            let mut prepared_session = session.clone();
+            let mut prepared_runtime = session_runtime.clone();
+            let result = if approved {
+                prepared_session.approve_provider_shell_call(tool_item_id)
+            } else {
+                prepared_session
+                    .settle_provider_shell_call(tool_item_id, ShellResult::denied("denied by user"))
+            };
+            if let Err(err) = result {
+                if !send_error(event_tx, map_tool_item_update_error(err)).await {
+                    return Ok(IdleAction::Shutdown);
+                }
+                return Ok(IdleAction::Continue);
+            }
+            if persist_required(&mut prepared_runtime, &prepared_session, event_tx)
+                .await
+                .is_err()
+            {
+                return Ok(IdleAction::Continue);
+            }
+            *session = prepared_session;
+            *session_runtime = prepared_runtime;
+            if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            if !send_approval_batch(
+                event_tx,
+                tool_calls
+                    .as_ref()
+                    .and_then(|calls| calls.approval_batch(session)),
+            )
+            .await
+            {
+                return Ok(IdleAction::Shutdown);
+            }
+            Ok(IdleAction::Continue)
+        }
+        Command::ExecuteApprovedTools => {
+            let Some(tool_calls) = tool_calls.as_mut() else {
+                if !send_error(
+                    event_tx,
+                    AgentError::Other("no shell approval batch".to_string()),
+                )
+                .await
+                {
+                    return Ok(IdleAction::Shutdown);
+                }
+                return Ok(IdleAction::Continue);
+            };
+            match tool_calls.execute_approved(session) {
+                Ok(()) => {
+                    if !send_approval_batch(event_tx, None).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                    for invocation in tool_calls.take_admissible() {
+                        scheduler.admit(invocation);
+                    }
+                    persist_boundary(session_runtime, session, event_tx).await;
+                    if session.has_ready_user_turn() && !session.has_open_tool_item() {
+                        session.interrupt_assistant_turn();
+                        *allow_startup_call = true;
+                    } else if session.has_assistant_continuation_ready() {
+                        *allow_startup_call = true;
+                    }
+                    if !send_snapshot(event_tx, session).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                }
+                Err(error) => {
+                    if !send_error(event_tx, AgentError::Other(error)).await {
+                        return Ok(IdleAction::Shutdown);
+                    }
+                }
+            }
+            Ok(IdleAction::Continue)
+        }
         Command::Cancel => {
             let had_materialization = restore_cancelled_materialization(
                 session,
@@ -1031,6 +1155,9 @@ async fn process_idle_command(
                 if !send_snapshot(event_tx, session).await {
                     return Ok(IdleAction::Shutdown);
                 }
+                if !send_approval_batch(event_tx, None).await {
+                    return Ok(IdleAction::Shutdown);
+                }
             }
             Ok(IdleAction::Continue)
         }
@@ -1051,6 +1178,9 @@ async fn process_idle_command(
             }
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
+            if !send_approval_batch(event_tx, None).await {
+                return Ok(IdleAction::Shutdown);
+            }
             if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
             }
@@ -1116,6 +1246,9 @@ async fn process_idle_command(
             *session_runtime = prepared_runtime;
             *session = next_session;
             *allow_startup_call = has_user_turn_provider_start(session);
+            if !send_approval_batch(event_tx, None).await {
+                return Ok(IdleAction::Shutdown);
+            }
             if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
             }
@@ -1193,7 +1326,11 @@ async fn process_stream_command(
             }
             Ok(StreamCommandAction::Continue)
         }
-        Some(Command::ToolResponse { .. }) => {
+        Some(
+            Command::ToolResponse { .. }
+            | Command::ToolApproval { .. }
+            | Command::ExecuteApprovedTools,
+        ) => {
             if !send_error(
                 event_tx,
                 AgentError::Other("tool responses require a paused assistant turn".to_string()),
@@ -1482,12 +1619,15 @@ async fn handle_scheduler_event(
                 }
                 Ok(true)
             }
-            None => Ok(true),
+            None | Some(SchedulerEvent::Output { .. }) => Ok(true),
         };
     }
     match event {
         Some(SchedulerEvent::Started { item_id, .. }) => {
-            if session.tool_item_status(item_id) == Some(ToolItemStatus::Pending) {
+            if matches!(
+                session.tool_item_status(item_id),
+                Some(ToolItemStatus::Pending | ToolItemStatus::Approved)
+            ) {
                 session
                     .start_provider_tool_item(item_id)
                     .map_err(map_tool_item_update_error)?;
@@ -1503,28 +1643,49 @@ async fn handle_scheduler_event(
             }
             Ok(true)
         }
+        Some(SchedulerEvent::Output { item_id, chunks }) => {
+            match event_tx.try_send(AgentEvent::ShellOutput {
+                tool_item_id: item_id,
+                chunks,
+            }) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(true),
+                Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
+            }
+        }
         Some(SchedulerEvent::Finished {
-            item_id, result, ..
+            item_id,
+            result,
+            outcome,
+            ..
         }) => {
             if matches!(
                 session.tool_item_status(item_id),
                 Some(ToolItemStatus::Pending | ToolItemStatus::Running)
             ) {
-                let (status, output) = match result {
-                    Ok(output) => (ToolItemStatus::Completed, output.text),
-                    Err(ToolFailure::Cancelled) => (
-                        ToolItemStatus::Cancelled,
-                        "Error [cancelled]: tool execution cancelled.".to_string(),
-                    ),
-                    Err(failure) => (
-                        ToolItemStatus::Failed,
-                        format!("Error [{}]: tool execution failed.", failure.code()),
-                    ),
-                };
-                if status != ToolItemStatus::Cancelled {
-                    session
-                        .finish_provider_tool_item(item_id, status, output)
-                        .map_err(map_tool_item_update_error)?;
+                match outcome {
+                    CompletionOutcome::File(_) => {
+                        let (status, output) = match result {
+                            Ok(output) => (ToolItemStatus::Completed, output.text),
+                            Err(ToolFailure::Cancelled) => (
+                                ToolItemStatus::Cancelled,
+                                "Error [cancelled]: tool execution cancelled.".to_string(),
+                            ),
+                            Err(failure) => (
+                                ToolItemStatus::Failed,
+                                format!("Error [{}]: tool execution failed.", failure.code()),
+                            ),
+                        };
+                        if status != ToolItemStatus::Cancelled {
+                            session
+                                .finish_provider_tool_item(item_id, status, output)
+                                .map_err(map_tool_item_update_error)?;
+                        }
+                    }
+                    CompletionOutcome::Shell(result) => {
+                        session
+                            .settle_provider_shell_call(item_id, result)
+                            .map_err(map_tool_item_update_error)?;
+                    }
                 }
                 if session.has_ready_user_turn() && !session.has_open_tool_item() {
                     session.interrupt_assistant_turn();
@@ -1591,6 +1752,7 @@ async fn cancel_and_drain_provider_tools(
         )
         .await?;
     }
+    session.interrupt_shell_tool_items();
     session.cancel_running_tool_items();
     persist_required(runtime, session, event_tx).await
 }
@@ -1630,13 +1792,14 @@ async fn cancel_and_drain_scheduler(
         }
     }
 
+    let interrupted_shell_items = session.interrupt_shell_tool_items();
     let cancelled_open_items = session.cancel_running_tool_items();
-    if cancelled_open_items
+    if (cancelled_open_items || interrupted_shell_items)
         && let Err(err) = persist_required(session_runtime, session, event_tx).await
     {
         first_error.get_or_insert(err);
     }
-    if had_scheduler_work || cancelled_open_items {
+    if had_scheduler_work || cancelled_open_items || interrupted_shell_items {
         let _ = event_tx.try_send(AgentEvent::SessionSnapshot(session.clone()));
     }
     match first_error {
@@ -1791,6 +1954,9 @@ async fn handle_stream_event(
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
             }
+            if !send_approval_batch(event_tx, tool_calls.approval_batch(session)).await {
+                return Ok(StreamEventAction::Shutdown);
+            }
             Ok(StreamEventAction::DropStream)
         }
         Some(ProviderEvent::Error(err)) => {
@@ -1864,6 +2030,7 @@ struct ToolCallAssembly {
     limits: ToolLimits,
     calls_seen: usize,
     workspace_root: PathBuf,
+    shell: PathBuf,
     workspace: Option<WorkspaceResolver>,
     item_ids: HashMap<String, ItemId>,
     call_ids: HashMap<String, ItemId>,
@@ -1874,6 +2041,7 @@ struct ToolCallAssembly {
     next_sequence: usize,
     next_admission: usize,
     ready: HashMap<usize, ToolInvocation>,
+    shell_inputs: HashMap<usize, (ItemId, crate::agent::shell::ShellInput)>,
     terminal: HashSet<usize>,
     terminal_update: bool,
     overflowed: bool,
@@ -1882,6 +2050,7 @@ struct ToolCallAssembly {
 impl ToolCallAssembly {
     fn new(
         workspace_root: PathBuf,
+        shell: PathBuf,
         allowed_tool_names: Vec<String>,
         limits: ToolLimits,
         calls_seen: usize,
@@ -1892,6 +2061,7 @@ impl ToolCallAssembly {
             limits,
             calls_seen,
             workspace_root,
+            shell,
             workspace: None,
             item_ids: HashMap::new(),
             call_ids: HashMap::new(),
@@ -1902,6 +2072,7 @@ impl ToolCallAssembly {
             next_sequence: 0,
             next_admission: 0,
             ready: HashMap::new(),
+            shell_inputs: HashMap::new(),
             terminal: HashSet::new(),
             terminal_update: false,
             overflowed: false,
@@ -1941,11 +2112,24 @@ impl ToolCallAssembly {
                 })
                 .expect("correlated provider tool item exists");
             if !self.completed.contains(&provider_item_id) {
-                let _ = session.finish_provider_tool_item(
-                    tool_item_id,
-                    ToolItemStatus::Failed,
-                    "Error [invalid_arguments]: duplicate provider tool correlation.",
-                );
+                if session
+                    .provider_tool_item(tool_item_id)
+                    .is_some_and(|tool| tool.name() == "shell")
+                {
+                    let _ = session.settle_provider_shell_call(
+                        tool_item_id,
+                        ShellResult::error(
+                            ShellErrorCode::InvalidArguments,
+                            "duplicate provider tool correlation",
+                        ),
+                    );
+                } else {
+                    let _ = session.finish_provider_tool_item(
+                        tool_item_id,
+                        ToolItemStatus::Failed,
+                        "Error [invalid_arguments]: duplicate provider tool correlation.",
+                    );
+                }
                 self.completed.insert(provider_item_id.clone());
                 self.mark_terminal_for_item(&provider_item_id);
             }
@@ -1992,11 +2176,24 @@ impl ToolCallAssembly {
             self.arguments.insert(item_id.to_string(), "{}".to_string());
             let _ =
                 session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}".to_string());
-            let _ = session.finish_provider_tool_item(
-                tool_item_id,
-                ToolItemStatus::Failed,
-                "Error [invalid_arguments]: provider tool arguments exceed configured limit.",
-            );
+            if session
+                .provider_tool_item(tool_item_id)
+                .is_some_and(|tool| tool.name() == "shell")
+            {
+                let _ = session.settle_provider_shell_call(
+                    tool_item_id,
+                    ShellResult::error(
+                        ShellErrorCode::InvalidArguments,
+                        "provider tool arguments exceed configured limit",
+                    ),
+                );
+            } else {
+                let _ = session.finish_provider_tool_item(
+                    tool_item_id,
+                    ToolItemStatus::Failed,
+                    "Error [invalid_arguments]: provider tool arguments exceed configured limit.",
+                );
+            }
             self.mark_terminal_for_item(item_id);
             return Ok(());
         }
@@ -2015,13 +2212,43 @@ impl ToolCallAssembly {
                 "provider protocol error: orphan tool arguments completion '{item_id}'"
             ));
         };
+        let Some(tool) = session.provider_tool_item(tool_item_id) else {
+            return Err(format!(
+                "provider protocol error: missing tool item '{item_id}'"
+            ));
+        };
+        let tool_name = tool.name().to_string();
         if !self.completed.insert(item_id.to_string()) {
+            let comparable_arguments = if tool_name == "shell" {
+                parse_shell_input(&arguments)
+                    .ok()
+                    .and_then(|input| serde_json::to_string(&input).ok())
+            } else {
+                Some(arguments.clone())
+            };
             if self
                 .arguments
                 .get(item_id)
-                .is_some_and(|first| first == &arguments)
+                .zip(comparable_arguments.as_ref())
+                .is_some_and(|(first, second)| first == second)
             {
                 return Ok(());
+            }
+            if tool_name == "shell" {
+                let sequence = *self
+                    .sequences
+                    .get(item_id)
+                    .expect("started calls have a sequence");
+                let _ = session.settle_provider_shell_call(
+                    tool_item_id,
+                    ShellResult::error(
+                        ShellErrorCode::InvalidArguments,
+                        "conflicting provider tool arguments completion",
+                    ),
+                );
+                self.ready.remove(&sequence);
+                self.shell_inputs.remove(&sequence);
+                self.mark_terminal(sequence);
             }
             return Err(format!(
                 "provider protocol error: conflicting tool arguments completion '{item_id}'"
@@ -2032,12 +2259,76 @@ impl ToolCallAssembly {
             self.arguments.insert(item_id.to_string(), "{}".to_string());
             let _ =
                 session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}".to_string());
-            let _ = session.finish_provider_tool_item(
-                tool_item_id,
-                ToolItemStatus::Failed,
-                "Error [invalid_arguments]: provider tool arguments exceed configured limit.",
-            );
+            if tool_name == "shell" {
+                let _ = session.settle_provider_shell_call(
+                    tool_item_id,
+                    ShellResult::error(
+                        ShellErrorCode::InvalidArguments,
+                        "provider tool arguments exceed configured limit",
+                    ),
+                );
+            } else {
+                let _ = session.finish_provider_tool_item(
+                    tool_item_id,
+                    ToolItemStatus::Failed,
+                    "Error [invalid_arguments]: provider tool arguments exceed configured limit.",
+                );
+            }
             self.mark_terminal_for_item(item_id);
+            return Ok(());
+        }
+        if tool_name == "shell" {
+            let sequence = *self
+                .sequences
+                .get(item_id)
+                .expect("started calls have a sequence");
+            match parse_shell_input(&arguments) {
+                Ok(input) => {
+                    let arguments = serde_json::to_string(&input).map_err(|error| {
+                        format!("provider protocol error: invalid shell arguments: {error}")
+                    })?;
+                    self.arguments
+                        .insert(item_id.to_string(), arguments.clone());
+                    session
+                        .set_provider_tool_item_input_by_provider_item_id(item_id, arguments)
+                        .map_err(|_| {
+                            format!(
+                                "provider protocol error: invalid tool arguments completion '{item_id}'"
+                            )
+                        })?;
+                    if self.ineligible.contains(item_id) {
+                        let _ = session.settle_provider_shell_call(
+                            tool_item_id,
+                            ShellResult::error(
+                                ShellErrorCode::UnknownTool,
+                                "shell is not eligible for this call",
+                            ),
+                        );
+                        self.mark_terminal(sequence);
+                        return Ok(());
+                    }
+                    session
+                        .await_provider_shell_approval(tool_item_id)
+                        .map_err(|_| "provider protocol error: invalid shell approval state")?;
+                    self.ready.insert(
+                        sequence,
+                        ToolInvocation::shell(
+                            sequence,
+                            tool_item_id,
+                            input.clone(),
+                            self.workspace_root.clone(),
+                            self.shell.clone(),
+                        ),
+                    );
+                    self.shell_inputs.insert(sequence, (tool_item_id, input));
+                }
+                Err(result) => {
+                    session
+                        .settle_provider_shell_call(tool_item_id, result)
+                        .map_err(|_| "provider protocol error: invalid shell result state")?;
+                    self.mark_terminal(sequence);
+                }
+            }
             return Ok(());
         }
         self.arguments
@@ -2050,7 +2341,6 @@ impl ToolCallAssembly {
                 "provider protocol error: invalid tool arguments completion '{item_id}'"
             ));
         }
-
         if self.ineligible.contains(item_id) {
             let _ = session.finish_provider_tool_item(
                 tool_item_id,
@@ -2060,15 +2350,9 @@ impl ToolCallAssembly {
             self.mark_terminal_for_item(item_id);
             return Ok(());
         }
-
-        let Some(tool) = session.provider_tool_item(tool_item_id) else {
-            return Err(format!(
-                "provider protocol error: missing tool item '{item_id}'"
-            ));
-        };
         let result = serde_json::from_str(&arguments)
             .map_err(|_| ToolFailure::InvalidArguments)
-            .and_then(|value| self.catalog.validate(tool.name(), &value))
+            .and_then(|value| self.catalog.validate(&tool_name, &value))
             .and_then(|arguments| self.resolve(&arguments));
         match result {
             Ok((arguments, path)) => {
@@ -2113,6 +2397,69 @@ impl ToolCallAssembly {
         invocations
     }
 
+    fn execute_approved(&mut self, session: &Session) -> Result<(), String> {
+        let mut sequences = self.shell_inputs.keys().copied().collect::<Vec<_>>();
+        if sequences.is_empty() {
+            return Err("no shell calls await execution".to_string());
+        }
+        sequences.sort_unstable();
+        for sequence in &sequences {
+            let item_id = self
+                .ready
+                .get(sequence)
+                .map(ToolInvocation::item_id)
+                .ok_or_else(|| "shell approval batch has already executed".to_string())?;
+            match session.tool_item_status(item_id) {
+                Some(ToolItemStatus::Approved | ToolItemStatus::Denied) => {}
+                Some(ToolItemStatus::AwaitingApproval) => {
+                    return Err(
+                        "every shell call must be approved or denied before execution".to_string(),
+                    );
+                }
+                _ => return Err("shell approval batch is no longer executable".to_string()),
+            }
+        }
+        for sequence in sequences {
+            if self.ready.get(&sequence).is_some_and(|invocation| {
+                session.tool_item_status(invocation.item_id()) == Some(ToolItemStatus::Denied)
+            }) {
+                self.ready.remove(&sequence);
+            }
+            self.mark_terminal(sequence);
+        }
+        Ok(())
+    }
+
+    fn approval_batch(&self, session: &Session) -> Option<ApprovalBatch> {
+        let mut calls = self
+            .shell_inputs
+            .iter()
+            .filter_map(|(sequence, (tool_item_id, input))| {
+                let decision = match session.tool_item_status(*tool_item_id)? {
+                    ToolItemStatus::AwaitingApproval => ApprovalDecision::Awaiting,
+                    ToolItemStatus::Approved => ApprovalDecision::Approved,
+                    ToolItemStatus::Denied => ApprovalDecision::Denied,
+                    _ => return None,
+                };
+                Some((
+                    *sequence,
+                    ApprovalCall {
+                        tool_item_id: *tool_item_id,
+                        command: input.command.clone(),
+                        timeout_ms: input.timeout_ms,
+                        decision,
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        calls.sort_unstable_by_key(|(sequence, _)| *sequence);
+        (!calls.is_empty()).then(|| ApprovalBatch {
+            calls: calls.into_iter().map(|(_, call)| call).collect(),
+            workspace_root: authority_path_display(&self.workspace_root),
+            shell: authority_path_display(&self.shell),
+        })
+    }
+
     fn take_terminal_update(&mut self) -> bool {
         std::mem::take(&mut self.terminal_update)
     }
@@ -2133,11 +2480,24 @@ impl ToolCallAssembly {
     fn fail_incomplete(&mut self, session: &mut Session) {
         for (provider_item_id, tool_item_id) in self.item_ids.clone() {
             if self.completed.insert(provider_item_id.clone()) {
-                let _ = session.finish_provider_tool_item(
-                    tool_item_id,
-                    ToolItemStatus::Failed,
-                    "Error [invalid_arguments]: incomplete provider tool call.",
-                );
+                if session
+                    .provider_tool_item(tool_item_id)
+                    .is_some_and(|tool| tool.name() == "shell")
+                {
+                    let _ = session.settle_provider_shell_call(
+                        tool_item_id,
+                        ShellResult::error(
+                            ShellErrorCode::InvalidArguments,
+                            "incomplete provider tool call",
+                        ),
+                    );
+                } else {
+                    let _ = session.finish_provider_tool_item(
+                        tool_item_id,
+                        ToolItemStatus::Failed,
+                        "Error [invalid_arguments]: incomplete provider tool call.",
+                    );
+                }
                 self.mark_terminal_for_item(&provider_item_id);
             }
         }
@@ -2269,6 +2629,16 @@ async fn acknowledge_restorations(
         )
         .await;
     }
+}
+
+async fn send_approval_batch(
+    event_tx: &mpsc::Sender<AgentEvent>,
+    batch: Option<ApprovalBatch>,
+) -> bool {
+    event_tx
+        .send(AgentEvent::ApprovalBatch(batch))
+        .await
+        .is_ok()
 }
 
 async fn send_mode_changed(event_tx: &mpsc::Sender<AgentEvent>, mode_id: String) -> bool {
@@ -2577,6 +2947,10 @@ mod tests {
             session.mark_submitting_user_turns_done(&selected).unwrap();
             session.start_assistant_turn();
             session.append_response_text("partial response");
+            let shell_id = session
+                .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+                .unwrap();
+            session.await_provider_shell_approval(shell_id).unwrap();
             let (tx, _rx) = mpsc::channel(64);
             let mut scheduler = Scheduler::new();
             let mut materialization = None;
@@ -2599,6 +2973,7 @@ mod tests {
             // occurs before any file read executes, without timing sleeps.
             let mut calls = ToolCallAssembly::new(
                 workspace.path().to_path_buf(),
+                PathBuf::from("/bin/sh"),
                 vec!["read".into()],
                 ToolLimits::default(),
                 0,
@@ -2618,6 +2993,15 @@ mod tests {
             )
             .await
             .unwrap();
+            assert_eq!(
+                session.tool_item_status(shell_id),
+                Some(ToolItemStatus::Interrupted)
+            );
+            assert!(matches!(
+                serde_json::from_str::<ShellResult>(session.tool_item_output(shell_id).unwrap())
+                    .unwrap(),
+                ShellResult::Interrupted { .. }
+            ));
             assert!(
                 materialization.is_some(),
                 "provider failure must not detach user preparation"
@@ -2730,5 +3114,261 @@ mod tests {
             store.read(session.id()).unwrap().session.turns(),
             session.turns()
         );
+    }
+    fn shell_assembly(allowed_tool_names: Vec<String>, limits: ToolLimits) -> ToolCallAssembly {
+        ToolCallAssembly::new(
+            PathBuf::from("."),
+            PathBuf::from("/bin/sh"),
+            allowed_tool_names,
+            limits,
+            0,
+        )
+        .unwrap()
+    }
+
+    fn shell_error(session: &Session, item_id: ItemId) -> serde_json::Value {
+        serde_json::from_str(session.tool_item_output(item_id).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn correlated_shell_protocol_failures_persist_structured_errors() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let mut assembly = shell_assembly(vec!["shell".to_string()], ToolLimits::default());
+
+        assembly
+            .start(
+                &mut session,
+                "invalid".to_string(),
+                "call_invalid".to_string(),
+                "shell".to_string(),
+            )
+            .unwrap();
+        let invalid_id = *assembly.item_ids.get("invalid").unwrap();
+        assembly
+            .complete(&mut session, "invalid", "{}".to_string())
+            .unwrap();
+
+        assembly
+            .start(
+                &mut session,
+                "incomplete".to_string(),
+                "call_incomplete".to_string(),
+                "shell".to_string(),
+            )
+            .unwrap();
+        let incomplete_id = *assembly.item_ids.get("incomplete").unwrap();
+        assembly.fail_incomplete(&mut session);
+
+        assembly
+            .start(
+                &mut session,
+                "duplicate".to_string(),
+                "call_duplicate".to_string(),
+                "shell".to_string(),
+            )
+            .unwrap();
+        let duplicate_id = *assembly.item_ids.get("duplicate").unwrap();
+        assert!(
+            assembly
+                .start(
+                    &mut session,
+                    "duplicate".to_string(),
+                    "call_duplicate".to_string(),
+                    "shell".to_string(),
+                )
+                .is_err()
+        );
+
+        for item_id in [invalid_id, incomplete_id, duplicate_id] {
+            assert_eq!(
+                session.tool_item_status(item_id),
+                Some(ToolItemStatus::Failed)
+            );
+            assert_eq!(shell_error(&session, item_id)["status"], "error");
+        }
+    }
+
+    #[test]
+    fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let mut oversized = shell_assembly(
+            vec!["shell".to_string()],
+            ToolLimits {
+                arguments_bytes: 1,
+                ..ToolLimits::default()
+            },
+        );
+        oversized
+            .start(
+                &mut session,
+                "oversized".to_string(),
+                "call_oversized".to_string(),
+                "shell".to_string(),
+            )
+            .unwrap();
+        let oversized_id = *oversized.item_ids.get("oversized").unwrap();
+        oversized
+            .append_delta(&mut session, "oversized", "xx".to_string())
+            .unwrap();
+
+        let mut ineligible = shell_assembly(Vec::new(), ToolLimits::default());
+        ineligible
+            .start(
+                &mut session,
+                "ineligible".to_string(),
+                "call_ineligible".to_string(),
+                "shell".to_string(),
+            )
+            .unwrap();
+        let ineligible_id = *ineligible.item_ids.get("ineligible").unwrap();
+        ineligible
+            .complete(
+                &mut session,
+                "ineligible",
+                r#"{"command":"pwd"}"#.to_string(),
+            )
+            .unwrap();
+
+        for item_id in [oversized_id, ineligible_id] {
+            assert_eq!(
+                session.tool_item_status(item_id),
+                Some(ToolItemStatus::Failed)
+            );
+            assert_eq!(shell_error(&session, item_id)["status"], "error");
+        }
+    }
+    #[tokio::test]
+    async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+        session.start_assistant_turn();
+        let tool_id = session
+            .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+            .unwrap();
+        session.await_provider_shell_approval(tool_id).unwrap();
+        session.approve_provider_shell_call(tool_id).unwrap();
+        session.start_provider_tool_item(tool_id).unwrap();
+        session.await_tool_response();
+        let user_id = session.create_pending_user_turn(UserMessage::new("@context.txt"));
+        session.start_user_turn_materialization(user_id).unwrap();
+        let (tx, _rx) = mpsc::channel(16);
+        let mut scheduler = Scheduler::new();
+        let mut materialization = None;
+        let mut allow = false;
+        let result = ShellResult::completed("workspace", "", Some(0), None, false, false, false);
+        handle_scheduler_event(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut materialization,
+            &mut allow,
+            Some(SchedulerEvent::Finished {
+                sequence: 0,
+                item_id: tool_id,
+                result: Ok(serde_json::to_string(&result).unwrap().into()),
+                outcome: CompletionOutcome::Shell(result),
+                work: crate::tool::SchedulerWork::ProviderTool,
+            }),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            session.tool_item_status(tool_id),
+            Some(ToolItemStatus::Completed)
+        );
+        assert!(session.has_active_assistant_turn());
+        assert!(!session.has_ready_user_turn());
+        assert!(
+            matches!(&session.turns()[1], Turn::User(user) if user.status() == UserTurnStatus::Materializing)
+        );
+    }
+    #[tokio::test]
+    async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approval() {
+        for action in ["cancel", "new", "switch"] {
+            let workspace = tempfile::tempdir().unwrap();
+            std::fs::write(workspace.path().join("context.txt"), "context").unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(
+                state.path().to_path_buf(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            );
+            let (mut target_runtime, target) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            target_runtime.persist(&target).unwrap();
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let session_id = session.id();
+            let first = session.create_pending_user_turn(UserMessage::new("first"));
+            session.mark_user_turn_ready(first).unwrap();
+            let selected = session.select_ready_user_turns();
+            session.mark_submitting_user_turns_done(&selected).unwrap();
+            session.start_assistant_turn();
+            let shell_id = session
+                .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+                .unwrap();
+            session.await_provider_shell_approval(shell_id).unwrap();
+            session.approve_provider_shell_call(shell_id).unwrap();
+            session.await_tool_response();
+            let (tx, _rx) = mpsc::channel(128);
+            let mut scheduler = Scheduler::new();
+            let mut materialization = None;
+            let mut allow = false;
+            enqueue_user_message(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut materialization,
+                workspace.path(),
+                &ToolLimits::default(),
+                &mut allow,
+                uuid::Uuid::new_v4(),
+                UserMessage::new("@context.txt"),
+            )
+            .await
+            .unwrap();
+            assert!(materialization.is_some());
+            let command = match action {
+                "cancel" => Command::Cancel,
+                "new" => Command::NewSession,
+                _ => Command::SwitchSession(target.id()),
+            };
+            process_idle_command(
+                &mut session,
+                &mut runtime,
+                command,
+                &tx,
+                &mut CallSettings::default(),
+                &PromptModeRegistry::built_in(),
+                &mut "code".to_string(),
+                &mut allow,
+                &mut scheduler,
+                &mut materialization,
+                workspace.path(),
+                &ToolLimits::default(),
+                &mut None,
+            )
+            .await
+            .unwrap();
+            assert!(scheduler.is_idle());
+            let saved = store.read(session_id).unwrap().session;
+            assert_eq!(
+                saved.tool_item_status(shell_id),
+                Some(ToolItemStatus::Interrupted)
+            );
+            let (_, recovered) =
+                SessionRuntime::start(store, StartupSessionMode::Resume(session_id)).unwrap();
+            assert_eq!(recovered.pending_restorations()[0].items, ["@context.txt"]);
+            assert!(!recovered.has_ready_user_turn());
+        }
     }
 }

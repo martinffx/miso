@@ -76,6 +76,10 @@ impl Project {
     pub fn repo_root(&self) -> Option<&Path> {
         self.repo_root.as_deref()
     }
+
+    pub fn workspace_root<'a>(&'a self, canonical_launch_cwd: &'a Path) -> &'a Path {
+        self.repo_root().unwrap_or(canonical_launch_cwd)
+    }
 }
 
 pub fn resolve_git_repo_root(cwd: &Path) -> Result<Option<PathBuf>, ProjectError> {
@@ -219,5 +223,20 @@ mod tests {
 
         assert!(!has_git_ancestor(&plain));
         assert!(has_git_ancestor(&repo.join("nested")));
+    }
+
+    #[test]
+    fn git_project_workspace_root_is_the_worktree_root_not_the_launch_subdirectory() {
+        let project = Project::from_git_paths(
+            Path::new("/tmp/worktree/miso"),
+            Path::new("/tmp/repos/miso/.git"),
+            Some("main".to_string()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            project.workspace_root(Path::new("/tmp/worktree/miso/src")),
+            Path::new("/tmp/worktree/miso")
+        );
     }
 }

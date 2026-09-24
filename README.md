@@ -133,22 +133,47 @@ Credential setup:
 
 ## Workspace Tools
 
-Miso advertises native `read`, `write`, and exact-text `edit` tools to supported
-Providers. Tools operate only within the working directory captured at startup:
-paths that escape it, including traversal and symlink escapes, are rejected.
+Miso advertises native `read`, `write`, exact-text `edit`, and `shell` tools to supported
+Providers. File tools and the file picker use the Workspace Root: the Git worktree
+root, or the canonical launch directory outside Git. File tool paths that escape
+it, including traversal and symlink escapes, are rejected. Shell commands are
+unsandboxed and can access paths outside this root.
 `read` supports bounded UTF-8 text, while `write` creates or atomically replaces
 text files and `edit` replaces one exact match (or all matches when requested).
 
 Plan Mode advertises `read` only. Code Mode and custom Modes advertise all three
-tools. Tool calls and outputs are retained in the Session and Miso automatically
+file tools plus `shell`. Tool calls and outputs are retained in the Session and Miso automatically
 continues the Assistant Turn after requested tools settle.
 
-Tools do not list directories or support binary files, images, PDFs, shell
-execution, fuzzy edits, undo, or file watching. Workspace mutations execute without
-interactive approval. A crash after a mutation commits but before its result is
-persisted can leave the Session showing a cancelled tool even though the file changed.
-A write cancelled before commit does not create or replace its target, but parent
-directories created while preparing the write may remain.
+The `shell` tool runs a canonicalized command once from the Workspace Root: the
+Git worktree root, or the canonical launch directory outside Git. Miso resolves a
+non-empty `$SHELL`, defaulting to `/bin/sh` only before approval when `$SHELL` is
+unset or empty. If that interpreter cannot start, the call fails without trying a
+different interpreter. Miso supports Unix targets only.
+
+Every shell call requires explicit review and approval of the complete command,
+timeout, Workspace Root, and resolved interpreter. Approved commands run
+unsandboxed with Miso's full inherited environment and OS authority. Running cards
+show a bounded, ephemeral output tail; settled results are retained in the Session
+for Provider continuation, while the UI keeps only a concise settled summary.
+The authority warning remains visible throughout the first approval batch.
+Cancellation interrupts the whole approval batch. Tokio and process-wrap manage
+each command's process group, with immediate best-effort termination on completion,
+timeout, cancellation, or task drop. Cleanup failures are logged separately and
+do not replace completed output or exit status. Detached descendants, OS-denied
+signals, and abrupt Miso termination can prevent cleanup. Literal command tabs are
+shown as spaces in the approval terminal, as indicated by its label; execution
+still receives the canonical command unchanged. Non-UTF-8 Unix shell and workspace
+paths are shown as reversible `unix-bytes:` hexadecimal values.
+Literal UTF-8 paths beginning with a reserved encoding tag are escaped as
+`utf8-bytes:` so distinct paths never share approval text.
+
+Tools do not list directories or support binary files, images, PDFs, fuzzy edits,
+undo, or file watching. File-tool mutations execute without interactive approval.
+A crash after a mutation commits but before its result is persisted can leave the
+Session showing a cancelled tool even though the file changed. A write cancelled
+before commit does not create or replace its target, but parent directories created
+while preparing the write may remain.
 
 ## Themes
 

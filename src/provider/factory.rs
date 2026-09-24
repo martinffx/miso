@@ -6,7 +6,7 @@ use crate::provider::openrouter::OpenRouterProvider;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent};
 use futures::Stream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use uuid::Uuid;
 
@@ -21,9 +21,23 @@ pub fn build_provider(
     auth: &ResolvedAuth,
     auth_path: &Path,
 ) -> Result<ActiveProvider, ProviderError> {
+    build_provider_with_shell(
+        config,
+        auth,
+        auth_path,
+        crate::agent::shell::resolved_shell(),
+    )
+}
+
+pub fn build_provider_with_shell(
+    config: &Config,
+    auth: &ResolvedAuth,
+    auth_path: &Path,
+    shell: PathBuf,
+) -> Result<ActiveProvider, ProviderError> {
     match (config.provider.as_str(), auth) {
         (crate::config::OPENAI_API_KEY_PROVIDER, ResolvedAuth::OpenAiApiKey { key }) => Ok(
-            ActiveProvider::OpenAi(OpenAiProvider::for_api_key(key.clone())?),
+            ActiveProvider::OpenAi(OpenAiProvider::for_api_key_with_shell(key.clone(), shell)?),
         ),
         (
             crate::config::OPENAI_OAUTH_PROVIDER,
@@ -33,15 +47,18 @@ pub fn build_provider(
                 expires,
                 account_id,
             },
-        ) => Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
-            access.clone(),
-            refresh.clone(),
-            *expires,
-            account_id.clone(),
-            auth_path.to_path_buf(),
-        )?)),
+        ) => Ok(ActiveProvider::OpenAi(
+            OpenAiProvider::for_oauth_with_shell(
+                access.clone(),
+                refresh.clone(),
+                *expires,
+                account_id.clone(),
+                auth_path.to_path_buf(),
+                shell,
+            )?,
+        )),
         (crate::config::OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
-            ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),
+            ActiveProvider::OpenRouter(OpenRouterProvider::new_with_shell(key.clone(), shell)?),
         ),
         (crate::config::OPENROUTER_PROVIDER, _) => Err(ProviderError::Configuration(
             "OpenRouter credentials must be an API key".to_string(),
