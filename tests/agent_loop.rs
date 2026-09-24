@@ -405,6 +405,109 @@ async fn wait_for_snapshot(
     }
 }
 
+// Keep these tests at the Agent boundary while using the real store and shell runtime.
+struct ShellTestAgent {
+    commands: tokio::sync::mpsc::UnboundedSender<Command>,
+    events: tokio::sync::mpsc::Receiver<AgentEvent>,
+    task: tokio::task::JoinHandle<Result<(), AgentError>>,
+    observations: ProviderObservations,
+}
+
+impl ShellTestAgent {
+    fn start(
+        store: &SessionStore,
+        workspace: &Path,
+        mode: StartupSessionMode,
+        scripts: Vec<StreamScript>,
+    ) -> Self {
+        let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, events) = tokio::sync::mpsc::channel(64);
+        let observations = ProviderObservations::default();
+        let (runtime, session) = start_runtime(store.clone(), mode);
+        let task = tokio::spawn(agent_task_with_modes_and_shell(
+            command_rx,
+            event_tx,
+            ScriptedProvider::new(scripts, observations.clone()),
+            CallSettings::default(),
+            session,
+            runtime,
+            PromptModeRegistry::built_in(),
+            "code".to_string(),
+            InstructionSet::default(),
+            workspace.to_path_buf(),
+            PathBuf::from("/bin/sh"),
+            ToolLimits::default(),
+        ));
+        Self {
+            commands,
+            events,
+            task,
+            observations,
+        }
+    }
+
+    async fn assert_no_execution(&mut self, marker: &Path) {
+        // Observe an idle interval, rather than checking a file before a spawned task can run.
+        let idle = tokio::time::timeout(std::time::Duration::from_millis(100), async {
+            loop {
+                match self.events.recv().await {
+                    Some(AgentEvent::SessionSnapshot(session)) => {
+                        for turn in session.turns() {
+                            assert!(
+                                provider_tool_items(turn).iter().all(|tool| {
+                                    !matches!(
+                                        tool.status(),
+                                        ToolItemStatus::Running | ToolItemStatus::Completed
+                                    )
+                                }),
+                                "an unauthorized call started"
+                            );
+                        }
+                    }
+                    Some(AgentEvent::ShellOutput { .. }) => panic!("unauthorized shell output"),
+                    Some(AgentEvent::Error(error)) => panic!("unexpected agent error: {error}"),
+                    Some(_) => {}
+                    None => panic!("agent stopped before the negative execution check"),
+                }
+            }
+        })
+        .await;
+        assert!(idle.is_err());
+        assert!(
+            !marker.exists(),
+            "an unauthorized command produced a side effect"
+        );
+    }
+
+    async fn shutdown(self) {
+        self.commands.send(Command::Shutdown).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.task)
+            .await
+            .expect("agent did not shut down")
+            .unwrap()
+            .unwrap();
+    }
+}
+
+fn shell_calls(calls: &[(&str, &str)]) -> StreamScript {
+    let mut events = Vec::new();
+    for (id, command) in calls {
+        events.push(ProviderEvent::ToolCallStarted {
+            item_id: (*id).to_string(),
+            call_id: format!("call_{id}"),
+            name: "shell".to_string(),
+        });
+        events.push(ProviderEvent::ToolCallArgumentsDone {
+            item_id: (*id).to_string(),
+            arguments: serde_json::json!({"command": command, "timeout_ms": 5000}).to_string(),
+        });
+    }
+    events.push(ProviderEvent::Done {
+        stop_reason: StopReason::EndTurn,
+    });
+    StreamScript::Finite(events)
+}
+
 async fn wait_for_shell_output(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
     tool_item_id: ItemId,
@@ -1123,91 +1226,73 @@ async fn conflicting_shell_call_does_not_block_valid_call_or_continuation() {
 }
 
 #[tokio::test]
-async fn approval_persistence_failure_keeps_call_awaiting_and_allows_retry() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-    let provider = ScriptedProvider::new(
-        vec![StreamScript::Finite(vec![
-            ProviderEvent::ToolCallStarted {
-                item_id: "shell_1".to_string(),
-                call_id: "call_shell".to_string(),
-                name: "shell".to_string(),
-            },
-            ProviderEvent::ToolCallArgumentsDone {
-                item_id: "shell_1".to_string(),
-                arguments: r#"{"command":"printf retry"}"#.to_string(),
-            },
-            ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            },
-        ])],
-        ProviderObservations::default(),
-    );
-    let settings = CallSettings::default();
+async fn approval_persistence_failure_blocks_execution_and_retry_executes_once() {
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
+    let marker = workspace.path().join("executions");
     let store = session_store(state.path());
-    let (runtime, session) =
-        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let session_id = session.id();
-    let handle = tokio::spawn(agent_task_with_modes_and_shell(
-        cmd_rx,
-        event_tx,
-        provider,
-        settings,
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        PathBuf::from("/bin/sh"),
-        ToolLimits::default(),
-    ));
-
-    cmd_tx
+    let mut agent = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![shell_calls(&[("retry", "printf retry >> executions")])],
+    );
+    agent
+        .commands
         .send(Command::Enqueue(UserMessage::new("run command")))
         .unwrap();
-    let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().get(1).and_then(assistant_turn_status)
-            == Some(TurnStatus::AwaitingToolResponse)
-            && provider_tool_items(&session.turns()[1])
-                .first()
-                .is_some_and(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
-    })
-    .await;
-    let tool_item_id = provider_tool_items(&awaiting.turns()[1])[0].id();
-    let _ = wait_for_approval_batch(&mut event_rx).await;
+    let batch = wait_for_approval_batch(&mut agent.events).await;
+    let tool_item_id = batch.calls[0].tool_item_id;
+    let session_id = agent.observations.session_ids.lock().unwrap()[0];
 
-    let session_path = store.session_path(session_id);
-    let project_dir = session_path.parent().unwrap().to_path_buf();
-    fs::remove_file(&session_path).unwrap();
-    fs::remove_dir(&project_dir).unwrap();
+    // Preserve the durable record while a regular file blocks writes to its directory.
+    let project_dir = store
+        .session_path(session_id)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let backup = project_dir.with_extension("backup");
+    fs::rename(&project_dir, &backup).unwrap();
     fs::write(&project_dir, "block session persistence").unwrap();
-
-    cmd_tx
+    agent
+        .commands
         .send(Command::ToolApproval {
             tool_item_id,
             approved: true,
         })
         .unwrap();
-    wait_for_error(&mut event_rx, 500, |error| {
+    wait_for_error(&mut agent.events, 500, |error| {
         error.contains("session persistence failed")
     })
     .await;
+    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+    wait_for_error(&mut agent.events, 500, |error| {
+        error.contains("every shell call must be approved or denied")
+    })
+    .await;
+    agent.assert_no_execution(&marker).await;
 
     fs::remove_file(&project_dir).unwrap();
-    cmd_tx
+    fs::rename(&backup, &project_dir).unwrap();
+    assert_eq!(
+        store
+            .read(session_id)
+            .unwrap()
+            .session
+            .tool_item_status(tool_item_id),
+        Some(ToolItemStatus::AwaitingApproval)
+    );
+    agent
+        .commands
         .send(Command::ToolApproval {
             tool_item_id,
             approved: true,
         })
         .unwrap();
-    let approved = wait_for_snapshot(&mut event_rx, 500, |session| {
+    wait_for_snapshot(&mut agent.events, 500, |session| {
         session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Approved)
     })
     .await;
-
     assert_eq!(
         store
             .read(session_id)
@@ -1216,13 +1301,341 @@ async fn approval_persistence_failure_keeps_call_awaiting_and_allows_retry() {
             .tool_item_status(tool_item_id),
         Some(ToolItemStatus::Approved)
     );
-
-    drop(cmd_tx);
-    handle.await.unwrap().unwrap();
-
+    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+    wait_for_snapshot(&mut agent.events, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
+    agent.shutdown().await;
+    assert_eq!(fs::read_to_string(marker).unwrap(), "retry");
     assert_eq!(
-        approved.tool_item_status(tool_item_id),
-        Some(ToolItemStatus::Approved)
+        store
+            .read(session_id)
+            .unwrap()
+            .session
+            .tool_item_status(tool_item_id),
+        Some(ToolItemStatus::Completed)
+    );
+}
+
+#[tokio::test]
+async fn shell_approval_requires_all_decisions_and_explicit_confirmation() {
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let marker = workspace.path().join("executions");
+    let store = session_store(state.path());
+    let mut agent = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![shell_calls(&[
+            ("first", "printf first >> executions"),
+            ("second", "printf second >> executions"),
+        ])],
+    );
+    agent
+        .commands
+        .send(Command::Enqueue(UserMessage::new("run commands")))
+        .unwrap();
+    let batch = wait_for_approval_batch(&mut agent.events).await;
+
+    for call in &batch.calls {
+        // First with no approvals, then with only the first call approved.
+        agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+        wait_for_error(&mut agent.events, 500, |error| {
+            error.contains("every shell call must be approved or denied")
+        })
+        .await;
+        agent.assert_no_execution(&marker).await;
+        agent
+            .commands
+            .send(Command::ToolApproval {
+                tool_item_id: call.tool_item_id,
+                approved: true,
+            })
+            .unwrap();
+        wait_for_snapshot(&mut agent.events, 500, |session| {
+            session.tool_item_status(call.tool_item_id) == Some(ToolItemStatus::Approved)
+        })
+        .await;
+    }
+    // All decisions are durable; they still grant no permission to start without confirmation.
+    agent.assert_no_execution(&marker).await;
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+    let session = wait_for_snapshot(&mut agent.events, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+    wait_for_error(&mut agent.events, 500, |_| true).await;
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
+    agent.shutdown().await;
+    let executed = fs::read_to_string(marker).unwrap();
+    assert!(
+        executed == "firstsecond" || executed == "secondfirst",
+        "{executed}"
+    );
+    for call in batch.calls {
+        assert_eq!(
+            store
+                .read(session.id())
+                .unwrap()
+                .session
+                .tool_item_status(call.tool_item_id),
+            Some(ToolItemStatus::Completed)
+        );
+    }
+}
+
+#[tokio::test]
+async fn shell_cancellation_revokes_pending_and_approved_authority() {
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let marker = workspace.path().join("executions");
+    let store = session_store(state.path());
+    let mut agent = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![shell_calls(&[
+            ("approved", "printf approved >> executions"),
+            ("awaiting", "printf awaiting >> executions"),
+        ])],
+    );
+    agent
+        .commands
+        .send(Command::Enqueue(UserMessage::new("cancel commands")))
+        .unwrap();
+    let batch = wait_for_approval_batch(&mut agent.events).await;
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: batch.calls[0].tool_item_id,
+            approved: true,
+        })
+        .unwrap();
+    wait_for_snapshot(&mut agent.events, 500, |session| {
+        session.tool_item_status(batch.calls[0].tool_item_id) == Some(ToolItemStatus::Approved)
+    })
+    .await;
+    agent.commands.send(Command::Cancel).unwrap();
+    let session = wait_for_snapshot(&mut agent.events, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
+    })
+    .await;
+    for call in &batch.calls {
+        agent
+            .commands
+            .send(Command::ToolApproval {
+                tool_item_id: call.tool_item_id,
+                approved: true,
+            })
+            .unwrap();
+        wait_for_error(&mut agent.events, 500, |error| {
+            error.contains("paused assistant turn")
+        })
+        .await;
+    }
+    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+    wait_for_error(&mut agent.events, 500, |error| {
+        error.contains("no longer executable")
+    })
+    .await;
+    agent.assert_no_execution(&marker).await;
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+    agent.shutdown().await;
+    assert!(!marker.exists());
+    for call in batch.calls {
+        assert_eq!(
+            store
+                .read(session.id())
+                .unwrap()
+                .session
+                .tool_item_status(call.tool_item_id),
+            Some(ToolItemStatus::Interrupted)
+        );
+    }
+}
+
+#[tokio::test]
+async fn restored_shell_calls_cannot_regain_execution_authority() {
+    for status in [
+        ToolItemStatus::AwaitingApproval,
+        ToolItemStatus::Approved,
+        ToolItemStatus::Running,
+    ] {
+        let state = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let marker = workspace.path().join("executions");
+        let store = session_store(state.path());
+        let (mut runtime, mut session) = start_runtime(store.clone(), StartupSessionMode::New);
+        session.create_submitting_user_turn(UserMessage::new("old command"));
+        session.mark_submitting_user_turn_done();
+        session.start_assistant_turn();
+        let tool_item_id = session
+            .append_provider_tool_call(
+                "old",
+                "call_old",
+                "shell",
+                r#"{"command":"printf stale >> executions","timeout_ms":5000}"#,
+            )
+            .unwrap();
+        session.await_provider_shell_approval(tool_item_id).unwrap();
+        if status != ToolItemStatus::AwaitingApproval {
+            session.approve_provider_shell_call(tool_item_id).unwrap();
+        }
+        if status == ToolItemStatus::Running {
+            session.start_provider_tool_item(tool_item_id).unwrap();
+        }
+        assert!(session.await_tool_response());
+        runtime.persist(&session).unwrap();
+        assert_eq!(
+            store
+                .read(session.id())
+                .unwrap()
+                .session
+                .tool_item_status(tool_item_id),
+            Some(status)
+        );
+
+        let mut agent = ShellTestAgent::start(
+            &store,
+            workspace.path(),
+            StartupSessionMode::Resume(session.id()),
+            vec![],
+        );
+        let restored = wait_for_snapshot(&mut agent.events, 500, |session| {
+            session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Interrupted)
+        })
+        .await;
+        let result: serde_json::Value =
+            serde_json::from_str(restored.tool_item_output(tool_item_id).unwrap()).unwrap();
+        assert_eq!(result["status"], "interrupted");
+        agent
+            .commands
+            .send(Command::ToolApproval {
+                tool_item_id,
+                approved: true,
+            })
+            .unwrap();
+        wait_for_error(&mut agent.events, 500, |error| {
+            error.contains("paused assistant turn")
+        })
+        .await;
+        agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+        wait_for_error(&mut agent.events, 500, |error| {
+            error.contains("no shell approval batch")
+        })
+        .await;
+        agent.assert_no_execution(&marker).await;
+        assert!(agent.observations.prompts.lock().unwrap().is_empty());
+        agent.shutdown().await;
+        assert!(!marker.exists(), "restored {status:?} call executed");
+        assert_eq!(
+            store
+                .read(session.id())
+                .unwrap()
+                .session
+                .tool_item_status(tool_item_id),
+            Some(ToolItemStatus::Interrupted)
+        );
+    }
+}
+
+#[tokio::test]
+async fn shell_batch_continues_once_after_denial_failure_and_gated_success_settle() {
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let mut agent = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![shell_calls(&[
+            ("denied", "printf forbidden > denied-marker"),
+            ("failure", "printf failed; exit 7"),
+            (
+                "success",
+                "printf ready; while [ ! -f release ]; do sleep 0.01; done; printf settled > success-marker",
+            ),
+        ])],
+    );
+    agent
+        .commands
+        .send(Command::Enqueue(UserMessage::new("run batch")))
+        .unwrap();
+    let batch = wait_for_approval_batch(&mut agent.events).await;
+    for (index, call) in batch.calls.iter().enumerate() {
+        agent
+            .commands
+            .send(Command::ToolApproval {
+                tool_item_id: call.tool_item_id,
+                approved: index != 0,
+            })
+            .unwrap();
+    }
+    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+    wait_for_snapshot(&mut agent.events, 500, |session| {
+        session.tool_item_status(batch.calls[1].tool_item_id) == Some(ToolItemStatus::Completed)
+            && session.tool_item_status(batch.calls[2].tool_item_id)
+                == Some(ToolItemStatus::Running)
+    })
+    .await;
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            wait_for_prompt_count(&agent.observations, 2),
+        )
+        .await
+        .is_err(),
+        "provider continued before the gated shell call settled"
+    );
+    assert!(!workspace.path().join("success-marker").exists());
+    assert!(!workspace.path().join("denied-marker").exists());
+    fs::write(workspace.path().join("release"), "go").unwrap();
+    let session = wait_for_snapshot(&mut agent.events, 500, |session| {
+        session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+    let observations = agent.observations.clone();
+    agent.shutdown().await;
+
+    let stored = store.read(session.id()).unwrap();
+    let tools = provider_tool_items(&stored.session.turns()[1]);
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool.call_id().unwrap())
+            .collect::<Vec<_>>(),
+        ["call_denied", "call_failure", "call_success"]
+    );
+    assert_eq!(tools[0].status(), ToolItemStatus::Denied);
+    assert_eq!(tools[1].status(), ToolItemStatus::Completed);
+    assert_eq!(tools[2].status(), ToolItemStatus::Completed);
+    let failed: serde_json::Value = serde_json::from_str(tools[1].output().unwrap()).unwrap();
+    assert_eq!(failed["exit_code"], 7);
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("success-marker")).unwrap(),
+        "settled"
+    );
+    assert!(!workspace.path().join("denied-marker").exists());
+    let prompts = observations.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    let outputs = prompts[1]
+        .iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::ToolOutput { call_id, output } => Some((call_id.as_str(), output.as_str())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        outputs,
+        tools
+            .iter()
+            .map(|tool| (tool.call_id().unwrap(), tool.output().unwrap()))
+            .collect::<Vec<_>>()
     );
 }
 
@@ -1353,7 +1766,8 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
             },
             ProviderEvent::ToolCallArgumentsDone {
                 item_id: "shell_1".to_string(),
-                arguments: r#"{"command":"printf partial; sleep 30"}"#.to_string(),
+                arguments: r#"{"command":"printf run >> executions; printf partial; sleep 30"}"#
+                    .to_string(),
             },
             ProviderEvent::Done {
                 stop_reason: StopReason::EndTurn,
@@ -1416,8 +1830,24 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     })
     .await;
 
+    cmd_tx
+        .send(Command::ToolApproval {
+            tool_item_id,
+            approved: true,
+        })
+        .unwrap();
+    wait_for_error(&mut event_rx, 500, |error| {
+        error.contains("paused assistant turn")
+    })
+    .await;
+    cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
+    wait_for_error(&mut event_rx, 500, |_| true).await;
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("executions")).unwrap(),
+        "run"
+    );
 
     let output =
         serde_json::from_str::<serde_json::Value>(session.tool_item_output(tool_item_id).unwrap())

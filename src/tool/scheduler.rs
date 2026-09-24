@@ -1036,31 +1036,102 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shell_phase_caps_concurrent_started_and_running_calls_at_twenty() {
-        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
-        for sequence in 0..=MAX_SHELL_CONCURRENCY {
-            scheduler.admit(shell_invocation(sequence, |cancellation| {
-                Box::pin(async move {
-                    cancellation.cancelled().await;
-                    ShellResult::interrupted("", "")
-                })
-            }));
-        }
+    async fn shell_phase_limits_concurrency_and_starts_queued_calls_when_a_slot_opens() {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
+            let mut releases = Vec::new();
+            for sequence in 0..21 {
+                let (release, wait) = tokio::sync::oneshot::channel();
+                releases.push(release);
+                scheduler.admit(shell_invocation(sequence, |_| {
+                    Box::pin(async move {
+                        wait.await.unwrap();
+                        ShellResult::completed("", "", Some(0), None, false, false, false)
+                    })
+                }));
+            }
 
-        for _ in 0..MAX_SHELL_CONCURRENCY {
+            for expected in 0..20 {
+                assert!(matches!(
+                    next_scheduler_event(&mut scheduler).await,
+                    Some(SchedulerEvent::Started { sequence, .. }) if sequence == expected
+                ));
+            }
+            // No job can finish until released, so another ready event would exceed the cap.
+            assert!(futures::poll!(Box::pin(scheduler.next_event())).is_pending());
+            releases.remove(0).send(()).unwrap();
             assert!(matches!(
                 next_scheduler_event(&mut scheduler).await,
-                Some(SchedulerEvent::Started { .. })
+                Some(SchedulerEvent::Finished { sequence: 0, .. })
             ));
-        }
+            assert!(matches!(
+                next_scheduler_event(&mut scheduler).await,
+                Some(SchedulerEvent::Started { sequence: 20, .. })
+            ));
 
-        let active = scheduler.active.as_ref().unwrap();
-        assert_eq!(
-            active.starting.len() + active.running.len(),
-            MAX_SHELL_CONCURRENCY
-        );
-        assert_eq!(active.pending.len(), 1);
-        scheduler.cancel();
+            for release in releases {
+                release.send(()).unwrap();
+            }
+            let mut finished = std::collections::BTreeSet::from([0]);
+            for _ in 1..21 {
+                let Some(SchedulerEvent::Finished { sequence, .. }) =
+                    next_scheduler_event(&mut scheduler).await
+                else {
+                    panic!("expected exactly one completion per admitted job");
+                };
+                assert!(
+                    finished.insert(sequence),
+                    "duplicate completion for {sequence}"
+                );
+            }
+            assert_eq!(finished, (0..21).collect());
+            assert!(scheduler.is_idle());
+            assert_eq!(scheduler.next_event().await, None);
+        })
+        .await
+        .expect("shell queue did not make progress");
+    }
+
+    #[tokio::test]
+    async fn shell_cancellation_settles_active_and_queued_calls_exactly_once() {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut scheduler = Scheduler::new();
+            for sequence in 0..21 {
+                scheduler.admit(shell_invocation(sequence, |cancellation| {
+                    Box::pin(async move {
+                        cancellation.cancelled().await;
+                        ShellResult::interrupted("partial", "")
+                    })
+                }));
+            }
+            for expected in 0..20 {
+                assert!(matches!(
+                    next_scheduler_event(&mut scheduler).await,
+                    Some(SchedulerEvent::Started { sequence, .. }) if sequence == expected
+                ));
+            }
+            scheduler.cancel();
+            let mut finished = std::collections::BTreeSet::new();
+            for _ in 0..21 {
+                let Some(SchedulerEvent::Finished {
+                    sequence,
+                    outcome: CompletionOutcome::Shell(ShellResult::Interrupted { .. }),
+                    ..
+                }) = next_scheduler_event(&mut scheduler).await
+                else {
+                    panic!("cancelled calls must settle without starting queued work");
+                };
+                assert!(
+                    finished.insert(sequence),
+                    "duplicate completion for {sequence}"
+                );
+            }
+            assert_eq!(finished, (0..21).collect());
+            assert!(scheduler.is_idle());
+            assert_eq!(scheduler.next_event().await, None);
+        })
+        .await
+        .expect("shell cancellation did not settle the batch");
     }
 
     #[tokio::test]
