@@ -36,12 +36,20 @@ _Avoid_: Project, branch name.
 The canonical root for file tools, the file picker, and Shell Call execution: the Git worktree top-level, or canonical launch directory outside Git.
 _Avoid_: Project when referring to command execution.
 
+**Tool Registry**:
+The ordered collection coupling each Tool Definition, input-schema validator, and Tool implementation. It supplies eligible Provider definitions and execution lookup.
+_Avoid_: Provider-owned catalog, tool-name dispatcher.
+
+**Execution Gate**:
+The permission a Tool awaits after local validation and resolution. It opens only after required approval, scheduler admission, and the Agent's durable checkpoint.
+_Avoid_: Preparation method, execution slot while waiting for approval.
+
 **Shell Tool**:
 The model-facing tool that requests an approved one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user.
 _Avoid_: Bash mode, interactive shell.
 
 **Approval Batch**:
-The immutable Agent-owned review record for one Provider response's Shell Calls, including item identities, canonical commands, timeouts, decisions, Workspace Root, and resolved shell.
+The immutable Agent-owned review record for approval-required calls from one Provider response. It retains tool-supplied review facts and decisions; Shell Calls include the canonical command, timeout, Workspace Root, and resolved interpreter.
 _Avoid_: UI execution state, permission policy.
 
 **Turn**:

@@ -1,4 +1,3 @@
-use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
@@ -93,11 +92,6 @@ pub enum Command {
 pub enum AgentEvent {
     /// The full session state, sent on every change.
     SessionSnapshot(Session),
-    /// Latest bounded shell output tail for a running call. Never persisted.
-    ShellOutput {
-        tool_item_id: ItemId,
-        chunks: Vec<ShellOutputChunk>,
-    },
     /// Latest bounded, ephemeral progress from any registered tool.
     ToolProgress {
         tool_item_id: ItemId,
@@ -203,9 +197,12 @@ mod tests {
     #[test]
     fn agent_event_variants_exist() {
         let _ = AgentEvent::SessionSnapshot(Session::default());
-        let _ = AgentEvent::ShellOutput {
+        let _ = AgentEvent::ToolProgress {
             tool_item_id: Uuid::nil(),
-            chunks: vec![ShellOutputChunk::Stdout("output".to_string())],
+            progress: crate::tool::context::ToolProgress {
+                text: "output".into(),
+                data: None,
+            },
         };
         let _ = AgentEvent::ModeChanged("plan".to_string());
         let _ = AgentEvent::SubmissionAccepted {

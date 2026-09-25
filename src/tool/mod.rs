@@ -7,8 +7,6 @@ mod scheduler;
 mod workspace;
 mod write;
 
-#[cfg(test)]
-pub(crate) use catalog::ToolEffect;
 pub(crate) use catalog::ToolFailure;
 pub use catalog::{ToolRegistry, ToolRegistryError};
 pub use context::{GateRequest, ToolApproval, ToolContext};
@@ -18,9 +16,7 @@ pub use protocol::{
 };
 pub(crate) use read::ReadArguments;
 pub use read::ReadTool;
-pub(crate) use scheduler::{
-    CompletionOutcome, Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation,
-};
+pub(crate) use scheduler::{Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation};
 pub(crate) use workspace::{ResolvedPath, WorkspaceResolver};
 pub use write::WriteTool;
 

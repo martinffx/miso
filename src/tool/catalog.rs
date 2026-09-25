@@ -1,10 +1,6 @@
-#[cfg(test)]
-use super::edit::EditArguments;
 use super::protocol::{Tool, ToolDefinition, ToolError};
 #[cfg(test)]
 use super::read::ReadArguments;
-#[cfg(test)]
-use super::write::WriteArguments;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -97,27 +93,9 @@ impl ToolRegistry {
     }
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolEffect {
-    Read,
-    #[cfg(test)]
-    Mutation,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ToolArguments {
-    Read(ReadArguments),
-    Write(WriteArguments),
-    Edit(EditArguments),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolFailure {
     InvalidArguments,
-    #[cfg(test)]
-    UnknownTool,
     OutsideWorkspace,
     NotFound,
     NotAFile,
@@ -134,8 +112,6 @@ impl ToolFailure {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::InvalidArguments => "invalid_arguments",
-            #[cfg(test)]
-            Self::UnknownTool => "unknown_tool",
             Self::OutsideWorkspace => "outside_workspace",
             Self::NotFound => "not_found",
             Self::NotAFile => "not_a_file",
@@ -147,94 +123,6 @@ impl ToolFailure {
             Self::Io => "io",
             Self::Cancelled => "cancelled",
         }
-    }
-}
-
-#[cfg(test)]
-#[derive(thiserror::Error, Debug)]
-#[error("invalid {tool} schema: {message}")]
-pub(crate) struct ToolCatalogError {
-    tool: String,
-    message: String,
-}
-
-#[cfg(test)]
-pub(crate) struct ToolCatalog {
-    definitions: Vec<ToolDefinition>,
-    validators: Vec<jsonschema::Validator>,
-}
-
-#[cfg(test)]
-impl ToolCatalog {
-    pub(crate) fn new() -> Result<Self, ToolCatalogError> {
-        let definitions = vec![
-            super::read::read_definition(),
-            super::write::write_definition(),
-            super::edit::edit_definition(),
-        ];
-        let validators = definitions
-            .iter()
-            .map(|definition| {
-                jsonschema::validator_for(definition.parameters()).map_err(|err| ToolCatalogError {
-                    tool: definition.name().to_owned(),
-                    message: err.to_string(),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(Self {
-            definitions,
-            validators,
-        })
-    }
-
-    pub(crate) fn definitions(&self) -> &[ToolDefinition] {
-        &self.definitions
-    }
-
-    pub(crate) fn validate(
-        &self,
-        name: &str,
-        arguments: &Value,
-    ) -> Result<ToolArguments, ToolFailure> {
-        let index = self
-            .definitions
-            .iter()
-            .position(|definition| definition.name == name)
-            .ok_or(ToolFailure::UnknownTool)?;
-        self.validators[index]
-            .validate(arguments)
-            .map_err(|_| ToolFailure::InvalidArguments)?;
-
-        let arguments = match name {
-            "read" => ToolArguments::Read(
-                serde_json::from_value(arguments.clone())
-                    .map_err(|_| ToolFailure::InvalidArguments)?,
-            ),
-            "write" => ToolArguments::Write(
-                serde_json::from_value(arguments.clone())
-                    .map_err(|_| ToolFailure::InvalidArguments)?,
-            ),
-            "edit" => ToolArguments::Edit(
-                serde_json::from_value(arguments.clone())
-                    .map_err(|_| ToolFailure::InvalidArguments)?,
-            ),
-            _ => unreachable!("catalog definitions and decoders must remain aligned"),
-        };
-        validate_semantics(&arguments)?;
-        Ok(arguments)
-    }
-}
-
-#[cfg(test)]
-fn validate_semantics(arguments: &ToolArguments) -> Result<(), ToolFailure> {
-    match arguments {
-        ToolArguments::Read(arguments) if arguments.path.trim().is_empty() => {
-            Err(ToolFailure::InvalidArguments)
-        }
-        ToolArguments::Write(arguments) => arguments.validate(),
-        ToolArguments::Edit(arguments) => arguments.validate(),
-        _ => Ok(()),
     }
 }
 
@@ -342,102 +230,75 @@ mod tests {
         assert_eq!(task.await.unwrap().unwrap().text, r#"{"value":5}"#);
     }
 
-    #[test]
-    fn definitions_are_stably_ordered_and_closed() {
-        let catalog = ToolCatalog::new().unwrap();
-        let definitions = catalog.definitions();
-
-        assert_eq!(
-            definitions
-                .iter()
-                .map(|definition| definition.name())
-                .collect::<Vec<_>>(),
-            ["read", "write", "edit"]
-        );
+    #[tokio::test]
+    async fn builtin_validation_rejects_schema_and_semantic_boundaries_before_gate() {
+        let root = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(
+                crate::tool::file_tools(root.path(), &crate::config::ToolLimits::default())
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(
-            definitions.iter().all(|definition| {
-                definition.parameters()["additionalProperties"] == json!(false)
-            })
+            registry
+                .definitions()
+                .all(|definition| definition.parameters["additionalProperties"] == false)
         );
-    }
-
-    #[test]
-    fn validation_rejects_schema_and_semantic_errors() {
-        let catalog = ToolCatalog::new().unwrap();
-
-        assert_eq!(
-            catalog.validate("read", &json!({"path": "src/lib.rs", "unknown": true})),
-            Err(ToolFailure::InvalidArguments)
-        );
-        assert_eq!(
-            catalog.validate("write", &json!({"path": "", "content": "ok"})),
-            Err(ToolFailure::InvalidArguments)
-        );
-        assert_eq!(
-            catalog.validate(
-                "edit",
-                &json!({"path": "src/lib.rs", "old_string": "same", "new_string": "same"})
+        for (name, arguments, code) in [
+            ("unknown", json!({}), "unknown_tool"),
+            (
+                "read",
+                json!({"path":"file","unknown":true}),
+                "invalid_arguments",
             ),
-            Err(ToolFailure::InvalidArguments)
-        );
-    }
-
-    #[test]
-    fn validation_rejects_invalid_schema_boundaries() {
-        let catalog = ToolCatalog::new().unwrap();
-
-        assert_eq!(
-            catalog.validate("unknown", &json!({})),
-            Err(ToolFailure::UnknownTool)
-        );
-        assert_eq!(
-            catalog.validate("read", &json!({"path": "src/lib.rs", "offset": 0})),
-            Err(ToolFailure::InvalidArguments)
-        );
-        assert_eq!(
-            catalog.validate("read", &json!({"path": "src/lib.rs", "limit": 2001})),
-            Err(ToolFailure::InvalidArguments)
-        );
-        assert_eq!(
-            catalog.validate("write", &json!({"path": 42})),
-            Err(ToolFailure::InvalidArguments)
-        );
-        assert_eq!(
-            catalog.validate("edit", &json!({"path": "src/lib.rs"})),
-            Err(ToolFailure::InvalidArguments)
-        );
-    }
-
-    #[test]
-    fn validation_applies_defaults_and_byte_limits() {
-        let catalog = ToolCatalog::new().unwrap();
-
-        assert_eq!(
-            catalog.validate("read", &json!({"path": "src/lib.rs"})),
-            Ok(ToolArguments::Read(ReadArguments {
-                path: "src/lib.rs".to_string(),
-                offset: 1,
-                limit: 2_000,
-            }))
-        );
-        assert_eq!(
-            catalog.validate("read", &json!({"path": "   "})),
-            Err(ToolFailure::InvalidArguments)
-        );
-        assert_eq!(
-            catalog.validate(
+            (
+                "read",
+                json!({"path":"file","offset":0}),
+                "invalid_arguments",
+            ),
+            (
+                "read",
+                json!({"path":"file","limit":2001}),
+                "invalid_arguments",
+            ),
+            ("read", json!({"path":"   "}), "invalid_arguments"),
+            ("write", json!({"path":42}), "invalid_arguments"),
+            (
                 "write",
-                &json!({"path": "src/generated.rs", "content": "x".repeat(1_048_577)})
+                json!({"path":"","content":"ok"}),
+                "invalid_arguments",
             ),
-            Err(ToolFailure::InvalidArguments)
-        );
-        assert_eq!(
-            catalog.validate(
+            (
+                "write",
+                json!({"path":"file","content":"x".repeat(1_048_577)}),
+                "invalid_arguments",
+            ),
+            ("edit", json!({"path":"file"}), "invalid_arguments"),
+            (
                 "edit",
-                &json!({"path": "", "old_string": "old", "new_string": "new"})
+                json!({"path":"file","old_string":"same","new_string":"same"}),
+                "invalid_arguments",
             ),
-            Err(ToolFailure::InvalidArguments)
-        );
+            (
+                "edit",
+                json!({"path":"","old_string":"old","new_string":"new"}),
+                "invalid_arguments",
+            ),
+        ] {
+            let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+            let result = match registry.lookup(name, &arguments, "code") {
+                Ok(tool) => tool.execute(arguments, context).await,
+                Err(error) => Err(error),
+            };
+            assert!(
+                matches!(result, Err(ToolError::Failure { code: actual, .. }) if actual == code),
+                "{name}"
+            );
+            assert!(runtime.requests.try_recv().is_err());
+        }
+        let arguments: ReadArguments = serde_json::from_value(json!({"path":"file"})).unwrap();
+        assert_eq!((arguments.offset, arguments.limit), (1, 2000));
     }
 
     #[test]

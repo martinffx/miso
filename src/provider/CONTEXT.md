@@ -48,8 +48,15 @@ _Avoid_: Session status.
 The provider-facing input assembled from System Context, Session Turns, and native provider-continuity items such as Responses Reasoning Items and function calls with correlated outputs.
 _Avoid_: Session history when the provider-specific mapping matters.
 
-Settled Shell Calls project their correlated call and result. Awaiting, running, and interrupted Shell Calls do not enter Prompt Projection.
-Shell result error codes are a closed protocol set; unknown codes invalidate stored Session data rather than passing through to a Provider.
+Settled Tool Items project their correlated call and common result in history order,
+independently of execution order. Open and interrupted calls do not enter Prompt
+Projection. Results include model-facing text and structured data, excluding
+UI-only metadata. Domain error codes are owned by implementations.
+
+The Agent snapshots eligible definitions from its Tool Registry for each Provider
+call. Both Responses backends serialize those definitions in registration order;
+they do not construct their own catalog. Plan Mode advertises `read`; code and
+custom Modes advertise all current built-ins through registration metadata.
 
 **Responses Reasoning Item**:
 An OpenAI Responses native reasoning output item retained for future provider calls. It may carry encrypted reasoning content for continuity plus visible summary text for UI display.

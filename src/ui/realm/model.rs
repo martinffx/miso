@@ -793,15 +793,6 @@ impl<T: MisoTerminal> Model<T> {
                     .unwrap_or_else(|| {
                         vec![crate::agent::shell::ShellOutputChunk::Stdout(progress.text)]
                     });
-                self.update(UiMsg::Agent(AgentEvent::ShellOutput {
-                    tool_item_id,
-                    chunks,
-                }));
-            }
-            UiMsg::Agent(AgentEvent::ShellOutput {
-                tool_item_id,
-                chunks,
-            }) => {
                 let running = self.latest_session.as_ref().is_some_and(|session| {
                     session.turns().iter().any(|turn| matches!(turn,
                         Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
@@ -5333,15 +5324,21 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
                 .unwrap();
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
-        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+        model.update(UiMsg::Agent(AgentEvent::ToolProgress {
             tool_item_id: tool_id,
-            chunks: vec![ShellOutputChunk::Stdout("hello".to_string())],
+            progress: crate::tool::context::ToolProgress {
+                text: "hello".into(),
+                data: None,
+            },
         }));
         assert!(model.shell_output.contains_key(&tool_id));
         assert!(model.shell_output_projection_dirty);
-        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+        model.update(UiMsg::Agent(AgentEvent::ToolProgress {
             tool_item_id: tool_id,
-            chunks: vec![ShellOutputChunk::Stdout("hello again".to_string())],
+            progress: crate::tool::context::ToolProgress {
+                text: "hello again".into(),
+                data: None,
+            },
         }));
         assert!(model.shell_output_projection_dirty);
         model.view().unwrap();
@@ -5352,13 +5349,16 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
             TurnStatus::Finalized,
             vec![shell_item(
                 ToolItemStatus::Completed,
-                Some(r#"{"status":"completed","stdout":"hello","stderr":"","exit_code":0,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string()),
+                Some("hello".to_string()),
             )],
         ));
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
-        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+        model.update(UiMsg::Agent(AgentEvent::ToolProgress {
             tool_item_id: tool_id,
-            chunks: vec![ShellOutputChunk::Stdout("late".to_string())],
+            progress: crate::tool::context::ToolProgress {
+                text: "late".into(),
+                data: None,
+            },
         }));
 
         assert!(!model.shell_output.contains_key(&tool_id));
@@ -5416,7 +5416,7 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
             TurnStatus::Finalized,
             vec![shell_item(
                 ToolItemStatus::Completed,
-                Some(r#"{"status":"completed","stdout":"hello","stderr":"","exit_code":0,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string()),
+                Some("hello".to_string()),
             )],
         ));
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));

@@ -963,10 +963,7 @@ mod tests {
                         name: "shell".to_string(),
                         status: ToolItemStatus::Denied,
                         input: r#"{"command":"rm -rf /"}"#.to_string(),
-                        output: (Some(
-                            r#"{"status":"denied","message":"denied by user"}"#.to_string(),
-                        ))
-                        .map(|text| {
+                        output: (Some("denied by user".to_string())).map(|text| {
                             crate::agent::types::fixture_tool_result(ToolItemStatus::Denied, text)
                         }),
                     }),

@@ -16,9 +16,7 @@ use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
-#[cfg(test)]
-use crate::tool::ToolFailure;
-use crate::tool::{CompletionOutcome, Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
+use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -738,11 +736,7 @@ async fn prepare_user_turn(
         .expect("materialization coordinator was initialized")
         .prepare(turn, registry, tool_limits);
     for invocation in update.invocations {
-        scheduler
-            .admit_user_materialization(invocation)
-            .map_err(|_| {
-                AgentError::Other("file reference materialization must use read tools".to_string())
-            })?;
+        scheduler.admit_user_materialization(invocation);
     }
     let rejection = match update.outcome {
         Some(MaterializationOutcome::Ready(snapshots)) if snapshots.is_empty() => {
@@ -1653,9 +1647,7 @@ async fn handle_scheduler_event(
                 Ok(true)
             }
             Some(SchedulerEvent::Finished {
-                item_id,
-                outcome: CompletionOutcome::Tool(result),
-                ..
+                item_id, result, ..
             }) => {
                 let Some(coordinator) = materialization.as_mut() else {
                     return Ok(true);
@@ -1678,8 +1670,6 @@ async fn handle_scheduler_event(
                 }
                 Ok(true)
             }
-            #[cfg(test)]
-            Some(SchedulerEvent::Finished { .. } | SchedulerEvent::Output { .. }) => Ok(true),
             None | Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. }) => {
                 Ok(true)
             }
@@ -1718,22 +1708,8 @@ async fn handle_scheduler_event(
             }
             Ok(true)
         }
-        #[cfg(test)]
-        Some(SchedulerEvent::Output { item_id, chunks }) => {
-            match event_tx.try_send(AgentEvent::ShellOutput {
-                tool_item_id: item_id,
-                chunks,
-            }) {
-                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(true),
-                Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
-            }
-        }
         Some(SchedulerEvent::Finished {
-            item_id,
-            #[cfg(test)]
-            result,
-            outcome,
-            ..
+            item_id, result, ..
         }) => {
             if matches!(
                 session.tool_item_status(item_id),
@@ -1744,38 +1720,9 @@ async fn handle_scheduler_event(
                         | ToolItemStatus::Running
                 )
             ) {
-                match outcome {
-                    CompletionOutcome::Tool(result) => {
-                        session
-                            .settle_provider_tool(item_id, result)
-                            .map_err(map_tool_item_update_error)?;
-                    }
-                    #[cfg(test)]
-                    CompletionOutcome::File(_) => {
-                        let (status, output) = match result {
-                            Ok(output) => (ToolItemStatus::Completed, output.text),
-                            Err(ToolFailure::Cancelled) => (
-                                ToolItemStatus::Cancelled,
-                                "Error [cancelled]: tool execution cancelled.".to_string(),
-                            ),
-                            Err(failure) => (
-                                ToolItemStatus::Failed,
-                                format!("Error [{}]: tool execution failed.", failure.code()),
-                            ),
-                        };
-                        if status != ToolItemStatus::Cancelled {
-                            session
-                                .finish_provider_tool_item(item_id, status, output)
-                                .map_err(map_tool_item_update_error)?;
-                        }
-                    }
-                    #[cfg(test)]
-                    CompletionOutcome::Shell(result) => {
-                        session
-                            .settle_provider_shell_call(item_id, result)
-                            .map_err(map_tool_item_update_error)?;
-                    }
-                }
+                session
+                    .settle_provider_tool(item_id, result)
+                    .map_err(map_tool_item_update_error)?;
                 if session.has_ready_user_turn() && !session.has_open_tool_item() {
                     session.interrupt_assistant_turn();
                     *allow_startup_call = true;
@@ -2651,11 +2598,7 @@ mod tests {
         );
         scheduler.cancel();
         while let Some(event) = scheduler.next_event().await {
-            if let SchedulerEvent::Finished {
-                outcome: CompletionOutcome::Tool(result),
-                ..
-            } = event
-            {
+            if let SchedulerEvent::Finished { result, .. } = event {
                 assert_eq!(result.status, crate::tool::ToolStatus::Cancelled);
             }
         }
@@ -2915,7 +2858,22 @@ mod tests {
             let shell_id = session
                 .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
                 .unwrap();
-            session.await_provider_shell_approval(shell_id).unwrap();
+            session
+                .prepare_provider_tool(
+                    shell_id,
+                    crate::tool::GateRequest {
+                        arguments: serde_json::from_str(
+                            session.provider_tool_item(shell_id).unwrap().input(),
+                        )
+                        .unwrap(),
+                        approval: Some(crate::tool::ToolApproval {
+                            title: "Run shell command".into(),
+                            details: serde_json::json!({}),
+                        }),
+                        exclusive_resource: None,
+                    },
+                )
+                .unwrap();
             let (tx, _rx) = mpsc::channel(64);
             let mut scheduler = Scheduler::new();
             let mut materialization = None;
@@ -3053,7 +3011,13 @@ mod tests {
         let late_success = scheduler.next_event().await;
         assert!(matches!(
             &late_success,
-            Some(SchedulerEvent::Finished { result: Ok(_), .. })
+            Some(SchedulerEvent::Finished {
+                result: crate::tool::ToolResult {
+                    status: crate::tool::ToolStatus::Completed,
+                    ..
+                },
+                ..
+            })
         ));
         cancel_and_drain_scheduler(
             &mut session,
@@ -3229,8 +3193,23 @@ mod tests {
         let tool_id = session
             .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
             .unwrap();
-        session.await_provider_shell_approval(tool_id).unwrap();
-        session.approve_provider_shell_call(tool_id).unwrap();
+        session
+            .prepare_provider_tool(
+                tool_id,
+                crate::tool::GateRequest {
+                    arguments: serde_json::from_str(
+                        session.provider_tool_item(tool_id).unwrap().input(),
+                    )
+                    .unwrap(),
+                    approval: Some(crate::tool::ToolApproval {
+                        title: "Run shell command".into(),
+                        details: serde_json::json!({}),
+                    }),
+                    exclusive_resource: None,
+                },
+            )
+            .unwrap();
+        session.approve_provider_tool(tool_id).unwrap();
         session.start_provider_tool_item(tool_id).unwrap();
         session.await_tool_response();
         let user_id = session.create_pending_user_turn(UserMessage::new("@context.txt"));
@@ -3250,8 +3229,10 @@ mod tests {
             Some(SchedulerEvent::Finished {
                 sequence: 0,
                 item_id: tool_id,
-                result: Ok(serde_json::to_string(&result).unwrap().into()),
-                outcome: CompletionOutcome::Shell(result),
+                result: crate::tool::ToolResult::from_execution(
+                    crate::agent::tools::shell::shell_execution_result(result),
+                    true,
+                ),
                 work: crate::tool::SchedulerWork::ProviderTool,
             }),
             true,
@@ -3292,8 +3273,23 @@ mod tests {
             let shell_id = session
                 .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
                 .unwrap();
-            session.await_provider_shell_approval(shell_id).unwrap();
-            session.approve_provider_shell_call(shell_id).unwrap();
+            session
+                .prepare_provider_tool(
+                    shell_id,
+                    crate::tool::GateRequest {
+                        arguments: serde_json::from_str(
+                            session.provider_tool_item(shell_id).unwrap().input(),
+                        )
+                        .unwrap(),
+                        approval: Some(crate::tool::ToolApproval {
+                            title: "Run shell command".into(),
+                            details: serde_json::json!({}),
+                        }),
+                        exclusive_resource: None,
+                    },
+                )
+                .unwrap();
+            session.approve_provider_tool(shell_id).unwrap();
             session.await_tool_response();
             let (tx, _rx) = mpsc::channel(128);
             let mut scheduler = Scheduler::new();

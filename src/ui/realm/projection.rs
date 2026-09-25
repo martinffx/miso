@@ -2357,7 +2357,7 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
-                                format: crate::agent::types::ToolRecordFormat::V1,
+                format: crate::agent::types::ToolRecordFormat::V1,
                 canonical_arguments: None,
                 approval: None,
                 id: Uuid::new_v4(),
@@ -2367,7 +2367,18 @@ mod tests {
                 name: "shell".to_string(),
                 status: ToolItemStatus::Completed,
                 input: r#"{"command":"false","timeout_ms":50}"#.to_string(),
-                output: (Some(r#"{"status":"completed","stdout":"hidden","stderr":"also hidden","exit_code":1,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string())).map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)),
+                output: Some(crate::tool::ToolResult::from_execution(
+                    crate::agent::tools::shell::shell_execution_result(ShellResult::completed(
+                        "hidden",
+                        "also hidden",
+                        Some(1),
+                        None,
+                        false,
+                        false,
+                        false,
+                    )),
+                    true,
+                )),
             })],
         ));
 

@@ -320,7 +320,7 @@ mod tests {
                 let expected = invocations.len();
                 let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
                 for invocation in invocations {
-                    assert!(scheduler.admit_user_materialization(invocation).is_ok());
+                    scheduler.admit_user_materialization(invocation);
                 }
                 let mut started = HashMap::new();
                 while started.len() < expected {
@@ -334,9 +334,6 @@ mod tests {
                             started.insert(sequence, item_id);
                         }
                         SchedulerEvent::Finished { .. } => break,
-                        SchedulerEvent::Output { .. } => {
-                            panic!("user reads cannot emit shell output")
-                        }
                         SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. } => {}
                     }
                 }
@@ -430,7 +427,7 @@ mod tests {
         let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
         let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
         for invocation in update.invocations {
-            assert!(scheduler.admit_user_materialization(invocation).is_ok());
+            scheduler.admit_user_materialization(invocation);
         }
 
         let Some(SchedulerEvent::Started { item_id, .. }) = (loop {
@@ -448,7 +445,7 @@ mod tests {
         else {
             panic!("expected read result");
         };
-        let outcome = coordinator.settle(item_id, test_result(result)).unwrap();
+        let outcome = coordinator.settle(item_id, result).unwrap();
         let MaterializationOutcome::Ready(snapshots) = outcome else {
             panic!("expected successful materialization");
         };
@@ -588,12 +585,10 @@ mod tests {
 
         let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
         for invocation in update.invocations {
-            assert!(scheduler.admit_user_materialization(invocation).is_ok());
+            scheduler.admit_user_materialization(invocation);
         }
         let Some(SchedulerEvent::Finished {
-            item_id,
-            outcome: crate::tool::CompletionOutcome::Tool(result),
-            ..
+            item_id, result, ..
         }) = scheduler.next_event().await
         else {
             panic!("workspace escape must fail without reaching the gate");

@@ -420,7 +420,6 @@ async fn wait_for_snapshot(
                 | AgentEvent::UserTurnsRestored { .. }
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
-            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
@@ -487,7 +486,6 @@ impl ShellTestAgent {
                             );
                         }
                     }
-                    Some(AgentEvent::ShellOutput { .. }) => panic!("unauthorized shell output"),
                     Some(AgentEvent::Error(error)) => panic!("unexpected agent error: {error}"),
                     Some(_) => {}
                     None => panic!("agent stopped before the negative execution check"),
@@ -542,10 +540,6 @@ async fn wait_for_shell_output(
             panic!("Timed out waiting for shell output");
         }
         match tokio::time::timeout(remaining, event_rx.recv()).await {
-            Ok(Some(AgentEvent::ShellOutput {
-                tool_item_id: output_item_id,
-                chunks,
-            })) if output_item_id == tool_item_id => return chunks,
             Ok(Some(AgentEvent::ToolProgress {
                 tool_item_id: output_item_id,
                 progress,
@@ -556,8 +550,7 @@ async fn wait_for_shell_output(
             }
             Ok(Some(AgentEvent::SessionSnapshot(_)))
             | Ok(Some(AgentEvent::ApprovalBatch(_)))
-            | Ok(Some(AgentEvent::ModeChanged(_) | AgentEvent::ToolProgress { .. }))
-            | Ok(Some(AgentEvent::ShellOutput { .. })) => {}
+            | Ok(Some(AgentEvent::ModeChanged(_) | AgentEvent::ToolProgress { .. })) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
                 | AgentEvent::UserTurnsRestored { .. }
@@ -578,8 +571,7 @@ async fn wait_for_approval_batch(
             Ok(Some(AgentEvent::ApprovalBatch(Some(batch)))) => return batch,
             Ok(Some(AgentEvent::SessionSnapshot(_)))
             | Ok(Some(AgentEvent::ApprovalBatch(None)))
-            | Ok(Some(AgentEvent::ModeChanged(_) | AgentEvent::ToolProgress { .. }))
-            | Ok(Some(AgentEvent::ShellOutput { .. })) => {}
+            | Ok(Some(AgentEvent::ModeChanged(_) | AgentEvent::ToolProgress { .. })) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
                 | AgentEvent::UserTurnsRestored { .. }
@@ -606,9 +598,6 @@ async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
-            Ok(Some(AgentEvent::ShellOutput { .. })) => {
-                panic!("unexpected shell output before snapshot")
-            }
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
         }
@@ -641,7 +630,6 @@ async fn wait_for_error(
                 | AgentEvent::UserTurnsRestored { .. }
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
-            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(None) => panic!("Event channel closed before expected error"),
             Err(_) => panic!("Timed out waiting for expected agent error"),
         }
@@ -668,7 +656,6 @@ async fn wait_for_mode_changed(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::ApprovalBatch(_) | AgentEvent::ToolProgress { .. })) => {}
-            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected mode change"),
             Err(_) => panic!("Timed out waiting for mode change"),
@@ -696,7 +683,7 @@ async fn wait_for_submission_accepted(
             }
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("event channel closed before submission acceptance"),
-            Ok(Some(AgentEvent::ShellOutput { .. } | AgentEvent::ApprovalBatch(_))) => {}
+            Ok(Some(AgentEvent::ApprovalBatch(_))) => {}
             Err(_) => panic!("timed out waiting for submission acceptance"),
         }
     }
@@ -732,7 +719,6 @@ async fn wait_for_error_and_snapshot(
                 | AgentEvent::UserTurnsRestored { .. }
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
-            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(_))) => saw_error = true,
             Ok(None) => panic!("Event channel closed before expected error and snapshot"),
             Err(_) => panic!("Timed out waiting for error and snapshot"),
@@ -5617,7 +5603,6 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
                 | AgentEvent::UserTurnsRestored { .. }
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
-            Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("event channel closed before new session completed"),
             Err(_) => panic!("timed out waiting for new session completion"),
@@ -7431,7 +7416,7 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
 }
 
 #[tokio::test]
-async fn registered_runtime_tool_is_advertised_and_executed_once() {
+async fn registered_runtime_tool_persists_continues_and_replays_after_removal() {
     use miso::tool::{
         GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
         ToolRegistry,
@@ -7458,7 +7443,8 @@ async fn registered_runtime_tool_is_advertised_and_executed_once() {
     }
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
-    let (runtime, session) = start_runtime(store, StartupSessionMode::New);
+    let (runtime, session) = start_runtime(store.clone(), StartupSessionMode::New);
+    let session_id = session.id();
     let executions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut registry = ToolRegistry::default();
     registry
@@ -7474,21 +7460,29 @@ async fn registered_runtime_tool_is_advertised_and_executed_once() {
         .unwrap();
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
-        vec![StreamScript::Hanging(vec![
-            ProviderEvent::ToolCallStarted {
-                item_id: "runtime_item".into(),
-                call_id: "runtime_call".into(),
-                name: "runtime_lookup".into(),
-            },
-            ProviderEvent::ToolCallArgumentsDone {
-                item_id: "runtime_item".into(),
-                arguments: "{}".into(),
-            },
-            ProviderEvent::ToolCallArgumentsDone {
-                item_id: "runtime_item".into(),
-                arguments: "{}".into(),
-            },
-        ])],
+        vec![
+            StreamScript::Finite(vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "runtime_item".into(),
+                    call_id: "runtime_call".into(),
+                    name: "runtime_lookup".into(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "runtime_item".into(),
+                    arguments: "{}".into(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "runtime_item".into(),
+                    arguments: "{}".into(),
+                },
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+            StreamScript::Finite(vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }]),
+        ],
         observations.clone(),
     );
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -7522,11 +7516,70 @@ async fn registered_runtime_tool_is_advertised_and_executed_once() {
             })
     })
     .await;
+    wait_for_snapshot(&mut events, 2000, |session| {
+        !session.has_active_assistant_turn()
+    })
+    .await;
+    let continuation = observations.prompts.lock().unwrap()[1].clone();
+    assert!(continuation.iter().any(|turn| matches!(turn,
+        PromptTurn::ToolOutput { call_id, output } if call_id == "runtime_call" && output.contains("runtime result")
+    )));
     assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(
         observations.tool_names.lock().unwrap()[0],
         ["runtime_lookup"]
     );
+    commands.send(Command::Shutdown).unwrap();
+    while events.recv().await.is_some() {}
+    task.await.unwrap().unwrap();
+    let stored = store.read(session_id).unwrap().session;
+    assert_eq!(
+        stored.turns().iter().flat_map(provider_tool_items).count(),
+        1
+    );
+    let (runtime, recovered) = start_runtime(store, StartupSessionMode::Resume(session_id));
+    assert_eq!(recovered.turns(), stored.turns());
+    let replay = ProviderObservations::default();
+    let provider = ScriptedProvider::new(vec![StreamScript::Hanging(vec![])], replay.clone());
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
+    let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
+        command_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        recovered,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".into(),
+        InstructionSet::default(),
+        Arc::new(ToolRegistry::default()),
+        ToolLimits::default(),
+    ));
+    commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("continue"),
+        })
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while replay.prompts.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(replay.tool_names.lock().unwrap()[0].is_empty());
+    let replayed = replay.prompts.lock().unwrap()[0].clone();
+    for turn in continuation.iter().filter(|turn| {
+        matches!(
+            turn,
+            PromptTurn::ToolCall { .. } | PromptTurn::ToolOutput { .. }
+        )
+    }) {
+        assert!(replayed.contains(turn));
+    }
+    assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 1);
     commands.send(Command::Shutdown).unwrap();
     while events.recv().await.is_some() {}
     task.await.unwrap().unwrap();
