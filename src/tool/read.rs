@@ -1,6 +1,111 @@
-use crate::tool::{ReadArguments, ResolvedPath, ToolFailure, ToolOutput};
+use crate::tool::context::{GateRequest, ToolContext};
+use crate::tool::protocol::{Tool, ToolDefinition, ToolEligibility, ToolError};
+use crate::tool::{ResolvedPath, ToolFailure, ToolOutput, WorkspaceResolver};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::path::Path;
+
+const MAX_READ_LINES: u64 = 2_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct ReadArguments {
+    pub(crate) path: String,
+    #[serde(default = "default_offset")]
+    pub(crate) offset: u64,
+    #[serde(default = "default_limit")]
+    pub(crate) limit: u64,
+}
+
+impl ReadArguments {
+    pub(crate) fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            offset: default_offset(),
+            limit: default_limit(),
+        }
+    }
+}
+
+fn default_offset() -> u64 {
+    1
+}
+
+fn default_limit() -> u64 {
+    MAX_READ_LINES
+}
+
+pub struct ReadTool {
+    definition: ToolDefinition,
+    resolver: WorkspaceResolver,
+}
+
+impl ReadTool {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
+        Ok(Self {
+            definition: read_definition(),
+            resolver: WorkspaceResolver::new(root).map_err(ToolError::from)?,
+        })
+    }
+}
+
+pub(crate) fn read_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "read".into(),
+        description: "Read a bounded range of UTF-8 text from a workspace file.".into(),
+        eligibility: ToolEligibility::AllModes,
+        parameters: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "offset": { "type": "integer", "minimum": 1 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": MAX_READ_LINES }
+            },
+            "required": ["path"]
+        }),
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for ReadTool {
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(
+        &self,
+        arguments: Value,
+        mut context: ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let arguments: ReadArguments = serde_json::from_value(arguments)
+            .map_err(|_| ToolError::failure("invalid_arguments", "invalid read arguments"))?;
+        if arguments.path.trim().is_empty()
+            || arguments.offset == 0
+            || !(1..=MAX_READ_LINES).contains(&arguments.limit)
+        {
+            return Err(ToolError::failure(
+                "invalid_arguments",
+                "invalid read arguments",
+            ));
+        }
+        context.check_cancelled()?;
+        let path = self.resolver.resolve(&arguments.path)?;
+        let canonical = serde_json::to_value(&arguments)
+            .map_err(|error| ToolError::failure("invalid_arguments", error.to_string()))?;
+        context.permission(GateRequest::new(canonical)).await?;
+        let cancellation = context.cancellation.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            cancellation.check()?;
+            read_file_with_metadata(&arguments, &path)
+        })
+        .await
+        .map_err(|error| ToolError::failure("io", error.to_string()))??;
+        context.check_cancelled()?;
+        Ok(output)
+    }
+}
 
 const MAX_SOURCE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 50 * 1024;
@@ -36,6 +141,7 @@ pub(crate) fn read_file_with_metadata(
     Ok(ToolOutput {
         text: output,
         source_sha256,
+        ..ToolOutput::default()
     })
 }
 
@@ -98,10 +204,84 @@ fn map_io_error(error: std::io::Error) -> ToolFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool::context::ToolContext;
+    use crate::tool::protocol::ToolError;
     use crate::tool::{ReadArguments, ToolFailure, WorkspaceResolver};
+    use crate::tool::{Tool, ToolRegistry};
+    use serde_json::json;
     use sha2::Digest;
     use std::fs;
+    use std::sync::Arc;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn registered_read_waits_for_gate_and_reads_fresh_contents_and_hash() {
+        let workspace = tempdir().unwrap();
+        let mut registry = ToolRegistry::default();
+        registry
+            .register(Arc::new(ReadTool::new(workspace.path()).unwrap()))
+            .unwrap();
+        let arguments = json!({"path": "created-after-gate.txt"});
+        assert!(
+            registry
+                .lookup("read", &json!({"path": "x", "offset": 0}), "plan")
+                .is_err()
+        );
+        assert!(
+            registry
+                .lookup("read", &json!({"path": "x", "unknown": true}), "plan")
+                .is_err()
+        );
+        for contents in ["first", "changed"] {
+            let tool = registry.lookup("read", &arguments, "plan").unwrap();
+            let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+            let input = arguments.clone();
+            let task = tokio::spawn(async move { tool.execute(input, context).await });
+            let request = runtime.requests.recv().await.unwrap();
+            assert_eq!(
+                request.request.arguments,
+                json!({"path": "created-after-gate.txt", "offset": 1, "limit": 2000})
+            );
+            assert!(!task.is_finished());
+            fs::write(workspace.path().join("created-after-gate.txt"), contents).unwrap();
+            request.decision.send(Ok(())).unwrap();
+            let output = task.await.unwrap().unwrap();
+            assert_eq!(output.text, format!("1: {contents}"));
+            assert_eq!(
+                output.source_sha256,
+                Some(format!("{:x}", Sha256::digest(contents.as_bytes())))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn read_rejects_invalid_or_unconfined_input_before_requesting_permission() {
+        let workspace = tempdir().unwrap();
+        let tool = ReadTool::new(workspace.path()).unwrap();
+        for (arguments, code) in [
+            (json!({"path": "   "}), "invalid_arguments"),
+            (json!({"path": "../escape"}), "outside_workspace"),
+        ] {
+            let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+            assert!(
+                matches!(tool.execute(arguments, context).await, Err(ToolError::Failure { code: actual, .. }) if actual == code)
+            );
+            assert!(runtime.requests.recv().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_read_does_not_start_after_permission() {
+        let workspace = tempdir().unwrap();
+        let tool = ReadTool::new(workspace.path()).unwrap();
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task =
+            tokio::spawn(async move { tool.execute(json!({"path": "missing"}), context).await });
+        let request = runtime.requests.recv().await.unwrap();
+        runtime.cancellation.cancel();
+        let _ = request.decision.send(Ok(()));
+        assert_eq!(task.await.unwrap(), Err(ToolError::cancelled()));
+    }
 
     #[test]
     fn hash_covers_bytes_outside_the_bounded_snapshot() {

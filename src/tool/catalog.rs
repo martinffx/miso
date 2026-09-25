@@ -1,7 +1,98 @@
-use serde::{Deserialize, Serialize};
+use super::protocol::{Tool, ToolDefinition, ToolEligibility, ToolError};
+use super::read::ReadArguments;
+use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::sync::Arc;
 
-const MAX_READ_LINES: u64 = 2_000;
+struct RegisteredTool {
+    implementation: Arc<dyn Tool>,
+    validator: jsonschema::Validator,
+}
+
+#[derive(Default)]
+pub struct ToolRegistry {
+    entries: Vec<RegisteredTool>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ToolRegistryError {
+    #[error("duplicate tool name: {0}")]
+    DuplicateName(String),
+    #[error("invalid {tool} schema: {message}")]
+    InvalidSchema { tool: String, message: String },
+}
+
+impl ToolRegistry {
+    pub fn register(&mut self, tool: Arc<dyn Tool>) -> Result<(), ToolRegistryError> {
+        self.register_all([tool])
+    }
+
+    pub fn register_all(
+        &mut self,
+        tools: impl IntoIterator<Item = Arc<dyn Tool>>,
+    ) -> Result<(), ToolRegistryError> {
+        let mut names = self
+            .definitions()
+            .map(|definition| definition.name.clone())
+            .collect::<HashSet<_>>();
+        let mut incoming = Vec::new();
+        for tool in tools {
+            let definition = tool.definition();
+            if !names.insert(definition.name.clone()) {
+                return Err(ToolRegistryError::DuplicateName(definition.name.clone()));
+            }
+            let validator = jsonschema::validator_for(&definition.parameters).map_err(|error| {
+                ToolRegistryError::InvalidSchema {
+                    tool: definition.name.clone(),
+                    message: error.to_string(),
+                }
+            })?;
+            incoming.push(RegisteredTool {
+                implementation: tool,
+                validator,
+            });
+        }
+        self.entries.extend(incoming);
+        Ok(())
+    }
+
+    pub fn definitions(&self) -> impl Iterator<Item = &ToolDefinition> {
+        self.entries
+            .iter()
+            .map(|entry| entry.implementation.definition())
+    }
+
+    pub fn eligible_definitions<'a>(
+        &'a self,
+        mode: &'a str,
+    ) -> impl Iterator<Item = &'a ToolDefinition> {
+        self.definitions()
+            .filter(move |definition| definition.eligibility.allows(mode))
+    }
+
+    pub fn lookup(
+        &self,
+        name: &str,
+        arguments: &Value,
+        mode: &str,
+    ) -> Result<Arc<dyn Tool>, ToolError> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| {
+                let definition = entry.implementation.definition();
+                definition.name == name && definition.eligibility.allows(mode)
+            })
+            .ok_or_else(|| ToolError::failure("unknown_tool", "tool is unknown or ineligible"))?;
+        entry
+            .validator
+            .validate(arguments)
+            .map_err(|error| ToolError::failure("invalid_arguments", error.to_string()))?;
+        Ok(Arc::clone(&entry.implementation))
+    }
+}
+
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,50 +102,10 @@ pub(crate) enum ToolEffect {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToolDefinition {
-    name: &'static str,
-    description: &'static str,
-    parameters: Value,
-}
-
-impl ToolDefinition {
-    pub(crate) fn name(&self) -> &'static str {
-        self.name
-    }
-
-    pub(crate) fn description(&self) -> &'static str {
-        self.description
-    }
-
-    pub(crate) fn parameters(&self) -> &Value {
-        &self.parameters
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ToolArguments {
     Read(ReadArguments),
     Write(WriteArguments),
     Edit(EditArguments),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub(crate) struct ReadArguments {
-    pub(crate) path: String,
-    #[serde(default = "default_offset")]
-    pub(crate) offset: u64,
-    #[serde(default = "default_limit")]
-    pub(crate) limit: u64,
-}
-
-impl ReadArguments {
-    pub(crate) fn new(path: impl Into<String>) -> Self {
-        Self {
-            path: path.into(),
-            offset: default_offset(),
-            limit: default_limit(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -110,7 +161,7 @@ impl ToolFailure {
 #[derive(thiserror::Error, Debug)]
 #[error("invalid {tool} schema: {message}")]
 pub(crate) struct ToolCatalogError {
-    tool: &'static str,
+    tool: String,
     message: String,
 }
 
@@ -122,23 +173,11 @@ pub(crate) struct ToolCatalog {
 impl ToolCatalog {
     pub(crate) fn new() -> Result<Self, ToolCatalogError> {
         let definitions = vec![
+            super::read::read_definition(),
             ToolDefinition {
-                name: "read",
-                description: "Read a bounded range of UTF-8 text from a workspace file.",
-                parameters: json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "path": { "type": "string", "minLength": 1 },
-                        "offset": { "type": "integer", "minimum": 1 },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": MAX_READ_LINES }
-                    },
-                    "required": ["path"]
-                }),
-            },
-            ToolDefinition {
-                name: "write",
-                description: "Create or replace a UTF-8 text file in the workspace.",
+                name: "write".into(),
+                description: "Create or replace a UTF-8 text file in the workspace.".into(),
+                eligibility: ToolEligibility::NonPlanModes,
                 parameters: json!({
                     "type": "object",
                     "additionalProperties": false,
@@ -150,8 +189,9 @@ impl ToolCatalog {
                 }),
             },
             ToolDefinition {
-                name: "edit",
-                description: "Replace exact text in a UTF-8 workspace file.",
+                name: "edit".into(),
+                description: "Replace exact text in a UTF-8 workspace file.".into(),
+                eligibility: ToolEligibility::NonPlanModes,
                 parameters: json!({
                     "type": "object",
                     "additionalProperties": false,
@@ -169,7 +209,7 @@ impl ToolCatalog {
             .iter()
             .map(|definition| {
                 jsonschema::validator_for(definition.parameters()).map_err(|err| ToolCatalogError {
-                    tool: definition.name(),
+                    tool: definition.name().to_owned(),
                     message: err.to_string(),
                 })
             })
@@ -219,14 +259,6 @@ impl ToolCatalog {
     }
 }
 
-fn default_offset() -> u64 {
-    1
-}
-
-fn default_limit() -> u64 {
-    MAX_READ_LINES
-}
-
 fn validate_semantics(arguments: &ToolArguments) -> Result<(), ToolFailure> {
     match arguments {
         ToolArguments::Read(arguments) if arguments.path.trim().is_empty() => {
@@ -251,7 +283,106 @@ fn validate_semantics(arguments: &ToolArguments) -> Result<(), ToolFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool::context::ToolContext;
+    use crate::tool::protocol::{
+        Tool, ToolDefinition as RegisteredDefinition, ToolEligibility, ToolError, ToolOutput,
+    };
     use serde_json::json;
+    use std::sync::Arc;
+
+    struct DynamicTool(RegisteredDefinition);
+
+    #[async_trait::async_trait]
+    impl Tool for DynamicTool {
+        fn definition(&self) -> &RegisteredDefinition {
+            &self.0
+        }
+
+        async fn execute(
+            &self,
+            arguments: Value,
+            mut context: ToolContext,
+        ) -> Result<ToolOutput, ToolError> {
+            context
+                .permission(crate::tool::context::GateRequest::new(arguments.clone()))
+                .await?;
+            Ok(arguments.to_string().into())
+        }
+    }
+
+    fn dynamic(name: &str, schema: Value) -> Arc<dyn Tool> {
+        Arc::new(DynamicTool(RegisteredDefinition {
+            name: name.into(),
+            description: "runtime-defined".into(),
+            parameters: schema,
+            eligibility: ToolEligibility::NonPlanModes,
+        }))
+    }
+
+    #[test]
+    fn registry_registration_is_ordered_and_atomic() {
+        let mut registry = ToolRegistry::default();
+        registry
+            .register(dynamic("first", json!({"type": "object"})))
+            .unwrap();
+        registry
+            .register_all(vec![
+                dynamic("second", json!({})),
+                dynamic("third", json!({})),
+            ])
+            .unwrap();
+        for group in [
+            vec![dynamic("fourth", json!({})), dynamic("first", json!({}))],
+            vec![dynamic("fourth", json!({})), dynamic("fourth", json!({}))],
+            vec![
+                dynamic("fourth", json!({})),
+                dynamic("invalid", json!({"type": "not-a-type"})),
+            ],
+        ] {
+            assert!(registry.register_all(group).is_err());
+            assert_eq!(
+                registry
+                    .definitions()
+                    .map(|d| d.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["first", "second", "third"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_defined_tool_is_validated_filtered_and_executed() {
+        let name = format!("runtime_{}", 42);
+        let mut registry = ToolRegistry::default();
+        registry.register(dynamic(&name, json!({"type": "object", "properties": {"value": {"type": "integer"}}, "required": ["value"], "additionalProperties": false}))).unwrap();
+        assert_eq!(registry.eligible_definitions("plan").count(), 0);
+        assert_eq!(registry.eligible_definitions("custom").count(), 1);
+        assert!(
+            registry
+                .lookup(&name, &json!({"value": "wrong"}), "code")
+                .is_err()
+        );
+        assert!(
+            registry
+                .lookup(&name, &json!({"value": 5}), "plan")
+                .is_err()
+        );
+        assert!(registry.lookup("missing", &json!({}), "code").is_err());
+        let arguments = json!({"value": 5});
+        let tool = registry.lookup(&name, &arguments, "code").unwrap();
+        assert_eq!(tool.definition(), registry.definitions().next().unwrap());
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move { tool.execute(arguments, context).await });
+        runtime
+            .requests
+            .recv()
+            .await
+            .unwrap()
+            .decision
+            .send(Ok(()))
+            .unwrap();
+        assert_eq!(task.await.unwrap().unwrap().text, r#"{"value":5}"#);
+    }
 
     #[test]
     fn definitions_are_stably_ordered_and_closed() {

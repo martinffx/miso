@@ -1,0 +1,262 @@
+use super::ToolFailure;
+use super::protocol::ToolError;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+const ACTIVE: u8 = 0;
+const CANCELLED: u8 = 1;
+const COMMITTING: u8 = 2;
+const PROGRESS_CAPACITY: usize = 16;
+const PROGRESS_BYTES: usize = 2 * 1024;
+
+/// Cancellation preserves an atomic file mutation once it has begun committing.
+#[derive(Clone)]
+pub struct ToolCancellation {
+    state: Arc<AtomicU8>,
+    token: CancellationToken,
+}
+
+impl Default for ToolCancellation {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(AtomicU8::new(ACTIVE)),
+            token: CancellationToken::new(),
+        }
+    }
+}
+
+impl ToolCancellation {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        if self
+            .state
+            .compare_exchange(ACTIVE, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.token.cancel();
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), ToolFailure> {
+        (self.state.load(Ordering::Acquire) != CANCELLED)
+            .then_some(())
+            .ok_or(ToolFailure::Cancelled)
+    }
+
+    pub(crate) fn begin_commit(&self) -> Result<(), ToolFailure> {
+        self.state
+            .compare_exchange(ACTIVE, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ())
+            .map_err(|_| ToolFailure::Cancelled)
+    }
+
+    pub(crate) fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolApproval {
+    pub title: String,
+    pub details: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateRequest {
+    pub arguments: Value,
+    pub approval: Option<ToolApproval>,
+    pub exclusive_resource: Option<PathBuf>,
+}
+
+impl GateRequest {
+    pub fn new(arguments: Value) -> Self {
+        Self {
+            arguments,
+            approval: None,
+            exclusive_resource: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolProgress {
+    pub text: String,
+}
+
+/// Runtime side of the execution gate. Acknowledgement follows approval and checkpointing.
+pub struct GateMessage {
+    pub request: GateRequest,
+    pub decision: oneshot::Sender<Result<(), ToolError>>,
+}
+
+pub struct ToolRuntime {
+    pub requests: mpsc::Receiver<GateMessage>,
+    pub progress: mpsc::Receiver<ToolProgress>,
+    pub cancellation: ToolCancellation,
+}
+
+pub struct ToolContext {
+    pub item_id: Uuid,
+    pub(crate) cancellation: ToolCancellation,
+    requests: mpsc::Sender<GateMessage>,
+    progress: mpsc::Sender<ToolProgress>,
+    requested: bool,
+}
+
+impl ToolContext {
+    pub fn channel(item_id: Uuid) -> (Self, ToolRuntime) {
+        let (requests, receiver) = mpsc::channel(1);
+        let (progress, progress_receiver) = mpsc::channel(PROGRESS_CAPACITY);
+        let cancellation = ToolCancellation::new();
+        (
+            Self {
+                item_id,
+                cancellation: cancellation.clone(),
+                requests,
+                progress,
+                requested: false,
+            },
+            ToolRuntime {
+                requests: receiver,
+                progress: progress_receiver,
+                cancellation,
+            },
+        )
+    }
+
+    pub fn check_cancelled(&self) -> Result<(), ToolError> {
+        self.cancellation
+            .check()
+            .map_err(|_| ToolError::cancelled())
+    }
+
+    pub async fn cancelled(&self) {
+        self.cancellation.token.cancelled().await;
+    }
+
+    pub async fn permission(&mut self, request: GateRequest) -> Result<(), ToolError> {
+        if std::mem::replace(&mut self.requested, true) {
+            return Err(ToolError::failure(
+                "protocol_error",
+                "execution permission requested twice",
+            ));
+        }
+        self.check_cancelled()?;
+        let (decision, response) = oneshot::channel();
+        self.requests
+            .try_send(GateMessage { request, decision })
+            .map_err(|_| ToolError::failure("runtime_unavailable", "execution gate is closed"))?;
+        tokio::select! {
+            biased;
+            _ = self.cancelled() => Err(ToolError::cancelled()),
+            result = response => {
+                result.map_err(|_| ToolError::failure("runtime_unavailable", "execution gate was dropped"))??;
+                self.check_cancelled()
+            }
+        }
+    }
+
+    /// Progress is best-effort and bounded; implementations return durable output separately.
+    pub fn report_progress(&self, mut text: String) {
+        let mut boundary = text.len().min(PROGRESS_BYTES);
+        while !text.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        text.truncate(boundary);
+        let _ = self.progress.try_send(ToolProgress { text });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::protocol::{ToolError, ToolOutput, ToolResult, ToolStatus};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn gate_waits_for_runtime_acknowledgement_and_accepts_only_one_request() {
+        let (mut context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move {
+            context
+                .permission(GateRequest::new(json!({"path": "a"})))
+                .await?;
+            context.permission(GateRequest::new(json!({}))).await
+        });
+        let request = runtime.requests.recv().await.unwrap();
+        assert_eq!(request.request.arguments, json!({"path": "a"}));
+        assert!(!task.is_finished());
+        request.decision.send(Ok(())).unwrap();
+        assert!(
+            matches!(task.await.unwrap(), Err(ToolError::Failure { code, .. }) if code == "protocol_error")
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_releases_a_waiting_gate_without_admission() {
+        let (mut context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task =
+            tokio::spawn(async move { context.permission(GateRequest::new(json!({}))).await });
+        let _request = runtime.requests.recv().await.unwrap();
+        runtime.cancellation.cancel();
+        assert_eq!(task.await.unwrap(), Err(ToolError::cancelled()));
+    }
+
+    #[test]
+    fn cancellation_does_not_replace_a_committed_success() {
+        let (context, runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        context.cancellation.begin_commit().unwrap();
+        runtime.cancellation.cancel();
+        assert!(context.cancellation.check().is_ok());
+        let result = ToolResult::from_execution(Ok(ToolOutput::from("committed")), true);
+        assert_eq!(result.status, ToolStatus::Completed);
+    }
+
+    #[tokio::test]
+    async fn denial_or_runtime_loss_never_opens_the_gate() {
+        let (mut context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task =
+            tokio::spawn(async move { context.permission(GateRequest::new(json!({}))).await });
+        runtime
+            .requests
+            .recv()
+            .await
+            .unwrap()
+            .decision
+            .send(Err(ToolError::denied("declined")))
+            .unwrap();
+        assert_eq!(task.await.unwrap(), Err(ToolError::denied("declined")));
+
+        let (mut context, runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        drop(runtime);
+        assert!(
+            matches!(context.permission(GateRequest::new(json!({}))).await,
+            Err(ToolError::Failure { code, .. }) if code == "runtime_unavailable")
+        );
+    }
+
+    #[test]
+    fn progress_is_bounded_without_blocking_the_tool() {
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        for _ in 0..PROGRESS_CAPACITY * 2 {
+            context.report_progress("界".repeat(PROGRESS_BYTES));
+        }
+        let mut received = 0;
+        while let Ok(progress) = runtime.progress.try_recv() {
+            assert!(progress.text.len() <= PROGRESS_BYTES);
+            assert!(progress.text.chars().all(|c| c == '界'));
+            received += 1;
+        }
+        assert_eq!(received, PROGRESS_CAPACITY);
+    }
+}

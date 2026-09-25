@@ -14,88 +14,21 @@ use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU8, Ordering},
-};
+use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToolOutput {
-    pub(crate) text: String,
-    pub(crate) source_sha256: Option<String>,
-}
-
-impl From<String> for ToolOutput {
-    fn from(text: String) -> Self {
-        Self {
-            text,
-            source_sha256: None,
-        }
-    }
-}
-
-impl From<&str> for ToolOutput {
-    fn from(text: &str) -> Self {
-        text.to_owned().into()
-    }
-}
+pub(crate) use super::context::ToolCancellation;
+pub(crate) use super::protocol::ToolOutput;
 
 pub(crate) type ToolResult = Result<ToolOutput, ToolFailure>;
 
 const MAX_SHELL_CONCURRENCY: usize = 20;
 
-const ACTIVE: u8 = 0;
-const CANCELLED: u8 = 1;
-const COMMITTING: u8 = 2;
-
 type MutationKey = Option<PathBuf>;
 type StartingInvocations = HashMap<ItemId, (MutationKey, ToolCancellation, ToolInvocation)>;
 type RunningInvocations = HashMap<ItemId, RunningInvocation>;
-
-#[derive(Clone)]
-pub(crate) struct ToolCancellation {
-    state: Arc<AtomicU8>,
-    token: CancellationToken,
-}
-
-impl ToolCancellation {
-    pub(crate) fn new() -> Self {
-        Self {
-            state: Arc::new(AtomicU8::new(ACTIVE)),
-            token: CancellationToken::new(),
-        }
-    }
-
-    pub(crate) fn cancel(&self) {
-        if self
-            .state
-            .compare_exchange(ACTIVE, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            self.token.cancel();
-        }
-    }
-
-    pub(crate) fn check(&self) -> Result<(), ToolFailure> {
-        (self.state.load(Ordering::Acquire) != CANCELLED)
-            .then_some(())
-            .ok_or(ToolFailure::Cancelled)
-    }
-
-    pub(crate) fn begin_commit(&self) -> Result<(), ToolFailure> {
-        self.state
-            .compare_exchange(ACTIVE, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ())
-            .map_err(|_| ToolFailure::Cancelled)
-    }
-
-    fn token(&self) -> CancellationToken {
-        self.token.clone()
-    }
-}
 
 pub(crate) struct ToolInvocation {
     sequence: usize,
@@ -1836,6 +1769,7 @@ mod tests {
             Ok(ToolOutput {
                 text: "snapshot".into(),
                 source_sha256: Some("source hash".into()),
+                ..ToolOutput::default()
             })
         }));
         assert!(scheduler.admit_user_materialization(read).is_ok());
