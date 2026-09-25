@@ -22,9 +22,11 @@ MCP adapters, must use this same interface.
 - One async execution interface, execution context, progress contract, and result
   envelope.
 - Migration of the existing file and shell tools onto that interface.
+- User-requested `@path` reads through the same registered `read` implementation
+  as model-requested reads.
 - Registry-driven Provider advertisement and Mode eligibility.
-- Generic approval, scheduling, lifecycle, and persistence integration preserving
-  the current file and shell execution guarantees.
+- Generic approval, lifecycle, and persistence integration, with readiness-based
+  scheduling and one shared execution limit.
 - One new tool-record/result format, without legacy compatibility.
 
 **Out of scope:**
@@ -67,6 +69,8 @@ that progress, failures, cancellation, and completion have consistent handling.
   implementation is invoked.
 - The implementation performs semantic validation and resolution inside
   `execute`, then awaits execution permission before performing its action.
+- Preparation before the gate is local. External service calls and user
+  interaction happen after admission.
 - Invalid or ineligible calls settle through the common failure path without
   performing their requested action.
 - Every admitted invocation settles once, with a shared terminal result.
@@ -79,12 +83,17 @@ Priority: must.
 As a Miso user, I want the new interface to preserve the behavior I rely on.
 
 - File tools retain workspace confinement, bounded reads, atomic mutation
-  behavior, and ordering of mutations to the same resolved target.
+  behavior, and exclusion of simultaneous mutations to the same resolved target.
 - Shell retains explicit review of the exact command, timeout, Workspace Root,
   and interpreter that execution will use.
-- Approval remains a response-wide batch. Denied calls do not execute.
+- Approval remains a response-wide batch with an explicit start command after
+  all required decisions. Denied calls do not execute. Calls that need no
+  approval can run while the batch is being assembled or reviewed.
 - The durable execution checkpoint completes before the requested action starts.
-- Existing execution phases and concurrency limits are preserved.
+- Ready calls run without waiting for earlier unready calls. All tools share
+  `tools.limits.concurrent_tools`; approval waits consume no execution slots.
+- A later ready mutation may run before an earlier approval-blocked mutation
+  to the same file. Waiting for approval does not reserve the target.
 - Shell retains bounded output and process cleanup; file cancellation retains
   the commit boundary that allows an already committed mutation to report success.
 
@@ -100,6 +109,23 @@ for Assistant Continuation and Session replay.
 - Recovery never reruns stored calls or restores execution approval authority.
 - Incompatible old tool records fail loading with a clear format error. They are
   not migrated, silently reinterpreted, or deleted.
+
+Priority: must.
+
+### US-5: Read Files Through One Implementation
+
+As a Miso user, I want `@path` and model-requested file reads to use the same
+reader and safeguards.
+
+- Both origins invoke the registered `read` implementation through the execution
+  gate and return the same result format.
+- Each read reads fresh file contents and computes the source hash. A file
+  changed by shell is observed by the next read.
+- User-requested reads retain User Turn ownership, scheduling priority,
+  cancellation, and transactional submission behavior. They do not join Provider
+  approval batches.
+- Preserve existing snapshot deduplication and ordinary read-result projection.
+  Do not introduce new file-effect tracking or invalidation policies.
 
 Priority: must.
 
@@ -131,6 +157,7 @@ also recognize shell by name.
 | Advertisement | `src/provider/responses_client.rs`: separate catalog and shell definition | modify | Use the same registered definitions for advertisement and execution |
 | Mode eligibility | `src/agent/projection.rs`: hard-coded tool-name lists | modify | Derive eligible tools from registration metadata |
 | Execution | `src/tool/scheduler.rs`: separate file and shell invocation/completion paths | modify | Schedule all implementations through a common protocol |
+| File Reference reads | `src/agent/materialization.rs`: direct read invocation construction | modify | Use the registered reader while retaining User Turn orchestration |
 | Approval and call assembly | `src/agent/loop_task.rs`: shell-specific preparation and batch tracking | modify | Coordinate approval requests made during tool execution |
 | Results and lifecycle | `src/agent/types.rs`: file text and shell JSON with shell-specific validation | modify | Store one common terminal envelope and lifecycle |
 | File safeguards | Workspace resolver and existing read/write/edit implementations | reuse | Preserve confinement, bounds, atomic mutation, and commit-aware cancellation |
@@ -166,8 +193,8 @@ provides `read`, `write`, and `edit`; the shell-tools module provides `shell`.
 Groups compose through the same registration API as individual tools.
 
 Grouping organizes registration. Each member retains its own name, definition,
-eligibility, scheduling policy, and executor. Registration groups are distinct
-from scheduling groups and do not introduce namespaces or group-level execution.
+eligibility, and executor. Registration groups do not introduce namespaces,
+execution phases, or separate concurrency pools.
 
 Bulk registration validates the entire incoming collection before inserting any
 member. Registration order determines definition order.
@@ -184,10 +211,16 @@ shell command and authority reviewed by the user are the values subsequently
 used by the runner.
 
 Tool-specific dependencies are injected when constructing the implementation.
-A future question tool may await an injected question service; a subagent tool
-may await an injected agent service; an MCP adapter may await its connection.
-All return through the same execution contract. This design does not implement
-those services.
+Before the gate, tools perform only local validation and resolution. After
+admission, a future question tool may await an injected question service, and a
+subagent tool may await an injected agent service.
+
+Miso owns the implementations and adapters and trusts them to obey the gate
+contract. Each future MCP tool registers its definition and a Miso-owned adapter
+implementing the common interface. After admission, the adapter calls the MCP
+service and converts its response into the common result. The remote tool does
+not receive `ToolContext`. This design does not implement MCP discovery,
+connections, adapters, or other future services.
 
 ### Execution Context and Runtime
 
@@ -201,19 +234,37 @@ durable execution checkpoint. Invocation futures can reach the gate without
 occupying execution slots. They remain subject to existing call-count and
 argument-size limits.
 
-The runtime preserves Provider call order, collects approval requests into the
-response-wide batch, and releases approved calls only after the batch is decided
-and execution is requested. Failed, denied, or cancelled calls must unblock
-assembly and scheduling. A batch larger than the execution concurrency limit
-must be able to form without deadlock.
+The runtime preserves call correlation and deterministic history order, but
+admits calls as soon as their own requirements are satisfied. Earlier unready
+calls do not block later ready calls. It collects approval requests into the
+response-wide batch and releases those calls only after all decisions are made
+and execution is explicitly requested. Calls needing no approval can execute
+during response streaming, batch assembly, or review. Failed, denied, or
+cancelled calls must unblock batch assembly. A batch larger than the execution
+limit must be able to form without deadlock.
 
-Scheduling uses metadata rather than tool names. Preserve existing read,
-mutation, and shell phases and their limits. File mutations supply the existing
-resolved mutation key. File implementations continue to run blocking IO on the
-blocking pool; shell continues to use its async runner.
+Remove read, mutation, and shell execution phases. All executing tools share
+`tools.limits.concurrent_tools`, retaining the configured value and current
+default of four. Remove the separate shell limit of 20. Approval waits occupy
+neither execution slots nor exclusive resources.
+
+File mutations supply the existing resolved mutation key, preventing simultaneous
+mutations to the same target. A later ready mutation may execute before an
+earlier one awaiting approval; the earlier call acts on the state present when
+it executes. File implementations continue to run blocking IO on the blocking
+pool; shell continues to use its async runner.
 
 The Agent owns durable lifecycle transitions and continuation. Tools report
 through the context and return values rather than mutating Session state.
+
+User-requested `@path` reads use the same registry, gate, reader, and result format
+as model-requested reads. Their origin determines User Turn ownership,
+transactional submission, and priority when an execution slot becomes available.
+They do not preempt running work or mutation commits, and remain independent of
+Provider approval batches. Every read reads fresh contents and computes its
+source hash. Preserve the existing distinction in projection: `@path` snapshots
+may be deduplicated; ordinary model-requested read results are returned normally.
+No additional file-effect tracking is introduced.
 
 ```text
 File-tools group ----+
@@ -252,7 +303,7 @@ trait Tool: Send + Sync {
 ```
 
 - `ToolDefinition` contains an owned name and description, JSON input schema,
-  Mode eligibility, and scheduling policy.
+  and Mode eligibility. Scheduling does not select tool-specific execution phases.
 - `ToolRegistry::register` accepts one implementation.
 - `ToolRegistry::register_all` accepts an ordered collection of implementations,
   allowing tool modules to expose their tools as a group.
@@ -263,7 +314,8 @@ trait Tool: Send + Sync {
 - `ToolContext` identifies the invocation and exposes runtime services. Its
   execution gate must be awaited before the requested action is performed.
 - `ToolOutput` contains model-facing text, optional structured data, and optional
-  UI metadata.
+  UI metadata. Preserve source-hash metadata needed by File Reference snapshots
+  in the common result path.
 - `ToolError` distinguishes execution failure, denial, and cancellation, with a
   stable code and message where applicable. Failure codes can describe an
   implementation's domain without extending a central tool-specific error enum.
@@ -310,7 +362,12 @@ re-execution and does not restore approval authority.
   A callback registry was considered, but would spread the contract across
   related callbacks as runtime needs grow.
 - A separate preparation method was considered and rejected. Preparation is
-  part of execution and can await runtime services through the context.
+  local work inside execution; external services are awaited after admission.
+- Readiness-based scheduling removes ordering barriers and allows tool kinds
+  to overlap. Same-target mutations remain mutually exclusive, but Provider
+  call order is not an execution dependency.
+- One shared execution limit replaces separate phase limits, including shell's
+  former limit of 20.
 - Group registration is collection composition, not a separate execution model.
 - Dropping legacy support simplifies storage and presentation at the cost of
   rejecting incompatible saved tool history.
@@ -324,9 +381,17 @@ re-execution and does not restore approval authority.
 - Registry-based advertisement, Mode filtering, unknown tools, malformed
   arguments, and ineligible calls.
 - Shared success/error envelopes and bounded progress for file and shell tools.
-- Mixed-tool ordering, same-target mutations, and existing concurrency limits.
+- Ready calls bypass approval-blocked or otherwise unready calls, including
+  later mutations to the same target; active same-target mutations never overlap.
+- One shared concurrency limit across tool kinds, with no slots or resource
+  reservations held by approval waits.
+- Both read origins use the registered reader and gate, including fresh contents
+  and hashes after shell mutations, snapshot projection, User Turn priority,
+  cancellation, and transactional submission failures.
 - Approval batches larger than the execution limit, denial, cancellation,
   failed validation, and incomplete calls without blocked scheduling.
+- Nonapproval calls execute while batch review is pending; approval-required
+  calls still require all decisions and the explicit batch start command.
 - Persistence failure preventing side effects, immutable reviewed shell inputs,
   file commit races, partial interrupted output, and shell process cleanup.
 - Duplicate call events never executing an invocation twice.
