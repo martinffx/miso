@@ -25,6 +25,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+const TOOL_CALL_LIMIT_ERROR: &str = "provider protocol error: provider tool call limit exceeded";
+
 /// The agent loop: a long-lived async task that owns one session.
 ///
 /// Spawned once when the session starts. It owns the session as a stack local
@@ -109,6 +111,78 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_task_with_modes_and_tools<P: Provider>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    registry: Arc<ToolRegistry>,
+    tool_limits: ToolLimits,
+) -> Result<(), AgentError> {
+    run_agent_loop(
+        command_rx,
+        event_tx,
+        provider,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        registry,
+        tool_limits,
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Run one fresh delegated assignment, returning only after its terminal outcome is durable.
+#[allow(dead_code)] // Wired into the child coordinator in the next plan task.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn child_task<P: Provider>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    session: Session,
+    runtime: SessionRuntime,
+    settings: crate::agent::definitions::ChildSettings,
+    limits: ToolLimits,
+    admission: crate::tool::SharedAdmission,
+) -> Result<Session, AgentError> {
+    if session
+        .delegation()
+        .is_none_or(|metadata| metadata.outcome.is_some())
+        || !session.turns().is_empty()
+    {
+        return Err(AgentError::Config(
+            "child execution requires a fresh delegated Session".into(),
+        ));
+    }
+    let mode_id = settings.mode.id().to_string();
+    run_agent_loop(
+        command_rx,
+        event_tx,
+        provider,
+        settings.call_settings,
+        session,
+        runtime,
+        PromptModeRegistry::with_configured(vec![settings.mode]),
+        mode_id,
+        settings.instructions,
+        Arc::new(settings.tools),
+        limits,
+        Some(admission),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_agent_loop<P: Provider>(
     mut command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
@@ -120,7 +194,8 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
     instruction_set: InstructionSet,
     registry: Arc<ToolRegistry>,
     tool_limits: ToolLimits,
-) -> Result<(), AgentError> {
+    shared_admission: Option<crate::tool::SharedAdmission>,
+) -> Result<Session, AgentError> {
     if prompt_modes.get(&initial_mode_id).is_none() {
         return Err(AgentError::Config(format!(
             "unsupported mode '{initial_mode_id}'"
@@ -131,7 +206,10 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
     let max_concurrency = NonZeroUsize::new(tool_limits.concurrent_tools).ok_or_else(|| {
         AgentError::Config("tools.limits.concurrent_tools must be greater than zero".to_string())
     })?;
-    let mut scheduler = Scheduler::with_max_concurrency(max_concurrency);
+    let mut scheduler = shared_admission.map_or_else(
+        || Scheduler::with_max_concurrency(max_concurrency),
+        Scheduler::with_shared_admission,
+    );
     let mut materialization = None;
     let mut calls_this_turn = 0;
     let mut interrupt_after_tools_settle = false;
@@ -142,6 +220,8 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
 
+    let mut provider_failure = None;
+    let result: Result<(), AgentError> = async {
     if (!session.turns().is_empty() || !session.pending_restorations().is_empty())
         && !send_snapshot(&event_tx, &session).await
     {
@@ -185,6 +265,10 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
 
     let mut displayed_batch = None;
     loop {
+        if session.delegation().is_some() && active_stream.is_none() && scheduler.is_idle()
+            && !session.has_active_assistant_turn() && !allow_startup_call {
+            break;
+        }
         let batch = tool_calls
             .as_ref()
             .and_then(|calls: &ToolCallAssembly| calls.approval_batch(&session));
@@ -477,7 +561,21 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                 }
             }
             maybe_event = stream.next() => {
-                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut materialization, &mut interrupt_after_tools_settle).await? {
+                if session.delegation().is_some() {
+                    match &maybe_event {
+                        Some(ProviderEvent::Error(error)) => { provider_failure.get_or_insert_with(|| error.to_string()); },
+                        None => { provider_failure.get_or_insert_with(|| "provider stream ended without a terminal event".into()); },
+                        _ => {},
+                    }
+                }
+                let action = handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut materialization, &mut interrupt_after_tools_settle).await?;
+                if session.delegation().is_some()
+                    && tool_calls.as_ref().is_some_and(ToolCallAssembly::overflowed)
+                    && provider_failure.is_none()
+                {
+                    provider_failure = Some(TOOL_CALL_LIMIT_ERROR.into());
+                }
+                match action {
                     StreamEventAction::Continue => {}
                     StreamEventAction::DropStream => {
                         calls_this_turn = tool_calls
@@ -533,6 +631,83 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
     }
 
     Ok(())
+    }.await;
+
+    if session.delegation().is_some() {
+        // Even error exits must allow already-committing tools to finish before settlement.
+        let drained = cancel_and_drain_scheduler(
+            &mut session,
+            &mut session_runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut materialization,
+            &mut allow_startup_call,
+        )
+        .await;
+        let response = child_response(&session);
+        let completed = session
+            .turns()
+            .iter()
+            .rev()
+            .find_map(|turn| match turn {
+                Turn::Assistant(turn) => {
+                    Some(turn.status() == crate::agent::types::TurnStatus::Finalized)
+                }
+                _ => None,
+            })
+            .unwrap_or(false);
+        let failure = result.as_ref().err().or(drained.as_ref().err());
+        let outcome = if let Some(error) = failure {
+            crate::agent::types::RunOutcome::Failed {
+                error: error.to_string(),
+                incomplete_response: response,
+            }
+        } else if let Some(error) = provider_failure {
+            crate::agent::types::RunOutcome::Failed {
+                error,
+                incomplete_response: response,
+            }
+        } else if completed {
+            crate::agent::types::RunOutcome::Completed { response }
+        } else {
+            crate::agent::types::RunOutcome::Cancelled {
+                incomplete_response: response,
+            }
+        };
+        session.interrupt_assistant_turn();
+        if let Some(metadata) = session.delegation_mut() {
+            metadata.outcome = Some(outcome);
+        }
+        persist_required(&mut session_runtime, &session, &event_tx).await?;
+        let _ = send_snapshot(&event_tx, &session).await;
+        return Ok(session);
+    }
+    result?;
+    Ok(session)
+}
+
+fn child_response(session: &Session) -> String {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| match turn {
+            Turn::Assistant(turn) => Some(turn.response_text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn child_command_allowed(session: &Session, command: &Command) -> bool {
+    session.delegation().is_none()
+        || matches!(
+            command,
+            Command::Cancel
+                | Command::Shutdown
+                | Command::ToolApproval { .. }
+                | Command::ExecuteApprovedTools
+                | Command::ToolResponse { .. }
+        )
 }
 
 enum StartupAction {
@@ -840,6 +1015,9 @@ async fn wait_for_stream_start<P: Provider>(
             biased;
             _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
             cmd = command_rx.recv() => {
+                if cmd.as_ref().is_some_and(|cmd| !child_command_allowed(session, cmd)) {
+                    continue;
+                }
                 match cmd {
                     Some(Command::Enqueue { submission_id, message }) => {
                         if !enqueue_user_message(
@@ -891,7 +1069,9 @@ async fn wait_for_stream_start<P: Provider>(
                             session.interrupt_assistant_turn();
                             *allow_startup_call = session.has_ready_user_turn();
                         } else {
-                            revert_submitting_user_turns(session)?;
+                            if session.has_submitting_user_turn() {
+                                revert_submitting_user_turns(session)?;
+                            }
                             *allow_startup_call = false;
                         }
                         persist_boundary(session_runtime, session, event_tx).await;
@@ -1047,6 +1227,9 @@ async fn process_idle_command(
     tool_limits: &ToolLimits,
     tool_calls: &mut Option<ToolCallAssembly>,
 ) -> Result<IdleAction, AgentError> {
+    if !child_command_allowed(session, &cmd) {
+        return Ok(IdleAction::Continue);
+    }
     match cmd {
         Command::AcknowledgeRestoration {
             session_id,
@@ -1344,6 +1527,12 @@ async fn process_stream_command(
     registry: &ToolRegistry,
     tool_limits: &ToolLimits,
 ) -> Result<StreamCommandAction, AgentError> {
+    if cmd
+        .as_ref()
+        .is_some_and(|cmd| !child_command_allowed(session, cmd))
+    {
+        return Ok(StreamCommandAction::Continue);
+    }
     match cmd {
         Some(Command::AcknowledgeRestoration {
             session_id,
@@ -2159,7 +2348,7 @@ impl ToolCallAssembly {
         }
         if self.calls_seen >= self.limits.calls_per_turn {
             self.overflowed = true;
-            return Err("provider protocol error: provider tool call limit exceeded".into());
+            return Err(TOOL_CALL_LIMIT_ERROR.into());
         }
         let id = session
             .append_provider_tool_call(&item_id, &call_id, name, "")
@@ -2348,6 +2537,9 @@ impl ToolCallAssembly {
 }
 
 fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Result<(), AgentError> {
+    if fresh_child_assignment(session) {
+        session.start_assistant_turn();
+    }
     if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
         session
             .mark_submitting_user_turns_done(&session.submitting_user_turn_ids())
@@ -2358,13 +2550,23 @@ fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Resu
 }
 
 fn can_start_provider_call(session: &Session) -> bool {
-    ((session.has_ready_user_turn() || session.has_submitting_user_turn())
-        && !session.has_active_assistant_turn())
+    fresh_child_assignment(session)
+        || ((session.has_ready_user_turn() || session.has_submitting_user_turn())
+            && !session.has_active_assistant_turn())
         || session.has_assistant_continuation_ready()
 }
 
 fn has_user_turn_provider_start(session: &Session) -> bool {
-    session.has_ready_user_turn() || session.has_submitting_user_turn()
+    fresh_child_assignment(session)
+        || session.has_ready_user_turn()
+        || session.has_submitting_user_turn()
+}
+
+fn fresh_child_assignment(session: &Session) -> bool {
+    session
+        .delegation()
+        .is_some_and(|metadata| metadata.outcome.is_none())
+        && session.turns().is_empty()
 }
 
 fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError> {
@@ -3343,5 +3545,571 @@ mod tests {
             assert_eq!(recovered.pending_restorations()[0].items, ["@context.txt"]);
             assert!(!recovered.has_ready_user_turn());
         }
+    }
+}
+
+#[cfg(test)]
+mod child_tests {
+    use super::*;
+    use crate::agent::session_runtime::StartupSessionMode;
+    use crate::agent::types::{
+        AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
+    };
+    use crate::project::Project;
+    use crate::provider::types::{ProviderError, StopReason};
+    use crate::session_store::SessionStore;
+    use std::sync::Mutex;
+
+    struct Scripted {
+        events: Mutex<Vec<Vec<ProviderEvent>>>,
+        prompts: Arc<Mutex<Vec<crate::agent::projection::PromptProjection>>>,
+    }
+    impl Provider for Scripted {
+        async fn stream(
+            &self,
+            _: uuid::Uuid,
+            prompt: &crate::agent::projection::PromptProjection,
+            _: &CallSettings,
+        ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+            self.prompts.lock().unwrap().push(prompt.clone());
+            Box::pin(futures::stream::iter(self.events.lock().unwrap().remove(0)))
+        }
+    }
+
+    fn child_session(session: &mut Session) {
+        session.delegation = Some(Box::new(DelegationMetadata {
+            delegating_session_id: uuid::Uuid::new_v4(),
+            spawn_tool_call_id: "spawn-1".into(),
+            definition: "general".into(),
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect literal @secret.txt".into(),
+            },
+            label: "inspection".into(),
+            outcome: None,
+        }));
+    }
+
+    #[tokio::test]
+    async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
+        for (events, expected) in [
+            (
+                vec![],
+                RunOutcome::Failed {
+                    error: "provider stream ended without a terminal event".into(),
+                    incomplete_response: "".into(),
+                },
+            ),
+            (
+                vec![
+                    ProviderEvent::TextDelta("Unable to solve".into()),
+                    ProviderEvent::Done {
+                        stop_reason: StopReason::EndTurn,
+                    },
+                ],
+                RunOutcome::Completed {
+                    response: "Unable to solve".into(),
+                },
+            ),
+            (
+                vec![ProviderEvent::Error(ProviderError::Parse("bad".into()))],
+                RunOutcome::Failed {
+                    error: "Parse error: bad".into(),
+                    incomplete_response: "".into(),
+                },
+            ),
+            (
+                vec![
+                    ProviderEvent::TextDelta("partial".into()),
+                    ProviderEvent::Error(ProviderError::Parse("bad".into())),
+                ],
+                RunOutcome::Failed {
+                    error: "Parse error: bad".into(),
+                    incomplete_response: "partial".into(),
+                },
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(
+                dir.path().to_path_buf(),
+                Project::from_cwd(dir.path()).unwrap(),
+            );
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            child_session(&mut session);
+            runtime.persist(&session).unwrap();
+            let id = session.id();
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let provider = Scripted {
+                events: Mutex::new(vec![events]),
+                prompts: prompts.clone(),
+            };
+            let (_cmd, rx) = mpsc::unbounded_channel();
+            let (tx, mut events) = mpsc::channel(64);
+            let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+            let mode = PromptModeRegistry::built_in().get("code").unwrap().clone();
+            let settings = crate::agent::definitions::ChildSettings {
+                provider: "test".into(),
+                call_settings: CallSettings::default(),
+                mode,
+                instructions: InstructionSet::default(),
+                tools: ToolRegistry::default(),
+            };
+            let final_session = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                child_task(
+                    rx,
+                    tx,
+                    provider,
+                    session,
+                    runtime,
+                    settings,
+                    ToolLimits::default(),
+                    crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
+                ),
+            )
+            .await
+            .expect("child should terminate")
+            .unwrap();
+            drain.await.unwrap();
+            assert_eq!(
+                final_session.delegation().unwrap().outcome.as_ref(),
+                Some(&expected)
+            );
+            assert_eq!(
+                store
+                    .read(id)
+                    .unwrap()
+                    .session
+                    .delegation()
+                    .unwrap()
+                    .outcome
+                    .as_ref(),
+                Some(&expected)
+            );
+            assert!(
+                final_session
+                    .turns()
+                    .iter()
+                    .all(|turn| !matches!(turn, Turn::User(_)))
+            );
+            let prompts = prompts.lock().unwrap();
+            assert_eq!(prompts.len(), 1);
+            assert_eq!(prompts[0].turns().len(), 1);
+            assert!(
+                matches!(&prompts[0].turns()[0], crate::agent::projection::PromptTurn::User {content} if content.contains("Delegating assistant") && content.contains("@secret.txt"))
+            );
+            assert!(
+                !prompts[0]
+                    .system_context()
+                    .rendered()
+                    .contains("@secret.txt")
+            );
+        }
+    }
+    fn child_settings(tools: ToolRegistry) -> crate::agent::definitions::ChildSettings {
+        crate::agent::definitions::ChildSettings {
+            provider: "test".into(),
+            call_settings: CallSettings::default(),
+            mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
+            instructions: InstructionSet::default(),
+            tools,
+        }
+    }
+
+    fn tool_events(name: &str, arguments: &str) -> Vec<ProviderEvent> {
+        vec![
+            ProviderEvent::TextDelta("working".into()),
+            ProviderEvent::ToolCallStarted {
+                item_id: "tool-1".into(),
+                call_id: "call-1".into(),
+                name: name.into(),
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "tool-1".into(),
+                arguments: arguments.into(),
+            },
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn child_tools_require_approval_then_continue_assignment() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            dir.path().to_path_buf(),
+            Project::from_cwd(dir.path()).unwrap(),
+        );
+        let (runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+        child_session(&mut session);
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let provider = Scripted {
+            events: Mutex::new(vec![
+                tool_events("shell", r#"{"command":"printf approved > result"}"#),
+                vec![
+                    ProviderEvent::TextDelta("done".into()),
+                    ProviderEvent::Done {
+                        stop_reason: StopReason::EndTurn,
+                    },
+                ],
+            ]),
+            prompts: prompts.clone(),
+        };
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(crate::agent::tools::shell_tools(
+                dir.path().to_path_buf(),
+                PathBuf::from("/bin/sh"),
+            ))
+            .unwrap();
+        let (commands, rx) = mpsc::unbounded_channel();
+        // Attempts to inject a new human turn or widen the launch policy are ignored.
+        commands
+            .send(Command::Enqueue {
+                submission_id: uuid::Uuid::new_v4(),
+                message: UserMessage::new("injected @secret.txt"),
+            })
+            .unwrap();
+        commands
+            .send(Command::SetModel("injected-model".into()))
+            .unwrap();
+        commands.send(Command::NewSession).unwrap();
+        let (tx, mut events) = mpsc::channel(64);
+        let task = tokio::spawn(child_task(
+            rx,
+            tx,
+            provider,
+            session,
+            runtime,
+            child_settings(registry),
+            ToolLimits::default(),
+            crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
+        ));
+        let mut approved = false;
+        while let Some(event) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+        {
+            if let AgentEvent::ApprovalBatch(Some(batch)) = event
+                && !approved
+            {
+                assert!(!dir.path().join("result").exists());
+                assert_eq!(batch.calls.len(), 1);
+                commands
+                    .send(Command::ToolApproval {
+                        tool_item_id: batch.calls[0].tool_item_id,
+                        approved: true,
+                    })
+                    .unwrap();
+                commands.send(Command::ExecuteApprovedTools).unwrap();
+                approved = true;
+            }
+        }
+        let session = task.await.unwrap().unwrap();
+        assert!(approved);
+        assert!(matches!(
+            session.delegation().unwrap().outcome,
+            Some(RunOutcome::Completed { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("result")).unwrap(),
+            "approved"
+        );
+        assert!(
+            session
+                .turns()
+                .iter()
+                .all(|turn| matches!(turn, Turn::Assistant(_)))
+        );
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].turns().iter().any(|turn| matches!(
+            turn,
+            crate::agent::projection::PromptTurn::ToolOutput { .. }
+        )));
+        assert!(!format!("{:?}", prompts[1]).contains("injected"));
+    }
+
+    #[tokio::test]
+    async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
+        struct CommittingTool {
+            definition: crate::tool::ToolDefinition,
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait::async_trait]
+        impl crate::tool::Tool for CommittingTool {
+            fn definition(&self) -> &crate::tool::ToolDefinition {
+                &self.definition
+            }
+            async fn execute(
+                &self,
+                args: serde_json::Value,
+                mut context: crate::tool::ToolContext,
+            ) -> Result<crate::tool::ToolOutput, crate::tool::ToolError> {
+                context
+                    .permission(crate::tool::GateRequest::new(args))
+                    .await?;
+                context.cancellation.begin_commit()?;
+                self.entered.notify_one();
+                self.release.notified().await;
+                Ok("durably committed".into())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            dir.path().to_path_buf(),
+            Project::from_cwd(dir.path()).unwrap(),
+        );
+        let (runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        child_session(&mut session);
+        let id = session.id();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(vec![Arc::new(CommittingTool {
+                definition: crate::tool::ToolDefinition {
+                    name: "commit".into(),
+                    description: "test".into(),
+                    parameters: serde_json::json!({"type":"object"}),
+                    eligibility: crate::tool::ToolEligibility::AllModes,
+                },
+                entered: entered.clone(),
+                release: release.clone(),
+            }) as Arc<dyn crate::tool::Tool>])
+            .unwrap();
+        let provider = Scripted {
+            events: Mutex::new(vec![tool_events("commit", "{}")]),
+            prompts: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (commands, rx) = mpsc::unbounded_channel();
+        let (tx, mut events) = mpsc::channel(64);
+        let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+        let task = tokio::spawn(child_task(
+            rx,
+            tx,
+            provider,
+            session,
+            runtime,
+            child_settings(registry),
+            ToolLimits::default(),
+            crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+        commands.send(Command::Cancel).unwrap();
+        assert!(!task.is_finished());
+        assert!(
+            store
+                .read(id)
+                .unwrap()
+                .session
+                .delegation()
+                .unwrap()
+                .outcome
+                .is_none()
+        );
+        release.notify_one();
+        let session = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        drain.await.unwrap();
+        assert_eq!(
+            session.delegation().unwrap().outcome,
+            Some(RunOutcome::Cancelled {
+                incomplete_response: "working".into()
+            })
+        );
+        let Turn::Assistant(turn) = &session.turns()[0] else {
+            panic!("assistant")
+        };
+        assert!(turn.items.iter().any(|item| matches!(item, crate::agent::types::Item::Tool(tool) if tool.status() == ToolItemStatus::Completed)));
+    }
+    #[tokio::test]
+    async fn child_cancel_during_startup_or_stream_is_terminal() {
+        struct WaitingProvider {
+            started: Arc<tokio::sync::Notify>,
+            startup: bool,
+        }
+        impl Provider for WaitingProvider {
+            async fn stream(
+                &self,
+                _: uuid::Uuid,
+                _: &crate::agent::projection::PromptProjection,
+                _: &CallSettings,
+            ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+                if self.startup {
+                    self.started.notify_one();
+                    futures::future::pending::<()>().await;
+                }
+                Box::pin(
+                    futures::stream::once(futures::future::ready(ProviderEvent::TextDelta(
+                        "partial".into(),
+                    )))
+                    .chain(futures::stream::pending()),
+                )
+            }
+        }
+        for startup in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(
+                dir.path().to_path_buf(),
+                Project::from_cwd(dir.path()).unwrap(),
+            );
+            let (runtime, mut session) =
+                SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+            child_session(&mut session);
+            let started = Arc::new(tokio::sync::Notify::new());
+            let (commands, rx) = mpsc::unbounded_channel();
+            let (tx, mut events) = mpsc::channel(64);
+            let seen_text = started.clone();
+            let drain = tokio::spawn(async move {
+                while let Some(event) = events.recv().await {
+                    if let AgentEvent::SessionSnapshot(session) = event
+                        && child_response(&session) == "partial"
+                    {
+                        seen_text.notify_one();
+                    }
+                }
+            });
+            let task = tokio::spawn(child_task(
+                rx,
+                tx,
+                WaitingProvider {
+                    started: started.clone(),
+                    startup,
+                },
+                session,
+                runtime,
+                child_settings(ToolRegistry::default()),
+                ToolLimits::default(),
+                crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+            ));
+            tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+                .await
+                .unwrap();
+            commands.send(Command::Cancel).unwrap();
+            let final_session = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            drain.await.unwrap();
+            assert_eq!(
+                final_session.delegation().unwrap().outcome,
+                Some(RunOutcome::Cancelled {
+                    incomplete_response: if startup { "" } else { "partial" }.into()
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recovered_child_cannot_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            dir.path().to_path_buf(),
+            Project::from_cwd(dir.path()).unwrap(),
+        );
+        let (runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+        child_session(&mut session);
+        session.delegation_mut().unwrap().outcome = Some(RunOutcome::Interrupted {
+            incomplete_response: "old".into(),
+        });
+        let (_commands, rx) = mpsc::unbounded_channel();
+        let (tx, _events) = mpsc::channel(64);
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let provider = Scripted {
+            events: Mutex::new(Vec::new()),
+            prompts: prompts.clone(),
+        };
+        assert!(
+            child_task(
+                rx,
+                tx,
+                provider,
+                session,
+                runtime,
+                child_settings(ToolRegistry::default()),
+                ToolLimits::default(),
+                crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap())
+            )
+            .await
+            .is_err()
+        );
+        assert!(prompts.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn child_tool_budget_overflow_fails_without_follow_up_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            dir.path().to_path_buf(),
+            Project::from_cwd(dir.path()).unwrap(),
+        );
+        let (runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        child_session(&mut session);
+        let id = session.id();
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let mut script = tool_events("unavailable", "{}");
+        script.insert(
+            script.len() - 1,
+            ProviderEvent::ToolCallStarted {
+                item_id: "tool-2".into(),
+                call_id: "call-2".into(),
+                name: "unavailable".into(),
+            },
+        );
+        let provider = Scripted {
+            events: Mutex::new(vec![script]),
+            prompts: prompts.clone(),
+        };
+        let (_commands, rx) = mpsc::unbounded_channel();
+        let (tx, mut events) = mpsc::channel(64);
+        let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+        let final_session = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            child_task(
+                rx,
+                tx,
+                provider,
+                session,
+                runtime,
+                child_settings(ToolRegistry::default()),
+                ToolLimits {
+                    calls_per_turn: 1,
+                    ..ToolLimits::default()
+                },
+                crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drain.await.unwrap();
+        let expected = Some(RunOutcome::Failed {
+            error: "provider protocol error: provider tool call limit exceeded".into(),
+            incomplete_response: "working".into(),
+        });
+        assert_eq!(final_session.delegation().unwrap().outcome, expected);
+        assert_eq!(
+            store
+                .read(id)
+                .unwrap()
+                .session
+                .delegation()
+                .unwrap()
+                .outcome,
+            expected
+        );
+        assert_eq!(prompts.lock().unwrap().len(), 1);
     }
 }

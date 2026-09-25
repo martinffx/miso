@@ -16,7 +16,9 @@ pub use protocol::{
 };
 pub(crate) use read::ReadArguments;
 pub use read::ReadTool;
-pub(crate) use scheduler::{Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation};
+pub(crate) use scheduler::{
+    Scheduler, SchedulerEvent, SharedAdmission, ToolCancellation, ToolInvocation,
+};
 pub(crate) use workspace::{ResolvedPath, WorkspaceResolver};
 pub use write::WriteTool;
 

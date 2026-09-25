@@ -91,6 +91,14 @@ pub fn prompt_projection_for_pending_call_with_instructions(
 
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     let mut prompt = Vec::new();
+    if let Some(metadata) = session.delegation() {
+        prompt.push(PromptTurn::User {
+            content: format!(
+                "Delegating assistant assignment (parent Session {}):\n{}",
+                metadata.delegating_session_id, metadata.assignment.text,
+            ),
+        });
+    }
     let mut snapshots = HashMap::new();
 
     for turn in &session.turns {
