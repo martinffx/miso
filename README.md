@@ -22,6 +22,18 @@ recently updated session in the current project.
 `cargo run -- --resume <session-id>` opens one exact full-UUID session in the
 current project.
 
+## Development
+
+Run `make` or `make help` to see commands generated from the Makefile's `##` comments:
+
+```sh
+make test   # Run all tests
+make lint   # Check formatting and run strict Clippy
+make fmt    # Fix formatting
+make run    # Start Miso
+make build  # Build Miso
+```
+
 ## Configuration
 
 Miso reads configuration from `$XDG_CONFIG_HOME/miso/miso.toml` when `XDG_CONFIG_HOME` is set. Otherwise it falls back to `~/.config/miso/miso.toml`.
