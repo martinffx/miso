@@ -143,7 +143,7 @@ unsandboxed and can access paths outside this root.
 `read` supports bounded UTF-8 text, while `write` creates or atomically replaces
 text files and `edit` replaces one exact match (or all matches when requested).
 
-Plan Mode advertises `read` only. Code Mode and custom Modes advertise all three
+Among workspace tools, Plan Mode advertises `read` only. Code Mode and custom Modes advertise all three
 file tools plus `shell`. Tool calls and outputs are retained in the Session and Miso automatically
 continues the Assistant Turn after requested tools settle.
 
@@ -201,6 +201,50 @@ A crash after a mutation commits but before its result is persisted can leave th
 Session showing a cancelled tool even though the file changed. A write cancelled
 before commit does not create or replace its target, but parent directories created
 while preparing the write may remain.
+
+## Questions
+
+The assistant can use the `question` tool in every Mode, including Plan Mode, to
+ask several single-choice questions within the current Assistant Turn. The panel
+shows one question at a time, preserves your Composer draft, and takes focus ahead
+of shell approval. Session history stays visible. Concurrent question calls appear
+one after another; other tools can continue when execution capacity is available.
+
+Choose a suggested option or **None of the above**. Press Tab to attach a note,
+including an alternative answer. Each option keeps its own note. Notes are plain
+text: slash commands and `@path` references are not interpreted.
+
+Enter records the current choice and advances. On the last question, Enter submits
+all recorded answers. Highlighting an option alone does not record it. You can
+revisit questions without losing drafts; changing a recorded choice or note
+requires Enter to confirm it again. If any questions remain unconfirmed, Miso asks
+before submitting them as skipped, without their draft contents.
+
+| Action | Keys |
+|--------|------|
+| Previous/next choice | Up/Down, `k`/`j`, Ctrl-P/Ctrl-N |
+| Previous/next question | Left/Right, `h`/`l`, Ctrl-B/Ctrl-F |
+| Previous/next question from either choices or notes | PageUp/PageDown |
+| Open/leave the current option's note | Tab |
+| Record answer and advance, or submit on the last question | Enter |
+| Insert a newline in a note | Shift-Enter, Ctrl-Enter, or Alt-Enter |
+| Scroll question text and options | Ctrl-Up/Ctrl-Down; Home/End for top/bottom |
+| Leave notes, then dismiss the questionnaire from choices | Escape or Ctrl-C |
+
+Inside notes, letters type normally. The editor supports the Composer's Emacs
+bindings: Ctrl-A/E, Ctrl-B/F, Ctrl-P/N, Ctrl-W, Ctrl-K/U, and Alt-B/F/D, plus paste.
+Choice navigation and scrolling shortcuts apply outside the note editor.
+
+Escape and Ctrl-C preserve the note when returning to choices. From choices or the
+skipped-answer confirmation, either dismisses the entire questionnaire without
+sending partial answers or cancelling the Assistant Turn or other tools. The
+assistant receives a declined result and can continue.
+
+Submission stays locked until the answers are saved. Errors retain your drafts
+while the UI remains open. Saved history shows each question, answer, and note,
+and distinguishes skipped answers, dismissal, and interruption. Restarting does
+not restore drafts or reopen unfinished questionnaires; those calls are
+interrupted. Questions have no timeout or automatic answer.
 
 ## Themes
 

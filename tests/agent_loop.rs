@@ -8638,3 +8638,381 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn question_complete_results_continue_once_and_replay_without_registration() {
+    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
+    for declined in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = session_store(root.path());
+        let request = serde_json::json!({"questions": [
+            {"id":"language", "question":"Which language?", "options":[{"label":"Rust"}]},
+            {"id":"alternative", "question":"Which alternative?", "options":[{"label":"Default"}]},
+            {"id":"later", "question":"When?", "options":[{"label":"Now"}]}
+        ]});
+        let reply = if declined {
+            serde_json::json!({"outcome":"declined"})
+        } else {
+            serde_json::json!({"outcome":"answered", "answers": {
+                "language":{"kind":"option","option_index":0,"note":" keep dependencies "},
+                "alternative":{"kind":"none","note":" café\nelsewhere "},
+                "later":{"kind":"skipped"}
+            }})
+        };
+        let expected = if declined {
+            reply.clone()
+        } else {
+            serde_json::json!({"outcome":"answered", "answers": {
+                "language":{"kind":"option","option_index":0,"label":"Rust","note":"keep dependencies"},
+                "alternative":{"kind":"none","note":"café\nelsewhere"},
+                "later":{"kind":"skipped"}
+            }})
+        };
+        let mut agent = ShellTestAgent::start(
+            &store,
+            root.path(),
+            StartupSessionMode::New,
+            vec![
+                StreamScript::Finite(vec![
+                    ProviderEvent::ToolCallStarted {
+                        item_id: "question".into(),
+                        call_id: "question_call".into(),
+                        name: "question".into(),
+                    },
+                    ProviderEvent::ToolCallArgumentsDone {
+                        item_id: "question".into(),
+                        arguments: request.to_string(),
+                    },
+                    ProviderEvent::Done {
+                        stop_reason: StopReason::EndTurn,
+                    },
+                ]),
+                StreamScript::Finite(vec![
+                    ProviderEvent::TextDelta("continued".into()),
+                    ProviderEvent::Done {
+                        stop_reason: StopReason::EndTurn,
+                    },
+                ]),
+            ],
+        );
+        agent
+            .commands
+            .send(Command::Enqueue {
+                submission_id: Uuid::new_v4(),
+                message: UserMessage::new("ask"),
+            })
+            .unwrap();
+        let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
+        else {
+            panic!("missing question")
+        };
+        agent
+            .commands
+            .send(Command::QuestionResponse(QuestionResponse {
+                id,
+                reply: serde_json::from_value(reply).unwrap(),
+            }))
+            .unwrap();
+        assert_eq!(
+            next_question_event(&mut agent.events).await,
+            QuestionEvent::Completed { id }
+        );
+        let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
+            s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        })
+        .await;
+        assert_eq!(finished.turns().len(), 2);
+        let prompts = agent.observations.prompts.lock().unwrap().clone();
+        assert_eq!(prompts.len(), 2);
+        let outputs: Vec<_> = prompts[1]
+            .iter()
+            .filter_map(|turn| match turn {
+                PromptTurn::ToolOutput { call_id, output } if call_id == "question_call" => {
+                    Some(output)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(outputs[0]).unwrap(),
+            expected
+        );
+        let saved = store.read(id.session_id).unwrap().session;
+        let output = saved
+            .provider_tool_item(id.tool_item_id)
+            .unwrap()
+            .result()
+            .unwrap()
+            .output
+            .as_ref()
+            .unwrap();
+        assert!(output.text.is_empty());
+        assert_eq!(output.data.as_deref(), Some(&expected));
+        agent.shutdown().await;
+
+        let (runtime, recovered) =
+            start_runtime(store.clone(), StartupSessionMode::Resume(id.session_id));
+        let observations = ProviderObservations::default();
+        let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
+        let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
+            command_rx,
+            event_tx,
+            ScriptedProvider::new(
+                vec![StreamScript::Finite(vec![ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                }])],
+                observations.clone(),
+            ),
+            CallSettings::default(),
+            recovered,
+            runtime,
+            PromptModeRegistry::built_in(),
+            "code".into(),
+            InstructionSet::default(),
+            Arc::new(miso::tool::ToolRegistry::default()),
+            ToolLimits::default(),
+        ));
+        commands
+            .send(Command::Enqueue {
+                submission_id: Uuid::new_v4(),
+                message: UserMessage::new("continue"),
+            })
+            .unwrap();
+        wait_for_snapshot(&mut events, 5000, |s| {
+            s.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        })
+        .await;
+        assert!(observations.tool_names.lock().unwrap()[0].is_empty());
+        let replay = observations.prompts.lock().unwrap()[0].clone();
+        assert!(replay.iter().any(|turn| matches!(turn, PromptTurn::ToolOutput { call_id, output } if call_id == "question_call" && serde_json::from_str::<serde_json::Value>(output).unwrap() == expected)));
+        commands.send(Command::Shutdown).unwrap();
+        while let Some(event) = events.recv().await {
+            assert!(!matches!(event, AgentEvent::Question(_)));
+        }
+        task.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn question_crash_recovery_interrupts_without_reopening() {
+    use miso::agent::protocol::QuestionEvent;
+    let root = tempfile::tempdir().unwrap();
+    let store = session_store(root.path());
+    let mut agent = ShellTestAgent::start(
+        &store,
+        root.path(),
+        StartupSessionMode::New,
+        vec![question_calls(1, true)],
+    );
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("ask"),
+        })
+        .unwrap();
+    let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
+        panic!("missing question")
+    };
+    assert_eq!(
+        store
+            .read(id.session_id)
+            .unwrap()
+            .session
+            .tool_item_status(id.tool_item_id),
+        Some(ToolItemStatus::Running)
+    );
+    agent.task.abort();
+    assert!(agent.task.await.unwrap_err().is_cancelled());
+    let mut resumed = ShellTestAgent::start(
+        &store,
+        root.path(),
+        StartupSessionMode::Resume(id.session_id),
+        vec![],
+    );
+    let recovered = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match resumed.events.recv().await.unwrap() {
+                AgentEvent::Question(_) => panic!("reopened a recovered questionnaire"),
+                AgentEvent::SessionSnapshot(session)
+                    if session.tool_item_status(id.tool_item_id)
+                        == Some(ToolItemStatus::Interrupted) =>
+                {
+                    break session;
+                }
+                AgentEvent::Error(error) => panic!("recovery failed: {error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!recovered.has_open_tool_item());
+    assert_eq!(store.read(id.session_id).unwrap().session, recovered);
+    resumed.commands.send(Command::Shutdown).unwrap();
+    while let Some(event) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), resumed.events.recv())
+            .await
+            .unwrap()
+    {
+        assert!(
+            !matches!(event, AgentEvent::Question(_)),
+            "reopened a recovered questionnaire"
+        );
+    }
+    resumed.task.await.unwrap().unwrap();
+    assert!(resumed.observations.prompts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn question_queue_coexists_with_approval_and_running_shell() {
+    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
+    let root = tempfile::tempdir().unwrap();
+    let store = session_store(root.path());
+    let StreamScript::Hanging(mut script) = question_calls(2, true) else {
+        unreachable!()
+    };
+    let StreamScript::Finite(shell) = shell_calls(&[("shell", "printf independent")]) else {
+        unreachable!()
+    };
+    script.extend(shell);
+    let mut agent = ShellTestAgent::start(
+        &store,
+        root.path(),
+        StartupSessionMode::New,
+        vec![
+            StreamScript::Finite(script),
+            StreamScript::Finite(vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }]),
+        ],
+    );
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("ask and run"),
+        })
+        .unwrap();
+    let (first, shell_id) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut question = None;
+        let mut shell = None;
+        loop {
+            match agent.events.recv().await.unwrap() {
+                AgentEvent::Question(QuestionEvent::Presented { id, .. }) => {
+                    assert!(question.replace(id).is_none());
+                }
+                AgentEvent::ApprovalBatch(Some(batch)) => shell = Some(batch.calls[0].tool_item_id),
+                AgentEvent::Error(error) => panic!("{error}"),
+                _ => {}
+            }
+            if let (Some(question), Some(shell)) = (question, shell) {
+                break (question, shell);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: shell_id,
+            approved: true,
+        })
+        .unwrap();
+    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
+    let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.tool_item_status(shell_id) == Some(ToolItemStatus::Completed)
+    })
+    .await;
+    assert_eq!(
+        snapshot.tool_item_status(first.tool_item_id),
+        Some(ToolItemStatus::Running)
+    );
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+    let mut current = first;
+    for index in 0..2 {
+        agent
+            .commands
+            .send(Command::QuestionResponse(QuestionResponse {
+                id: current,
+                reply: miso::agent::question::QuestionReply::Declined {},
+            }))
+            .unwrap();
+        assert_eq!(
+            next_question_event(&mut agent.events).await,
+            QuestionEvent::Completed { id: current }
+        );
+        if index == 0 {
+            let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
+            else {
+                panic!("missing queued question")
+            };
+            assert_ne!(id, first);
+            current = id;
+        }
+    }
+    let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+    assert_eq!(finished.turns().len(), 2);
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn question_reply_and_cancellation_race_release_waiters() {
+    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
+    for cancel_first in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let store = session_store(root.path());
+        let mut agent = ShellTestAgent::start(
+            &store,
+            root.path(),
+            StartupSessionMode::New,
+            vec![question_calls(2, true)],
+        );
+        agent
+            .commands
+            .send(Command::Enqueue {
+                submission_id: Uuid::new_v4(),
+                message: UserMessage::new("ask"),
+            })
+            .unwrap();
+        let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
+        else {
+            panic!("missing question")
+        };
+        let reply = Command::QuestionResponse(QuestionResponse {
+            id,
+            reply: miso::agent::question::QuestionReply::Declined {},
+        });
+        let commands = if cancel_first {
+            [Command::Cancel, reply]
+        } else {
+            [reply, Command::Cancel]
+        };
+        for command in commands {
+            agent.commands.send(command).unwrap();
+        }
+        let stopped = wait_for_snapshot(&mut agent.events, 5000, |s| {
+            !s.is_in_flight() && !s.has_open_tool_item()
+        })
+        .await;
+        assert!(
+            provider_tool_items(&stopped.turns()[1])
+                .iter()
+                .all(|tool| matches!(
+                    tool.status(),
+                    ToolItemStatus::Interrupted
+                        | ToolItemStatus::Cancelled
+                        | ToolItemStatus::Completed
+                ))
+        );
+        assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+        agent.shutdown().await;
+    }
+}
