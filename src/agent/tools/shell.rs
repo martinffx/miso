@@ -90,13 +90,11 @@ impl Tool for ShellTool {
 pub(crate) fn shell_execution_result(result: ShellResult) -> Result<ToolOutput, ToolError> {
     let data = Some(Box::new(json!(result)));
     match result {
-        ShellResult::Completed { stdout, stderr, .. } => Ok(ToolOutput {
-            text: format!("{stdout}{stderr}"),
+        ShellResult::Completed { .. } => Ok(ToolOutput {
             data,
             ..ToolOutput::default()
         }),
-        ShellResult::Interrupted { stdout, stderr } => Err(ToolError::interrupted(ToolOutput {
-            text: format!("{stdout}{stderr}"),
+        ShellResult::Interrupted { .. } => Err(ToolError::interrupted(ToolOutput {
             data,
             ..ToolOutput::default()
         })),
@@ -1548,5 +1546,36 @@ mod tool_contract_tests {
                 root.path().canonicalize().unwrap().display()
             )
         );
+    }
+    #[test]
+    fn captured_streams_project_once_with_exit_metadata() {
+        let process = ShellResult::completed(
+            "stdout marker",
+            "stderr marker",
+            Some(7),
+            None,
+            false,
+            false,
+            false,
+        );
+        let expected = serde_json::to_value(&process).unwrap();
+        let output = shell_execution_result(process).unwrap();
+        assert_eq!(output.model_content(), expected.to_string());
+        assert!(output.text.is_empty());
+        assert_eq!(output.data.as_deref(), Some(&expected));
+    }
+
+    #[test]
+    fn interrupted_result_retains_structured_partial_output() {
+        let process = ShellResult::interrupted("partial stdout", "partial stderr");
+        let expected = serde_json::to_value(&process).unwrap();
+        let Err(ToolError::Cancelled {
+            output: Some(output),
+        }) = shell_execution_result(process)
+        else {
+            panic!("expected partial interruption")
+        };
+        assert!(output.text.is_empty());
+        assert_eq!(output.data.as_deref(), Some(&expected));
     }
 }

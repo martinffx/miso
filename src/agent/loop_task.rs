@@ -2209,11 +2209,11 @@ impl ToolCallAssembly {
         })?;
         if !self.completed.insert(item_id.into()) {
             if self.arguments.get(item_id) == Some(&arguments) {
-                return Ok(());
+                tracing::debug!(provider_item_id = item_id, tool_item_id = %id, "ignored duplicate tool arguments completion");
+            } else {
+                tracing::warn!(provider_item_id = item_id, tool_item_id = %id, "ignored conflicting tool arguments completion; first completion retained");
             }
-            return Err(format!(
-                "provider protocol error: conflicting tool arguments completion '{item_id}'"
-            ));
+            return Ok(());
         }
         if arguments.len() > self.limits.arguments_bytes {
             self.arguments.insert(item_id.into(), "{}".into());

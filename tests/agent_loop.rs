@@ -1218,14 +1218,14 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
 }
 
 #[tokio::test]
-async fn conflicting_shell_call_does_not_block_valid_call_or_continuation() {
+async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
     let mut events = Vec::new();
     for (id, command) in [
-        ("failed", "printf forbidden > forbidden.txt"),
-        ("valid", "printf shell-ok"),
+        ("first", "printf first >> executions.txt"),
+        ("valid", "printf shell-ok; printf shell-error >&2; exit 7"),
     ] {
         events.push(ProviderEvent::ToolCallStarted {
             item_id: id.to_string(),
@@ -1238,8 +1238,12 @@ async fn conflicting_shell_call_does_not_block_valid_call_or_continuation() {
         });
     }
     events.push(ProviderEvent::ToolCallArgumentsDone {
-        item_id: "failed".to_string(),
-        arguments: r#"{"command":"pwd"}"#.to_string(),
+        item_id: "first".to_string(),
+        arguments: r#"{"command":"printf replaced >> executions.txt"}"#.to_string(),
+    });
+    events.push(ProviderEvent::ToolCallArgumentsDone {
+        item_id: "first".into(),
+        arguments: serde_json::json!({"command":"printf first >> executions.txt"}).to_string(),
     });
     events.push(ProviderEvent::Done {
         stop_reason: StopReason::EndTurn,
@@ -1282,19 +1286,22 @@ async fn conflicting_shell_call_does_not_block_valid_call_or_continuation() {
             message: UserMessage::new("run commands"),
         })
         .unwrap();
-    wait_for_error(&mut event_rx, 500, |error| {
-        error.contains("conflicting tool arguments completion")
-    })
-    .await;
     let batch = wait_for_approval_batch(&mut event_rx).await;
     assert_eq!(batch.calls.len(), 2);
+    assert_eq!(
+        batch.calls[0].request.details["command"],
+        "printf first >> executions.txt"
+    );
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id: batch.calls[0].tool_item_id,
-            approved: false,
+            approved: true,
         })
         .unwrap();
-    assert_eq!(batch.calls[1].request.details["command"], "printf shell-ok");
+    assert_eq!(
+        batch.calls[1].request.details["command"],
+        "printf shell-ok; printf shell-error >&2; exit 7"
+    );
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id: batch.calls[1].tool_item_id,
@@ -1312,7 +1319,7 @@ async fn conflicting_shell_call_does_not_block_valid_call_or_continuation() {
 
     let tools = provider_tool_items(&session.turns()[1]);
     assert_eq!(tools.len(), 2);
-    assert_eq!(tools[0].status(), ToolItemStatus::Denied);
+    assert_eq!(tools[0].status(), ToolItemStatus::Completed);
     assert_eq!(tools[1].status(), ToolItemStatus::Completed);
     assert_eq!(
         tools[1]
@@ -1326,7 +1333,10 @@ async fn conflicting_shell_call_does_not_block_valid_call_or_continuation() {
             .unwrap()["stdout"],
         "shell-ok"
     );
-    assert!(!workspace.path().join("forbidden.txt").exists());
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("executions.txt")).unwrap(),
+        "first"
+    );
     let stored = store.read(session.id()).unwrap();
     assert_eq!(provider_tool_items(&stored.session.turns()[1]), tools);
     let prompts = observations.prompts.lock().unwrap();
@@ -1338,7 +1348,19 @@ async fn conflicting_shell_call_does_not_block_valid_call_or_continuation() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(outputs, ["call_failed", "call_valid"]);
+    assert_eq!(outputs, ["call_first", "call_valid"]);
+    let result = tools[1].result().unwrap().output.as_ref().unwrap();
+    let data = result.data.as_ref().unwrap();
+    assert_eq!(data["stderr"], "shell-error");
+    assert_eq!(data["exit_code"], 7);
+    let projected = prompts[1]
+        .iter()
+        .find_map(|turn| match turn {
+            PromptTurn::ToolOutput { call_id, output } if call_id == "call_valid" => Some(output),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(projected, &data.to_string());
 }
 
 #[tokio::test]

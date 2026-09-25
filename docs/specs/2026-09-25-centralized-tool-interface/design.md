@@ -327,7 +327,8 @@ output may accompany interruption. Cancellation does not overwrite a successful
 file mutation that has crossed its commit boundary.
 
 Shell process outcomes, including exit status, timeout, truncation, and captured
-streams, are structured result data. Preserve the current distinction between a
+streams, are structured result data. Captured streams appear once in Provider
+projection, without repeating them in model-facing text. Preserve the current distinction between a
 completed process with a nonzero exit status and a failure to execute the tool.
 
 Progress is bounded and ephemeral. The final result is durable. Generic rendering
@@ -394,7 +395,10 @@ re-execution and does not restore approval authority.
   calls still require all decisions and the explicit batch start command.
 - Persistence failure preventing side effects, immutable reviewed shell inputs,
   file commit races, partial interrupted output, and shell process cleanup.
-- Duplicate call events never executing an invocation twice.
+- Duplicate completion events never execute an invocation twice. The first
+  completed arguments remain authoritative; later identical completions log at
+  debug and conflicting completions at warning, without raw arguments. Neither
+  changes approval facts, cancels execution, or emits a user-facing error.
 - New-format persistence and replay, including when an implementation is absent;
   clear rejection of incompatible records; no automatic reruns on recovery.
 - Generic result rendering and preservation of the current shell approval and

@@ -63,6 +63,7 @@ pub struct ToolOutput {
 impl ToolOutput {
     pub fn model_content(&self) -> String {
         match &self.data {
+            Some(data) if self.text.is_empty() => data.to_string(),
             Some(data) => format!("{}\n{data}", self.text),
             None => self.text.clone(),
         }
@@ -252,5 +253,14 @@ mod tests {
         assert!(model.contains("42"));
         assert!(!model.contains("private presentation"));
         assert!(!model.contains("source hash"));
+    }
+    #[test]
+    fn structured_only_output_has_no_leading_separator() {
+        let data = json!({"stdout":"output", "exit_code":0});
+        let output = ToolOutput {
+            data: Some(Box::new(data.clone())),
+            ..ToolOutput::default()
+        };
+        assert_eq!(output.model_content(), data.to_string());
     }
 }
