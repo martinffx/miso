@@ -135,7 +135,7 @@ Credential setup:
 
 ## Workspace Tools
 
-Miso advertises native `read`, `write`, exact-text `edit`, and `shell` tools to supported
+Miso advertises native `read`, `write`, exact-text `edit`, `shell`, and `todo` tools to supported
 Providers. File tools and the file picker use the Workspace Root: the Git worktree
 root, or the canonical launch directory outside Git. File tool paths that escape
 it, including traversal and symlink escapes, are rejected. Shell commands are
@@ -143,12 +143,12 @@ unsandboxed and can access paths outside this root.
 `read` supports bounded UTF-8 text, while `write` creates or atomically replaces
 text files and `edit` replaces one exact match (or all matches when requested).
 
-Plan Mode advertises `read` only. Code Mode and custom Modes advertise all three
-file tools plus `shell`. Tool calls and outputs are retained in the Session and Miso automatically
+Plan Mode advertises `read` and `todo`. Code Mode and custom Modes advertise all five
+tools. Tool calls and outputs are retained in the Session and Miso automatically
 continues the Assistant Turn after requested tools settle.
 
 One registry supplies both Provider definitions and executable implementations.
-File tools register in `read`, `write`, `edit` order; shell registers independently.
+File tools register in `read`, `write`, `edit` order, followed by `shell` and `todo`.
 Ready calls can run while other calls await approval. Calls do not execute in
 Provider order: a later ready mutation can pass an earlier approval-blocked one.
 Mutations to the same resolved target never run simultaneously. User-requested
@@ -201,6 +201,33 @@ A crash after a mutation commits but before its result is persisted can leave th
 Session showing a cancelled tool even though the file changed. A write cancelled
 before commit does not create or replace its target, but parent directories created
 while preparing the write may remain.
+
+## Session Checklist
+
+The Agent uses `todo` to replace or clear a Session's checklist without approval,
+including in Plan Mode. Ask the Agent to revise it through conversation. Each
+item has a description and one status: `todo`, `in_progress`, or `done`. A list
+holds at most 20 items, including completed items; each description holds at most
+1,000 Unicode characters. Only one item can be `in_progress`.
+
+The checklist above the Composer shows completed/total progress and up to five
+items: active work first, then pending work, then completed work if room remains.
+Long descriptions are shortened for display, and the header counts hidden items.
+Press **Ctrl+T** to show the full list in saved order, with wrapped descriptions.
+**Page Up/Page Down** page through it. The Composer keeps focus, draft, and cursor;
+typing, paste, arrow keys, and Esc keep their usual behavior. Ctrl+T returns to
+the focus view. Both views shrink to fit the terminal.
+
+Continue and resume restore the checklist; new Sessions start empty. Session
+changes, clearing, and approval reset the display to the focus view. Replacements
+reset paging, while unrelated streaming updates preserve it. Completed items
+remain until the Agent replaces or clears the list. The UI is read-only.
+
+Successful updates are saved with their Tool results before becoming visible.
+Failed, cancelled, and interrupted calls preserve the previous list. A completed
+result awaiting settlement still commits to its original Session during
+interruption or Session switching. Every Provider request includes the current
+checklist, including empty state after clearing.
 
 ## Themes
 

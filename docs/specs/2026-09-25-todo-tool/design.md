@@ -3,8 +3,8 @@
 ## Problem
 
 Miso needs an Agent-maintained checklist that lets users follow multi-step work
-and return to its current state when resuming a Session. Today, Miso has durable
-tool history but no dedicated checklist or current-progress display.
+and return to its current state when resuming a Session. This feature adds an
+explicit current checklist alongside durable tool history.
 
 ## Scope
 
@@ -25,6 +25,8 @@ user can follow my progress.
 - Failed, cancelled, and interrupted calls preserve the previous list.
 - An empty list clears the checklist.
 - Items use exactly `todo`, `in_progress`, and `done` statuses.
+- A list holds at most 20 items, including done items, with at most 1,000 Unicode
+  scalar values per description and at most one `in_progress` item.
 
 Priority: must.
 
@@ -33,9 +35,10 @@ Priority: must.
 As a user, I want a compact progress display that I can expand without losing my
 draft.
 
-- A nonempty list shows completed/total and the active item above the Composer.
-- Ctrl+T expands or collapses the checklist without changing the Composer draft.
-- The expanded display is read-only and scrollable.
+- A nonempty list shows completed/total and up to five items above the Composer.
+- Ctrl+T toggles the focus and full views while preserving Composer focus, draft,
+  and cursor.
+- The full display is read-only, wraps descriptions, and supports paging.
 
 Priority: must.
 
@@ -78,8 +81,8 @@ execution gate before performing their action. The Agent owns settlement,
 persistence, and Provider continuation. Structured Tool results already persist
 inside Session records, and the UI receives ordinary Session snapshots.
 
-The current viewport has separate Stream, Activity, Composer, and Status areas.
-Ctrl+T has no explicit binding in the inspected Composer implementation.
+Before this feature, the viewport had separate Stream, Activity, Composer, and
+Status areas, and Ctrl+T had no explicit Composer binding.
 
 | Concern | Existing solution | Decision | Current requirement |
 |---------|-------------------|----------|---------------------|
@@ -128,15 +131,19 @@ error path. Duplicate completion events cannot apply an update twice.
 
 Updates commit serially in the Agent. The latest successful commit wins, including
 when calls finish out of order. Recovery retains the stored checklist and never
-re-executes unfinished calls. Keep todo-specific decoding and update logic
-together; retain the existing shared Tool interface.
+re-executes unfinished calls. A completed result awaiting settlement survives
+interruption and Session-switch draining, committing to its originating Session.
+Calls with failed, cancelled, or interrupted terminal outcomes do not update the
+checklist. Todo-specific decoding stays together; the shared Tool interface is
+unchanged.
 
 ### Provider Context
 
 Extend prompt projection with runtime context containing the current checklist.
-The shared request builder includes a clearly labelled JSON snapshot separately
-from stable Mode and Instruction File context. Include empty state too, so
-clearing cannot leave historical lists appearing current.
+The shared request builder appends a clearly labelled runtime-data message after
+projected history, separately from stable Mode and Instruction File context. Its
+JSON snapshot includes empty state after clearing and identifies descriptions as
+task data, not instructions.
 
 This context is generated for each request and creates no durable Turn. Ordinary
 tool history remains intact. The current snapshot is authoritative if call order
@@ -146,21 +153,28 @@ in history differs from update commit order.
 
 Read current state from ordinary Session snapshots.
 
-- Collapsed: `Todos 1/3 · Implement the change`.
-- Without an active item, preview the first `todo`.
-- All done: `Todos 3/3 · Done`, retained until replacement or clearing.
-- Empty lists occupy no space.
-- Ctrl+T expands a read-only list above the Composer and gives it navigation focus.
-- Expanded content wraps and scrolls within six content rows, shrinking to
-  available space while preserving the Composer and existing status surfaces.
-- Up/Down and Page Up/Page Down scroll. Ctrl+T or Esc collapses the list and
-  restores Composer focus without changing its draft.
-- Expansion starts collapsed on resume or Session switch. Approval screens take
-  precedence.
+- The default focus view has a completed/total header and up to five content rows.
+  Select the `in_progress` item first, then `todo` items in saved order, then `done`
+  items in saved order if room remains. Each item occupies one line, with
+  width-aware ellipsis. The header counts items hidden by selection or available
+  height.
+- All-done lists retain completed items and a `Done` progress label until replaced
+  or cleared. Empty lists occupy no space.
+- Ctrl+T toggles the focus and full views. The Composer retains focus, draft, and
+  cursor; typing, paste, arrow keys, and Esc retain their existing meanings.
+- Full view keeps saved list order and wraps full descriptions. Page Up/Page Down
+  page through rendered rows. It uses available height while preserving the
+  Composer, status and activity surfaces, and minimum Stream area. Both views
+  shrink on small terminals.
+- Startup, resume, Session switching, clearing, and approval reset to focus view.
+  Approval and picker input take precedence.
+- Checklist replacements reset scrolling, including identical replacements.
+  Unrelated streaming snapshots preserve it; resize clamps it to valid rows.
 - Reuse terminal-text sanitization and Theme styles. Tool history shows concise
-  update summaries rather than duplicating the live checklist.
+  acknowledgements or errors without duplicating checklist arguments and results.
 
-Expansion and scroll position are local UI state, not durable checklist data.
+View and scroll position are local UI state. Display truncation never changes
+saved content.
 
 ## API Design
 
@@ -180,6 +194,9 @@ Expose one tool named `todo`:
 - `todos: []` clears the list.
 - Both item fields are required. Reject unknown fields, whitespace-only content,
   invalid statuses, and more than one `in_progress` item.
+- Reject more than 20 items, including done items, or descriptions longer than
+  1,000 Unicode scalar values. Preserve accepted content without trimming or
+  truncation. These limits are fixed.
 - Statuses are exactly `todo`, `in_progress`, and `done`.
 - Reordering, removing, and reopening items are allowed through replacement.
 - Invalid arguments return `invalid_arguments` and preserve the checklist.
@@ -189,8 +206,8 @@ Expose one tool named `todo`:
 
 Tool guidance recommends meaningful multi-step work, timely status updates,
 marking work done only when complete, and awaiting one update before submitting
-another. No separate read tool is needed because Provider context includes the
-current list.
+another. Remove completed items when making room within the limit. No separate
+read tool is needed because Provider context includes the current list.
 
 ## Data Model
 
@@ -233,12 +250,14 @@ Test:
 - Resume, Session isolation, switching, and older records without `todos`.
 - Invalid stored checklist data fails validation.
 - Provider context matches current state, including after clearing.
-- Compact previews, completed state, expansion, scrolling, wrapping, draft
-  preservation, small terminals, and approval precedence.
+- Five-item focus selection, hidden counts, Unicode ellipsis, all-done state,
+  full-view wrapping and paging, Composer draft/cursor preservation, small
+  terminals, Session/replacement resets, and approval/picker precedence.
 - Advertisement and execution in every Mode.
 
 Run the repository's Rust tests, formatting check, and strict Clippy checks during
-implementation. No implementation tests were run during design work.
+implementation. The implementation includes focused regression tests for these
+behaviors and the existing full-suite checks.
 
 ## Open Questions
 

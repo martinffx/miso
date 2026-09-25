@@ -66,6 +66,7 @@ struct LayoutMetrics {
     stream_height: u16,
     stream_composer_gap_height: u16,
     activity_height: u16,
+    todo_height: u16,
     composer_height: u16,
     status_height: u16,
 }
@@ -74,6 +75,7 @@ struct LayoutMetrics {
 struct LayoutAreas {
     stream: ratatui::layout::Rect,
     activity: ratatui::layout::Rect,
+    todos: ratatui::layout::Rect,
     composer: ratatui::layout::Rect,
     status: ratatui::layout::Rect,
 }
@@ -180,6 +182,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     command_sink: Option<AgentCommandSink>,
     agent_events: Option<AgentEventSource>,
     latest_session: Option<Session>,
+    todo_view: crate::ui::realm::components::todos::TodoView,
     pending_submission: Option<uuid::Uuid>,
     agent_disconnected: bool,
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
@@ -295,6 +298,7 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            todo_view: Default::default(),
             pending_submission: None,
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
@@ -343,6 +347,7 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            todo_view: Default::default(),
             pending_submission: None,
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
@@ -572,6 +577,23 @@ impl<T: MisoTerminal> Model<T> {
             .as_ref()
             .is_some_and(|latest| latest.id() != session.id());
 
+        let completed_todos = |session: &Session| {
+            session.turns().iter().filter_map(|turn| match turn {
+                Turn::Assistant(assistant) => Some(assistant.items()),
+                _ => None,
+            }).flatten().filter(|item| matches!(item,
+                Item::Tool(tool) if tool.name() == "todo" && tool.status() == ToolItemStatus::Completed
+            )).count()
+        };
+        if is_new_session || session.todos().is_empty() {
+            self.todo_view = Default::default();
+        } else if self.latest_session.as_ref().is_none_or(|latest| {
+            latest.todos() != session.todos()
+                || completed_todos(latest) != completed_todos(&session)
+        }) {
+            self.todo_view.scroll = 0;
+        }
+
         if is_new_session {
             self.projection = RenderProjection::default();
             let _ = self.app.attr(
@@ -705,15 +727,9 @@ impl<T: MisoTerminal> Model<T> {
             return u16::MAX;
         };
 
-        let terminal_height = terminal.size().map(|(_, height)| height).unwrap_or(24);
-        Self::layout_metrics(
-            self.composer_line_count(),
-            stream_line_count,
-            terminal_height,
-            self.activity_visible(),
-            self.picker.as_ref(),
-        )
-        .stream_height
+        let (width, height) = terminal.size().unwrap_or((80, 24));
+        self.todo_layout_metrics(width, height, stream_line_count)
+            .stream_height
     }
 
     fn current_stream_width(&self) -> u16 {
@@ -734,6 +750,34 @@ impl<T: MisoTerminal> Model<T> {
 
     pub fn update(&mut self, msg: UiMsg) {
         match msg {
+            UiMsg::ToggleTodos => {
+                if !self.approval_active()
+                    && self.picker.is_none()
+                    && self
+                        .latest_session
+                        .as_ref()
+                        .is_some_and(|session| !session.todos().is_empty())
+                {
+                    self.todo_view.full = !self.todo_view.full;
+                    self.todo_view.scroll = 0;
+                    self.redraw = true;
+                }
+            }
+            UiMsg::PageTodos(down) => {
+                if self.todo_view.full && !self.approval_active() && self.picker.is_none() {
+                    let (width, height) = self
+                        .terminal
+                        .as_ref()
+                        .and_then(|terminal| terminal.size().ok())
+                        .unwrap_or((80, 24));
+                    let metrics = self.todo_layout_metrics(width, height, self.stream_line_count);
+                    if let Some(session) = &self.latest_session {
+                        self.todo_view
+                            .page(down, session.todos(), width, metrics.todo_height);
+                    }
+                    self.redraw = true;
+                }
+            }
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::ApprovalDecide(index, approved) => self.decide_approval(index, approved),
             UiMsg::ApprovalConfirm => self.confirm_approvals(),
@@ -808,6 +852,9 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::Agent(AgentEvent::ApprovalBatch(batch)) => {
                 self.approval_batch = batch;
+                if self.approval_active() {
+                    self.todo_view = Default::default();
+                }
                 self.refresh_approval_surface();
                 self.redraw = true;
             }
@@ -1753,23 +1800,24 @@ impl<T: MisoTerminal> Model<T> {
         // available live area even without a new Agent snapshot.
         self.replan_latest_session();
         let approval_active = self.approval_active();
-        let composer_line_count = self.composer_line_count();
-        let activity_visible = self.activity_visible();
         let picker = self.picker.clone();
         let theme = self.theme.clone();
-        let Some(terminal) = self.terminal.as_mut() else {
+        let Some(terminal) = self.terminal.as_ref() else {
             return Ok(());
         };
 
         let terminal_size = terminal.size().unwrap_or((24, 24));
         let terminal_height = terminal_size.1;
-        let metrics = Self::layout_metrics(
-            composer_line_count,
-            self.stream_line_count,
-            terminal_height,
-            activity_visible,
-            picker.as_ref(),
-        );
+        let metrics =
+            self.todo_layout_metrics(terminal_size.0, terminal_height, self.stream_line_count);
+        let todos = self
+            .latest_session
+            .as_ref()
+            .map(Session::todos)
+            .unwrap_or_default();
+        let todo_lines = self
+            .todo_view
+            .lines(todos, terminal_size.0, metrics.todo_height, &theme);
         let viewport_height = if approval_active {
             terminal_height
         } else {
@@ -1777,6 +1825,9 @@ impl<T: MisoTerminal> Model<T> {
         };
 
         let app = &mut self.app;
+        let Some(terminal) = self.terminal.as_mut() else {
+            return Ok(());
+        };
         terminal.draw_with_height(viewport_height, |frame| {
             if approval_active {
                 app.view(&Id::Approval, frame, frame.area());
@@ -1786,6 +1837,7 @@ impl<T: MisoTerminal> Model<T> {
 
             app.view(&Id::Stream, frame, areas.stream);
             app.view(&Id::Activity, frame, areas.activity);
+            frame.render_widget(ratatui::widgets::Paragraph::new(todo_lines), areas.todos);
             app.view(&Id::Composer, frame, areas.composer);
             if let Some(picker) = picker.as_ref() {
                 render_picker_inline(frame, areas.status, picker, &theme);
@@ -1799,6 +1851,27 @@ impl<T: MisoTerminal> Model<T> {
 
     fn composer_line_count(&self) -> usize {
         self.composer_line_count
+    }
+
+    fn todo_layout_metrics(
+        &self,
+        width: u16,
+        height: u16,
+        stream_line_count: usize,
+    ) -> LayoutMetrics {
+        let todos = self
+            .latest_session
+            .as_ref()
+            .map(Session::todos)
+            .unwrap_or_default();
+        Self::layout_metrics(
+            self.composer_line_count(),
+            stream_line_count,
+            height,
+            self.activity_visible(),
+            self.picker.as_ref(),
+            self.todo_view.desired_height(todos, width),
+        )
     }
 
     fn activity_visible(&self) -> bool {
@@ -1852,6 +1925,7 @@ impl<T: MisoTerminal> Model<T> {
         terminal_height: u16,
         activity_visible: bool,
         picker: Option<&PickerState>,
+        desired_todo_height: u16,
     ) -> LayoutMetrics {
         let activity_height = if activity_visible { ACTIVITY_HEIGHT } else { 0 };
         let status_height = Self::picker_status_height(terminal_height, picker);
@@ -1859,6 +1933,9 @@ impl<T: MisoTerminal> Model<T> {
             Self::composer_height(line_count, terminal_height, activity_visible, status_height);
         let reserved_height =
             STREAM_COMPOSER_GAP_HEIGHT + activity_height + status_height + composer_height;
+        let todo_height = desired_todo_height
+            .min(terminal_height.saturating_sub(reserved_height + MIN_STREAM_HEIGHT));
+        let reserved_height = reserved_height + todo_height;
         let desired_stream_height = u16::try_from(stream_line_count)
             .unwrap_or(u16::MAX)
             .max(MIN_STREAM_HEIGHT);
@@ -1868,6 +1945,7 @@ impl<T: MisoTerminal> Model<T> {
             .saturating_sub(status_height)
             .saturating_sub(STREAM_COMPOSER_GAP_HEIGHT)
             .saturating_sub(activity_height)
+            .saturating_sub(todo_height)
             .saturating_sub(composer_height)
             .max(MIN_STREAM_HEIGHT.min(viewport_height));
 
@@ -1876,6 +1954,7 @@ impl<T: MisoTerminal> Model<T> {
             stream_height,
             stream_composer_gap_height: STREAM_COMPOSER_GAP_HEIGHT,
             activity_height,
+            todo_height,
             composer_height,
             status_height,
         }
@@ -1888,6 +1967,7 @@ impl<T: MisoTerminal> Model<T> {
                 Constraint::Length(metrics.stream_height),
                 Constraint::Length(metrics.stream_composer_gap_height),
                 Constraint::Length(metrics.activity_height),
+                Constraint::Length(metrics.todo_height),
                 Constraint::Length(metrics.composer_height),
                 Constraint::Length(metrics.status_height),
             ])
@@ -1896,8 +1976,9 @@ impl<T: MisoTerminal> Model<T> {
         LayoutAreas {
             stream: chunks[0],
             activity: chunks[2],
-            composer: chunks[3],
-            status: chunks[4],
+            todos: chunks[3],
+            composer: chunks[4],
+            status: chunks[5],
         }
     }
 }
@@ -2417,6 +2498,217 @@ mod tests {
 
     fn timestamp() -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+    }
+
+    fn todo_session(count: usize) -> Session {
+        use crate::agent::todo::{TodoItem, TodoStatus};
+        Session {
+            todos: (0..count)
+                .map(|index| TodoItem {
+                    content: format!("Task {index:02}: {}", "description ".repeat(10)),
+                    status: if index == 0 {
+                        TodoStatus::InProgress
+                    } else {
+                        TodoStatus::Todo
+                    },
+                })
+                .collect(),
+            ..Session::default()
+        }
+    }
+
+    fn todo_model() -> Model<FakeTerminal> {
+        Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+                width: 40,
+                screen_height: Some(16),
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn todo_identical_replacement_resets_scroll_once() {
+        let mut model = todo_model();
+        let mut session = todo_session(20);
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.todo_view.full = true;
+        model.todo_view.scroll = 5;
+        session.start_assistant_turn();
+        let snapshot = serde_json::json!({"todos": session.todos()});
+        let id = session
+            .append_provider_tool_call("p", "c", "todo", snapshot.to_string())
+            .unwrap();
+        session.start_provider_tool_item(id).unwrap();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        assert_eq!(model.todo_view.scroll, 5);
+        session
+            .settle_provider_tool(
+                id,
+                crate::tool::ToolResult::from_execution(
+                    Ok(crate::tool::ToolOutput {
+                        text: "Checklist updated.".into(),
+                        data: Some(Box::new(snapshot)),
+                        ..Default::default()
+                    }),
+                    true,
+                ),
+            )
+            .unwrap();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        assert_eq!(model.todo_view.scroll, 0);
+        assert!(model.todo_view.full);
+        model.todo_view.scroll = 5;
+        session.append_response_text("continuation");
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        assert_eq!(model.todo_view.scroll, 5);
+    }
+
+    #[test]
+    fn todo_keys_keep_composer_focus_draft_and_cursor() {
+        use tuirealm::event::{Key, KeyModifiers};
+        let mut model = todo_model();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(20))));
+        type_text(&mut model, "abc");
+        send_key(&mut model, Key::Left);
+        send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+        assert!(model.todo_view.full);
+        model.view().unwrap();
+        send_key(&mut model, Key::PageDown);
+        assert!(model.todo_view.scroll > 0);
+        assert_eq!(model.composer_text(), "abc");
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+        send_key(&mut model, Key::PageUp);
+        assert_eq!(model.todo_view.scroll, 0);
+        type_text(&mut model, "X");
+        paste_text(&mut model, "Y");
+        assert_eq!(model.composer_text(), "abXYc");
+        send_key(&mut model, Key::Esc);
+        assert!(model.todo_view.full, "Esc retains Composer behavior");
+        send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+        assert!(!model.todo_view.full);
+        assert_eq!(model.composer_text(), "");
+    }
+
+    #[test]
+    fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
+        use tuirealm::event::{Key, KeyModifiers};
+        let mut model = todo_model();
+        let mut session = todo_session(20);
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+        model.view().unwrap();
+        send_key(&mut model, Key::PageDown);
+        let scroll = model.todo_view.scroll;
+        assert!(scroll > 0);
+        session.start_assistant_turn();
+        session.append_response_text("streaming");
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        assert_eq!(model.todo_view.scroll, scroll);
+        session.todos[1].content = "replacement".into();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        assert!(model.todo_view.full);
+        assert_eq!(model.todo_view.scroll, 0);
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![ApprovalCall {
+                    tool_item_id: uuid::Uuid::new_v4(),
+                    name: "shell".into(),
+                    request: crate::tool::ToolApproval {
+                        title: "Run command".into(),
+                        details: serde_json::json!({"command":"pwd"}),
+                    },
+                    decision: ApprovalDecision::Awaiting,
+                }],
+            },
+        ))));
+        assert!(!model.todo_view.full);
+        assert_eq!(model.app.focus(), Some(&Id::Approval));
+        model.update(UiMsg::ToggleTodos);
+        assert!(!model.todo_view.full);
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+        send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+        session.todos.clear();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        assert!(!model.todo_view.full);
+        model.view().unwrap();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(1))));
+        assert!(!model.todo_view.full);
+        send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(2))));
+        assert!(!model.todo_view.full);
+        assert_eq!(model.todo_view.scroll, 0);
+    }
+
+    #[test]
+    fn todo_picker_precedence_and_resize_preserve_usable_layout() {
+        use tuirealm::event::{Key, KeyModifiers};
+        let mut model = todo_model();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(20))));
+        model.update(UiMsg::OpenPicker(PickerKind::Help));
+        send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+        assert!(!model.todo_view.full);
+        send_key(&mut model, Key::Esc);
+        send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+        for _ in 0..100 {
+            send_key(&mut model, Key::PageDown);
+        }
+        assert!(model.todo_view.scroll > 0);
+        model.terminal.as_mut().unwrap().width = 120;
+        model.terminal.as_mut().unwrap().screen_height = Some(100);
+        model.view().unwrap();
+        assert_eq!(model.todo_view.scroll, 0);
+        paste_text(&mut model, "first\nsecond\nthird");
+        for height in 1..18 {
+            model.terminal.as_mut().unwrap().screen_height = Some(height);
+            model.view().unwrap();
+            assert!(model.terminal.as_ref().unwrap().last_height <= height);
+            assert_eq!(model.composer_text(), "first\nsecond\nthird");
+            let metrics = model.todo_layout_metrics(120, height, 100);
+            let areas = Model::<FakeTerminal>::layout_areas(
+                ratatui::layout::Rect::new(0, 0, 120, height),
+                metrics,
+            );
+            assert!(areas.todos.bottom() <= areas.composer.y);
+            assert!(areas.composer.bottom() <= areas.status.y);
+            if height >= 8 {
+                assert!(areas.stream.height >= MIN_STREAM_HEIGHT);
+                assert!(areas.composer.height >= MIN_COMPOSER_HEIGHT);
+                assert!(areas.status.height >= STATUS_HEIGHT);
+            }
+        }
+    }
+
+    #[test]
+    fn todo_full_paging_reaches_last_description_and_focus_view_is_compact() {
+        use tuirealm::event::{Key, KeyModifiers};
+        let mut model = todo_model();
+        let session = todo_session(20);
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        model.view().unwrap();
+        let text = |model: &Model<FakeTerminal>| {
+            let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+            (0..buffer.area.height)
+                .map(|y| buffer_row_string(buffer, y))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(text(&model).contains("15 hidden"));
+        assert!(!text(&model).contains("Task 05"));
+        send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+        let mut seen_last = false;
+        for _ in 0..100 {
+            model.view().unwrap();
+            seen_last |= text(&model).contains("Task 19");
+            let before = model.todo_view.scroll;
+            send_key(&mut model, Key::PageDown);
+            if model.todo_view.scroll == before {
+                break;
+            }
+        }
+        assert!(seen_last);
     }
 
     #[test]
@@ -3538,7 +3830,7 @@ mod tests {
 
     #[test]
     fn layout_metrics_use_full_terminal_height_cap() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None);
+        let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0);
 
         assert_eq!(metrics.viewport_height, 10);
         assert_eq!(metrics.stream_height, 1);
@@ -3550,7 +3842,7 @@ mod tests {
 
     #[test]
     fn layout_areas_order_stream_composer_status() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None);
+        let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None, 0);
         let areas = Model::<RealmTerminal>::layout_areas(
             ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
             metrics,
@@ -3565,7 +3857,7 @@ mod tests {
 
     #[test]
     fn layout_areas_insert_activity_row_while_streaming() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, true, None);
+        let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, true, None, 0);
         let areas = Model::<RealmTerminal>::layout_areas(
             ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
             metrics,

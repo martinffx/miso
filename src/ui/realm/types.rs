@@ -17,6 +17,8 @@ pub enum Id {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
+    ToggleTodos,
+    PageTodos(bool),
     SubmitComposer(String),
     ApprovalDecide(usize, bool),
     ApprovalConfirm,
