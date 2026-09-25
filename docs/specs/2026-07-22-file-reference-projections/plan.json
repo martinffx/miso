@@ -612,7 +612,7 @@
             "Valid OpenAI and OpenRouter credentials",
             "Synthetic native read call and output projection"
           ],
-          "description": "Submit a real File Reference through each backend and confirm both accept client-supplied native call and output history on the initial request and a subsequent Provider call.",
+          "description": "Waived by user request on 2026-09-25. Close T18 as skipped; live provider acceptance remains unverified. Original scope: submit a real File Reference through each backend and confirm both accept native call and output history on the initial and subsequent Provider calls.",
           "files": {
             "create": [],
             "modify": []
@@ -624,7 +624,7 @@
               "A later request replays the stored native pair without reopening the file"
             ],
             "acceptance": [
-              "Both supported backends accept synthetic native Tool history",
+              "User waiver is recorded; live acceptance is not claimed as verified",
               "Any backend rejection returns the design for review rather than adding a prose fallback"
             ]
           }

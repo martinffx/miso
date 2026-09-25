@@ -8185,16 +8185,20 @@ async fn question_runtime_cancellation_withdraws_without_declining() {
 }
 
 #[tokio::test]
-async fn question_persistence_failure_never_acknowledges_success() {
+async fn question_persistence_retries_before_acknowledging_and_continuing_once() {
     use miso::agent::protocol::{QuestionEvent, QuestionResponse};
-    use miso::agent::question::QuestionReply;
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let mut agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
-        vec![question_calls(1, true)],
+        vec![
+            question_calls(1, false),
+            StreamScript::Finite(vec![ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            }]),
+        ],
     );
     agent
         .commands
@@ -8206,38 +8210,118 @@ async fn question_persistence_failure_never_acknowledges_success() {
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
         panic!("expected question")
     };
-    // Replace the store directory with a file, making the completion write fail.
-    let backup = root
-        .path()
-        .with_extension(format!("backup-{}", Uuid::new_v4()));
-    fs::rename(root.path(), &backup).unwrap();
-    fs::write(root.path(), "unavailable").unwrap();
+    // Block only the session store so the completed answer must remain in memory.
+    let directory = store
+        .session_path(id.session_id)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let backup = directory.with_extension("backup");
+    fs::rename(&directory, &backup).unwrap();
+    fs::write(&directory, "unavailable").unwrap();
+    let expected = serde_json::json!({"outcome":"answered", "answers": {
+        "q":{"kind":"option", "option_index":0, "label":"Rust", "note":"keep café"}
+    }});
     agent
         .commands
         .send(Command::QuestionResponse(QuestionResponse {
             id,
-            reply: QuestionReply::Declined {},
+            reply: serde_json::from_value(serde_json::json!({"outcome":"answered", "answers": {
+                "q":{"kind":"option", "option_index":0, "note":" keep café "}
+            }}))
+            .unwrap(),
         }))
         .unwrap();
-    let mut failed = false;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match agent.events.recv().await.expect("agent disconnected") {
+                AgentEvent::Error(error) => {
+                    assert!(error.to_string().contains("session persistence failed"));
+                    break;
+                }
+                AgentEvent::Question(event) => panic!("question settled before saving: {event:?}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // Wait through a retry and check that no success or repeated error is published.
+    let while_blocked =
+        tokio::time::timeout(std::time::Duration::from_millis(1100), agent.events.recv()).await;
+    let retained = !agent.task.is_finished();
+    let calls_before_recovery = agent.observations.prompts.lock().unwrap().len();
+    fs::remove_file(&directory).unwrap();
+    fs::rename(&backup, &directory).unwrap();
+    assert!(
+        while_blocked.is_err(),
+        "unexpected event while save was blocked: {while_blocked:?}"
+    );
+    assert!(retained, "agent discarded the completed answer");
+    assert_eq!(calls_before_recovery, 1);
+    assert_eq!(
+        next_question_event(&mut agent.events).await,
+        QuestionEvent::Completed { id }
+    );
+    let saved = store.read(id.session_id).unwrap().session;
+    assert_eq!(
+        saved
+            .provider_tool_item(id.tool_item_id)
+            .unwrap()
+            .result()
+            .unwrap()
+            .output
+            .as_ref()
+            .unwrap()
+            .data
+            .as_deref(),
+        Some(&expected)
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match agent.events.recv().await.expect("agent disconnected") {
+                AgentEvent::SessionSnapshot(session)
+                    if session.turns().get(1).and_then(assistant_turn_status)
+                        == Some(TurnStatus::Finalized) =>
+                {
+                    break;
+                }
+                AgentEvent::Question(event) => panic!("duplicate question event: {event:?}"),
+                AgentEvent::Error(error) => panic!("unexpected error: {error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let prompts = agent.observations.prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2);
+    let outputs: Vec<_> = prompts[1]
+        .iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::ToolOutput { call_id, output } if call_id == "call_question_0" => {
+                Some(output)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(outputs[0]).unwrap(),
+        expected
+    );
+    agent.commands.send(Command::Shutdown).unwrap();
     while let Some(event) =
         tokio::time::timeout(std::time::Duration::from_secs(5), agent.events.recv())
             .await
             .unwrap()
     {
-        match event {
-            AgentEvent::Question(QuestionEvent::Completed { .. }) => panic!("false success"),
-            AgentEvent::Question(QuestionEvent::Failed { id: actual, .. }) if actual == id => {
-                failed = true
-            }
-            _ => {}
-        }
+        assert!(
+            !matches!(event, AgentEvent::Question(_)),
+            "question reopened or completed twice"
+        );
     }
-    assert!(failed);
-    assert!(agent.task.await.unwrap().is_err());
-    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
-    fs::remove_file(root.path()).unwrap();
-    fs::rename(backup, root.path()).unwrap();
+    agent.task.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -9015,4 +9099,172 @@ async fn question_reply_and_cancellation_race_release_waiters() {
         assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
         agent.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    fs::write(workspace.path().join("context.txt"), "original").unwrap();
+    fs::write(workspace.path().join("space name.txt"), "quoted").unwrap();
+    std::os::unix::fs::symlink("context.txt", workspace.path().join("alias.txt")).unwrap();
+    let mut agent =
+        ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let texts = [
+        "typed @context.txt pasted @./context.txt picker @\"space name.txt\" alias @alias.txt",
+        "unchanged @context.txt",
+        "changed @context.txt",
+    ];
+    let mut session_id = Uuid::nil();
+    for (index, text) in texts.into_iter().enumerate() {
+        if index == 2 {
+            fs::write(workspace.path().join("context.txt"), "changed").unwrap();
+        }
+        let submission_id = Uuid::new_v4();
+        agent
+            .commands
+            .send(Command::Enqueue {
+                submission_id,
+                message: UserMessage::new(text),
+            })
+            .unwrap();
+        wait_for_submission_accepted(&mut agent.events, submission_id).await;
+        let snapshot = wait_for_snapshot(&mut agent.events, 2000, |session| {
+            session
+                .turns()
+                .get(index * 2 + 1)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
+        })
+        .await;
+        session_id = snapshot.id();
+        let Turn::User(user) = &snapshot.turns()[index * 2] else {
+            panic!("expected user")
+        };
+        assert_eq!(user.text(), text);
+        assert_eq!(user.tool_items().len(), if index == 0 { 3 } else { 1 });
+        let prompts = agent.observations.prompts.lock().unwrap();
+        let prompt = &prompts[index];
+        let pairs = prompt
+            .windows(2)
+            .filter_map(|pair| match pair {
+                [
+                    PromptTurn::ToolCall {
+                        call_id, arguments, ..
+                    },
+                    PromptTurn::ToolOutput {
+                        call_id: output_id,
+                        output,
+                    },
+                ] => {
+                    assert_eq!(call_id, output_id);
+                    Some((
+                        serde_json::from_str::<serde_json::Value>(arguments).unwrap()["path"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned(),
+                        output.clone(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut expected = vec![
+            ("context.txt".into(), "1: original".into()),
+            ("space name.txt".into(), "1: quoted".into()),
+            ("alias.txt".into(), "1: original".into()),
+        ];
+        if index == 2 {
+            expected.push(("context.txt".into(), "1: changed".into()));
+        }
+        assert_eq!(pairs, expected);
+    }
+    let previous = agent
+        .observations
+        .prompts
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    agent.shutdown().await;
+    fs::remove_file(workspace.path().join("context.txt")).unwrap();
+    fs::remove_file(workspace.path().join("space name.txt")).unwrap();
+    let resumed = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::Resume(session_id),
+        vec![],
+    );
+    resumed
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("repeat the stored context"),
+        })
+        .unwrap();
+    wait_for_prompt_count(&resumed.observations, 1).await;
+    let replay = resumed.observations.prompts.lock().unwrap()[0].clone();
+    assert_eq!(&replay[..previous.len()], previous.as_slice());
+    assert!(
+        matches!(replay.last(), Some(PromptTurn::User { content }) if content == "repeat the stored context")
+    );
+    resumed.shutdown().await;
+}
+
+#[tokio::test]
+async fn file_reference_rejection_restores_whole_input_without_partial_provider_context() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    fs::write(workspace.path().join("valid.txt"), "must not leak").unwrap();
+    let mut agent =
+        ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let text = "keep my text @valid.txt and @missing.txt";
+    let submission_id = Uuid::new_v4();
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id,
+            message: UserMessage::new(text),
+        })
+        .unwrap();
+    wait_for_submission_accepted(&mut agent.events, submission_id).await;
+    let session_id = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let Some(AgentEvent::UserTurnsRestored {
+                session_id,
+                turns,
+                failures,
+            }) = agent.events.recv().await
+            {
+                assert_eq!(turns.len(), 1);
+                assert_eq!(turns[0].items, vec![text]);
+                assert_eq!(failures.len(), 1);
+                break session_id;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let stored = store.read(session_id).unwrap().session;
+    assert!(stored.turns().is_empty());
+    assert_eq!(stored.pending_restorations().len(), 1);
+    assert!(agent.observations.prompts.lock().unwrap().is_empty());
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("ordinary follow-up"),
+        })
+        .unwrap();
+    wait_for_prompt_count(&agent.observations, 1).await;
+    assert_eq!(
+        agent.observations.prompts.lock().unwrap()[0],
+        vec![PromptTurn::User {
+            content: "ordinary follow-up".into()
+        }]
+    );
+    agent.shutdown().await;
 }

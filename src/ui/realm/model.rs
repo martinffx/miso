@@ -854,22 +854,35 @@ impl<T: MisoTerminal> Model<T> {
                 tool_item_id,
                 progress,
             }) => {
-                let chunks = progress
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.get("chunks"))
-                    .and_then(|value| serde_json::from_value(value.clone()).ok())
-                    .unwrap_or_else(|| {
-                        vec![crate::agent::shell::ShellOutputChunk::Stdout(progress.text)]
-                    });
-                let running = self.latest_session.as_ref().is_some_and(|session| {
-                    session.turns().iter().any(|turn| matches!(turn,
-                        Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
-                            Item::Tool(tool) if tool.id() == tool_item_id && tool.status == ToolItemStatus::Running
-                        ))
-                    ))
+                let running_tool = self.latest_session.as_ref().and_then(|session| {
+                    session.turns().iter().find_map(|turn| match turn {
+                        Turn::Assistant(assistant) => {
+                            assistant.items.iter().find_map(|item| match item {
+                                Item::Tool(tool)
+                                    if tool.id() == tool_item_id
+                                        && tool.status == ToolItemStatus::Running =>
+                                {
+                                    Some(tool)
+                                }
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    })
                 });
-                if running {
+                if let Some(tool) = running_tool {
+                    let chunks = (tool.name() == "shell")
+                        .then(|| {
+                            progress
+                                .data
+                                .as_ref()
+                                .and_then(|data| data.get("chunks"))
+                                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                        })
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            vec![crate::agent::shell::ShellOutputChunk::Stdout(progress.text)]
+                        });
                     self.shell_output.insert(tool_item_id, chunks);
                     self.shell_output_projection_dirty = true;
                     self.redraw = true;
@@ -1446,6 +1459,8 @@ impl<T: MisoTerminal> Model<T> {
         self.picker = None;
         self.set_composer_picker_inactive();
         self.restore_input_focus();
+        self.cursor_visible = true;
+        self.cursor_tick = 0;
         self.refresh_cursor_style();
         self.redraw = true;
     }
@@ -4599,7 +4614,10 @@ mod tests {
 
         type_text(&mut model, "@sr");
         finish_file_search(&mut model, &["src/main.rs"]);
+        model.cursor_visible = false;
         model.update(UiMsg::PickerSelect);
+        assert!(model.cursor_visible);
+        assert_eq!(model.cursor_tick, 0);
 
         assert_eq!(model.composer_text(), "@src/main.rs ");
         assert!(model.picker.is_none());
@@ -5588,10 +5606,15 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
             tool_item_id: tool_id,
             progress: crate::tool::context::ToolProgress {
                 text: "hello".into(),
-                data: None,
+                data: Some(Box::new(serde_json::json!({"chunks": []}))),
             },
         }));
-        assert!(model.shell_output.contains_key(&tool_id));
+        assert_eq!(
+            model.shell_output[&tool_id],
+            vec![crate::agent::shell::ShellOutputChunk::Stdout(
+                "hello".into()
+            )]
+        );
         assert!(model.shell_output_projection_dirty);
         model.update(UiMsg::Agent(AgentEvent::ToolProgress {
             tool_item_id: tool_id,
@@ -5648,6 +5671,25 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
             }),
         );
         model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    #[test]
+    fn closing_picker_preserves_question_focus_and_resets_cursor() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        present_question(&mut model);
+        model.open_picker(PickerKind::Commands);
+        assert!(model.picker.is_some());
+        model.cursor_visible = false;
+        model.cursor_tick = 3;
+
+        model.close_picker();
+
+        assert!(model.picker.is_none());
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        assert!(model.cursor_visible);
+        assert_eq!(model.cursor_tick, 0);
     }
 
     #[test]

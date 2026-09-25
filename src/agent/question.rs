@@ -596,6 +596,12 @@ mod tests {
                 serde_json::to_string(&request).unwrap(),
             )
             .unwrap();
+        session
+            .prepare_provider_tool(
+                item_id,
+                crate::tool::GateRequest::new(serde_json::to_value(&request).unwrap()),
+            )
+            .unwrap();
         session.start_provider_tool_item(item_id).unwrap();
         let (reply, receiver) = oneshot::channel();
         (

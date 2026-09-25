@@ -343,6 +343,9 @@ mod tests {
         let id = session
             .append_provider_tool_call("p", "c", "retired_runtime_tool", "{}")
             .unwrap();
+        session
+            .prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
+            .unwrap();
         session.start_provider_tool_item(id).unwrap();
         session
             .settle_provider_tool(

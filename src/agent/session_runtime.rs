@@ -720,8 +720,11 @@ mod tests {
                 items: vec![
                     Item::Tool(ToolItem {
                         format: crate::agent::types::ToolRecordFormat::V1,
-                        canonical_arguments: None,
-                        approval: None,
+                        canonical_arguments: Some(serde_json::json!({"command":"pwd"})),
+                        approval: Some(crate::tool::ToolApproval {
+                            title: "Run shell command".into(),
+                            details: serde_json::json!({}),
+                        }),
                         id: shell_id,
                         source_sha256: None,
                         provider_item_id: Some("fc_shell".to_string()),
@@ -786,8 +789,11 @@ mod tests {
                 .map(|(index, (status, id))| {
                     Item::Tool(ToolItem {
                         format: crate::agent::types::ToolRecordFormat::V1,
-                        canonical_arguments: None,
-                        approval: None,
+                        canonical_arguments: Some(serde_json::json!({"command":"pwd"})),
+                        approval: Some(crate::tool::ToolApproval {
+                            title: "Run shell command".into(),
+                            details: serde_json::json!({}),
+                        }),
                         id,
                         source_sha256: None,
                         provider_item_id: Some(format!("fc_shell_{index}")),

@@ -1798,7 +1798,7 @@ async fn handle_scheduler_event(
                 let rejection =
                     apply_materialization_outcome(session, materialization, turn_id, outcome)?;
                 *allow_startup_call = has_user_turn_provider_start(session);
-                persist_required(session_runtime, session, event_tx).await?;
+                persist_completed_outcome(session_runtime, session, event_tx).await?;
                 if !send_snapshot(event_tx, session).await {
                     return Ok(false);
                 }
@@ -1868,7 +1868,7 @@ async fn handle_scheduler_event(
                 } else if session.has_assistant_continuation_ready() {
                     *allow_startup_call = true;
                 }
-                persist_required(session_runtime, session, event_tx).await?;
+                persist_completed_outcome(session_runtime, session, event_tx).await?;
                 return Ok(!emit_snapshot || send_snapshot(event_tx, session).await);
             }
             Ok(true)
@@ -2629,6 +2629,38 @@ async fn persist_boundary(
     }
 }
 
+// The completed outcome already lives in `session`. Keep this handler pending so
+// neither provider continuation nor another execution gate can pass a failed save.
+async fn persist_completed_outcome(
+    session_runtime: &mut SessionRuntime,
+    session: &Session,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> Result<(), AgentError> {
+    let mut reported = false;
+    loop {
+        match session_runtime.persist(session) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let retryable = matches!(
+                    &error,
+                    crate::agent::session_runtime::SessionRuntimeError::Store(
+                        crate::session_store::SessionStoreError::Io(_)
+                    )
+                );
+                let error = AgentError::Other(format!("session persistence failed: {error}"));
+                if !reported {
+                    let _ = send_error(event_tx, error.clone()).await;
+                    reported = true;
+                }
+                if !retryable {
+                    return Err(error);
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
 async fn persist_required(
     session_runtime: &mut SessionRuntime,
     session: &Session,
@@ -2669,6 +2701,132 @@ mod tests {
             !recovered.has_ready_user_turn(),
             "unread references must not be provider eligible"
         );
+    }
+
+    #[tokio::test]
+    async fn completed_outcomes_retry_checkpoint_without_losing_results() {
+        for user_owned in [false, true] {
+            let workspace = tempfile::tempdir().unwrap();
+            std::fs::write(workspace.path().join("context.txt"), "original").unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(
+                state.path().into(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            );
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let registry = crate::agent::projection::test_registry_at(workspace.path());
+            let (tx, mut rx) = mpsc::channel(64);
+            let mut scheduler = Scheduler::new();
+            let mut materialization = None;
+            let mut allow = false;
+            if user_owned {
+                enqueue_user_message(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut materialization,
+                    &registry,
+                    &ToolLimits::default(),
+                    &mut allow,
+                    uuid::Uuid::new_v4(),
+                    UserMessage::new("read @context.txt"),
+                )
+                .await
+                .unwrap();
+            } else {
+                session.start_assistant_turn();
+                let arguments = serde_json::json!({"path":"context.txt"});
+                let id = session
+                    .append_provider_tool_call("p", "c", "read", arguments.to_string())
+                    .unwrap();
+                scheduler.admit(ToolInvocation::registered(
+                    0,
+                    id,
+                    registry.lookup("read", &arguments, "code").unwrap(),
+                    arguments,
+                ));
+            }
+            let finished = loop {
+                let event = scheduler.next_event().await;
+                if matches!(event, Some(SchedulerEvent::Finished { .. })) {
+                    break event;
+                }
+                handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut materialization,
+                    &mut allow,
+                    event,
+                    true,
+                )
+                .await
+                .unwrap();
+            };
+            let expected = match &finished {
+                Some(SchedulerEvent::Finished { result, .. }) => result.clone(),
+                _ => unreachable!(),
+            };
+            while rx.try_recv().is_ok() {}
+            let session_id = session.id();
+            let directory = store
+                .session_path(session_id)
+                .parent()
+                .unwrap()
+                .to_path_buf();
+            let backup = directory.with_extension("backup");
+            std::fs::rename(&directory, &backup).unwrap();
+            std::fs::write(&directory, "block checkpoint").unwrap();
+            let handle = tokio::spawn(async move {
+                let result = handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut materialization,
+                    &mut allow,
+                    finished,
+                    true,
+                )
+                .await;
+                (result, session)
+            });
+            assert!(matches!(rx.recv().await, Some(AgentEvent::Error(_))));
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            let retained = !handle.is_finished();
+            assert!(
+                rx.try_recv().is_err(),
+                "no repeated errors or success snapshot before commit"
+            );
+            // A retry must save the captured result, never execute the read again.
+            std::fs::write(workspace.path().join("context.txt"), "changed").unwrap();
+            std::fs::remove_file(&directory).unwrap();
+            std::fs::rename(&backup, &directory).unwrap();
+            let (result, session) = tokio::time::timeout(std::time::Duration::from_secs(3), handle)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(retained, "completion was discarded on checkpoint failure");
+            result.unwrap();
+            let stored = store.read(session_id).unwrap().session;
+            assert_eq!(stored.turns(), session.turns());
+            let actual = match &stored.turns()[0] {
+                Turn::User(user) => user.tool_items()[0].result().unwrap(),
+                Turn::Assistant(assistant) => assistant
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        crate::agent::types::Item::Tool(tool) => tool.result(),
+                        _ => None,
+                    })
+                    .unwrap(),
+                _ => unreachable!(),
+            };
+            assert_eq!(actual, &expected);
+        }
     }
 
     #[tokio::test]

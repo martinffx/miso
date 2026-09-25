@@ -302,6 +302,77 @@ mod tests {
     }
 
     #[test]
+    fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
+        use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
+        use crate::tool::{GateRequest, ToolApproval};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), project());
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let id = session
+            .append_provider_tool_call("p", "c", "runtime", "{}")
+            .unwrap();
+        let mut request = GateRequest::new(json!({}));
+        request.approval = Some(ToolApproval {
+            title: "approve".into(),
+            details: json!({}),
+        });
+        session.prepare_provider_tool(id, request).unwrap();
+        let mut record = session_record(Utc::now());
+        record.id = session.id();
+        record.session = session;
+        store.write(&record).unwrap();
+        let path = store.session_path(record.id);
+        let baseline = serde_json::to_value(&record).unwrap();
+        for (status, field, value) in [
+            ("AwaitingApproval", "approval", json!(null)),
+            ("Approved", "canonical_arguments", json!(null)),
+            ("Running", "canonical_arguments", json!(null)),
+            (
+                "Failed",
+                "output",
+                json!({"status":"failed","output":{"text":"success","data":null,"ui":null,"source_sha256":null},"code":"failed","message":"failure"}),
+            ),
+            (
+                "Completed",
+                "output",
+                json!({"status":"completed","output":{"text":"done","data":null,"ui":null,"source_sha256":null},"code":"unexpected","message":null}),
+            ),
+            (
+                "Denied",
+                "output",
+                json!({"status":"denied","output":null,"code":null,"message":null}),
+            ),
+            (
+                "Cancelled",
+                "output",
+                json!({"status":"cancelled","output":null,"code":"unexpected","message":null}),
+            ),
+            (
+                "Interrupted",
+                "output",
+                json!({"status":"interrupted","output":null,"code":null,"message":"unexpected"}),
+            ),
+        ] {
+            let mut malformed = baseline.clone();
+            let tool = &mut malformed["session"]["turns"][0]["Assistant"]["items"][0]["Tool"];
+            assert!(tool.is_object());
+            tool["status"] = json!(status);
+            tool[field] = value;
+            let bytes = serde_json::to_vec(&malformed).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert!(store.read(record.id).is_err(), "{status}, {field}");
+            assert!(store.latest().is_err());
+            assert!(
+                SessionRuntime::start(store.clone(), StartupSessionMode::Resume(record.id))
+                    .is_err()
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
     fn session_store_resolves_paths_under_config_home() {
         let store = SessionStore::from_config_root(PathBuf::from("/tmp/xdg/miso"), project());
         let path = store.session_path(Uuid::nil());
