@@ -154,6 +154,7 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
 }
 
 pub struct Composer {
+    plain_text: bool,
     locked: bool,
     component: TextArea<'static>,
     theme: UiTheme,
@@ -272,6 +273,7 @@ impl Composer {
 
     pub fn with_theme(theme: UiTheme) -> Self {
         Self {
+            plain_text: false,
             locked: false,
             component: Self::textarea(theme.clone()),
             theme,
@@ -281,6 +283,12 @@ impl Composer {
             cursor_column_hint: Some(0),
             cursor_index_hint: Some(0),
         }
+    }
+
+    pub(super) fn note_editor(theme: UiTheme) -> Self {
+        let mut editor = Self::with_theme(theme);
+        editor.plain_text = true;
+        editor
     }
 
     fn textarea(theme: UiTheme) -> TextArea<'static> {
@@ -616,6 +624,11 @@ impl Component for Composer {
             return;
         }
 
+        if self.plain_text {
+            self.component.view(frame, area);
+            return;
+        }
+
         let separator = "─".repeat(usize::from(area.width));
         frame.render_widget(
             Paragraph::new(separator.as_str()).style(self.theme.secondary),
@@ -820,21 +833,24 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             return self.picker_msg(key);
         }
 
-        if matches!(key.code, Key::Char('/'))
+        if !self.plain_text
+            && matches!(key.code, Key::Char('/'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && (self.current_text().is_empty() || self.is_at_start_position())
         {
             return Some(UiMsg::OpenPicker(PickerKind::Commands));
         }
 
-        if matches!(key.code, Key::Char('?'))
+        if !self.plain_text
+            && matches!(key.code, Key::Char('?'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && self.current_text().is_empty()
         {
             return Some(UiMsg::OpenPicker(PickerKind::Help));
         }
 
-        if matches!(key.code, Key::Char('@'))
+        if !self.plain_text
+            && matches!(key.code, Key::Char('@'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && self.is_at_file_reference_trigger_position()
         {

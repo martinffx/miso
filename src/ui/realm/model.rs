@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crate::agent::protocol::{
     AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, FileReferenceFailureReason,
 };
+use crate::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
     Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserMessage,
@@ -17,6 +18,7 @@ use crate::agent::types::{
 };
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_TEXT_ATTR};
+use crate::ui::realm::components::question::{QUESTION_ERROR_ATTR, QuestionPanel};
 use crate::ui::realm::components::{
     APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalSurface, COMPOSER_CMD_CLEAR,
     COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
@@ -209,6 +211,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     startup_banner_inserted: bool,
     approval_confirmed: bool,
     approval_batch: Option<ApprovalBatch>,
+    active_question: Option<QuestionId>,
+    question_submitted: bool,
     shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     shell_output_projection_dirty: bool,
 }
@@ -324,6 +328,8 @@ impl<T: MisoTerminal> Model<T> {
             startup_banner_inserted: false,
             approval_confirmed: false,
             approval_batch: None,
+            active_question: None,
+            question_submitted: false,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
         };
@@ -372,6 +378,8 @@ impl<T: MisoTerminal> Model<T> {
             startup_banner_inserted: false,
             approval_confirmed: false,
             approval_batch: None,
+            active_question: None,
+            question_submitted: false,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
         };
@@ -511,7 +519,7 @@ impl<T: MisoTerminal> Model<T> {
             let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_CLEAR));
         }
         self.composer_line_count = 1;
-        let _ = self.app.active(&Id::Composer);
+        self.restore_input_focus();
         self.refresh_cursor_style();
     }
 
@@ -552,7 +560,10 @@ impl<T: MisoTerminal> Model<T> {
             self.agent_events = None;
             self.agent_disconnected = true;
             self.finish_submission(false);
-            if self.composer_text().is_empty() {
+            if self.active_question.is_some() {
+                self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
+            }
+            if self.composer_text().is_empty() && self.active_question.is_none() {
                 self.quit = true;
             } else {
                 if !matches!(self.turn, TurnSummary::Error(_)) {
@@ -573,6 +584,7 @@ impl<T: MisoTerminal> Model<T> {
             .is_some_and(|latest| latest.id() != session.id());
 
         if is_new_session {
+            self.clear_question();
             self.projection = RenderProjection::default();
             let _ = self.app.attr(
                 &Id::Stream,
@@ -734,6 +746,7 @@ impl<T: MisoTerminal> Model<T> {
 
     pub fn update(&mut self, msg: UiMsg) {
         match msg {
+            UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::ApprovalDecide(index, approved) => self.decide_approval(index, approved),
             UiMsg::ApprovalConfirm => self.confirm_approvals(),
@@ -873,9 +886,89 @@ impl<T: MisoTerminal> Model<T> {
                 self.refresh_status();
                 self.redraw = true;
             }
-            // T7 connects questionnaire events to the focused question panel.
-            UiMsg::Agent(AgentEvent::Question(_)) => {}
+            UiMsg::Agent(AgentEvent::Question(event)) => self.question_event(event),
             UiMsg::Quit => self.quit = true,
+        }
+    }
+
+    fn restore_input_focus(&mut self) {
+        let target = if self.active_question.is_some() {
+            Id::Question
+        } else if self.approval_active() {
+            Id::Approval
+        } else {
+            Id::Composer
+        };
+        let _ = self.app.active(&target);
+    }
+
+    fn clear_question(&mut self) {
+        if self.active_question.take().is_some() {
+            let _ = self.app.umount(&Id::Question);
+        }
+        self.question_submitted = false;
+        self.restore_input_focus();
+        self.redraw = true;
+    }
+
+    fn question_error(&mut self, error: String) {
+        self.question_submitted = false;
+        let _ = self.app.attr(
+            &Id::Question,
+            Attribute::Custom(QUESTION_ERROR_ATTR),
+            AttrValue::String(error),
+        );
+        self.redraw = true;
+    }
+
+    fn question_event(&mut self, event: QuestionEvent) {
+        match event {
+            QuestionEvent::Presented { id, request } => {
+                if self.active_question.is_some()
+                    || self
+                        .latest_session
+                        .as_ref()
+                        .is_some_and(|session| session.id() != id.session_id)
+                    || request.validate().is_err()
+                {
+                    return;
+                }
+                self.close_picker();
+                if let Err(error) = self.app.mount(
+                    Id::Question,
+                    Box::new(QuestionPanel::new(id, request, self.theme.clone())),
+                    Vec::new(),
+                ) {
+                    self.turn = TurnSummary::Error(error.to_string());
+                    self.refresh_status();
+                    return;
+                }
+                self.active_question = Some(id);
+                self.question_submitted = false;
+                self.restore_input_focus();
+            }
+            QuestionEvent::Completed { id } | QuestionEvent::Withdrawn { id } => {
+                if self.active_question == Some(id) {
+                    self.clear_question();
+                }
+            }
+            QuestionEvent::Failed { id, error } => {
+                if self.active_question == Some(id) {
+                    self.question_error(error.to_string());
+                }
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn reply_to_question(&mut self, response: QuestionResponse) {
+        if self.active_question != Some(response.id) || self.question_submitted {
+            return;
+        }
+        if self.send_agent_command(Command::QuestionResponse(response)) {
+            self.question_submitted = true;
+        } else {
+            self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
         }
     }
 
@@ -955,7 +1048,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        if self.approval_active() {
+        if self.approval_active() || self.active_question.is_some() {
             return;
         }
         if let Some(outcome) = dispatch(&text) {
@@ -1009,7 +1102,7 @@ impl<T: MisoTerminal> Model<T> {
                 AttrValue::String("null".to_string()),
             );
             if self.app.focus() == Some(&Id::Approval) {
-                let _ = self.app.active(&Id::Composer);
+                self.restore_input_focus();
             }
             return;
         }
@@ -1030,7 +1123,7 @@ impl<T: MisoTerminal> Model<T> {
                 AttrValue::String(data),
             );
         }
-        let _ = self.app.active(&Id::Approval);
+        self.restore_input_focus();
     }
 
     fn decide_approval(&mut self, index: usize, approved: bool) {
@@ -1277,7 +1370,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.picker = None;
         self.set_composer_picker_inactive();
-        let _ = self.app.active(&Id::Composer);
+        self.restore_input_focus();
         self.refresh_cursor_style();
         self.redraw = true;
     }
@@ -1754,7 +1847,8 @@ impl<T: MisoTerminal> Model<T> {
         // Width, composer and picker changes can alter both wrapping and the
         // available live area even without a new Agent snapshot.
         self.replan_latest_session();
-        let approval_active = self.approval_active();
+        let question_active = self.active_question.is_some();
+        let approval_active = self.approval_active() && !question_active;
         let composer_line_count = self.composer_line_count();
         let activity_visible = self.activity_visible();
         let picker = self.picker.clone();
@@ -1788,7 +1882,15 @@ impl<T: MisoTerminal> Model<T> {
 
             app.view(&Id::Stream, frame, areas.stream);
             app.view(&Id::Activity, frame, areas.activity);
-            app.view(&Id::Composer, frame, areas.composer);
+            app.view(
+                if question_active {
+                    &Id::Question
+                } else {
+                    &Id::Composer
+                },
+                frame,
+                areas.composer,
+            );
             if let Some(picker) = picker.as_ref() {
                 render_picker_inline(frame, areas.status, picker, &theme);
             } else {
@@ -1800,7 +1902,16 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn composer_line_count(&self) -> usize {
-        self.composer_line_count
+        if self.active_question.is_some() {
+            let height = self
+                .terminal
+                .as_ref()
+                .and_then(|terminal| terminal.size().ok())
+                .map_or(24, |(_, height)| height);
+            usize::from((height / 2).clamp(3, 16))
+        } else {
+            self.composer_line_count
+        }
     }
 
     fn activity_visible(&self) -> bool {
@@ -5431,5 +5542,235 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
         }));
 
         assert!(!model.shell_output.contains_key(&tool_id));
+    }
+    fn present_question<T: MisoTerminal>(
+        model: &mut Model<T>,
+    ) -> crate::agent::protocol::QuestionId {
+        let id = crate::agent::protocol::QuestionId {
+            session_id: model
+                .latest_session
+                .as_ref()
+                .map_or(uuid::Uuid::nil(), Session::id),
+            tool_item_id: uuid::Uuid::new_v4(),
+        };
+        let request = serde_json::from_value(serde_json::json!({"questions":[{"id":"a","question":"Choose language", "options":[{"label":"Rust"}]}]})).unwrap();
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            crate::agent::protocol::QuestionEvent::Presented { id, request },
+        )));
+        id
+    }
+
+    fn question_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
+        let msg = model.app.get_component_mut(&Id::Question).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                code,
+                modifiers: tuirealm::event::KeyModifiers::NONE,
+            }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    #[test]
+    fn question_focus_preserves_composer_and_approval_decisions() {
+        use crate::agent::protocol::QuestionEvent;
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        send_key(&mut model, tuirealm::event::Key::Char('x'));
+        let id = present_question(&mut model);
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        assert_eq!(model.composer_text(), "x");
+        let batch = ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "Run".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Approved,
+            }],
+        };
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(batch.clone()))));
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Completed { id },
+        )));
+        assert_eq!(model.app.focus(), Some(&Id::Approval));
+        assert_eq!(model.approval_batch, Some(batch));
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+        assert_eq!(model.composer_text(), "x");
+    }
+
+    #[test]
+    fn question_focus_survives_delayed_composer_acknowledgment() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model.update(UiMsg::SubmitComposer("sent".into()));
+        let submission_id = model.pending_submission.unwrap();
+        present_question(&mut model);
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id,
+        }));
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+    }
+
+    #[test]
+    fn question_submission_is_correlated_locked_and_retained_on_failure() {
+        use crate::agent::protocol::{AgentError, QuestionEvent, QuestionResponse};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        let id = present_question(&mut model);
+        question_key(&mut model, tuirealm::event::Key::Tab);
+        question_key(&mut model, tuirealm::event::Key::Char('é'));
+        question_key(&mut model, tuirealm::event::Key::Enter);
+        let Command::QuestionResponse(response) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(response.id, id);
+        model.update(UiMsg::QuestionReply(response.clone()));
+        assert!(rx.try_recv().is_err());
+        let stale = crate::agent::protocol::QuestionId {
+            tool_item_id: uuid::Uuid::new_v4(),
+            ..id
+        };
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Completed { id: stale },
+        )));
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
+            id,
+            error: AgentError::Other("save failed".into()),
+        })));
+        assert_eq!(
+            Composer::text_from_state(model.app.state(&Id::Question).unwrap()).unwrap(),
+            "é"
+        );
+        question_key(&mut model, tuirealm::event::Key::Enter);
+        assert!(
+            matches!(rx.try_recv().unwrap(), Command::QuestionResponse(QuestionResponse { id: actual, .. }) if actual == id)
+        );
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Completed { id },
+        )));
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+    }
+
+    #[test]
+    fn question_disconnect_preserves_drafts_without_success_or_quit() {
+        let (events, receiver) = tokio::sync::mpsc::channel(4);
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        model.agent_events = Some(AgentEventSource::new(receiver));
+        present_question(&mut model);
+        question_key(&mut model, tuirealm::event::Key::Tab);
+        question_key(&mut model, tuirealm::event::Key::Char('x'));
+        drop(events);
+        model.drain_agent_events();
+        assert!(!model.quit);
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        assert!(matches!(model.turn, TurnSummary::Error(_)));
+        assert_eq!(
+            Composer::text_from_state(model.app.state(&Id::Question).unwrap()).unwrap(),
+            "x"
+        );
+    }
+
+    #[test]
+    fn question_panel_keeps_history_visible_during_resizing_and_updates() {
+        let terminal = FakeTerminal {
+            screen_height: Some(24),
+            ..FakeTerminal::default()
+        };
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        let mut session = Session::default();
+        session.create_pending_user_turn(UserMessage::new("Visible history"));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        let id = present_question(&mut model);
+        for width in [80, 30] {
+            model.terminal.as_mut().unwrap().width = width;
+            model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+            model.update(UiMsg::Tick);
+            model.view().unwrap();
+            let rendered: String = model
+                .terminal
+                .as_ref()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(rendered.contains("Choose language"));
+            assert!(rendered.contains("Visible history"));
+            assert_eq!(model.app.focus(), Some(&Id::Question));
+        }
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            crate::agent::protocol::QuestionEvent::Withdrawn { id },
+        )));
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+    }
+    #[test]
+    fn question_replacement_session_rejects_obsolete_events() {
+        use crate::agent::protocol::QuestionEvent;
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        model.apply_session_snapshot(Session::default());
+        let old_id = present_question(&mut model);
+        model.apply_session_snapshot(Session::default());
+        assert!(model.active_question.is_none());
+        let new_id = present_question(&mut model);
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Withdrawn { id: old_id },
+        )));
+        model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
+            id: old_id,
+            error: crate::agent::protocol::AgentError::Other("stale".into()),
+        })));
+        assert_eq!(model.active_question, Some(new_id));
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+    }
+
+    #[test]
+    fn question_command_disconnect_and_dismissal_never_send_cancel() {
+        use crate::agent::protocol::QuestionEvent;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        let id = present_question(&mut model);
+        question_key(&mut model, tuirealm::event::Key::Esc);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Command::QuestionResponse(QuestionResponse {
+                reply: crate::agent::question::QuestionReply::Declined {},
+                ..
+            })
+        ));
+        assert!(rx.try_recv().is_err());
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Completed { id },
+        )));
+        let next = present_question(&mut model);
+        drop(rx);
+        question_key(&mut model, tuirealm::event::Key::Enter);
+        assert_eq!(model.active_question, Some(next));
+        assert!(!model.question_submitted);
+        assert_eq!(model.app.focus(), Some(&Id::Question));
     }
 }
