@@ -7909,3 +7909,171 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
     assert_eq!(store.read(second.id()).unwrap().session, second);
     agent.shutdown().await;
 }
+
+#[tokio::test]
+async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    fs::write(workspace.path().join("context.txt"), "original").unwrap();
+    fs::write(workspace.path().join("space name.txt"), "quoted").unwrap();
+    std::os::unix::fs::symlink("context.txt", workspace.path().join("alias.txt")).unwrap();
+    let mut agent =
+        ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let texts = [
+        "typed @context.txt pasted @./context.txt picker @\"space name.txt\" alias @alias.txt",
+        "unchanged @context.txt",
+        "changed @context.txt",
+    ];
+    let mut session_id = Uuid::nil();
+    for (index, text) in texts.into_iter().enumerate() {
+        if index == 2 {
+            fs::write(workspace.path().join("context.txt"), "changed").unwrap();
+        }
+        let submission_id = Uuid::new_v4();
+        agent
+            .commands
+            .send(Command::Enqueue {
+                submission_id,
+                message: UserMessage::new(text),
+            })
+            .unwrap();
+        wait_for_submission_accepted(&mut agent.events, submission_id).await;
+        let snapshot = wait_for_snapshot(&mut agent.events, 2000, |session| {
+            session
+                .turns()
+                .get(index * 2 + 1)
+                .and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
+        })
+        .await;
+        session_id = snapshot.id();
+        let Turn::User(user) = &snapshot.turns()[index * 2] else {
+            panic!("expected user")
+        };
+        assert_eq!(user.text(), text);
+        assert_eq!(user.tool_items().len(), if index == 0 { 3 } else { 1 });
+        let prompts = agent.observations.prompts.lock().unwrap();
+        let prompt = &prompts[index];
+        let pairs = prompt
+            .windows(2)
+            .filter_map(|pair| match pair {
+                [
+                    PromptTurn::ToolCall {
+                        call_id, arguments, ..
+                    },
+                    PromptTurn::ToolOutput {
+                        call_id: output_id,
+                        output,
+                    },
+                ] => {
+                    assert_eq!(call_id, output_id);
+                    Some((
+                        serde_json::from_str::<serde_json::Value>(arguments).unwrap()["path"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned(),
+                        output.clone(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut expected = vec![
+            ("context.txt".into(), "1: original".into()),
+            ("space name.txt".into(), "1: quoted".into()),
+            ("alias.txt".into(), "1: original".into()),
+        ];
+        if index == 2 {
+            expected.push(("context.txt".into(), "1: changed".into()));
+        }
+        assert_eq!(pairs, expected);
+    }
+    let previous = agent
+        .observations
+        .prompts
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    agent.shutdown().await;
+    fs::remove_file(workspace.path().join("context.txt")).unwrap();
+    fs::remove_file(workspace.path().join("space name.txt")).unwrap();
+    let resumed = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::Resume(session_id),
+        vec![],
+    );
+    resumed
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("repeat the stored context"),
+        })
+        .unwrap();
+    wait_for_prompt_count(&resumed.observations, 1).await;
+    let replay = resumed.observations.prompts.lock().unwrap()[0].clone();
+    assert_eq!(&replay[..previous.len()], previous.as_slice());
+    assert!(
+        matches!(replay.last(), Some(PromptTurn::User { content }) if content == "repeat the stored context")
+    );
+    resumed.shutdown().await;
+}
+
+#[tokio::test]
+async fn file_reference_rejection_restores_whole_input_without_partial_provider_context() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    fs::write(workspace.path().join("valid.txt"), "must not leak").unwrap();
+    let mut agent =
+        ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
+    let text = "keep my text @valid.txt and @missing.txt";
+    let submission_id = Uuid::new_v4();
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id,
+            message: UserMessage::new(text),
+        })
+        .unwrap();
+    wait_for_submission_accepted(&mut agent.events, submission_id).await;
+    let session_id = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let Some(AgentEvent::UserTurnsRestored {
+                session_id,
+                turns,
+                failures,
+            }) = agent.events.recv().await
+            {
+                assert_eq!(turns.len(), 1);
+                assert_eq!(turns[0].items, vec![text]);
+                assert_eq!(failures.len(), 1);
+                break session_id;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let stored = store.read(session_id).unwrap().session;
+    assert!(stored.turns().is_empty());
+    assert_eq!(stored.pending_restorations().len(), 1);
+    assert!(agent.observations.prompts.lock().unwrap().is_empty());
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("ordinary follow-up"),
+        })
+        .unwrap();
+    wait_for_prompt_count(&agent.observations, 1).await;
+    assert_eq!(
+        agent.observations.prompts.lock().unwrap()[0],
+        vec![PromptTurn::User {
+            content: "ordinary follow-up".into()
+        }]
+    );
+    agent.shutdown().await;
+}
