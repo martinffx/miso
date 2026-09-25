@@ -44,15 +44,17 @@ impl Questionnaire {
         &draft.notes[draft.selected]
     }
 
-    pub fn set_note(&mut self, note: String) {
+    pub fn set_note(&mut self, note: String) -> bool {
         if self.pending {
-            return;
+            return false;
         }
         let draft = &mut self.drafts[self.current];
         if draft.notes[draft.selected] != note {
             draft.notes[draft.selected] = note;
             draft.confirmed = false;
+            return true;
         }
+        false
     }
 
     pub fn select(&mut self, delta: isize) {
@@ -83,6 +85,10 @@ impl Questionnaire {
 
     pub fn record(&mut self) -> Option<QuestionReply> {
         if self.pending {
+            return None;
+        }
+        if !self.confirm_omissions && !crate::input_limits::input_fits(self.note()) {
+            self.editing = true;
             return None;
         }
         if self.confirm_omissions {

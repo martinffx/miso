@@ -21,8 +21,12 @@ use tuirealm::{
 };
 
 pub const QUESTION_ERROR_ATTR: &str = "miso.question.error";
+pub const QUESTION_THEME_ATTR: &str = "miso.question.theme";
 
 pub struct QuestionPanel {
+    wrapped: Option<(u16, Vec<Line<'static>>, usize)>,
+    #[cfg(test)]
+    wrap_count: std::cell::Cell<usize>,
     id: QuestionId,
     draft: Questionnaire,
     editor: Composer,
@@ -35,6 +39,9 @@ pub struct QuestionPanel {
 impl QuestionPanel {
     pub fn new(id: QuestionId, request: QuestionRequest, theme: UiTheme) -> Self {
         Self {
+            wrapped: None,
+            #[cfg(test)]
+            wrap_count: std::cell::Cell::new(0),
             id,
             draft: Questionnaire::new(request),
             editor: Composer::note_editor(theme.clone()),
@@ -58,6 +65,8 @@ impl QuestionPanel {
     }
 
     fn lines(&self, width: u16) -> (Vec<Line<'static>>, usize) {
+        #[cfg(test)]
+        self.wrap_count.set(self.wrap_count.get() + 1);
         let mut lines = Vec::new();
         let mut append = |text: &str, style| {
             for logical in sanitize_terminal_text(text).split('\n') {
@@ -148,7 +157,16 @@ impl Component for QuestionPanel {
             0
         };
         let choices_height = body_height - editor_height;
-        let (lines, selected_row) = self.lines(inner.width);
+        if self
+            .wrapped
+            .as_ref()
+            .is_none_or(|(width, _, _)| *width != inner.width)
+        {
+            let (lines, selected_row) = self.lines(inner.width);
+            self.wrapped = Some((inner.width, lines, selected_row));
+        }
+        let (_, lines, selected_row) = self.wrapped.as_ref().unwrap();
+        let selected_row = *selected_row;
         if self.follow_selection && choices_height > 0 {
             if selected_row < self.scroll {
                 self.scroll = selected_row;
@@ -161,7 +179,14 @@ impl Component for QuestionPanel {
             .scroll
             .min(lines.len().saturating_sub(usize::from(choices_height)));
         frame.render_widget(
-            Paragraph::new(lines.into_iter().skip(self.scroll).collect::<Vec<_>>()),
+            Paragraph::new(
+                lines
+                    .iter()
+                    .skip(self.scroll)
+                    .take(usize::from(choices_height))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
             Rect::new(inner.x, inner.y, inner.width, choices_height),
         );
         if self.draft.editing {
@@ -192,6 +217,17 @@ impl Component for QuestionPanel {
         None
     }
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if attr == Attribute::Custom(QUESTION_THEME_ATTR) {
+            if let AttrValue::String(name) = value {
+                self.theme = crate::ui::theme::resolve(&name);
+                self.editor.attr(
+                    Attribute::Custom(super::composer::COMPOSER_THEME_ATTR),
+                    AttrValue::String(name),
+                );
+                self.wrapped = None;
+            }
+            return;
+        }
         if attr == Attribute::Focus {
             self.editor.attr(attr, value);
             return;
@@ -200,6 +236,7 @@ impl Component for QuestionPanel {
             && let AttrValue::String(error) = value
         {
             self.error = Some(sanitize_terminal_text(&error));
+            self.wrapped = None;
             self.draft.pending = false;
             self.scroll = 0;
         }
@@ -218,6 +255,10 @@ impl AppComponent<UiMsg, AgentEvent> for QuestionPanel {
             return None;
         }
         let mut reply = None;
+        let before = (
+            self.draft.current,
+            self.draft.drafts[self.draft.current].selected,
+        );
         if let Some(key) = event.as_keyboard() {
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             let plain = key.modifiers.is_empty();
@@ -245,9 +286,11 @@ impl AppComponent<UiMsg, AgentEvent> for QuestionPanel {
                 }
                 _ if self.draft.editing => {
                     self.editor.on(event);
-                    self.draft.set_note(
+                    if self.draft.set_note(
                         Composer::text_from_state(self.editor.state()).unwrap_or_default(),
-                    );
+                    ) {
+                        self.wrapped = None;
+                    }
                 }
                 Key::Home => {
                     self.scroll = 0;
@@ -301,10 +344,22 @@ impl AppComponent<UiMsg, AgentEvent> for QuestionPanel {
             }
         } else if self.draft.editing && matches!(event, Event::Paste(_)) {
             self.editor.on(event);
-            self.draft
-                .set_note(Composer::text_from_state(self.editor.state()).unwrap_or_default());
+            if self
+                .draft
+                .set_note(Composer::text_from_state(self.editor.state()).unwrap_or_default())
+            {
+                self.wrapped = None;
+            }
         } else {
             return None;
+        }
+        if before
+            != (
+                self.draft.current,
+                self.draft.drafts[self.draft.current].selected,
+            )
+        {
+            self.wrapped = None;
         }
         Some(reply.map_or(UiMsg::Redraw, |reply| {
             UiMsg::QuestionReply(QuestionResponse { id: self.id, reply })
@@ -335,6 +390,85 @@ mod tests {
 
     fn press(panel: &mut QuestionPanel, code: Key, modifiers: KeyModifiers) -> Option<UiMsg> {
         panel.on(&Event::Keyboard(KeyEvent { code, modifiers }))
+    }
+
+    #[test]
+    fn question_panel_reuses_wrapping_until_content_or_width_changes() {
+        let mut p = panel();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 16)).unwrap();
+        for _ in 0..3 {
+            terminal.draw(|f| p.view(f, f.area())).unwrap();
+        }
+        assert_eq!(p.wrap_count.get(), 1);
+        press(&mut p, Key::Down, KeyModifiers::NONE);
+        terminal.draw(|f| p.view(f, f.area())).unwrap();
+        assert_eq!(p.wrap_count.get(), 2);
+        terminal.backend_mut().resize(30, 16);
+        terminal.draw(|f| p.view(f, f.area())).unwrap();
+        assert_eq!(p.wrap_count.get(), 3);
+        press(&mut p, Key::Home, KeyModifiers::NONE);
+        press(&mut p, Key::Tab, KeyModifiers::NONE);
+        terminal.draw(|f| p.view(f, f.area())).unwrap();
+        assert_eq!(p.wrap_count.get(), 3);
+        p.on(&Event::Paste("note".into()));
+        terminal.draw(|f| p.view(f, f.area())).unwrap();
+        assert_eq!(p.wrap_count.get(), 4);
+        p.attr(
+            Attribute::Custom(QUESTION_ERROR_ATTR),
+            AttrValue::String("retry".into()),
+        );
+        terminal.draw(|f| p.view(f, f.area())).unwrap();
+        assert_eq!(p.wrap_count.get(), 5);
+        p.attr(
+            Attribute::Custom(QUESTION_THEME_ATTR),
+            AttrValue::String("catppuccin".into()),
+        );
+        terminal.draw(|f| p.view(f, f.area())).unwrap();
+        assert_eq!(p.wrap_count.get(), 6);
+    }
+
+    #[test]
+    #[ignore = "manual rendering measurement; no timing assertion"]
+    fn measure_maximum_question_redraws() {
+        let mut p = panel();
+        let mut question = p.draft.request.questions[0].clone();
+        question.question = "q".repeat(2_000);
+        question.options = vec![
+            crate::agent::question::QuestionOption {
+                label: "o".repeat(120),
+                description: Some("d".repeat(500)),
+            };
+            10
+        ];
+        p.draft = Questionnaire::new(QuestionRequest {
+            questions: (0..10)
+                .map(|i| {
+                    let mut q = question.clone();
+                    q.id = i.to_string();
+                    q
+                })
+                .collect(),
+        });
+        p.draft.request.validate().unwrap();
+        p.draft.drafts[0].notes = vec!["n".repeat(32_000); 11];
+        for width in [80, 8] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 16)).unwrap();
+            let start = std::time::Instant::now();
+            terminal.draw(|f| p.view(f, f.area())).unwrap();
+            let first = start.elapsed();
+            let count = p.wrap_count.get();
+            let start = std::time::Instant::now();
+            for _ in 0..100 {
+                terminal.draw(|f| p.view(f, f.area())).unwrap();
+            }
+            eprintln!(
+                "question width={width}: initial={first:?}, cached average={:?}",
+                start.elapsed() / 100
+            );
+            assert_eq!(p.wrap_count.get(), count);
+        }
     }
 
     #[test]

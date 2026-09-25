@@ -260,8 +260,13 @@ The model-facing tool is named `question`:
 
 Require a nonempty question list, unique nonblank question IDs, nonblank question
 text, and at least one option per question with a nonblank label. Reject empty
-options lists. Apply existing tool argument limits rather than introducing
-separate configurable limits. The tool description instructs the model not to
+options lists. Apply the existing aggregate tool-argument byte limit and fixed
+questionnaire limits: 10 questions, 10 suggested options per question, 2,000
+characters for question text, 120 for option labels, 500 for option descriptions,
+and 64 for IDs and headers. Count Unicode scalar values, not UTF-8 bytes. Advertise
+these bounds in the tool schema and enforce them before presenting a request.
+Keep structural validation separate so older saved history remains readable.
+Do not introduce separate configurable limits. The tool description instructs the model not to
 supply the UI-owned “None of the above” entry and to await answers before
 requesting actions that depend on them.
 
@@ -399,3 +404,25 @@ consistency, scope, ambiguity, and necessity; implementation tests are not neede
 None. The interaction, architecture, contracts, keyboard aliases, trade-offs,
 and validation requirements were approved during the design workshop and refined
 through the subsequent grill session.
+
+
+## Approved review follow-up: shared input limits and rendering
+
+Main prompts and question notes use the same 32,000-character limit. Count Unicode
+scalar values after existing sanitization, including whitespace and newlines,
+before trimming. Enforce the limit in the shared Composer and at prompt/note
+submission boundaries. Reject overflowing typing, paste, newline, or file-reference
+insertion atomically, preserving the previous text, cursor, and selection. Show
+“Input exceeds the 32,000-character limit.” Never truncate a paste. Oversized
+restored drafts remain visible and can be shortened, but cannot be submitted or
+grown. The cap applies per submission, not to accumulated turns or referenced
+file contents.
+
+On agent disconnection, preserve question drafts and show the error. Escape and
+Ctrl-C still leave note editing first; subsequent dismissal clears the panel
+locally and restores normal input/quit behavior without claiming submission.
+
+Cache active-question wrapping until content, selection, error, width, or theme
+changes, and pass only visible rows to the renderer. Reuse session rendering until
+a snapshot, shell output, width, theme, or relevant reasoning animation changes;
+height-only layout changes reuse the lines. Preserve complete durable history.

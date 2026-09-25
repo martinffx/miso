@@ -1,4 +1,7 @@
-use crate::agent::question::{QuestionClient, QuestionRequest};
+use crate::agent::question::{
+    MAX_DESCRIPTION_CHARS, MAX_ID_HEADER_CHARS, MAX_LABEL_CHARS, MAX_OPTIONS, MAX_QUESTION_CHARS,
+    MAX_QUESTIONS, QuestionClient, QuestionRequest,
+};
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
 };
@@ -19,14 +22,14 @@ impl QuestionTool {
                 eligibility: ToolEligibility::AllModes,
                 parameters: json!({
                     "type":"object", "additionalProperties":false, "required":["questions"],
-                    "properties":{"questions":{"type":"array", "minItems":1, "items":{
+                    "properties":{"questions":{"type":"array", "minItems":1, "maxItems":MAX_QUESTIONS, "items":{
                         "type":"object", "additionalProperties":false, "required":["id","question","options"],
                         "properties":{
-                            "id":{"type":"string","minLength":1}, "header":{"type":"string"},
-                            "question":{"type":"string","minLength":1},
-                            "options":{"type":"array", "minItems":1, "items":{
+                            "id":{"type":"string","minLength":1,"maxLength":MAX_ID_HEADER_CHARS}, "header":{"type":"string","maxLength":MAX_ID_HEADER_CHARS},
+                            "question":{"type":"string","minLength":1,"maxLength":MAX_QUESTION_CHARS},
+                            "options":{"type":"array", "minItems":1, "maxItems":MAX_OPTIONS, "items":{
                                 "type":"object", "additionalProperties":false, "required":["label"],
-                                "properties":{"label":{"type":"string","minLength":1}, "description":{"type":"string"}}
+                                "properties":{"label":{"type":"string","minLength":1,"maxLength":MAX_LABEL_CHARS}, "description":{"type":"string","maxLength":MAX_DESCRIPTION_CHARS}}
                             }}
                         }
                     }}}
@@ -70,6 +73,26 @@ mod tests {
 
     fn arguments() -> Value {
         json!({"questions":[{"id":"q", "question":"Choose?", "options":[{"label":"Yes"}]}]})
+    }
+
+    #[test]
+    fn question_schema_advertises_runtime_limits() {
+        let (client, _) = QuestionClient::channel();
+        let tool = QuestionTool::new(client);
+        let questions = &tool.definition.parameters["properties"]["questions"];
+        assert_eq!(questions["maxItems"], MAX_QUESTIONS);
+        let fields = &questions["items"]["properties"];
+        for (field, max) in [
+            ("id", MAX_ID_HEADER_CHARS),
+            ("header", MAX_ID_HEADER_CHARS),
+            ("question", MAX_QUESTION_CHARS),
+        ] {
+            assert_eq!(fields[field]["maxLength"], max);
+        }
+        assert_eq!(fields["options"]["maxItems"], MAX_OPTIONS);
+        let option = &fields["options"]["items"]["properties"];
+        assert_eq!(option["label"]["maxLength"], MAX_LABEL_CHARS);
+        assert_eq!(option["description"]["maxLength"], MAX_DESCRIPTION_CHARS);
     }
 
     #[tokio::test]

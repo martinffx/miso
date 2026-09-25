@@ -202,6 +202,14 @@ Session showing a cancelled tool even though the file changed. A write cancelled
 before commit does not create or replace its target, but parent directories created
 while preparing the write may remain.
 
+## Input limits
+
+Main prompts and question notes share a 32,000-character limit, including spaces
+and newlines. An edit or paste that would exceed the limit is rejected in full;
+the existing draft and cursor stay unchanged and an error appears in the editor.
+Referenced file contents are separate from this limit. Oversized drafts restored
+from older sessions remain editable, but must be shortened before submission.
+
 ## Questions
 
 The assistant can use the `question` tool in every Mode, including Plan Mode, to
@@ -244,7 +252,15 @@ Submission stays locked until the answers are saved. Errors retain your drafts
 while the UI remains open. Saved history shows each question, answer, and note,
 and distinguishes skipped answers, dismissal, and interruption. Restarting does
 not restore drafts or reopen unfinished questionnaires; those calls are
-interrupted. Questions have no timeout or automatic answer.
+interrupted. Questions have no timeout or automatic answer. If the agent
+disconnects, your draft remains visible; Escape or Ctrl-C leaves note editing,
+then dismisses the panel locally so you can return to the Composer and exit.
+
+Each call accepts up to 10 questions, with up to 10 suggested options each, plus
+**None of the above**. Question text is limited to 2,000 characters, option labels
+to 120, option descriptions to 500, and IDs and headers to 64. Oversized requests
+return a validation error so the assistant can shorten or split them. These
+limits do not truncate existing saved history.
 
 ## Themes
 

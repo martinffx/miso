@@ -335,6 +335,103 @@
           }
         }
       ]
+    },
+    {
+      "id": "P4",
+      "name": "Approved review follow-up",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Unify composer limits and bound questionnaire inputs",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "design.md: Approved review follow-up: shared input limits and rendering"
+          ],
+          "description": "Enforce one 32000 Unicode-character cap on main prompts and question notes. Reject overflowing edits atomically; preserve oversized restored drafts for shortening. Validate submissions at agent boundaries. Advertise and enforce fixed questionnaire field/count limits, preserving historical rendering.",
+          "files": {
+            "create": [
+              "src/input_limits.rs"
+            ],
+            "modify": [
+              "src/lib.rs",
+              "src/agent/question.rs",
+              "src/agent/tools/question.rs",
+              "src/agent/loop_task.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/question.rs",
+              "src/ui/realm/projection.rs",
+              "README.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Exact-limit and overflow cases including Unicode, paste, tabs, file references, restored drafts, and agent rejection without mutation",
+              "Schema/runtime bounds agree; older history remains complete"
+            ],
+            "acceptance": [
+              "No silent truncation or changed draft/cursor on rejected edits",
+              "No dependencies, configuration settings, or storage migrations"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Allow local question dismissal after disconnect",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "design.md: Approved review follow-up: shared input limits and rendering"
+          ],
+          "description": "Preserve drafts on disconnect; Escape/Ctrl-C first leaves note editing, then dismisses locally without claiming submission and restores normal input/quit behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Disconnect while editing or awaiting acknowledgment, then dismiss and exit"
+            ],
+            "acceptance": [
+              "No focus trap or false successful submission"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Reuse unchanged question and session rendering",
+          "depends_on": [
+            "T10",
+            "T11"
+          ],
+          "inputs": [
+            "design.md: Approved review follow-up: shared input limits and rendering"
+          ],
+          "description": "Cache active-question wrapping and render only visible rows. Cache session rendering across unchanged redraws; invalidate on snapshots, shell progress, width, theme and relevant reasoning animation. Reuse lines for height-only changes.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/question.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Cache reuse and invalidation, resizing, complete history",
+              "Measure maximum permitted question redraws",
+              "Full test suite, check, strict Clippy, formatting, build"
+            ],
+            "acceptance": [
+              "Complete durable history remains accessible",
+              "Resume spec-finish review and PR preparation"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

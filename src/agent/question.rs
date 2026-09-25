@@ -6,6 +6,13 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+pub const MAX_QUESTIONS: usize = 10;
+pub const MAX_OPTIONS: usize = 10;
+pub const MAX_QUESTION_CHARS: usize = 2_000;
+pub const MAX_LABEL_CHARS: usize = 120;
+pub const MAX_DESCRIPTION_CHARS: usize = 500;
+pub const MAX_ID_HEADER_CHARS: usize = 64;
+
 #[derive(Clone)]
 pub struct QuestionClient {
     requests: mpsc::Sender<QuestionMessage>,
@@ -127,6 +134,35 @@ pub enum QuestionResult {
 
 impl QuestionRequest {
     pub fn validate(&self) -> Result<(), ToolError> {
+        self.validate_structure()?;
+        if self.questions.len() > MAX_QUESTIONS {
+            return Err(invalid("questions must contain at most 10 items"));
+        }
+        for question in &self.questions {
+            check_length(&question.id, MAX_ID_HEADER_CHARS, "question ID")?;
+            check_length(
+                question.header.as_deref().unwrap_or_default(),
+                MAX_ID_HEADER_CHARS,
+                "question header",
+            )?;
+            check_length(&question.question, MAX_QUESTION_CHARS, "question text")?;
+            if question.options.len() > MAX_OPTIONS {
+                return Err(invalid("options must contain at most 10 items"));
+            }
+            for option in &question.options {
+                check_length(&option.label, MAX_LABEL_CHARS, "option label")?;
+                check_length(
+                    option.description.as_deref().unwrap_or_default(),
+                    MAX_DESCRIPTION_CHARS,
+                    "option description",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Stored history predates input limits and must remain readable in full.
+    pub(crate) fn validate_structure(&self) -> Result<(), ToolError> {
         let mut ids = HashSet::new();
         if self.questions.is_empty() {
             return Err(invalid("at least one question is required"));
@@ -172,11 +208,11 @@ impl QuestionRequest {
                     QuestionAnswer::Option {
                         option_index,
                         label: option.label.clone(),
-                        note: normalize_note(note),
+                        note: normalize_note(note)?,
                     }
                 }
                 QuestionSelection::None { note } => QuestionAnswer::None {
-                    note: normalize_note(note),
+                    note: normalize_note(note)?,
                 },
                 QuestionSelection::Skipped {} => QuestionAnswer::Skipped {},
             };
@@ -188,9 +224,25 @@ impl QuestionRequest {
     }
 }
 
-fn normalize_note(note: Option<String>) -> Option<String> {
-    note.map(|note| note.trim().to_owned())
-        .filter(|note| !note.is_empty())
+fn check_length(text: &str, max: usize, field: &str) -> Result<(), ToolError> {
+    if text.chars().nth(max).is_some() {
+        return Err(invalid(&format!(
+            "{field} must contain at most {max} characters"
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_note(note: Option<String>) -> Result<Option<String>, ToolError> {
+    if note
+        .as_deref()
+        .is_some_and(|note| !crate::input_limits::input_fits(note))
+    {
+        return Err(invalid(crate::input_limits::INPUT_LIMIT_ERROR));
+    }
+    Ok(note
+        .map(|note| note.trim().to_owned())
+        .filter(|note| !note.is_empty()))
 }
 
 fn invalid(message: &str) -> ToolError {
@@ -368,6 +420,67 @@ impl QuestionService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn question_limits_accept_boundary_and_reject_overflow() {
+        let mut r = request();
+        r.questions.truncate(1);
+        r.questions[0].id = "é".repeat(64);
+        r.questions[0].header = Some("é".repeat(64));
+        r.questions[0].question = "é".repeat(2_000);
+        r.questions[0].options = vec![
+            QuestionOption {
+                label: "é".repeat(120),
+                description: Some("é".repeat(500)),
+            };
+            10
+        ];
+        assert!(r.validate().is_ok());
+        for field in 0..6 {
+            let mut over = r.clone();
+            let q = &mut over.questions[0];
+            match field {
+                0 => q.id.push('x'),
+                1 => q.header.as_mut().unwrap().push('x'),
+                2 => q.question.push('x'),
+                3 => q.options[0].label.push('x'),
+                4 => q.options[0].description.as_mut().unwrap().push('x'),
+                _ => q.options.push(q.options[0].clone()),
+            }
+            assert!(over.validate().is_err(), "field {field}");
+        }
+        r.questions = (0..10)
+            .map(|i| {
+                let mut q = r.questions[0].clone();
+                q.id = i.to_string();
+                q
+            })
+            .collect();
+        assert!(r.validate().is_ok());
+        let mut extra = r.questions[0].clone();
+        extra.id = "extra".into();
+        r.questions.push(extra);
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn question_notes_share_composer_character_limit() {
+        let mut r = request();
+        r.questions.truncate(1);
+        for kind in ["option", "none"] {
+            for count in [32_000, 32_001] {
+                let mut answer = json!({"kind":kind, "note":"é".repeat(count)});
+                if kind == "option" {
+                    answer["option_index"] = json!(0);
+                }
+                let reply = serde_json::from_value(
+                    json!({"outcome":"answered", "answers":{r.questions[0].id.clone():answer}}),
+                )
+                .unwrap();
+                assert_eq!(r.normalize(reply).is_ok(), count == 32_000);
+            }
+        }
+    }
     use serde_json::json;
 
     fn request() -> QuestionRequest {

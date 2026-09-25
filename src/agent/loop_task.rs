@@ -750,6 +750,15 @@ async fn enqueue_user_message(
     submission_id: SubmissionId,
     message: UserMessage,
 ) -> Result<bool, AgentError> {
+    if !crate::input_limits::input_fits(&message.content) {
+        return Ok(event_tx
+            .send(AgentEvent::SubmissionFailed {
+                submission_id,
+                error: AgentError::Other(crate::input_limits::INPUT_LIMIT_ERROR.into()),
+            })
+            .await
+            .is_ok());
+    }
     let previous = session.clone();
     let turn_id = append_pending_user_turn(session, message)?;
     if let Err(error) = session_runtime.persist(session) {
@@ -2957,6 +2966,58 @@ mod tests {
             recovered.pending_restorations()[0].items,
             ["keep @../invalid.txt"]
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(workspace.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        runtime.persist(&session).unwrap();
+        let before = serde_json::to_value(&session).unwrap();
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut scheduler = Scheduler::new();
+        let mut coordinator = None;
+        let mut allow = false;
+        let registry = crate::agent::projection::test_registry_at(workspace.path());
+        for count in [32_001, 32_000] {
+            let id = uuid::Uuid::new_v4();
+            assert!(
+                enqueue_user_message(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut coordinator,
+                    &registry,
+                    &ToolLimits::default(),
+                    &mut allow,
+                    id,
+                    UserMessage::new("é".repeat(count))
+                )
+                .await
+                .unwrap()
+            );
+            let event = rx.recv().await.unwrap();
+            if count > 32_000 {
+                assert!(
+                    matches!(event, AgentEvent::SubmissionFailed { submission_id, .. } if submission_id == id)
+                );
+                assert_eq!(serde_json::to_value(&session).unwrap(), before);
+                assert!(rx.try_recv().is_err());
+                assert!(store.read(session.id()).unwrap().session.turns().is_empty());
+            } else {
+                assert!(
+                    matches!(event, AgentEvent::SubmissionAccepted { submission_id } if submission_id == id)
+                );
+                assert_eq!(session.turns().len(), 1);
+            }
+        }
     }
 
     #[tokio::test]

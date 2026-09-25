@@ -399,7 +399,7 @@ fn project_assistant_item_block(
 fn question_body(tool: &crate::agent::types::ToolItem) -> Option<Vec<RenderedContentBlock>> {
     use crate::agent::question::{QuestionAnswer, QuestionRequest, QuestionResult};
     let request: QuestionRequest = serde_json::from_str(&tool.input).ok()?;
-    request.validate().ok()?;
+    request.validate_structure().ok()?;
     let result = tool.result();
     let batch = if tool.status == ToolItemStatus::Completed {
         let data = result?.output.as_ref()?.data.as_deref()?;
@@ -2973,6 +2973,26 @@ mod tests {
         }
         assert!(!text.contains("option_index"));
         assert!(!text.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn legacy_question_history_keeps_text_above_new_limits() {
+        let mut session = question_history(Ok(serde_json::json!({"outcome":"declined"})));
+        let Turn::Assistant(turn) = &mut session.turns[0] else {
+            panic!()
+        };
+        let Item::Tool(tool) = &mut turn.items[0] else {
+            panic!()
+        };
+        let mut input: serde_json::Value = serde_json::from_str(&tool.input).unwrap();
+        input["questions"][0]["question"] =
+            serde_json::json!(format!("{} legacy tail", "x".repeat(2_001)));
+        tool.input = input.to_string();
+        let body = question_body(tool).unwrap();
+        let RenderedContentBlock::Pre(block) = &body[0] else {
+            panic!()
+        };
+        assert!(block.lines[0].text.ends_with("legacy tail"));
     }
 
     #[test]
