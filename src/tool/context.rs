@@ -106,7 +106,14 @@ pub struct ToolRuntime {
     pub cancellation: ToolCancellation,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOrigin {
+    Model,
+    User,
+}
+
 pub struct ToolContext {
+    pub(super) origin: ToolOrigin,
     pub item_id: Uuid,
     pub(crate) cancellation: ToolCancellation,
     requests: mpsc::Sender<GateMessage>,
@@ -127,6 +134,7 @@ impl ToolContext {
         let cancellation = ToolCancellation::new();
         (
             Self {
+                origin: ToolOrigin::Model,
                 item_id,
                 cancellation: cancellation.clone(),
                 requests,
@@ -141,6 +149,10 @@ impl ToolContext {
                 cancellation,
             },
         )
+    }
+
+    pub fn origin(&self) -> ToolOrigin {
+        self.origin
     }
 
     pub fn check_cancelled(&self) -> Result<(), ToolError> {

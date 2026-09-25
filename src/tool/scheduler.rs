@@ -1,4 +1,4 @@
-use super::context::{GateMessage, GateRequest, ToolContext, ToolProgress};
+use super::context::{GateMessage, GateRequest, ToolContext, ToolOrigin, ToolProgress};
 use super::protocol::ToolResult;
 use crate::agent::types::ItemId;
 use crate::config::ToolLimits;
@@ -192,6 +192,7 @@ impl Scheduler {
                 self.signal_tx.clone(),
                 Arc::clone(&admitted),
                 self.limits.clone(),
+                work,
             ))
             .id();
         self.invocations.insert(
@@ -456,9 +457,14 @@ async fn run_invocation(
     signals: mpsc::Sender<Signal>,
     admitted: Arc<AtomicBool>,
     limits: ToolLimits,
+    work: SchedulerWork,
 ) -> Completion {
     let item_id = invocation.item_id;
     let (mut context, mut runtime) = ToolContext::channel_with_limits(item_id, &limits);
+    context.origin = match work {
+        SchedulerWork::ProviderTool => ToolOrigin::Model,
+        SchedulerWork::UserMaterialization => ToolOrigin::User,
+    };
     context.cancellation = invocation.cancellation.clone();
     runtime.cancellation = invocation.cancellation.clone();
     let cancellation = invocation.cancellation.token();

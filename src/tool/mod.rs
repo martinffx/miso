@@ -4,6 +4,7 @@ mod edit;
 pub mod protocol;
 mod read;
 mod scheduler;
+mod skill;
 mod workspace;
 mod write;
 
@@ -17,6 +18,7 @@ pub use protocol::{
 pub(crate) use read::ReadArguments;
 pub use read::ReadTool;
 pub(crate) use scheduler::{Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation};
+pub use skill::SkillTool;
 pub(crate) use workspace::{ResolvedPath, WorkspaceResolver};
 pub use write::WriteTool;
 
@@ -27,9 +29,17 @@ pub fn file_tools(
     root: impl AsRef<std::path::Path>,
     limits: &crate::config::ToolLimits,
 ) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
+    file_tools_with_read_roots(root, limits, &[])
+}
+
+pub fn file_tools_with_read_roots(
+    root: impl AsRef<std::path::Path>,
+    limits: &crate::config::ToolLimits,
+    read_roots: &[std::path::PathBuf],
+) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
     let root = root.as_ref();
     Ok(vec![
-        std::sync::Arc::new(ReadTool::with_limits(root, limits)?),
+        std::sync::Arc::new(ReadTool::with_read_roots(root, limits, read_roots)?),
         std::sync::Arc::new(WriteTool::with_limits(root, limits)?),
         std::sync::Arc::new(EditTool::new(root, limits)?),
     ])

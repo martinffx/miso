@@ -845,6 +845,13 @@ impl<T: MisoTerminal> Model<T> {
                                     "{}: {}",
                                     failure.token,
                                     match failure.reason {
+                                        FileReferenceFailureReason::UnknownSkill => "unknown skill",
+                                        FileReferenceFailureReason::InvalidSkill =>
+                                            "invalid skill package",
+                                        FileReferenceFailureReason::SkillInvocationDisabled =>
+                                            "skill invocation disabled",
+                                        FileReferenceFailureReason::SkillLoadFailed =>
+                                            "skill load failed",
                                         FileReferenceFailureReason::InvalidPath => "invalid path",
                                         FileReferenceFailureReason::OutsideWorkspace =>
                                             "outside workspace",
@@ -2371,6 +2378,7 @@ mod tests {
             started_at: timestamp(),
             ended_at: timestamp(),
             items: vec![UserItem {
+                skill_request: None,
                 text: text.to_string(),
             }],
             tool_items: Vec::new(),

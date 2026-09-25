@@ -298,6 +298,7 @@ mod tests {
             items: texts
                 .iter()
                 .map(|text| UserItem {
+                    skill_request: None,
                     text: (*text).to_string(),
                 })
                 .collect(),
@@ -506,6 +507,7 @@ mod tests {
         let first = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
         let first_id = one_started_item(first.invocations);
         turn.items.push(UserItem {
+            skill_request: None,
             text: "@./a.txt @b.txt".to_string(),
         });
         let second = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -531,6 +533,7 @@ mod tests {
         );
 
         turn.items.push(UserItem {
+            skill_request: None,
             text: "@a.txt".to_string(),
         });
         let duplicate = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -684,6 +687,7 @@ mod tests {
         assert!(matches!(first_outcome, MaterializationOutcome::Ready(_)));
 
         turn.items.push(UserItem {
+            skill_request: None,
             text: "@b.txt".to_string(),
         });
         let second = coordinator.prepare(&turn, &resolver, &ToolLimits::default());

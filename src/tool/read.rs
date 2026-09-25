@@ -48,10 +48,18 @@ impl ReadTool {
     }
 
     pub fn with_limits(root: impl AsRef<Path>, limits: &ToolLimits) -> Result<Self, ToolError> {
+        Self::with_read_roots(root, limits, &[])
+    }
+
+    pub fn with_read_roots(
+        root: impl AsRef<Path>,
+        limits: &ToolLimits,
+        roots: &[std::path::PathBuf],
+    ) -> Result<Self, ToolError> {
         Ok(Self {
             definition: read_definition(limits),
             limits: limits.clone(),
-            resolver: WorkspaceResolver::new(root).map_err(ToolError::from)?,
+            resolver: WorkspaceResolver::with_read_roots(root, roots)?,
         })
     }
 }
@@ -105,7 +113,7 @@ impl Tool for ReadTool {
             ));
         }
         context.check_cancelled()?;
-        let path = self.resolver.resolve(&arguments.path)?;
+        let path = self.resolver.resolve_read(&arguments.path)?;
         let canonical = serde_json::to_value(&arguments)
             .map_err(|error| ToolError::failure("invalid_arguments", error.to_string()))?;
         context.permission(GateRequest::new(canonical)).await?;
@@ -247,6 +255,70 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn skill_roots_allow_only_bounded_reads_in_every_mode() {
+        let workspace = tempdir().unwrap();
+        let global = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        fs::write(global.path().join("resource"), "guidance").unwrap();
+        fs::write(outside.path().join("secret"), "secret").unwrap();
+        std::os::unix::fs::symlink(global.path(), workspace.path().join("skill-link")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), global.path().join("escape")).unwrap();
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(
+                crate::tool::file_tools_with_read_roots(
+                    workspace.path(),
+                    &ToolLimits::default(),
+                    &[global.path().to_path_buf()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        for mode in ["plan", "code", "custom"] {
+            for path in [
+                global.path().join("resource"),
+                std::path::PathBuf::from("skill-link/resource"),
+            ] {
+                let args = json!({"path":path});
+                let tool = registry.lookup("read", &args, mode).unwrap();
+                let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+                let task = tokio::spawn(async move { tool.execute(args, context).await });
+                runtime
+                    .requests
+                    .recv()
+                    .await
+                    .unwrap()
+                    .decision
+                    .send(Ok(()))
+                    .unwrap();
+                assert_eq!(task.await.unwrap().unwrap().text, "1: guidance");
+            }
+        }
+        for (name, args) in [
+            ("read", json!({"path":global.path().join("escape/secret")})),
+            (
+                "write",
+                json!({"path":global.path().join("resource"), "content":"changed"}),
+            ),
+            (
+                "edit",
+                json!({"path":"skill-link/resource", "old_string":"guidance", "new_string":"changed"}),
+            ),
+        ] {
+            let tool = registry.lookup(name, &args, "code").unwrap();
+            let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+            assert!(
+                matches!(tool.execute(args, context).await, Err(ToolError::Failure { code, .. }) if code == "outside_workspace")
+            );
+            assert!(runtime.requests.recv().await.is_none());
+        }
+        assert_eq!(
+            fs::read_to_string(global.path().join("resource")).unwrap(),
+            "guidance"
+        );
+    }
 
     #[tokio::test]
     async fn registered_read_waits_for_gate_and_reads_fresh_contents_and_hash() {
