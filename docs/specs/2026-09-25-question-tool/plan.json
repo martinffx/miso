@@ -1,0 +1,340 @@
+{
+  "feature": "question-tool",
+  "spec": "docs/specs/2026-09-25-question-tool/design.md",
+  "goal": "Add an all-mode question tool with focused questionnaires, optional notes, durable Tool Answers, and continuation within the same Assistant Turn.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Contracts and tool",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Define question types, validation, and vocabulary",
+          "depends_on": [],
+          "inputs": [
+            "design.md: API Design and Data Model",
+            "Existing Tool Answer, Assistant Continuation, and Composer glossary definitions"
+          ],
+          "description": "Define request, submitted-answer, and normalized-result types and correlated Agent commands/events. Separate submitted selections from canonical results; resolve labels from the original request. Validate nonempty questions, unique nonblank IDs, question text, options, labels, answer coverage, and option indices. Trim notes and omit empty notes. Add Questionnaire, Question Draft, and Questionnaire Dismissal glossary definitions without implementation details. Preserve Tool and ToolContext interfaces.",
+          "files": {
+            "create": [
+              "src/agent/question.rs"
+            ],
+            "modify": [
+              "src/agent/mod.rs",
+              "src/agent/protocol.rs",
+              "src/agent/CONTEXT.md",
+              "src/ui/CONTEXT.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Reject empty questions/options, blank IDs/text/labels, and duplicate IDs",
+              "Reject missing or unknown answer IDs and invalid option indices",
+              "Normalize canonical labels and trimmed optional notes",
+              "Serialize answered option/none/skipped variants and declined outcome exactly as designed"
+            ],
+            "acceptance": [
+              "Every answered result includes each question ID",
+              "Skipped and declined results contain no discarded draft content",
+              "Agent/UI interactions correlate by Session ID and Tool Item ID",
+              "Recorded local choices remain drafts until batch submission"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Implement the injected question client and registered tool",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Existing Tool interface, execution gate, cancellation support, and configured argument limits",
+            "T1 request and result types"
+          ],
+          "description": "Implement QuestionTool with AllModes eligibility and an injected Tokio request client and one-shot reply. Validate before awaiting the common execution gate, then request interaction. Sending and waiting must be cancellable and disconnected channels must fail promptly. Describe the UI-owned None of the above option and instruct the model to await answers before dependent actions. Return structured results only in ToolOutput.data using the common error/cancellation envelope.",
+          "files": {
+            "create": [
+              "src/agent/tools/question.rs"
+            ],
+            "modify": [
+              "src/agent/tools/mod.rs",
+              "src/agent/question.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Advertise and execute in built-in and custom Modes",
+              "Reject invalid input before gate admission",
+              "Publish no interaction before execution permission",
+              "Cancel during send and reply wait; fail promptly on channel closure",
+              "Return structured answered and declined results without duplicated text"
+            ],
+            "acceptance": [
+              "No additional approval requirement, execution phase, ToolContext method, or dependency",
+              "Existing argument limits apply"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Agent integration",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Route and queue live questionnaires",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Agent startup and custom-registry test setup",
+            "Idle, provider-startup, and streaming command handling"
+          ],
+          "description": "Construct the service alongside question tool registration. The Agent owns pending waiters and FIFO presentation order, registering a waiter before publishing its questionnaire. Validate matching active replies before consuming waiters and prevent duplicate settlement. Process requests/replies while streaming or other tool work continues. Waiting calls consume ordinary execution slots without creating an approval or scheduling barrier.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/question.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Present concurrent calls in arrival order with one visible questionnaire",
+              "Continue provider streaming and independent tool work while waiting",
+              "Make progress with one execution slot and with exhausted capacity",
+              "Reject malformed, duplicate, stale, and mismatched replies without settling another invocation"
+            ],
+            "acceptance": [
+              "Request publication cannot race ahead of waiter registration",
+              "Question replies remain separate from Enqueue and legacy ToolResponse",
+              "Assistant Continuation still waits for all calls to settle"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Connect completion and lifecycle cleanup",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "Existing scheduler completion and required Session persistence paths",
+            "Cancellation, provider failure, session switching, shutdown, and disconnect handling"
+          ],
+          "description": "Return answers and dismissal through normal scheduler completion. The existing Agent/SessionRuntime path records and saves the tool result; acknowledge completion and advance questionnaire presentation only after successful persistence. Add no question-specific save or retry mechanism. Remove pending interactions on settlement, cancellation, provider failure, session replacement, shutdown, and UI disconnection without relying on a UI reply.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/question.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Dismissal completes only its invocation successfully and preserves peers",
+              "Runtime cancellation produces interruption rather than declined",
+              "Persistence failure emits no successful completion acknowledgment or provider continuation",
+              "Cancellation during delivery/submission releases waiters",
+              "Session replacement, shutdown, provider failure, and disconnect remove obsolete interactions",
+              "Late replies cannot affect a replacement Session"
+            ],
+            "acceptance": [
+              "Durable completion uses the existing Session persistence path",
+              "Cleanup never depends on user submission",
+              "Next questionnaire appears after durable completion or runtime withdrawal"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "UI, history, and verification",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Implement questionnaire draft transitions",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md: Interaction and Keybindings",
+            "T1 typed question requests and answer submissions"
+          ],
+          "description": "Separate draft transitions from rendering and command effects. Track active question, highlighted option, per-option notes, confirmation, editor focus, omission confirmation, and pending submission. Append None of the above and highlight without recording. Enter records and advances or submits the final question. Changes invalidate confirmation; revisiting alone does not. Confirmed omissions become skipped without draft content; dismissal discards the entire batch.",
+          "files": {
+            "create": [
+              "src/ui/realm/question.rs"
+            ],
+            "modify": [
+              "src/ui/realm/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Initial highlighting does not record an answer",
+              "Navigation preserves per-option drafts and confirmed answers",
+              "Changing a recorded choice or note requires reconfirmation",
+              "Accepted omissions exclude old answers and edited drafts",
+              "None of the above accepts an optional alternative-answer note",
+              "Escape and Ctrl-C retain editor drafts, then dismiss the whole questionnaire from choices or omission confirmation"
+            ],
+            "acceptance": [
+              "Only final batch submission sends answers",
+              "No custom variant or free-text-only question flow",
+              "No automatic answer or timeout"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Build the question panel and note editor",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "Existing textarea commands, themes, and terminal-text sanitization",
+            "T5 draft state transitions"
+          ],
+          "description": "Render question progress, text, options, notes, omission confirmation, submission state, and errors. Implement standard, Vim, and Emacs navigation from the design; Tab editor switching; paste; modified-Enter newlines; PageUp/PageDown question navigation. Letters type normally inside notes and slash commands/File References remain plain text. Bound layout and scrolling so long content remains navigable and sanitize displayed text.",
+          "files": {
+            "create": [
+              "src/ui/realm/components/question.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/mod.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Standard, Vim, and Emacs navigation outside editors",
+              "Emacs editing controls, plain letters, Tab, paste, and modified-Enter within notes",
+              "PageUp/PageDown navigate questions from either focus",
+              "Unicode, multiline notes, long content, narrow layouts, resizing, and scrolling",
+              "Terminal escape sanitization for model text and user notes"
+            ],
+            "acceptance": [
+              "Uses existing textarea and theme dependencies",
+              "No Composer slash-command or File Reference processing in notes"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Integrate focus, layout, and acknowledgments",
+          "depends_on": [
+            "T4",
+            "T6"
+          ],
+          "inputs": [
+            "Model Composer lifecycle, approval focus, event handling, and viewport layout",
+            "Correlated question protocol and question panel"
+          ],
+          "description": "Mount the question panel in the Composer area while retaining visible history and the Composer draft. Questions immediately take focus ahead of approval review; approval updates and delayed Composer acknowledgments must not steal it. Send dedicated replies and lock duplicate submission pending completion. Preserve drafts on rejection or persistence failure while the UI remains active. Completion restores the next questionnaire, approval review, or Composer in that order; runtime withdrawal clears obsolete interaction state.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/agent_events.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Immediate question focus preserves a nonempty Composer draft",
+              "Approval decisions survive question priority and regain focus afterwards",
+              "Delayed Composer/approval events cannot steal question focus",
+              "Submission locks duplicates and durable acknowledgment clears only its matching interaction",
+              "Validation/persistence errors retain drafts while UI remains active",
+              "Disconnect never appears as success",
+              "Question Escape/Ctrl-C do not issue turn cancellation",
+              "Resize and provider/tool events continue during questionnaire interaction"
+            ],
+            "acceptance": [
+              "Session history remains visible",
+              "Ordinary Composer submissions are not used for question answers",
+              "No success indication precedes durable completion"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Render durable question history",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Stored Tool Item input and common terminal results",
+            "Existing projection fallback and terminal sanitization"
+          ],
+          "description": "Render each stored question with its submitted option, None of the above, skipped status, and note. Distinguish whole-batch dismissal from cancellation and failure. Derive history from stored input and results without requiring a registered tool implementation; retain generic fallback.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Replay answered and declined history without registration",
+              "Render questions, options, skipped answers, and notes",
+              "Never display discarded drafts in declined output",
+              "Render Unicode and sanitize unsafe terminal text",
+              "Preserve generic tool fallback"
+            ],
+            "acceptance": [
+              "No runtime drafts or tool execution are needed for replay",
+              "Declined, failed, and interrupted outcomes remain distinct"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Verify the complete flow and document usage",
+          "depends_on": [
+            "T7",
+            "T8"
+          ],
+          "inputs": [
+            "Existing scripted-provider, Session recovery, and terminal test fixtures",
+            "All prior task validation and design.md Validation section"
+          ],
+          "description": "Verify answered and declined results reach Assistant Continuation exactly once without another User Turn. Cover concurrent tools/approvals, exhausted capacity, cancellation races, closure, persistence failure, replay without registration, and recovery that interrupts unfinished calls without reopening questionnaires. Document interaction and shortcuts. Run repository compilation, tests, formatting, and strict Clippy checks.",
+          "files": {
+            "create": [],
+            "modify": [
+              "tests/agent_loop.rs",
+              "README.md",
+              "src/agent/session_runtime.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "End-to-end answered and declined continuation without a User Turn",
+              "Durable/provider output excludes discarded drafts",
+              "Concurrent tools and approval review coexist with queued questions",
+              "Cancellation races and closed channels terminate promptly",
+              "Persistence failure yields no false success or continuation",
+              "Completed results replay without registry entry; unfinished recovery interrupts without reopening",
+              "cargo check --locked",
+              "cargo test --locked",
+              "cargo fmt --all -- --check",
+              "cargo clippy --all-targets --all-features --locked -- -D warnings"
+            ],
+            "acceptance": [
+              "All quality gates pass",
+              "README describes actual interaction and shortcuts",
+              "No dependencies, storage migration, new Session state, automatic answers, timeout, draft recovery, or custom save/retry mechanism"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
