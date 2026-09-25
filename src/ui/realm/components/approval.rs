@@ -50,7 +50,12 @@ impl ApprovalSurface {
         };
 
         let mut lines = Vec::new();
-        if !self.warning_consumed {
+        if !self.warning_consumed
+            && data
+                .calls
+                .iter()
+                .any(|call| call.request.details["command"].is_string())
+        {
             lines.push(Line::styled(
                 "Warning: approved commands run unsandboxed with Miso's full OS authority and inherited environment.",
                 self.theme.secondary,
@@ -58,7 +63,7 @@ impl ApprovalSurface {
             lines.push(Line::default());
         }
         lines.push(Line::styled(
-            "Review every shell call before any approved command starts.",
+            "Review every tool call before approved calls start.",
             self.theme.secondary,
         ));
         lines.push(Line::default());
@@ -78,30 +83,38 @@ impl ApprovalSurface {
                     self.theme.primary_bold
                 },
             ));
-            lines.push(Line::styled(
-                "  Command (tabs display as spaces):",
-                self.theme.secondary,
-            ));
-            lines.extend(
-                sanitize_terminal_text(&call.command)
-                    .split('\n')
-                    .map(|line| Line::styled(format!("    {line}"), self.theme.pre_text)),
-            );
-            lines.push(Line::styled(
-                format!("  Timeout: {} ms", call.timeout_ms),
-                self.theme.secondary,
-            ));
-            lines.push(Line::styled(
-                format!(
-                    "  Workspace Root: {}",
-                    sanitize_terminal_text(&data.workspace_root)
-                ),
-                self.theme.secondary,
-            ));
-            lines.push(Line::styled(
-                format!("  Shell: {} -c", sanitize_terminal_text(&data.shell)),
-                self.theme.secondary,
-            ));
+            if let Some(command) = call.request.details["command"].as_str() {
+                lines.push(Line::styled(
+                    "  Command (tabs display as spaces):",
+                    self.theme.secondary,
+                ));
+                lines.extend(
+                    sanitize_terminal_text(command)
+                        .split('\n')
+                        .map(|line| Line::styled(format!("    {line}"), self.theme.pre_text)),
+                );
+                lines.push(Line::styled(
+                    format!("  Timeout: {} ms", call.request.details["timeout_ms"]),
+                    self.theme.secondary,
+                ));
+                for (label, key) in [("Workspace Root", "workspace_root"), ("Shell", "shell")] {
+                    let value = call.request.details[key].as_str().unwrap_or_default();
+                    let suffix = if key == "shell" { " -c" } else { "" };
+                    lines.push(Line::styled(
+                        format!("  {label}: {}{suffix}", sanitize_terminal_text(value)),
+                        self.theme.secondary,
+                    ));
+                }
+            } else {
+                lines.push(Line::styled(
+                    sanitize_terminal_text(&call.request.title),
+                    self.theme.primary_bold,
+                ));
+                lines.push(Line::styled(
+                    sanitize_terminal_text(&call.request.details.to_string()),
+                    self.theme.secondary,
+                ));
+            }
             lines.push(Line::default());
         }
 
@@ -126,7 +139,7 @@ impl Component for ApprovalSurface {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(self.theme.accent_bold)
-            .title(" Shell approval ");
+            .title(" Tool approval ");
         let inner = block.inner(area);
         frame.render_widget(block, area);
         frame.render_widget(
@@ -155,7 +168,11 @@ impl Component for ApprovalSurface {
             if let Some(data) = &data {
                 self.selected = self.selected.min(data.calls.len().saturating_sub(1));
             } else {
-                self.warning_consumed |= self.data.is_some();
+                self.warning_consumed |= self.data.as_ref().is_some_and(|data| {
+                    data.calls
+                        .iter()
+                        .any(|call| call.request.details["command"].is_string())
+                });
                 self.selected = 0;
                 self.scroll = 0;
             }
@@ -235,12 +252,10 @@ mod tests {
                 serde_json::to_string(&ApprovalBatch {
                     calls: vec![crate::agent::protocol::ApprovalCall {
                         tool_item_id: uuid::Uuid::nil(),
-                        command: "printf 'hello'".to_string(),
-                        timeout_ms: 120_000,
+                        name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf 'hello'".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/zsh".to_string()}) },
                         decision,
                     }],
-                    workspace_root: "/workspace".to_string(),
-                    shell: "/bin/zsh".to_string(),
                 })
                 .unwrap(),
             ),
@@ -259,6 +274,27 @@ mod tests {
 
         let mut decided = surface(ApprovalDecision::Approved);
         assert_eq!(decided.on(&key(Key::Enter)), Some(UiMsg::ApprovalConfirm));
+    }
+
+    #[test]
+    fn runtime_approval_renders_sanitized_facts_without_shell_warning() {
+        let mut surface = surface(ApprovalDecision::Awaiting);
+        let call = &mut surface.data.as_mut().unwrap().calls[0];
+        call.name = "remote_action".into();
+        call.request = crate::tool::ToolApproval {
+            title: "Review \u{1b}[31mremote action".into(),
+            details: serde_json::json!({"target":"record"}),
+        };
+        let rendered = surface
+            .lines()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("remote action"));
+        assert!(rendered.contains("record"));
+        assert!(!rendered.contains('\u{1b}'));
+        assert!(!rendered.contains("run unsandboxed"));
     }
 
     #[test]

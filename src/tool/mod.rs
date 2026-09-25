@@ -7,22 +7,22 @@ mod scheduler;
 mod workspace;
 mod write;
 
-pub(crate) use catalog::{ToolArguments, ToolCatalog, ToolEffect, ToolFailure};
+#[cfg(test)]
+pub(crate) use catalog::ToolEffect;
+pub(crate) use catalog::ToolFailure;
 pub use catalog::{ToolRegistry, ToolRegistryError};
 pub use context::{GateRequest, ToolApproval, ToolContext};
 pub use edit::EditTool;
-pub(crate) use edit::edit_file_with_cancellation;
 pub use protocol::{
     Tool, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolStatus,
 };
+pub(crate) use read::ReadArguments;
 pub use read::ReadTool;
-pub(crate) use read::{ReadArguments, read_file_with_metadata};
 pub(crate) use scheduler::{
     CompletionOutcome, Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation,
 };
 pub(crate) use workspace::{ResolvedPath, WorkspaceResolver};
 pub use write::WriteTool;
-pub(crate) use write::write_file_with_cancellation;
 
 #[cfg(test)]
 pub(crate) use scheduler::SchedulerWork;

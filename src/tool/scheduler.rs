@@ -1,96 +1,75 @@
 use super::context::{GateMessage, GateRequest, ToolContext, ToolProgress};
-use crate::agent::shell::{ShellErrorCode, ShellInput, ShellOutputChunk, ShellResult};
+#[cfg(test)]
+use crate::agent::shell::ShellOutputChunk;
+#[cfg(test)]
+use crate::agent::shell::{ShellErrorCode, ShellInput, ShellResult};
+#[cfg(test)]
 use crate::agent::tools::shell::{
     ShellOutputSink, execute_shell_with_cancellation_and_output, shell_output_state,
 };
 use crate::agent::types::ItemId;
-use crate::tool::{
-    ResolvedPath, Tool, ToolArguments, ToolEffect, ToolError, ToolFailure, ToolStatus,
-    edit_file_with_cancellation, read_file_with_metadata, write_file_with_cancellation,
-};
+#[cfg(test)]
+use crate::tool::ToolEffect;
+use crate::tool::{Tool, ToolError, ToolFailure, ToolStatus};
 use futures::FutureExt;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
+#[cfg(test)]
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+#[cfg(test)]
 use std::pin::Pin;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::{Notify, mpsc};
+#[cfg(test)]
+use tokio::sync::Notify;
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
 pub(crate) use super::context::ToolCancellation;
 pub(crate) use super::protocol::ToolOutput;
 pub(crate) type ToolResult = Result<ToolOutput, ToolFailure>;
+#[cfg(test)]
 type ShellFuture = Pin<Box<dyn Future<Output = ShellResult> + Send>>;
 type FailureHandler = fn(ToolError, bool) -> CompletionOutcome;
 
 pub(crate) struct ToolInvocation {
     sequence: usize,
     item_id: ItemId,
+    #[cfg(test)]
     effect: ToolEffect,
+    #[cfg(test)]
     mutation_key: Option<PathBuf>,
     cancellation: ToolCancellation,
     run: InvocationRun,
 }
 
-// The existing constructors remain for Agent consumers until the T7 cutover.
-// All variants now reach the same gate, admission queues, and task set.
+// Closure adapters support scheduler unit tests; production invokes registered tools.
 enum InvocationRun {
+    #[cfg(test)]
     File(Box<dyn FnOnce(&ToolCancellation) -> ToolResult + Send>),
+    #[cfg(test)]
     Shell(Box<dyn FnOnce(CancellationToken, ShellOutputSink) -> ShellFuture + Send>),
     Registered(Arc<dyn Tool>, Value),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CompletionOutcome {
+    #[cfg(test)]
     File(ToolResult),
+    #[cfg(test)]
     Shell(ShellResult),
     Tool(super::protocol::ToolResult),
 }
 
 impl ToolInvocation {
-    pub(crate) fn new(
-        sequence: usize,
-        item_id: ItemId,
-        arguments: ToolArguments,
-        path: ResolvedPath,
-        edit_source_bytes: usize,
-        edit_result_bytes: usize,
-    ) -> Self {
-        let effect = match arguments {
-            ToolArguments::Read(_) => ToolEffect::Read,
-            _ => ToolEffect::Mutation,
-        };
-        Self {
-            sequence,
-            item_id,
-            effect,
-            mutation_key: (effect == ToolEffect::Mutation)
-                .then(|| path.mutation_key().to_path_buf()),
-            cancellation: ToolCancellation::new(),
-            run: InvocationRun::File(Box::new(move |cancellation| match arguments {
-                ToolArguments::Read(arguments) => read_file_with_metadata(&arguments, &path),
-                ToolArguments::Write(arguments) => {
-                    write_file_with_cancellation(&arguments, &path, cancellation).map(Into::into)
-                }
-                ToolArguments::Edit(arguments) => edit_file_with_cancellation(
-                    &arguments,
-                    &path,
-                    cancellation,
-                    edit_source_bytes,
-                    edit_result_bytes,
-                )
-                .map(Into::into),
-            })),
-        }
-    }
-
+    #[cfg(test)]
     pub(crate) fn shell(
         sequence: usize,
         item_id: ItemId,
@@ -101,7 +80,9 @@ impl ToolInvocation {
         Self {
             sequence,
             item_id,
+            #[cfg(test)]
             effect: ToolEffect::Read,
+            #[cfg(test)]
             mutation_key: None,
             cancellation: ToolCancellation::new(),
             run: InvocationRun::Shell(Box::new(move |cancellation, output| {
@@ -119,13 +100,6 @@ impl ToolInvocation {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Agent registry assembly is connected in miso-yza.7"
-        )
-    )]
     pub(crate) fn registered(
         sequence: usize,
         item_id: ItemId,
@@ -135,13 +109,16 @@ impl ToolInvocation {
         Self {
             sequence,
             item_id,
+            #[cfg(test)]
             effect: ToolEffect::Read,
+            #[cfg(test)]
             mutation_key: None,
             cancellation: ToolCancellation::new(),
             run: InvocationRun::Registered(tool, arguments),
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn item_id(&self) -> ItemId {
         self.item_id
     }
@@ -166,6 +143,7 @@ pub(crate) enum SchedulerEvent {
         item_id: ItemId,
         work: SchedulerWork,
     },
+    #[cfg(test)]
     Output {
         item_id: ItemId,
         chunks: Vec<ShellOutputChunk>,
@@ -231,6 +209,7 @@ struct Completion {
 
 enum Signal {
     Gate(ItemId, GateMessage),
+    #[cfg(test)]
     Output(ItemId, Vec<ShellOutputChunk>),
     Progress(ItemId, ToolProgress),
 }
@@ -274,6 +253,7 @@ impl Scheduler {
         &mut self,
         invocation: ToolInvocation,
     ) -> Result<(), ToolInvocation> {
+        #[cfg(test)]
         if invocation.effect != ToolEffect::Read
             || matches!(invocation.run, InvocationRun::Shell(_))
         {
@@ -290,7 +270,9 @@ impl Scheduler {
         }
         let report_gate = matches!(invocation.run, InvocationRun::Registered(..));
         let failure = match &invocation.run {
+            #[cfg(test)]
             InvocationRun::File(_) => file_failure as FailureHandler,
+            #[cfg(test)]
             InvocationRun::Shell(_) => shell_failure as FailureHandler,
             InvocationRun::Registered(..) => shared_failure as FailureHandler,
         };
@@ -331,10 +313,6 @@ impl Scheduler {
     }
 
     /// Called only after the Agent has durably decided the batch and received its start command.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Agent batch release is connected in miso-yza.8")
-    )]
     pub(crate) fn release_approval(&mut self, item_id: ItemId, approved: bool) -> bool {
         let Some(state) = self.invocations.get_mut(&item_id) else {
             return false;
@@ -509,6 +487,7 @@ impl Scheduler {
                     self.ready.push_back(item_id);
                 }
             }
+            #[cfg(test)]
             Signal::Output(item_id, chunks) => {
                 if self.invocations.contains_key(&item_id) {
                     self.events
@@ -623,8 +602,8 @@ async fn run_invocation(
 
 async fn execute_invocation(
     invocation: ToolInvocation,
-    mut context: ToolContext,
-    signals: mpsc::Sender<Signal>,
+    context: ToolContext,
+    _signals: mpsc::Sender<Signal>,
     admitted: Arc<AtomicBool>,
 ) -> CompletionOutcome {
     match invocation.run {
@@ -634,7 +613,9 @@ async fn execute_invocation(
                 admitted.load(Ordering::Acquire),
             ))
         }
+        #[cfg(test)]
         InvocationRun::File(run) => {
+            let mut context = context;
             let mut request = GateRequest::new(serde_json::json!({}));
             request.exclusive_resource = invocation.mutation_key;
             if let Err(error) = context.permission(request).await {
@@ -650,7 +631,9 @@ async fn execute_invocation(
                 .unwrap_or(Err(ToolFailure::Io)),
             )
         }
+        #[cfg(test)]
         InvocationRun::Shell(run) => {
+            let mut context = context;
             if let Err(error) = context
                 .permission(GateRequest::new(serde_json::json!({})))
                 .await
@@ -664,13 +647,14 @@ async fn execute_invocation(
             loop {
                 tokio::select! {
                     result = &mut future => return CompletionOutcome::Shell(result),
-                    _ = notify.notified() => if let Some(chunks) = monitor.take_update() { let _ = signals.try_send(Signal::Output(invocation.item_id, chunks)); }
+                    _ = notify.notified() => if let Some(chunks) = monitor.take_update() { let _ = _signals.try_send(Signal::Output(invocation.item_id, chunks)); }
                 }
             }
         }
     }
 }
 
+#[cfg(test)]
 fn file_failure(error: ToolError, _: bool) -> CompletionOutcome {
     CompletionOutcome::File(Err(if matches!(error, ToolError::Cancelled { .. }) {
         ToolFailure::Cancelled
@@ -678,6 +662,7 @@ fn file_failure(error: ToolError, _: bool) -> CompletionOutcome {
         ToolFailure::Io
     }))
 }
+#[cfg(test)]
 fn shell_failure(error: ToolError, _: bool) -> CompletionOutcome {
     CompletionOutcome::Shell(match error {
         ToolError::Cancelled { .. } => ShellResult::interrupted("", ""),
@@ -694,7 +679,9 @@ fn shared_failure(error: ToolError, started: bool) -> CompletionOutcome {
 
 fn legacy_result(outcome: &CompletionOutcome) -> ToolResult {
     match outcome {
+        #[cfg(test)]
         CompletionOutcome::File(result) => result.clone(),
+        #[cfg(test)]
         CompletionOutcome::Shell(result) => serde_json::to_string(result)
             .map(Into::into)
             .map_err(|_| ToolFailure::Io),
@@ -749,7 +736,7 @@ mod tests {
 
     fn invocation(
         sequence: usize,
-        effect: ToolEffect,
+        #[cfg(test)] effect: ToolEffect,
         mutation_key: Option<&str>,
         run: impl FnOnce() -> Result<String, ToolFailure> + Send + 'static,
     ) -> ToolInvocation {
@@ -1042,23 +1029,19 @@ mod tests {
             Some(SchedulerEvent::Started { sequence: 0, .. })
         ));
         scheduler.cancel();
-        assert!(matches!(
-            next_scheduler_event(&mut scheduler).await,
-            Some(SchedulerEvent::Finished {
-                sequence: 1,
-                result: Err(ToolFailure::Cancelled),
-                ..
-            })
-        ));
-        read_release.send(()).unwrap();
-        assert!(matches!(
-            next_scheduler_event(&mut scheduler).await,
-            Some(SchedulerEvent::Finished {
-                sequence: 0,
-                result: Err(ToolFailure::Cancelled),
-                ..
-            })
-        ));
+        let _ = read_release.send(());
+        let mut settled = Vec::new();
+        while let Some(event) = next_scheduler_event(&mut scheduler).await {
+            if let SchedulerEvent::Finished {
+                sequence, result, ..
+            } = event
+            {
+                assert_eq!(result, Err(ToolFailure::Cancelled));
+                settled.push(sequence);
+            }
+        }
+        settled.sort_unstable();
+        assert_eq!(settled, [0, 1]);
     }
 
     #[tokio::test]
@@ -1551,7 +1534,9 @@ mod tests {
         ToolInvocation {
             sequence,
             item_id: Uuid::new_v4(),
+            #[cfg(test)]
             effect: ToolEffect::Read,
+            #[cfg(test)]
             mutation_key: None,
             cancellation: ToolCancellation::new(),
             run: InvocationRun::Shell(Box::new(move |cancellation, _output| run(cancellation))),

@@ -83,25 +83,25 @@ impl Tool for ShellTool {
                 }
             }
         };
-        let data = Some(Box::new(json!(result)));
-        match result {
-            ShellResult::Completed { stdout, stderr, .. } => Ok(ToolOutput {
-                text: format!("{stdout}{stderr}"),
-                data,
-                ..ToolOutput::default()
-            }),
-            ShellResult::Interrupted { stdout, stderr } => {
-                Err(ToolError::interrupted(ToolOutput {
-                    text: format!("{stdout}{stderr}"),
-                    data,
-                    ..ToolOutput::default()
-                }))
-            }
-            ShellResult::Error { code, message } => {
-                Err(ToolError::failure(code.to_string(), message))
-            }
-            ShellResult::Denied { message } => Err(ToolError::denied(message)),
-        }
+        shell_execution_result(result)
+    }
+}
+
+pub(crate) fn shell_execution_result(result: ShellResult) -> Result<ToolOutput, ToolError> {
+    let data = Some(Box::new(json!(result)));
+    match result {
+        ShellResult::Completed { stdout, stderr, .. } => Ok(ToolOutput {
+            text: format!("{stdout}{stderr}"),
+            data,
+            ..ToolOutput::default()
+        }),
+        ShellResult::Interrupted { stdout, stderr } => Err(ToolError::interrupted(ToolOutput {
+            text: format!("{stdout}{stderr}"),
+            data,
+            ..ToolOutput::default()
+        })),
+        ShellResult::Error { code, message } => Err(ToolError::failure(code.to_string(), message)),
+        ShellResult::Denied { message } => Err(ToolError::denied(message)),
     }
 }
 

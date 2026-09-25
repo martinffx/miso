@@ -151,6 +151,26 @@ pub struct ToolResult {
 }
 
 impl ToolResult {
+    pub fn model_content(&self) -> String {
+        if let Some(output) = &self.output {
+            return output.model_content();
+        }
+        match self.status {
+            ToolStatus::Failed => format!(
+                "Error [{}]: {}",
+                self.code.as_deref().unwrap_or("tool_failed"),
+                self.message.as_deref().unwrap_or("tool execution failed")
+            ),
+            ToolStatus::Denied => format!(
+                "Denied: {}",
+                self.message.as_deref().unwrap_or("tool execution denied")
+            ),
+            ToolStatus::Cancelled => "Tool execution cancelled.".into(),
+            ToolStatus::Interrupted => "Tool execution interrupted.".into(),
+            ToolStatus::Completed => String::new(),
+        }
+    }
+
     /// `started` records runtime admission, not entry into the tool's async method.
     pub fn from_execution(result: Result<ToolOutput, ToolError>, started: bool) -> Self {
         let (status, output, code, message) = match result {

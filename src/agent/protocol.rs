@@ -38,16 +38,14 @@ pub enum ApprovalDecision {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApprovalCall {
     pub tool_item_id: ItemId,
-    pub command: String,
-    pub timeout_ms: u64,
+    pub name: String,
+    pub request: crate::tool::ToolApproval,
     pub decision: ApprovalDecision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApprovalBatch {
     pub calls: Vec<ApprovalCall>,
-    pub workspace_root: String,
-    pub shell: String,
 }
 
 /// Commands sent from the UI to the agent.
@@ -100,7 +98,12 @@ pub enum AgentEvent {
         tool_item_id: ItemId,
         chunks: Vec<ShellOutputChunk>,
     },
-    /// Immutable Agent-owned facts for the current shell approval batch.
+    /// Latest bounded, ephemeral progress from any registered tool.
+    ToolProgress {
+        tool_item_id: ItemId,
+        progress: crate::tool::context::ToolProgress,
+    },
+    /// Immutable Agent-owned facts for the current tool approval batch.
     ApprovalBatch(Option<ApprovalBatch>),
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
@@ -230,12 +233,13 @@ mod tests {
         let _ = AgentEvent::ApprovalBatch(Some(ApprovalBatch {
             calls: vec![ApprovalCall {
                 tool_item_id: Uuid::nil(),
-                command: "pwd".to_string(),
-                timeout_ms: 120_000,
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "Run shell".into(),
+                    details: serde_json::json!({"command":"pwd","timeout_ms":120000,"workspace_root":"/workspace","shell":"/bin/sh"}),
+                },
                 decision: ApprovalDecision::Awaiting,
             }],
-            workspace_root: "/workspace".to_string(),
-            shell: "/bin/sh".to_string(),
         }));
         let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
     }

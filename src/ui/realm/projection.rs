@@ -334,10 +334,25 @@ fn project_assistant_item_block(
                 )));
             }
             if tool.name != "shell"
-                && let Some(output) = tool.output.as_deref().filter(|output| !output.is_empty())
+                && tool.status == ToolItemStatus::Running
+                && let Some(chunks) = live_shell_output.get(&tool.id())
+            {
+                let text = chunks
+                    .iter()
+                    .map(|chunk| match chunk {
+                        ShellOutputChunk::Stdout(text) | ShellOutputChunk::Stderr(text) => {
+                            text.as_str()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                body.push(RenderedContentBlock::Pre(pre_block(&text, false)));
+            }
+            if tool.name != "shell"
+                && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
             {
                 body.push(RenderedContentBlock::Pre(pre_block(
-                    output,
+                    &output,
                     classify_diff_lines,
                 )));
             }
@@ -388,11 +403,19 @@ fn shell_body(
         return body;
     }
 
-    let Some(output) = tool.output.as_deref().filter(|output| !output.is_empty()) else {
+    let Some(common) = tool.result() else {
         return body;
     };
-    let Ok(result) = serde_json::from_str::<ShellResult>(output) else {
-        body.push(RenderedContentBlock::Pre(pre_block(output, false)));
+    let process = common
+        .output
+        .as_ref()
+        .and_then(|output| output.data.as_ref())
+        .and_then(|data| serde_json::from_value::<ShellResult>((**data).clone()).ok());
+    let Some(result) = process else {
+        body.push(RenderedContentBlock::Pre(pre_block(
+            &common.model_content(),
+            false,
+        )));
         return body;
     };
     let summary = match result {
@@ -1538,6 +1561,9 @@ mod tests {
                     text: "assistant asks:".to_string(),
                 }),
                 Item::Tool(ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
@@ -1545,7 +1571,9 @@ mod tests {
                     name: "approval".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "Need approval?".to_string(),
-                    output: Some("approved".to_string()),
+                    output: (Some("approved".to_string())).map(|text| {
+                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
+                    }),
                 }),
             ],
             status: TurnStatus::Interrupted,
@@ -1712,6 +1740,9 @@ mod tests {
             TurnStatus::Finalized,
             vec![
                 Item::Tool(ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: Some("fc_write".to_string()),
@@ -1719,9 +1750,14 @@ mod tests {
                     name: "write".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "{\"path\":\"new.txt\"}".to_string(),
-                    output: Some("created new.txt".to_string()),
+                    output: (Some("created new.txt".to_string())).map(|text| {
+                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
+                    }),
                 }),
                 Item::Tool(ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: Some("fc_edit".to_string()),
@@ -1729,7 +1765,9 @@ mod tests {
                     name: "edit".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "{\"path\":\"old.txt\"}".to_string(),
-                    output: Some("updated old.txt".to_string()),
+                    output: (Some("updated old.txt".to_string())).map(|text| {
+                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
+                    }),
                 }),
             ],
         ));
@@ -1775,6 +1813,9 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
                 source_sha256: None,
                 id: Uuid::new_v4(),
                 provider_item_id: None,
@@ -1782,7 +1823,9 @@ mod tests {
                 name: "bash".to_string(),
                 status: ToolItemStatus::Completed,
                 input: String::new(),
-                output: Some("safe\u{1b}[31munsafe".to_string()),
+                output: (Some("safe\u{1b}[31munsafe".to_string())).map(|text| {
+                    crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
+                }),
             })],
         ));
 
@@ -1805,6 +1848,9 @@ mod tests {
             TurnStatus::Finalized,
             vec![
                 Item::Tool(ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
@@ -1812,9 +1858,14 @@ mod tests {
                     name: "bash".to_string(),
                     status: ToolItemStatus::Completed,
                     input: String::new(),
-                    output: Some("+passed\n-rw-r--r--".to_string()),
+                    output: (Some("+passed\n-rw-r--r--".to_string())).map(|text| {
+                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
+                    }),
                 }),
                 Item::Tool(ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
@@ -1822,7 +1873,9 @@ mod tests {
                     name: "apply_patch".to_string(),
                     status: ToolItemStatus::Completed,
                     input: String::new(),
-                    output: Some("-old\n+new".to_string()),
+                    output: (Some("-old\n+new".to_string())).map(|text| {
+                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
+                    }),
                 }),
             ],
         ));
@@ -1983,6 +2036,9 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
                 source_sha256: None,
                 id: Uuid::new_v4(),
                 provider_item_id: None,
@@ -1990,7 +2046,9 @@ mod tests {
                 name: "bash".to_string(),
                 status: ToolItemStatus::Completed,
                 input: "cargo test".to_string(),
-                output: Some("ok\n+passed".to_string()),
+                output: (Some("ok\n+passed".to_string())).map(|text| {
+                    crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
+                }),
             })],
         ));
 
@@ -2045,6 +2103,9 @@ mod tests {
             vec![
                 thinking_item("first", ReasoningItemStatus::Completed),
                 Item::Tool(ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
@@ -2177,6 +2238,9 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Streaming,
             vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
                 source_sha256: None,
                 id: Uuid::new_v4(),
                 provider_item_id: None,
@@ -2200,6 +2264,9 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Streaming,
             vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
                 id: tool_id,
                 source_sha256: None,
                 provider_item_id: None,
@@ -2238,11 +2305,61 @@ mod tests {
     }
 
     #[test]
+    fn runtime_tool_progress_uses_generic_fallback() {
+        let mut session = Session::default();
+        let tool_id = Uuid::new_v4();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
+                id: tool_id,
+                source_sha256: None,
+                provider_item_id: None,
+                call_id: None,
+                name: "remote_lookup".to_string(),
+                status: ToolItemStatus::Running,
+                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
+                output: None,
+            })],
+        ));
+
+        let rendered = render_session_lines_with_live_shell_output(
+            &session,
+            &default_theme(),
+            80,
+            0,
+            &HashMap::from([(
+                tool_id,
+                vec![
+                    ShellOutputChunk::Stdout("stdout".to_string()),
+                    ShellOutputChunk::Stderr("stderr".to_string()),
+                ],
+            )]),
+        );
+
+        assert!(
+            line_texts(&rendered.lines)
+                .iter()
+                .any(|line| line.contains("stdout"))
+        );
+        assert!(
+            line_texts(&rendered.lines)
+                .iter()
+                .any(|line| line.contains("stderr"))
+        );
+    }
+
+    #[test]
     fn restored_shell_result_renders_like_the_persisted_session() {
         let mut session = Session::default();
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
+                                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
                 id: Uuid::new_v4(),
                 source_sha256: None,
                 provider_item_id: None,
@@ -2250,7 +2367,7 @@ mod tests {
                 name: "shell".to_string(),
                 status: ToolItemStatus::Completed,
                 input: r#"{"command":"false","timeout_ms":50}"#.to_string(),
-                output: Some(r#"{"status":"completed","stdout":"hidden","stderr":"also hidden","exit_code":1,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string()),
+                output: (Some(r#"{"status":"completed","stdout":"hidden","stderr":"also hidden","exit_code":1,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string())).map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)),
             })],
         ));
 
@@ -2274,6 +2391,9 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
                 id: Uuid::new_v4(),
                 source_sha256: None,
                 provider_item_id: None,
@@ -2281,7 +2401,9 @@ mod tests {
                 name: "shell".to_string(),
                 status: ToolItemStatus::Failed,
                 input: "not json".to_string(),
-                output: Some("\u{1b}[31mbad result".to_string()),
+                output: (Some("\u{1b}[31mbad result".to_string())).map(|text| {
+                    crate::agent::types::fixture_tool_result(ToolItemStatus::Failed, text)
+                }),
             })],
         ));
 
@@ -2336,6 +2458,9 @@ mod tests {
                     text: String::new(),
                 }),
                 Item::Tool(ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
@@ -2658,22 +2783,28 @@ mod tests {
                     ReasoningItemStatus::Completed,
                 )),
                 Item::Tool(ToolItem {
+                                        format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,                    id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "bash".to_string(),
                     status: ToolItemStatus::Failed,
                     input: "pnpm test auth".to_string(),
-                    output: Some("FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string()),
+                    output: (Some("FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string())).map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Failed, text)),
                 }),
                 Item::Tool(ToolItem {
+                                        format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,                    id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "apply_patch".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "session guard".to_string(),
-                    output: Some("- reject before optional auth\n+ allow optional auth routes\n context line".to_string()),
+                    output: (Some("- reject before optional auth\n+ allow optional auth routes\n context line".to_string())).map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)),
                 }),
                 Item::Response(ResponseItem {
                     id: Uuid::new_v4(),

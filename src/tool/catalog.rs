@@ -1,6 +1,9 @@
+#[cfg(test)]
 use super::edit::EditArguments;
 use super::protocol::{Tool, ToolDefinition, ToolError};
+#[cfg(test)]
 use super::read::ReadArguments;
+#[cfg(test)]
 use super::write::WriteArguments;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -94,12 +97,15 @@ impl ToolRegistry {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolEffect {
     Read,
+    #[cfg(test)]
     Mutation,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ToolArguments {
     Read(ReadArguments),
@@ -110,6 +116,7 @@ pub(crate) enum ToolArguments {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolFailure {
     InvalidArguments,
+    #[cfg(test)]
     UnknownTool,
     OutsideWorkspace,
     NotFound,
@@ -127,6 +134,7 @@ impl ToolFailure {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::InvalidArguments => "invalid_arguments",
+            #[cfg(test)]
             Self::UnknownTool => "unknown_tool",
             Self::OutsideWorkspace => "outside_workspace",
             Self::NotFound => "not_found",
@@ -142,6 +150,7 @@ impl ToolFailure {
     }
 }
 
+#[cfg(test)]
 #[derive(thiserror::Error, Debug)]
 #[error("invalid {tool} schema: {message}")]
 pub(crate) struct ToolCatalogError {
@@ -149,11 +158,13 @@ pub(crate) struct ToolCatalogError {
     message: String,
 }
 
+#[cfg(test)]
 pub(crate) struct ToolCatalog {
     definitions: Vec<ToolDefinition>,
     validators: Vec<jsonschema::Validator>,
 }
 
+#[cfg(test)]
 impl ToolCatalog {
     pub(crate) fn new() -> Result<Self, ToolCatalogError> {
         let definitions = vec![
@@ -215,6 +226,7 @@ impl ToolCatalog {
     }
 }
 
+#[cfg(test)]
 fn validate_semantics(arguments: &ToolArguments) -> Result<(), ToolFailure> {
     match arguments {
         ToolArguments::Read(arguments) if arguments.path.trim().is_empty() => {

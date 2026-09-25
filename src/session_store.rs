@@ -356,6 +356,38 @@ mod tests {
     }
 
     #[test]
+    fn explicit_and_latest_loading_reject_legacy_tools_without_rewriting_records() {
+        for status in ["Pending", "Completed"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(dir.path().into(), project());
+            let mut record = session_record(Utc::now());
+            record.session.start_assistant_turn();
+            record
+                .session
+                .append_provider_tool_call("p", "c", "retired_tool", "{}")
+                .unwrap();
+            store.write(&record).unwrap();
+            let path = store.session_path(record.id);
+            let mut value = serde_json::to_value(&record).unwrap();
+            let turns = value["session"]["turns"].as_array_mut().unwrap();
+            let tool = &mut turns.last_mut().unwrap()["Assistant"]["items"][0]["Tool"];
+            tool.as_object_mut().unwrap().remove("format");
+            tool["status"] = serde_json::json!(status);
+            let legacy = serde_json::to_vec(&value).unwrap();
+            fs::write(&path, &legacy).unwrap();
+            assert!(
+                store
+                    .read(record.id)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("format")
+            );
+            assert!(store.latest().unwrap_err().to_string().contains("format"));
+            assert_eq!(fs::read(path).unwrap(), legacy);
+        }
+    }
+
+    #[test]
     fn latest_session_lookup_uses_updated_at_rather_than_filesystem_mtime() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());

@@ -142,13 +142,6 @@ struct OAuthSession {
 
 impl OpenAiProvider {
     pub fn for_api_key(api_key: SecretValue) -> Result<Self, ProviderError> {
-        Self::for_api_key_with_shell(api_key, crate::agent::shell::resolved_shell())
-    }
-
-    pub fn for_api_key_with_shell(
-        api_key: SecretValue,
-        shell: PathBuf,
-    ) -> Result<Self, ProviderError> {
         Self::new(
             api_key,
             OpenAiBackend::PublicApi,
@@ -157,7 +150,6 @@ impl OpenAiProvider {
             None,
             None,
             None,
-            shell,
         )
     }
 
@@ -168,24 +160,6 @@ impl OpenAiProvider {
         account_id: String,
         auth_path: PathBuf,
     ) -> Result<Self, ProviderError> {
-        Self::for_oauth_with_shell(
-            access_token,
-            refresh_token,
-            expires,
-            account_id,
-            auth_path,
-            crate::agent::shell::resolved_shell(),
-        )
-    }
-
-    pub fn for_oauth_with_shell(
-        access_token: SecretValue,
-        refresh_token: SecretValue,
-        expires: u64,
-        account_id: String,
-        auth_path: PathBuf,
-        shell: PathBuf,
-    ) -> Result<Self, ProviderError> {
         Self::new(
             access_token,
             OpenAiBackend::ChatGptCodex,
@@ -194,14 +168,9 @@ impl OpenAiProvider {
             Some(expires),
             Some(account_id),
             Some(auth_path),
-            shell,
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "credential variants and the startup shell are assembled by provider-specific constructors."
-    )]
     fn new(
         bearer_token: SecretValue,
         backend: OpenAiBackend,
@@ -210,7 +179,6 @@ impl OpenAiProvider {
         expires: Option<u64>,
         account_id: Option<String>,
         auth_path: Option<PathBuf>,
-        shell: PathBuf,
     ) -> Result<Self, ProviderError> {
         if bearer_token.expose_secret().trim().is_empty() {
             return Err(ProviderError::Credential(
@@ -261,7 +229,7 @@ impl OpenAiProvider {
             credentials,
             backend,
             auth_mode,
-            responses_client: ResponsesClient::new_with_shell(responses_policy(backend), shell),
+            responses_client: ResponsesClient::new(responses_policy(backend)),
         })
     }
 }
@@ -450,7 +418,13 @@ fn build_request(
     settings: &CallSettings,
     backend: OpenAiBackend,
 ) -> responses_client::ResponsesRequest {
-    let projection = PromptProjection::new(SystemContext::from_prompt_body(""), prompt.to_vec());
+    let projection = PromptProjection::new(SystemContext::from_prompt_body(""), prompt.to_vec())
+        .with_tool_definitions(
+            crate::agent::projection::test_registry()
+                .definitions()
+                .cloned()
+                .collect(),
+        );
     responses_client::build_request(&projection, settings, responses_policy(backend))
 }
 
@@ -464,6 +438,12 @@ fn build_request_with_system_context(
     let projection = PromptProjection::new(
         SystemContext::from_prompt_body(system_context),
         prompt.to_vec(),
+    )
+    .with_tool_definitions(
+        crate::agent::projection::test_registry()
+            .definitions()
+            .cloned()
+            .collect(),
     );
     responses_client::build_request(&projection, settings, responses_policy(backend))
 }
@@ -1217,7 +1197,6 @@ mod tests {
             Some(1_000),
             None,
             Some(std::path::PathBuf::from("auth.json")),
-            std::path::PathBuf::from("/bin/sh"),
         )
         .unwrap_err();
 
