@@ -16,6 +16,7 @@ supports native tools and slash commands, but has no skill discovery or loading.
 - Support invocation flags and argument hints.
 - Read supporting files through ordinary bounded `read` calls in every Mode.
 - Persist loaded instructions and deduplicate unchanged bodies in Prompt Projection.
+- Configure operational tool limits through `[tools.limits]`.
 
 **Out of scope:** plugins, recursive discovery, live reload, hooks, model or
 permission overrides, metadata-driven subagents, and argument interpolation.
@@ -80,7 +81,7 @@ Priority: must.
 As a user, I want loading failures to preserve my request so that I can correct
 and resubmit it.
 
-- Invalid packages produce discovery diagnostics.
+- Invalid winning packages block their names and produce UI and log diagnostics.
 - A failed explicit load prevents submission to the model and restores the input.
 - A failed model-requested load produces a normal tool error.
 
@@ -140,7 +141,9 @@ result lifecycle.
 
 Explicit invocations use User Turn preparation. Preserve the original submitted
 text and a structured skill request, execute the tool before inference, and
-store its completed result in the User Turn. Model-requested invocations belong
+store its completed result in the User Turn. Skill loads and file references share
+the preparation call and aggregate output budgets. Preserve request order and
+prepare every skill invocation without deduplication. Model-requested invocations belong
 to the Assistant Turn. Preserve existing cancellation, durable checkpoints,
 steering, and recovery behavior.
 
@@ -170,7 +173,9 @@ directory for project skills.
 
 Discover direct `<name>/SKILL.md` packages, including symlinked directories.
 Nearest project definitions override ancestors and global definitions
-deterministically. Invalid packages produce diagnostics and are skipped.
+deterministically. Resolve precedence before validating the winning package. An
+invalid winner blocks that name rather than falling back to an ancestor or global
+package. Report discovery diagnostics in both the startup UI and logs.
 
 Catalog metadata remains fixed until restart. Each invocation reads the current
 body. Additions, renames, descriptions, and invocation flag changes require a
@@ -217,8 +222,8 @@ from model-supplied arguments. Enforce both flags at execution.
 - Structured result data contains `name`, `base_directory`, and `arguments`.
 - `base_directory` is the canonical skill directory used to resolve resources.
 - The existing hash field holds the returned body's SHA-256.
-- Cap `SKILL.md` at 50 KiB, matching the reader's existing output budget. Reject
-  oversized instructions without loading a partial body.
+- Cap `SKILL.md` using `tools.limits.skill_source_bytes` (50 KiB by default).
+  Reject oversized instructions without loading a partial body.
 
 The model catalog receives name and description. The UI also receives the
 argument hint. Invocation flags remain runtime metadata. Raw YAML frontmatter
@@ -234,6 +239,9 @@ is not included in the loaded instructions.
 - Built-ins retain their current meanings.
 - Known user-disabled skills reject explicit invocation.
 - Preserve ordinary unknown-slash behavior.
+- Prepare file references in the original submission, including skill arguments.
+- Render compact receipts showing name, arguments, and source for both invocation
+  origins, including replay. Sanitize terminal output.
 
 ### Resource Access and Errors
 
@@ -274,6 +282,20 @@ directory—across both invocation origins within the current projected history.
 Hash the returned body, so metadata-only edits do not repeat instruction text.
 Task applicability remains guidance to the model within normal conversation
 history.
+
+## Operational Limits
+
+All operational tool limits are configured under `[tools.limits]`. Omitted
+settings retain their defaults. Values must be positive, and the default shell
+timeout must not exceed its maximum. Schemas, validation, execution, and
+diagnostics use the same effective values. Derived allocations and formatting
+reserves follow their parent budget; format constraints and protocol invariants
+remain fixed. Native skill results retain complete accepted bodies.
+
+The approved plan specifies defaults for skill source size, preparation output,
+read source/output/lines/line length, write content, shell command/timeouts/output,
+progress queues and payloads, scheduler signals, and text fallback projection.
+These extend the existing argument, call, concurrency, and edit limits.
 
 ## Trade-offs
 

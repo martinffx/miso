@@ -1,3 +1,4 @@
+use crate::config::ToolLimits;
 use std::collections::HashMap;
 
 use crate::agent::file_reference::normalize_path;
@@ -8,7 +9,9 @@ use crate::instructions::InstructionSet;
 use crate::prompt::{PromptMode, SystemContext};
 use crate::tool::{ReadArguments, ToolDefinition, ToolRegistry};
 
+#[cfg(test)]
 const MAX_TOOL_INPUT_CHARS: usize = 8_000;
+#[cfg(test)]
 const MAX_TOOL_OUTPUT_CHARS: usize = 24_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,13 +86,33 @@ pub fn prompt_projection_for_pending_call_with_instructions(
     session: &Session,
     registry: &ToolRegistry,
 ) -> PromptProjection {
+    prompt_projection_with_limits(
+        mode,
+        instructions,
+        session,
+        registry,
+        &ToolLimits::default(),
+    )
+}
+
+pub fn prompt_projection_with_limits(
+    mode: &PromptMode,
+    instructions: &InstructionSet,
+    session: &Session,
+    registry: &ToolRegistry,
+    limits: &ToolLimits,
+) -> PromptProjection {
     let system_context =
         SystemContext::from_prompt_body_and_instructions(mode.prompt(), instructions);
-    PromptProjection::new(system_context, prompt_turns_for_pending_call(session))
+    PromptProjection::new(system_context, prompt_turns_with_limits(session, limits))
         .with_tool_definitions(registry.eligible_definitions(mode.id()).cloned().collect())
 }
 
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
+    prompt_turns_with_limits(session, &ToolLimits::default())
+}
+
+pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<PromptTurn> {
     let mut prompt = Vec::new();
     let mut snapshots = HashMap::new();
 
@@ -137,7 +160,7 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
                 }
             }
             Turn::Assistant(assistant) if assistant.status != TurnStatus::Streaming => {
-                prompt.extend(prompt_assistant_turns(assistant));
+                prompt.extend(prompt_assistant_turns(assistant, limits));
                 for item in &assistant.items {
                     let Item::Tool(tool) = item else { continue };
                     if !matches!(tool.name.as_str(), "write" | "edit")
@@ -172,7 +195,7 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     prompt
 }
 
-fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
+fn prompt_assistant_turns(assistant: &AssistantTurn, limits: &ToolLimits) -> Vec<PromptTurn> {
     let mut turns = Vec::new();
     let mut blocks = Vec::new();
     let mut response = String::new();
@@ -212,7 +235,7 @@ fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
                     if !response.is_empty() {
                         blocks.push(std::mem::take(&mut response));
                     }
-                    if let Some(block) = prompt_tool_item_text(tool) {
+                    if let Some(block) = prompt_tool_item_text(tool, limits) {
                         blocks.push(block);
                     }
                 }
@@ -248,7 +271,7 @@ fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, Prom
     }
 }
 
-fn prompt_tool_item_text(tool: &ToolItem) -> Option<String> {
+fn prompt_tool_item_text(tool: &ToolItem, limits: &ToolLimits) -> Option<String> {
     if tool.call_id.is_some() {
         return None;
     }
@@ -257,30 +280,30 @@ fn prompt_tool_item_text(tool: &ToolItem) -> Option<String> {
         ToolItemStatus::Completed => Some(format!(
             "[tool: {}]\ninput: {}\noutput: {}",
             tool.name,
-            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS),
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars),
             bounded_tool_text(
                 tool.model_output().as_deref().unwrap_or(""),
-                MAX_TOOL_OUTPUT_CHARS
+                limits.projection_tool_output_chars
             )
         )),
         ToolItemStatus::Failed => Some(format!(
             "[tool: {}]\ninput: {}\nerror: {}",
             tool.name,
-            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS),
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars),
             bounded_tool_text(
                 tool.model_output().as_deref().unwrap_or("failed"),
-                MAX_TOOL_OUTPUT_CHARS
+                limits.projection_tool_output_chars
             )
         )),
         ToolItemStatus::Cancelled => Some(format!(
             "[tool: {}]\ninput: {}\nstatus: cancelled",
             tool.name,
-            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS)
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars)
         )),
         ToolItemStatus::Denied => Some(format!(
             "[tool: {}]\ninput: {}\nstatus: denied",
             tool.name,
-            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS)
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars)
         )),
         ToolItemStatus::Pending
         | ToolItemStatus::AwaitingApproval
@@ -923,7 +946,7 @@ mod tests {
         };
 
         assert_eq!(
-            prompt_tool_item_text(&tool),
+            prompt_tool_item_text(&tool, &ToolLimits::default()),
             Some("[tool: shell]\ninput: pwd\nstatus: denied".to_string())
         );
     }
@@ -1254,6 +1277,53 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn configured_projection_limits_only_bound_text_fallback() {
+        let limits = crate::config::ToolLimits {
+            projection_tool_input_chars: 2,
+            projection_tool_output_chars: 3,
+            ..Default::default()
+        };
+        for call_id in [None, Some("call".to_string())] {
+            let tool = ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
+                id: Uuid::new_v4(),
+                provider_item_id: None,
+                source_sha256: None,
+                call_id: call_id.clone(),
+                name: "read".into(),
+                status: ToolItemStatus::Completed,
+                input: "éééé".into(),
+                output: Some(crate::agent::types::fixture_tool_result(
+                    ToolItemStatus::Completed,
+                    "output".into(),
+                )),
+            };
+            let session = Session {
+                turns: vec![assistant_turn(
+                    TurnStatus::Finalized,
+                    vec![Item::Tool(tool)],
+                )],
+                ..Default::default()
+            };
+            let turns = prompt_turns_with_limits(&session, &limits);
+            if call_id.is_some() {
+                assert!(
+                    matches!(&turns[0], PromptTurn::ToolCall {arguments, ..} if arguments == "éééé")
+                );
+                assert!(
+                    matches!(&turns[1], PromptTurn::ToolOutput {output, ..} if output.contains("output") && !output.contains("truncated"))
+                );
+            } else {
+                assert!(
+                    matches!(&turns[0], PromptTurn::Assistant {content} if content.contains("input: éé\n... [truncated, 2 chars omitted]") && content.contains("output: out\n... [truncated,"))
+                );
+            }
+        }
     }
 
     #[test]

@@ -8,8 +8,6 @@ use crate::tool::{
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-const MAX_AGGREGATE_OUTPUT_BYTES: usize = 256 * 1024;
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MaterializationOutcome {
     Ready(Vec<ToolItem>),
@@ -32,6 +30,7 @@ pub(crate) struct MaterializationCoordinator {
     settled: Vec<SettledRead>,
     failures: Vec<OrderedFailure>,
     stored_output_bytes: usize,
+    max_output_bytes: usize,
     cancelled: bool,
 }
 
@@ -47,6 +46,7 @@ impl MaterializationCoordinator {
             settled: Vec::new(),
             failures: Vec::new(),
             stored_output_bytes: 0,
+            max_output_bytes: ToolLimits::default().materialization_output_bytes,
             cancelled: false,
         }
     }
@@ -62,6 +62,7 @@ impl MaterializationCoordinator {
         limits: &ToolLimits,
     ) -> MaterializationUpdate {
         debug_assert_eq!(turn.id, self.turn_id);
+        self.max_output_bytes = limits.materialization_output_bytes;
         let mut invocations = Vec::new();
         for item in turn.items.iter().skip(self.processed_items) {
             for parsed in parse_file_references(&item.text) {
@@ -93,7 +94,8 @@ impl MaterializationCoordinator {
                             });
                             continue;
                         }
-                        let arguments = ReadArguments::new(reference.path.clone());
+                        let mut arguments = ReadArguments::new(reference.path.clone());
+                        arguments.limit = limits.read_lines as u64;
                         let input = match serde_json::to_string(&arguments) {
                             Ok(input) => input,
                             Err(_) => {
@@ -189,7 +191,7 @@ impl MaterializationCoordinator {
         let mut aggregate_failure_recorded = false;
         for read in &self.settled {
             total_output_bytes = total_output_bytes.saturating_add(read.output.text.len());
-            if total_output_bytes > MAX_AGGREGATE_OUTPUT_BYTES && !aggregate_failure_recorded {
+            if total_output_bytes > self.max_output_bytes && !aggregate_failure_recorded {
                 self.failures.push(OrderedFailure {
                     sequence: read.pending.sequence,
                     failure: ProtocolFailure {
@@ -345,6 +347,41 @@ mod tests {
         let started = started_items(invocations);
         assert_eq!(started.len(), 1);
         *started.values().next().unwrap()
+    }
+
+    #[test]
+    fn configured_preparation_uses_read_defaults_and_shared_output_budget() {
+        let workspace = tempdir().unwrap();
+        let limits = ToolLimits {
+            read_lines: 1,
+            materialization_output_bytes: 5,
+            ..Default::default()
+        };
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(crate::tool::file_tools(workspace.path(), &limits).unwrap())
+            .unwrap();
+        let turn = user_turn(&["@first @second"]);
+        let mut coordinator = MaterializationCoordinator::new(turn.id);
+        let update = coordinator.prepare(&turn, &registry, &limits);
+        assert_eq!(update.invocations.len(), 2);
+        let started = started_items(update.invocations);
+        assert!(
+            coordinator
+                .in_flight
+                .values()
+                .all(|read| read.input.contains("\"limit\":1"))
+        );
+        assert!(
+            coordinator
+                .settle(started[&0], test_result(Ok("abc".into())))
+                .is_none()
+        );
+        let outcome = coordinator
+            .settle(started[&1], test_result(Ok("def".into())))
+            .unwrap();
+        assert!(matches!(outcome, MaterializationOutcome::Rejected(failures)
+            if failures.len() == 1 && failures[0].reason == FileReferenceFailureReason::AggregateLimitExceeded));
     }
 
     #[test]

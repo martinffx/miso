@@ -1,3 +1,4 @@
+use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     WorkspaceResolver,
@@ -16,8 +17,8 @@ pub(crate) struct WriteArguments {
 }
 
 impl WriteArguments {
-    pub(crate) fn validate(&self) -> Result<(), ToolFailure> {
-        if self.path.trim().is_empty() || self.content.len() > 1024 * 1024 {
+    pub(crate) fn validate(&self, content_bytes: usize) -> Result<(), ToolFailure> {
+        if self.path.trim().is_empty() || self.content.len() > content_bytes {
             Err(ToolFailure::InvalidArguments)
         } else {
             Ok(())
@@ -28,18 +29,24 @@ impl WriteArguments {
 pub struct WriteTool {
     definition: ToolDefinition,
     resolver: WorkspaceResolver,
+    content_bytes: usize,
 }
 
 impl WriteTool {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
+        Self::with_limits(root, &ToolLimits::default())
+    }
+
+    pub fn with_limits(root: impl AsRef<Path>, limits: &ToolLimits) -> Result<Self, ToolError> {
         Ok(Self {
-            definition: write_definition(),
+            definition: write_definition(limits),
+            content_bytes: limits.write_content_bytes,
             resolver: WorkspaceResolver::new(root)?,
         })
     }
 }
 
-pub(crate) fn write_definition() -> ToolDefinition {
+pub(crate) fn write_definition(limits: &ToolLimits) -> ToolDefinition {
     ToolDefinition {
         name: "write".into(),
         description: "Create or replace a UTF-8 text file in the workspace.".into(),
@@ -49,7 +56,7 @@ pub(crate) fn write_definition() -> ToolDefinition {
             "additionalProperties": false,
             "properties": {
                 "path": { "type": "string", "minLength": 1 },
-                "content": { "type": "string" }
+                "content": { "type": "string", "maxLength": limits.write_content_bytes, "description": format!("UTF-8 text, at most {} bytes.", limits.write_content_bytes) }
             },
             "required": ["path", "content"]
         }),
@@ -69,7 +76,7 @@ impl Tool for WriteTool {
     ) -> Result<ToolOutput, ToolError> {
         let arguments: WriteArguments = serde_json::from_value(arguments)
             .map_err(|_| ToolError::failure("invalid_arguments", "invalid write arguments"))?;
-        arguments.validate()?;
+        arguments.validate(self.content_bytes)?;
         context.check_cancelled()?;
         let path = self.resolver.resolve(&arguments.path)?;
         let mut gate = GateRequest::new(json!(arguments));

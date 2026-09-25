@@ -1,6 +1,6 @@
 use crate::agent::file_reference::parse_file_references;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
-use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
+use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
     AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, SubmissionId,
 };
@@ -86,9 +86,12 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
         )
         .map_err(|e| AgentError::Config(e.to_string()))?;
     registry
-        .register_all(crate::agent::tools::shell_tools(
-            workspace_root.clone(),
-            shell.clone(),
+        .register(Arc::new(
+            crate::agent::tools::shell::ShellTool::with_limits(
+                workspace_root.clone(),
+                shell.clone(),
+                &tool_limits,
+            ),
         ))
         .map_err(|e| AgentError::Config(e.to_string()))?;
     agent_task_with_modes_and_tools(
@@ -131,7 +134,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
     let max_concurrency = NonZeroUsize::new(tool_limits.concurrent_tools).ok_or_else(|| {
         AgentError::Config("tools.limits.concurrent_tools must be greater than zero".to_string())
     })?;
-    let mut scheduler = Scheduler::with_max_concurrency(max_concurrency);
+    let mut scheduler = Scheduler::with_limits(max_concurrency, &tool_limits);
     let mut materialization = None;
     let mut calls_this_turn = 0;
     let mut interrupt_after_tools_settle = false;
@@ -825,11 +828,12 @@ async fn wait_for_stream_start<P: Provider>(
     let startup_mode = prompt_modes
         .get(active_mode_id)
         .ok_or_else(|| AgentError::Config(format!("unsupported mode '{active_mode_id}'")))?;
-    let startup_prompt = prompt_projection_for_pending_call_with_instructions(
+    let startup_prompt = prompt_projection_with_limits(
         startup_mode,
         instruction_set,
         session,
         registry,
+        tool_limits,
     );
     let startup_settings = runtime_settings.clone();
     let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);

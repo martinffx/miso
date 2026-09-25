@@ -1,3 +1,4 @@
+use crate::config::ToolLimits;
 use crate::tool::context::{GateRequest, ToolContext};
 use crate::tool::protocol::{Tool, ToolDefinition, ToolEligibility, ToolError};
 use crate::tool::{ResolvedPath, ToolFailure, ToolOutput, WorkspaceResolver};
@@ -5,9 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
-
-const MAX_READ_LINES: u64 = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct ReadArguments {
@@ -33,27 +33,36 @@ fn default_offset() -> u64 {
 }
 
 fn default_limit() -> u64 {
-    MAX_READ_LINES
+    ToolLimits::default().read_lines as u64
 }
 
 pub struct ReadTool {
     definition: ToolDefinition,
     resolver: WorkspaceResolver,
+    limits: ToolLimits,
 }
 
 impl ReadTool {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
+        Self::with_limits(root, &ToolLimits::default())
+    }
+
+    pub fn with_limits(root: impl AsRef<Path>, limits: &ToolLimits) -> Result<Self, ToolError> {
         Ok(Self {
-            definition: read_definition(),
+            definition: read_definition(limits),
+            limits: limits.clone(),
             resolver: WorkspaceResolver::new(root).map_err(ToolError::from)?,
         })
     }
 }
 
-pub(crate) fn read_definition() -> ToolDefinition {
+pub(crate) fn read_definition(limits: &ToolLimits) -> ToolDefinition {
     ToolDefinition {
         name: "read".into(),
-        description: "Read a bounded range of UTF-8 text from a workspace file.".into(),
+        description: format!(
+            "Read a bounded range of UTF-8 text from a workspace file (source at most {} bytes; output at most {} bytes; lines truncated after {} characters).",
+            limits.read_source_bytes, limits.read_output_bytes, limits.read_line_chars
+        ),
         eligibility: ToolEligibility::AllModes,
         parameters: json!({
             "type": "object",
@@ -61,7 +70,7 @@ pub(crate) fn read_definition() -> ToolDefinition {
             "properties": {
                 "path": { "type": "string", "minLength": 1 },
                 "offset": { "type": "integer", "minimum": 1 },
-                "limit": { "type": "integer", "minimum": 1, "maximum": MAX_READ_LINES }
+                "limit": { "type": "integer", "minimum": 1, "maximum": limits.read_lines, "default": limits.read_lines }
             },
             "required": ["path"]
         }),
@@ -76,14 +85,19 @@ impl Tool for ReadTool {
 
     async fn execute(
         &self,
-        arguments: Value,
+        mut arguments: Value,
         mut context: ToolContext,
     ) -> Result<ToolOutput, ToolError> {
+        if let Some(object) = arguments.as_object_mut() {
+            object
+                .entry("limit")
+                .or_insert(json!(self.limits.read_lines));
+        }
         let arguments: ReadArguments = serde_json::from_value(arguments)
             .map_err(|_| ToolError::failure("invalid_arguments", "invalid read arguments"))?;
         if arguments.path.trim().is_empty()
             || arguments.offset == 0
-            || !(1..=MAX_READ_LINES).contains(&arguments.limit)
+            || !(1..=self.limits.read_lines as u64).contains(&arguments.limit)
         {
             return Err(ToolError::failure(
                 "invalid_arguments",
@@ -96,9 +110,10 @@ impl Tool for ReadTool {
             .map_err(|error| ToolError::failure("invalid_arguments", error.to_string()))?;
         context.permission(GateRequest::new(canonical)).await?;
         let cancellation = context.cancellation.clone();
+        let limits = self.limits.clone();
         let output = tokio::task::spawn_blocking(move || {
             cancellation.check()?;
-            read_file_with_metadata(&arguments, &path)
+            read_file_with_metadata(&arguments, &path, &limits)
         })
         .await
         .map_err(|error| ToolError::failure("io", error.to_string()))??;
@@ -107,36 +122,38 @@ impl Tool for ReadTool {
     }
 }
 
-const MAX_SOURCE_BYTES: u64 = 10 * 1024 * 1024;
-const MAX_OUTPUT_BYTES: usize = 50 * 1024;
-const MAX_LINE_CHARS: usize = 2_000;
-const TRUNCATION_RESERVE: usize = 80;
-
 #[cfg(test)]
 fn read_file(arguments: &ReadArguments, path: &ResolvedPath) -> Result<String, ToolFailure> {
-    read_file_with_metadata(arguments, path).map(|output| output.text)
+    read_file_with_metadata(arguments, path, &ToolLimits::default()).map(|output| output.text)
 }
 
 pub(crate) fn read_file_with_metadata(
     arguments: &ReadArguments,
     path: &ResolvedPath,
+    limits: &ToolLimits,
 ) -> Result<ToolOutput, ToolFailure> {
     let metadata = fs::metadata(path.execution_path()).map_err(map_io_error)?;
     if !metadata.is_file() {
         return Err(ToolFailure::NotAFile);
     }
-    if metadata.len() > MAX_SOURCE_BYTES {
+    if metadata.len() > limits.read_source_bytes as u64 {
         return Err(ToolFailure::TooLarge);
     }
 
-    let bytes = fs::read(path.execution_path()).map_err(map_io_error)?;
-    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+    let mut bytes = Vec::new();
+    fs::File::open(path.execution_path())
+        .map_err(map_io_error)?
+        .take((limits.read_source_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(map_io_error)?;
+    if bytes.len() as u64 > limits.read_source_bytes as u64 {
         return Err(ToolFailure::TooLarge);
     }
     let source_sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
     let output = bounded_text(
         arguments,
         String::from_utf8(bytes).map_err(|_| ToolFailure::InvalidUtf8)?,
+        limits,
     );
     Ok(ToolOutput {
         text: output,
@@ -145,15 +162,18 @@ pub(crate) fn read_file_with_metadata(
     })
 }
 
-fn bounded_text(arguments: &ReadArguments, text: String) -> String {
+fn bounded_text(arguments: &ReadArguments, text: String, limits: &ToolLimits) -> String {
     if text.is_empty() {
-        return "File is empty.".to_string();
+        return truncate_output("File is empty.".to_string(), limits.read_output_bytes);
     }
 
     let start = usize::try_from(arguments.offset.saturating_sub(1)).unwrap_or(usize::MAX);
     let mut lines = text.lines().enumerate().skip(start);
     let Some(first_line) = lines.next() else {
-        return format!("No lines available at offset {}.", arguments.offset);
+        return truncate_output(
+            format!("No lines available at offset {}.", arguments.offset),
+            limits.read_output_bytes,
+        );
     };
 
     let mut output = String::new();
@@ -163,11 +183,16 @@ fn bounded_text(arguments: &ReadArguments, text: String) -> String {
             next_offset = Some(index as u64 + 1);
             break;
         }
-        let line = bounded_line(line);
+        let line = bounded_line(line, limits.read_line_chars);
         let numbered = format!("{}: {line}", index + 1);
         let separator = (!output.is_empty()).then_some('\n');
         let required = numbered.len() + usize::from(separator.is_some());
-        if output.len() + required + TRUNCATION_RESERVE > MAX_OUTPUT_BYTES {
+        if output
+            .len()
+            .saturating_add(required)
+            .saturating_add((limits.read_output_bytes / 4).min(80))
+            > limits.read_output_bytes
+        {
             next_offset = Some(index as u64 + 1);
             break;
         }
@@ -180,16 +205,25 @@ fn bounded_text(arguments: &ReadArguments, text: String) -> String {
     if let Some(next_offset) = next_offset {
         output.push_str(&format!("\n... [truncated; use offset {next_offset}]"));
     }
+    truncate_output(output, limits.read_output_bytes)
+}
+
+fn truncate_output(mut output: String, max_bytes: usize) -> String {
+    let mut boundary = max_bytes.min(output.len());
+    while !output.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    output.truncate(boundary);
     output
 }
 
-fn bounded_line(line: &str) -> String {
-    if line.chars().count() <= MAX_LINE_CHARS {
+fn bounded_line(line: &str, max_chars: usize) -> String {
+    if line.chars().count() <= max_chars {
         return line.to_string();
     }
     format!(
         "{}... [line truncated]",
-        line.chars().take(MAX_LINE_CHARS).collect::<String>()
+        line.chars().take(max_chars).collect::<String>()
     )
 }
 
@@ -295,9 +329,9 @@ mod tests {
             limit: 1,
         };
         fs::write(&file, "first\nsecond").unwrap();
-        let first = read_file_with_metadata(&arguments, &path).unwrap();
+        let first = read_file_with_metadata(&arguments, &path, &ToolLimits::default()).unwrap();
         fs::write(&file, "first\nchanged").unwrap();
-        let changed = read_file_with_metadata(&arguments, &path).unwrap();
+        let changed = read_file_with_metadata(&arguments, &path, &ToolLimits::default()).unwrap();
         assert_eq!(first.text, changed.text);
         assert_ne!(first.source_sha256, changed.source_sha256);
         assert_eq!(
@@ -322,7 +356,8 @@ mod tests {
             ("one", "No lines available at offset 9."),
         ] {
             fs::write(&file, bytes).unwrap();
-            let output = read_file_with_metadata(&arguments, &path).unwrap();
+            let output =
+                read_file_with_metadata(&arguments, &path, &ToolLimits::default()).unwrap();
             assert_eq!(output.text, expected);
             assert_eq!(
                 output.source_sha256,

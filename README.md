@@ -49,6 +49,26 @@ calls_per_turn = 32
 concurrent_tools = 4
 edit_source_bytes = 10485760
 edit_result_bytes = 10485760
+skill_source_bytes = 51200
+materialization_output_bytes = 262144
+read_source_bytes = 10485760
+read_output_bytes = 51200
+read_lines = 2000
+read_line_chars = 2000
+write_content_bytes = 1048576
+shell_command_bytes = 4096
+shell_default_timeout_ms = 120000
+shell_max_timeout_ms = 600000
+shell_drain_timeout_ms = 2000
+shell_output_bytes = 4096
+shell_live_output_bytes = 2048
+shell_live_output_lines = 10
+progress_queue_capacity = 16
+progress_text_bytes = 2048
+progress_data_bytes = 16384
+scheduler_signal_capacity = 32
+projection_tool_input_chars = 8000
+projection_tool_output_chars = 24000
 ```
 
 Environment variables can override supported scalar settings:
@@ -61,10 +81,15 @@ Environment variables can override supported scalar settings:
 
 `file_reference_git_timeout_ms` limits the background `git status` used to rank File References. It defaults to `2000`; if Git does not finish in time, File References remain available without Git-change ranking.
 
-`tools.limits` bounds tool workloads. All values must be greater than zero;
-omitted values use the defaults shown above. `concurrent_tools` is the shared
-execution limit for file tools, shell, and user-requested `@path` reads. Approval
-and admission waits consume no execution slots.
+`tools.limits` bounds tool workloads. All values must be positive; omitted values
+use the defaults shown above. The default shell timeout must not exceed its
+maximum. Byte limits count bytes; `read_line_chars` and projection character
+limits count Unicode characters. Projection limits apply to text fallback only;
+native tool results retain their full accepted output.
+
+`concurrent_tools` is the shared execution limit for file tools, shell, and
+user-requested `@path` reads. Approval and admission waits consume no execution
+slots. User-requested context shares the `materialization_output_bytes` budget.
 
 ## Prompt Modes
 
