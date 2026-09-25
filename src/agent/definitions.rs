@@ -1,5 +1,8 @@
-use crate::agent::types::Effort;
+use crate::agent::types::{CallSettings, Effort};
 use crate::config::SUPPORTED_PROVIDERS;
+use crate::instructions::InstructionSet;
+use crate::prompt::PromptMode;
+use crate::tool::ToolRegistry;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,6 +21,15 @@ pub struct AgentDefinition {
     pub tools: Option<Vec<String>>,
 }
 
+/// Owned launch snapshot. Conversation history is deliberately not part of resolution.
+pub struct ChildSettings {
+    pub provider: String,
+    pub call_settings: CallSettings,
+    pub mode: PromptMode,
+    pub instructions: InstructionSet,
+    pub tools: ToolRegistry,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frontmatter {
@@ -29,6 +41,27 @@ struct Frontmatter {
 }
 
 impl AgentDefinition {
+    /// Resolve inheritance without IO, preserving the parent's execution ceiling.
+    pub fn resolve(
+        &self,
+        provider: &str,
+        settings: &CallSettings,
+        mode: &PromptMode,
+        instructions: &InstructionSet,
+        tools: &ToolRegistry,
+    ) -> ChildSettings {
+        ChildSettings {
+            provider: self.provider.as_deref().unwrap_or(provider).to_owned(),
+            call_settings: CallSettings {
+                model: self.model.as_ref().unwrap_or(&settings.model).clone(),
+                reasoning_effort: self.reasoning_effort.or(settings.reasoning_effort),
+            },
+            mode: mode.for_child(self.prompt.as_deref()),
+            instructions: instructions.clone(),
+            tools: tools.for_child(mode.id(), self.tools.as_deref()),
+        }
+    }
+
     pub fn parse(name: &str, contents: &str) -> Result<Self, String> {
         let mut lines = contents.lines();
         let delimiter = lines.next().unwrap_or_default();
@@ -204,6 +237,126 @@ mod tests {
 
     const TOML: &str = "+++\ndescription = 'Reviews code'\nprovider = 'openrouter'\nmodel = 'some/model'\nreasoning_effort = 'high'\ntools = ['read_file']\n+++\nReview carefully.\n";
     const YAML: &str = "---\ndescription: Reviews code\nprovider: openrouter\nmodel: some/model\nreasoning_effort: high\ntools: [read_file]\n---\nReview carefully.\n";
+
+    #[test]
+    fn child_settings_inherit_and_snapshot_without_parent_history() {
+        use crate::agent::types::CallSettings;
+        use crate::instructions::{InstructionFile, InstructionScope, InstructionSet};
+        use crate::prompt::{PromptMode, SystemContext};
+        use crate::tool::ToolRegistry;
+        let catalog = AgentCatalog::default();
+        let mut settings = CallSettings {
+            model: "parent-model".into(),
+            reasoning_effort: Some(Effort::High),
+        };
+        let mut mode = PromptMode::new("code", "Code", "parent prompt").unwrap();
+        let mut instructions = InstructionSet::new(vec![InstructionFile::new(
+            InstructionScope::Global,
+            "AGENTS.md",
+            "loaded instructions",
+        )]);
+        let workspace = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(
+                crate::tool::file_tools(workspace.path(), &crate::config::ToolLimits::default())
+                    .unwrap(),
+            )
+            .unwrap();
+        let child = catalog.get("general").unwrap().resolve(
+            "openai",
+            &settings,
+            &mode,
+            &instructions,
+            &registry,
+        );
+        assert_eq!(child.provider, "openai");
+        assert_eq!(child.call_settings, settings);
+        assert_eq!(child.mode, mode);
+        assert_eq!(child.instructions, instructions);
+        assert_eq!(
+            child.tools.definitions().collect::<Vec<_>>(),
+            registry.definitions().collect::<Vec<_>>()
+        );
+        let mut restricted = catalog.get("general").unwrap().clone();
+        restricted.tools = Some(vec![]);
+        assert_eq!(
+            restricted
+                .resolve("openai", &settings, &mode, &instructions, &registry)
+                .tools
+                .definitions()
+                .count(),
+            0
+        );
+        settings.model = "changed".into();
+        settings.reasoning_effort = None;
+        mode = PromptMode::new("plan", "Plan", "changed").unwrap();
+        instructions = InstructionSet::default();
+        assert_ne!(child.call_settings, settings);
+        assert_ne!(child.mode, mode);
+        assert_ne!(child.instructions, instructions);
+        assert!(
+            SystemContext::from_prompt_body_and_instructions(
+                child.mode.prompt(),
+                &child.instructions
+            )
+            .rendered()
+            .contains("loaded instructions")
+        );
+    }
+
+    #[test]
+    fn custom_settings_override_only_supplied_values_and_keep_plan_ceiling() {
+        use crate::agent::types::CallSettings;
+        use crate::instructions::{InstructionFile, InstructionScope, InstructionSet};
+        use crate::prompt::{PromptMode, SystemContext};
+        use crate::tool::ToolRegistry;
+        let settings = CallSettings {
+            model: "parent-model".into(),
+            reasoning_effort: Some(Effort::High),
+        };
+        let mode = PromptMode::new("plan", "Plan", "parent mode text").unwrap();
+        let instructions = InstructionSet::new(vec![InstructionFile::new(
+            InstructionScope::Global,
+            "AGENTS.md",
+            "loaded instructions",
+        )]);
+        let definition = AgentDefinition::parse(
+            "review",
+            "+++\ndescription = 'review'\nmodel = 'child-model'\n+++\ncustom prompt",
+        )
+        .unwrap();
+        let child = definition.resolve(
+            "openai",
+            &settings,
+            &mode,
+            &instructions,
+            &ToolRegistry::default(),
+        );
+        assert_eq!(child.provider, "openai");
+        assert_eq!(child.call_settings.model, "child-model");
+        assert_eq!(child.call_settings.reasoning_effort, Some(Effort::High));
+        assert_eq!(child.mode.id(), "plan");
+        let context = SystemContext::from_prompt_body_and_instructions(
+            child.mode.prompt(),
+            &child.instructions,
+        );
+        assert!(context.rendered().contains("custom prompt"));
+        assert!(context.rendered().contains("loaded instructions"));
+        assert!(context.rendered().contains("planning-only"));
+        assert!(!context.rendered().contains("parent mode text"));
+        let definition = AgentDefinition::parse("review", &TOML.replace("high", "low")).unwrap();
+        let child = definition.resolve(
+            "openai",
+            &settings,
+            &mode,
+            &instructions,
+            &ToolRegistry::default(),
+        );
+        assert_eq!(child.provider, "openrouter");
+        assert_eq!(child.call_settings.model, "some/model");
+        assert_eq!(child.call_settings.reasoning_effort, Some(Effort::Low));
+    }
 
     #[test]
     fn both_formats_produce_identical_definitions() {

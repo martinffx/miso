@@ -31,6 +31,19 @@ impl PromptMode {
         })
     }
 
+    /// Replace the role prompt without changing the inherited execution mode.
+    pub fn for_child(&self, custom_prompt: Option<&str>) -> Self {
+        let mut mode = self.clone();
+        if let Some(prompt) = custom_prompt {
+            mode.prompt = canonicalize_prompt_body(prompt);
+            if self.id == PLAN_MODE_ID {
+                // A custom role must not erase the built-in planning restriction.
+                mode.prompt.push_str("\n## Inherited Planning-Only Mode\n\nYou are in **planning-only mode**. Do NOT write code, tests, or implementation. Produce a written plan and present it for approval.\n");
+            }
+        }
+        mode
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

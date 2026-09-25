@@ -112,15 +112,48 @@ impl SessionStore {
     }
 
     pub fn latest(&self) -> Result<Option<SessionRecord>, SessionStoreError> {
+        Ok(self
+            .roots()?
+            .into_iter()
+            .max_by_key(|record| record.updated_at))
+    }
+
+    /// Ordinary Sessions eligible for root activation.
+    pub fn roots(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
+        Ok(self
+            .records()?
+            .into_iter()
+            .filter(|record| record.session.delegation().is_none())
+            .collect())
+    }
+
+    /// Child transcripts for inspection, without recovery or execution.
+    pub fn children(
+        &self,
+        delegating_session_id: Uuid,
+    ) -> Result<Vec<SessionRecord>, SessionStoreError> {
+        Ok(self
+            .records()?
+            .into_iter()
+            .filter(|record| {
+                record
+                    .session
+                    .delegation()
+                    .is_some_and(|metadata| metadata.delegating_session_id == delegating_session_id)
+            })
+            .collect())
+    }
+
+    fn records(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
         let dir = self.project_dir();
         match fs::symlink_metadata(&dir) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
         repair_private_directory(&dir)?;
 
-        let mut latest: Option<SessionRecord> = None;
+        let mut records = Vec::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let file_type = entry.file_type()?;
@@ -147,15 +180,10 @@ impl SessionStore {
                 ));
             }
             validate_record(&record)?;
-            if latest
-                .as_ref()
-                .is_none_or(|current| record.updated_at > current.updated_at)
-            {
-                latest = Some(record);
-            }
+            records.push(record);
         }
 
-        Ok(latest)
+        Ok(records)
     }
 
     fn project_dir(&self) -> PathBuf {

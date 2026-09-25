@@ -1,4 +1,4 @@
-use crate::agent::types::{CallSettings, Session, Turn, TurnId, TurnStatus};
+use crate::agent::types::{CallSettings, RunOutcome, Session, Turn, TurnId, TurnStatus};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -58,7 +58,7 @@ impl SessionRuntime {
                 Ok(())
             }
             StartupSessionMode::Resume(session_id) => {
-                let _ = store.read(session_id)?;
+                ensure_root(&store.read(session_id)?.session)?;
                 Ok(())
             }
         }
@@ -118,6 +118,7 @@ impl SessionRuntime {
         session_id: Uuid,
     ) -> Result<PreparedSessionRecovery, SessionRuntimeError> {
         let record = self.store.read(session_id)?;
+        ensure_root(&record.session)?;
         let recovery = recover_startup_session(record.session.clone());
         Ok(PreparedSessionRecovery { record, recovery })
     }
@@ -127,6 +128,8 @@ impl SessionRuntime {
         prepared: PreparedSessionRecovery,
     ) -> Result<Session, SessionRuntimeError> {
         let PreparedSessionRecovery { record, recovery } = prepared;
+        ensure_root(&record.session)?;
+        self.recover_children(record.id)?;
         if recovery.session != record.session {
             self.store
                 .checkpoint_recovery(&record, recovery.session.clone())?;
@@ -160,6 +163,42 @@ impl SessionRuntime {
         Ok(())
     }
 
+    /// Settle stored children when their root is activated after all live runners have drained.
+    /// Inspection must use `SessionStore::children` instead.
+    pub fn recover_children(
+        &self,
+        parent_id: Uuid,
+    ) -> Result<Vec<SessionRecord>, SessionRuntimeError> {
+        let mut children = self.store.children(parent_id)?;
+        for record in &mut children {
+            if record
+                .session
+                .delegation()
+                .is_some_and(|metadata| metadata.outcome.is_none())
+            {
+                let mut recovered = record.session.clone();
+                recovered.recover_open_tool_response_turns();
+                let incomplete_response = recovered
+                    .turns()
+                    .iter()
+                    .rev()
+                    .find_map(|turn| match turn {
+                        Turn::Assistant(assistant) => Some(assistant.response_text()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                if let Some(metadata) = recovered.delegation_mut() {
+                    metadata.outcome = Some(RunOutcome::Interrupted {
+                        incomplete_response,
+                    });
+                }
+                self.store.checkpoint_recovery(record, recovered.clone())?;
+                record.session = recovered;
+            }
+        }
+        Ok(children)
+    }
+
     pub fn store(&self) -> &SessionStore {
         &self.store
     }
@@ -169,17 +208,27 @@ fn start_from_record(
     store: SessionStore,
     record: SessionRecord,
 ) -> Result<(SessionRuntime, Session), SessionRuntimeError> {
+    ensure_root(&record.session)?;
     let recovery = recover_startup_session(record.session.clone());
     if recovery.session != record.session {
         store.checkpoint_recovery(&record, recovery.session.clone())?;
     }
-    Ok((
-        SessionRuntime {
-            store,
-            active_record: Some(ActiveRecord::from_record(&record)),
-        },
-        recovery.session,
-    ))
+    let runtime = SessionRuntime {
+        store,
+        active_record: Some(ActiveRecord::from_record(&record)),
+    };
+    runtime.recover_children(record.id)?;
+    Ok((runtime, recovery.session))
+}
+
+fn ensure_root(session: &Session) -> Result<(), SessionRuntimeError> {
+    if session.delegation().is_some() {
+        return Err(SessionStoreError::Validation(
+            "child Sessions are inspection-only and cannot be resumed or activated".into(),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 impl ActiveRecord {
@@ -294,6 +343,224 @@ mod tests {
             created_at: updated_at - Duration::seconds(5),
             updated_at,
             session,
+        }
+    }
+
+    fn delegated(mut session: Session, parent: Uuid) -> Session {
+        use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+        session.delegation = Some(Box::new(DelegationMetadata {
+            delegating_session_id: parent,
+            spawn_tool_call_id: "spawn-1".into(),
+            definition: "general".into(),
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect the code".into(),
+            },
+            label: "Inspection".into(),
+            outcome: None,
+        }));
+        session
+    }
+
+    #[test]
+    fn child_inspection_is_allowed_but_continue_uses_legacy_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), project());
+        let root = record_for(finalized_session("root"), Utc::now());
+        let child = record_for(
+            delegated(finalized_session("child"), root.id),
+            Utc::now() + Duration::seconds(10),
+        );
+        store.write(&root).unwrap();
+        store.write(&child).unwrap();
+        assert_eq!(store.read(child.id).unwrap(), child);
+        assert_eq!(store.latest().unwrap(), Some(root.clone()));
+        let (_, continued) = SessionRuntime::start(store, StartupSessionMode::Continue).unwrap();
+        assert_eq!(continued.id(), root.id);
+    }
+
+    #[test]
+    fn child_resume_and_switch_are_rejected_without_rewriting_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), project());
+        let child = record_for(
+            delegated(finalized_session("child"), Uuid::new_v4()),
+            Utc::now(),
+        );
+        store.write(&child).unwrap();
+        assert!(
+            SessionRuntime::validate_startup(&store, StartupSessionMode::Resume(child.id)).is_err()
+        );
+        assert!(
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(child.id)).is_err()
+        );
+        let (mut runtime, _) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        assert!(runtime.prepare_switch(child.id).is_err());
+        let prepared = PreparedSessionRecovery {
+            record: child.clone(),
+            recovery: SessionRecovery {
+                session: child.session.clone(),
+            },
+        };
+        assert!(runtime.activate_switch(prepared).is_err());
+        assert_eq!(store.read(child.id).unwrap(), child);
+    }
+
+    #[test]
+    fn child_recovery_preserves_history_and_terminal_outcomes_without_restarting() {
+        use crate::agent::types::RunOutcome;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), project());
+        let root = record_for(finalized_session("root"), Utc::now());
+        let (unfinished, tool_id) = awaiting_tool_response_session();
+        let unfinished = record_for(delegated(unfinished, root.id), Utc::now());
+        let committed_turns = unfinished.session.turns()[..2].to_vec();
+        let mut terminal = record_for(
+            delegated(finalized_session("finished"), root.id),
+            Utc::now(),
+        );
+        terminal.session.delegation_mut().unwrap().outcome = Some(RunOutcome::Completed {
+            response: "done".into(),
+        });
+        for record in [&root, &unfinished, &terminal] {
+            store.write(record).unwrap();
+        }
+        let (_, resumed) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(root.id)).unwrap();
+        let recovered = store.read(unfinished.id).unwrap();
+        assert!(matches!(
+            recovered.session.delegation().unwrap().outcome,
+            Some(RunOutcome::Interrupted { .. })
+        ));
+        assert_eq!(recovered.session.turns()[..2], committed_turns);
+        assert_eq!(
+            recovered.session.tool_item_status(tool_id),
+            Some(ToolItemStatus::Cancelled)
+        );
+        assert_eq!(store.read(terminal.id).unwrap(), terminal);
+        assert_eq!(resumed, root.session);
+        let bytes = std::fs::read(store.session_path(unfinished.id)).unwrap();
+        SessionRuntime::start(store.clone(), StartupSessionMode::Resume(root.id)).unwrap();
+        assert_eq!(
+            std::fs::read(store.session_path(unfinished.id)).unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn fresh_child_checkpoint_needs_no_human_turn_and_lookup_is_parent_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), project());
+        let parent = Uuid::new_v4();
+        let (mut runtime, session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let child = delegated(session, parent);
+        runtime.persist(&child).unwrap();
+        let other = record_for(delegated(Session::new(), Uuid::new_v4()), Utc::now());
+        store.write(&other).unwrap();
+        assert_eq!(
+            store
+                .children(parent)
+                .unwrap()
+                .into_iter()
+                .map(|record| record.session)
+                .collect::<Vec<_>>(),
+            vec![child.clone()]
+        );
+        assert!(store.roots().unwrap().is_empty());
+        assert_eq!(store.latest().unwrap(), None);
+        assert!(SessionRuntime::start(store.clone(), StartupSessionMode::Continue).is_err());
+        let recovered = runtime.recover_children(parent).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert!(recovered[0].session.turns().is_empty());
+        assert!(recovered[0].session.delegation().unwrap().outcome.is_some());
+        assert_eq!(store.read(other.id).unwrap(), other);
+        assert_eq!(
+            recovered[0].session.delegation().unwrap().assignment,
+            child.delegation().unwrap().assignment
+        );
+    }
+
+    #[test]
+    fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), project());
+        let parent = Uuid::new_v4();
+        let (mut runtime, session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let mut child = delegated(session, parent);
+        child.start_assistant_turn();
+        child.append_response_text("uncommitted");
+        runtime.persist(&child).unwrap();
+        assert!(store.read(child.id()).unwrap().session.turns().is_empty());
+        child.interrupt_assistant_turn();
+        child.delegation_mut().unwrap().outcome = Some(RunOutcome::Failed {
+            error: "connection lost".into(),
+            incomplete_response: "uncommitted".into(),
+        });
+        runtime.persist(&child).unwrap();
+        assert_eq!(store.read(child.id()).unwrap().session, child);
+        assert_eq!(runtime.recover_children(parent).unwrap()[0].session, child);
+    }
+
+    #[test]
+    fn switch_recovers_children_only_on_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), project());
+        let target = record_for(finalized_session("target"), Utc::now());
+        let child = record_for(delegated(Session::new(), target.id), Utc::now());
+        store.write(&target).unwrap();
+        store.write(&child).unwrap();
+        let (mut runtime, _) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let prepared = runtime.prepare_switch(target.id).unwrap();
+        assert_eq!(store.read(child.id).unwrap(), child);
+        runtime.activate_switch(prepared).unwrap();
+        assert!(
+            store
+                .read(child.id)
+                .unwrap()
+                .session
+                .delegation()
+                .unwrap()
+                .outcome
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn child_terminal_outcomes_survive_repeated_recovery_unchanged() {
+        use crate::agent::types::RunOutcome;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), project());
+        let parent = Uuid::new_v4();
+        let (runtime, _) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        for outcome in [
+            RunOutcome::Completed {
+                response: "unable to solve".into(),
+            },
+            RunOutcome::Failed {
+                error: "network".into(),
+                incomplete_response: "partial".into(),
+            },
+            RunOutcome::Cancelled {
+                incomplete_response: "partial".into(),
+            },
+            RunOutcome::Interrupted {
+                incomplete_response: "partial".into(),
+            },
+        ] {
+            let mut child = record_for(
+                delegated(finalized_session("assignment"), parent),
+                Utc::now(),
+            );
+            child.session.delegation_mut().unwrap().outcome = Some(outcome);
+            store.write(&child).unwrap();
+            let bytes = std::fs::read(store.session_path(child.id)).unwrap();
+            runtime.recover_children(parent).unwrap();
+            runtime.recover_children(parent).unwrap();
+            assert_eq!(std::fs::read(store.session_path(child.id)).unwrap(), bytes);
         }
     }
 
