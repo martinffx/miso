@@ -3,6 +3,7 @@ mod components;
 mod file_reference;
 mod model;
 mod projection;
+mod question;
 mod slash;
 mod terminal;
 mod text;
