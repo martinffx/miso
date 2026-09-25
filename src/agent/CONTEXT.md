@@ -24,6 +24,11 @@ _Avoid_: Hash of truncated output, shared file cache.
 The durable storage boundary for Sessions.
 _Avoid_: Auth store, config file.
 
+Completed Tool outcomes remain in memory while a failed Session Store I/O
+checkpoint retries. Provider continuation and new execution gates wait for that
+checkpoint. Graceful shutdown also waits; forced termination can lose outcomes
+that have not been saved. There is no separate crash-recovery journal.
+
 **Session Record**:
 The serialized durable representation of one Session in the Session Store.
 _Avoid_: Session when the stored form matters.
