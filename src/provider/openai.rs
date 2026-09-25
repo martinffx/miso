@@ -736,7 +736,7 @@ mod tests {
         let settings = CallSettings::default();
         let request = build_request(&prompt, &settings, OpenAiBackend::PublicApi);
 
-        assert_eq!(request.input.len(), 2);
+        assert_eq!(request.input.len(), 3);
         assert_eq!(request.model, "gpt-4o-mini");
         assert!(request.stream);
         assert!(!request.store);

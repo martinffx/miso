@@ -14,6 +14,8 @@ pub type ItemId = Uuid;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub(crate) id: Uuid,
+    #[serde(default)]
+    pub(crate) todos: Vec<super::todo::TodoItem>,
     pub(crate) turns: Vec<Turn>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) pending_restorations: Vec<RestoredUserTurn>,
@@ -423,6 +425,7 @@ impl Default for Session {
         Self {
             id: Uuid::new_v4(),
             turns: Vec::new(),
+            todos: Vec::new(),
             settings: CallSettings::default(),
             open_accumulation_turn_id: None,
             submitting_batch: Vec::new(),
@@ -461,6 +464,10 @@ impl Session {
 
     pub fn turns(&self) -> &[Turn] {
         &self.turns
+    }
+
+    pub fn todos(&self) -> &[super::todo::TodoItem] {
+        &self.todos
     }
 
     pub fn pending_restorations(&self) -> &[RestoredUserTurn] {
@@ -1425,6 +1432,7 @@ impl Session {
     }
 
     pub fn validate(&self) -> Result<(), SessionValidationError> {
+        super::todo::validate_todos(&self.todos).map_err(SessionValidationError::InvalidTodos)?;
         let mut pending_user_turns = 0;
         let mut active_assistant_turns = 0;
         let mut tool_call_ids = HashSet::new();
@@ -1572,6 +1580,8 @@ pub enum UserTurnUpdateError {
 
 #[derive(Debug, Error)]
 pub enum SessionValidationError {
+    #[error("invalid checklist: {0}")]
+    InvalidTodos(&'static str),
     #[error("assistant turn status and ended_at do not agree")]
     InvalidAssistantLifecycle,
     #[error("turn timestamps are invalid")]
@@ -1767,6 +1777,7 @@ mod tests {
     fn session_serde_omits_runtime_settings() {
         let base = Utc::now();
         let session = Session {
+            todos: Vec::new(),
             id: Uuid::new_v4(),
             turns: vec![
                 Turn::User(UserTurn {
