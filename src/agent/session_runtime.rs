@@ -251,6 +251,9 @@ mod tests {
             started_at: Utc::now(),
             ended_at: None,
             items: vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
                 id: tool_id,
                 source_sha256: None,
                 provider_item_id: None,
@@ -532,6 +535,9 @@ mod tests {
             .attach_user_turn_snapshots(
                 snapshotted,
                 vec![ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     id: Uuid::new_v4(),
                     source_sha256: None,
                     provider_item_id: None,
@@ -539,7 +545,9 @@ mod tests {
                     name: "read".to_string(),
                     status: ToolItemStatus::Completed,
                     input: r#"{"path":"notes.txt","offset":1,"limit":2000}"#.to_string(),
-                    output: Some("1:durable".to_string()),
+                    output: (Some("1:durable".to_string())).map(|text| {
+                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
+                    }),
                 }],
             )
             .unwrap();
@@ -711,6 +719,9 @@ mod tests {
                 ended_at: None,
                 items: vec![
                     Item::Tool(ToolItem {
+                        format: crate::agent::types::ToolRecordFormat::V1,
+                        canonical_arguments: None,
+                        approval: None,
                         id: shell_id,
                         source_sha256: None,
                         provider_item_id: Some("fc_shell".to_string()),
@@ -721,6 +732,9 @@ mod tests {
                         output: None,
                     }),
                     Item::Tool(ToolItem {
+                        format: crate::agent::types::ToolRecordFormat::V1,
+                        canonical_arguments: None,
+                        approval: None,
                         id: other_id,
                         source_sha256: None,
                         provider_item_id: None,
@@ -743,7 +757,7 @@ mod tests {
 
         assert_eq!(
             resumed.tool_item_status(shell_id),
-            Some(ToolItemStatus::Interrupted)
+            Some(ToolItemStatus::Cancelled)
         );
         assert_eq!(
             resumed.tool_item_status(other_id),
@@ -771,6 +785,9 @@ mod tests {
                 .enumerate()
                 .map(|(index, (status, id))| {
                     Item::Tool(ToolItem {
+                        format: crate::agent::types::ToolRecordFormat::V1,
+                        canonical_arguments: None,
+                        approval: None,
                         id,
                         source_sha256: None,
                         provider_item_id: Some(format!("fc_shell_{index}")),
@@ -792,16 +809,15 @@ mod tests {
         let (_runtime, resumed) =
             SessionRuntime::start(store, StartupSessionMode::Resume(record.id)).unwrap();
 
-        for shell_id in shell_ids {
-            assert_eq!(
-                resumed.tool_item_status(shell_id),
-                Some(ToolItemStatus::Interrupted)
-            );
-            assert_eq!(
-                resumed.tool_item_output(shell_id),
-                Some(r#"{"status":"interrupted","stdout":"","stderr":""}"#)
-            );
+        for (index, shell_id) in shell_ids.into_iter().enumerate() {
+            let expected = if index == 2 {
+                ToolItemStatus::Interrupted
+            } else {
+                ToolItemStatus::Cancelled
+            };
+            assert_eq!(resumed.tool_item_status(shell_id), Some(expected));
         }
+        resumed.validate().unwrap();
     }
 
     #[test]

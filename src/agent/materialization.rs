@@ -3,7 +3,7 @@ use crate::agent::protocol::{FileReferenceFailure as ProtocolFailure, FileRefere
 use crate::agent::types::{ItemId, ToolItem, ToolItemStatus, TurnId, UserTurn};
 use crate::config::ToolLimits;
 use crate::tool::{
-    ReadArguments, ToolArguments, ToolFailure, ToolInvocation, ToolOutput, WorkspaceResolver,
+    ReadArguments, ToolInvocation, ToolOutput, ToolRegistry, ToolResult, ToolStatus,
 };
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -58,7 +58,7 @@ impl MaterializationCoordinator {
     pub(crate) fn prepare(
         &mut self,
         turn: &UserTurn,
-        resolver: &WorkspaceResolver,
+        registry: &ToolRegistry,
         limits: &ToolLimits,
     ) -> MaterializationUpdate {
         debug_assert_eq!(turn.id, self.turn_id);
@@ -93,23 +93,6 @@ impl MaterializationCoordinator {
                             });
                             continue;
                         }
-                        let path = match resolver.resolve(&reference.path) {
-                            Ok(path) => path,
-                            Err(ToolFailure::Cancelled) => {
-                                self.cancelled = true;
-                                continue;
-                            }
-                            Err(failure) => {
-                                self.failures.push(OrderedFailure {
-                                    sequence,
-                                    failure: ProtocolFailure {
-                                        token: reference.token,
-                                        reason: failure_reason(failure),
-                                    },
-                                });
-                                continue;
-                            }
-                        };
                         let arguments = ReadArguments::new(reference.path.clone());
                         let input = match serde_json::to_string(&arguments) {
                             Ok(input) => input,
@@ -135,14 +118,21 @@ impl MaterializationCoordinator {
                                 input,
                             },
                         );
-                        invocations.push(ToolInvocation::new(
-                            sequence,
-                            item_id,
-                            ToolArguments::Read(arguments),
-                            path,
-                            limits.edit_source_bytes,
-                            limits.edit_result_bytes,
-                        ));
+                        let value = serde_json::json!(arguments);
+                        match registry.lookup("read", &value, "plan") {
+                            Ok(tool) => invocations
+                                .push(ToolInvocation::registered(sequence, item_id, tool, value)),
+                            Err(_) => {
+                                let pending = self.in_flight.remove(&item_id).unwrap();
+                                self.failures.push(OrderedFailure {
+                                    sequence,
+                                    failure: ProtocolFailure {
+                                        token: pending.token,
+                                        reason: FileReferenceFailureReason::ReadFailed,
+                                    },
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -158,17 +148,29 @@ impl MaterializationCoordinator {
     pub(crate) fn settle(
         &mut self,
         item_id: ItemId,
-        result: Result<ToolOutput, ToolFailure>,
+        result: ToolResult,
     ) -> Option<MaterializationOutcome> {
         let pending = self.in_flight.remove(&item_id)?;
-        match result {
-            Ok(output) => self.settled.push(SettledRead { pending, output }),
-            Err(ToolFailure::Cancelled) => self.cancelled = true,
-            Err(failure) => self.failures.push(OrderedFailure {
+        match result.status {
+            ToolStatus::Completed => {
+                if let Some(output) = result.output {
+                    self.settled.push(SettledRead { pending, output });
+                } else {
+                    self.failures.push(OrderedFailure {
+                        sequence: pending.sequence,
+                        failure: ProtocolFailure {
+                            token: pending.token,
+                            reason: FileReferenceFailureReason::ReadFailed,
+                        },
+                    });
+                }
+            }
+            ToolStatus::Cancelled | ToolStatus::Interrupted => self.cancelled = true,
+            _ => self.failures.push(OrderedFailure {
                 sequence: pending.sequence,
                 failure: ProtocolFailure {
                     token: pending.token,
-                    reason: failure_reason(failure),
+                    reason: failure_reason(result.code.as_deref().unwrap_or("")),
                 },
             }),
         }
@@ -217,14 +219,20 @@ impl MaterializationCoordinator {
                 self.stored_paths
                     .insert(read.pending.normalized_path.clone());
                 ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     id: read.pending.item_id,
-                    source_sha256: read.output.source_sha256,
+                    source_sha256: read.output.source_sha256.clone(),
                     provider_item_id: None,
                     call_id: Some(format!("call_miso_read_{}", read.pending.item_id.simple())),
                     name: "read".to_string(),
                     status: ToolItemStatus::Completed,
                     input: read.pending.input,
-                    output: Some(read.output.text),
+                    output: Some(crate::tool::ToolResult::from_execution(
+                        Ok(read.output),
+                        true,
+                    )),
                 }
             })
             .collect();
@@ -250,20 +258,14 @@ struct OrderedFailure {
     failure: ProtocolFailure,
 }
 
-fn failure_reason(failure: ToolFailure) -> FileReferenceFailureReason {
-    match failure {
-        ToolFailure::OutsideWorkspace => FileReferenceFailureReason::OutsideWorkspace,
-        ToolFailure::NotFound => FileReferenceFailureReason::MissingFile,
-        ToolFailure::NotAFile => FileReferenceFailureReason::NotAFile,
-        ToolFailure::InvalidUtf8 => FileReferenceFailureReason::InvalidUtf8,
-        ToolFailure::TooLarge => FileReferenceFailureReason::TooLarge,
-        ToolFailure::InvalidArguments
-        | ToolFailure::UnknownTool
-        | ToolFailure::NoMatch
-        | ToolFailure::AmbiguousMatch
-        | ToolFailure::StaleFile
-        | ToolFailure::Io
-        | ToolFailure::Cancelled => FileReferenceFailureReason::ReadFailed,
+fn failure_reason(code: &str) -> FileReferenceFailureReason {
+    match code {
+        "outside_workspace" => FileReferenceFailureReason::OutsideWorkspace,
+        "not_found" => FileReferenceFailureReason::MissingFile,
+        "not_a_file" => FileReferenceFailureReason::NotAFile,
+        "invalid_utf8" => FileReferenceFailureReason::InvalidUtf8,
+        "too_large" => FileReferenceFailureReason::TooLarge,
+        _ => FileReferenceFailureReason::ReadFailed,
     }
 }
 
@@ -273,13 +275,17 @@ mod tests {
     use crate::agent::protocol::FileReferenceFailureReason;
     use crate::agent::types::{ToolItemStatus, UserItem, UserTurn, UserTurnStatus};
     use crate::config::ToolLimits;
-    use crate::tool::{Scheduler, SchedulerEvent, ToolFailure, WorkspaceResolver};
+    use crate::tool::{Scheduler, SchedulerEvent, ToolFailure};
     use chrono::Utc;
     use std::collections::HashMap;
     use std::fs;
     use std::num::NonZeroUsize;
     use tempfile::tempdir;
     use uuid::Uuid;
+
+    fn test_result(result: Result<ToolOutput, ToolFailure>) -> ToolResult {
+        ToolResult::from_execution(result.map_err(Into::into), false)
+    }
 
     fn user_turn(texts: &[&str]) -> UserTurn {
         let now = Utc::now();
@@ -306,27 +312,33 @@ mod tests {
     }
 
     fn started_items(invocations: Vec<crate::tool::ToolInvocation>) -> HashMap<usize, Uuid> {
-        let expected = invocations.len();
-        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
-        for invocation in invocations {
-            assert!(scheduler.admit_user_materialization(invocation).is_ok());
-        }
-        let mut started = HashMap::new();
-        while started.len() < expected {
-            let Some(event) = futures::executor::block_on(scheduler.next_event()) else {
-                break;
-            };
-            match event {
-                SchedulerEvent::Started {
-                    sequence, item_id, ..
-                } => {
-                    started.insert(sequence, item_id);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let expected = invocations.len();
+                let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
+                for invocation in invocations {
+                    scheduler.admit_user_materialization(invocation);
                 }
-                SchedulerEvent::Finished { .. } => break,
-                SchedulerEvent::Output { .. } => panic!("user reads cannot emit shell output"),
-            }
-        }
-        started
+                let mut started = HashMap::new();
+                while started.len() < expected {
+                    let Some(event) = scheduler.next_event().await else {
+                        break;
+                    };
+                    match event {
+                        SchedulerEvent::Started {
+                            sequence, item_id, ..
+                        } => {
+                            started.insert(sequence, item_id);
+                        }
+                        SchedulerEvent::Finished { .. } => break,
+                        SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. } => {}
+                    }
+                }
+                started
+            })
     }
 
     fn one_started_item(invocations: Vec<crate::tool::ToolInvocation>) -> Uuid {
@@ -338,7 +350,7 @@ mod tests {
     #[test]
     fn prepare_without_references_succeeds_without_tool_items() {
         let workspace = tempdir().unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let turn = user_turn(&["hello"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
 
@@ -357,7 +369,7 @@ mod tests {
         let workspace = tempdir().unwrap();
         fs::write(workspace.path().join("first.txt"), "first").unwrap();
         fs::write(workspace.path().join("second.txt"), "second").unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let turn = user_turn(&["@first.txt @second.txt"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
         let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -365,11 +377,17 @@ mod tests {
 
         assert!(
             coordinator
-                .settle(started[&1], Ok("second output".to_string().into()))
+                .settle(
+                    started[&1],
+                    test_result(Ok("second output".to_string().into()))
+                )
                 .is_none()
         );
         let outcome = coordinator
-            .settle(started[&0], Ok("first output".to_string().into()))
+            .settle(
+                started[&0],
+                test_result(Ok("first output".to_string().into())),
+            )
             .unwrap();
         let MaterializationOutcome::Ready(snapshots) = outcome else {
             panic!("expected successful materialization");
@@ -403,16 +421,21 @@ mod tests {
             (0..2_001).map(|_| "x").collect::<Vec<_>>().join("\n"),
         )
         .unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let turn = user_turn(&["@many.txt"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
         let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
         let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
         for invocation in update.invocations {
-            assert!(scheduler.admit_user_materialization(invocation).is_ok());
+            scheduler.admit_user_materialization(invocation);
         }
 
-        let Some(SchedulerEvent::Started { item_id, .. }) = scheduler.next_event().await else {
+        let Some(SchedulerEvent::Started { item_id, .. }) = (loop {
+            let event = scheduler.next_event().await;
+            if !matches!(event, Some(SchedulerEvent::Prepared { .. })) {
+                break event;
+            }
+        }) else {
             panic!("expected read start");
         };
         assert!(scheduler.acknowledge_started(item_id));
@@ -439,7 +462,7 @@ mod tests {
         let workspace = tempdir().unwrap();
         fs::write(workspace.path().join("a.txt"), "a").unwrap();
         fs::write(workspace.path().join("b.txt"), "b").unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let mut turn = user_turn(&["@a.txt"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
 
@@ -453,11 +476,11 @@ mod tests {
 
         assert!(
             coordinator
-                .settle(first_id, Ok("a".to_string().into()))
+                .settle(first_id, test_result(Ok("a".to_string().into())))
                 .is_none()
         );
         let outcome = coordinator
-            .settle(second_id, Ok("b".to_string().into()))
+            .settle(second_id, test_result(Ok("b".to_string().into())))
             .unwrap();
         let MaterializationOutcome::Ready(snapshots) = outcome else {
             panic!("expected successful materialization");
@@ -492,7 +515,7 @@ mod tests {
         fs::write(workspace.path().join("file.txt"), "contents").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink("file.txt", workspace.path().join("alias.txt")).unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let turn = user_turn(&["@file.txt @alias.txt"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
 
@@ -504,7 +527,7 @@ mod tests {
     #[test]
     fn rejection_collects_parser_and_read_failures_in_textual_order() {
         let workspace = tempdir().unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let turn = user_turn(&["@../bad @missing.txt @directory @bytes.bin"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
         let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -512,16 +535,16 @@ mod tests {
 
         assert!(
             coordinator
-                .settle(started[&3], Err(ToolFailure::InvalidUtf8))
+                .settle(started[&3], test_result(Err(ToolFailure::InvalidUtf8)))
                 .is_none()
         );
         assert!(
             coordinator
-                .settle(started[&1], Err(ToolFailure::NotFound))
+                .settle(started[&1], test_result(Err(ToolFailure::NotFound)))
                 .is_none()
         );
         let outcome = coordinator
-            .settle(started[&2], Err(ToolFailure::NotAFile))
+            .settle(started[&2], test_result(Err(ToolFailure::NotAFile)))
             .unwrap();
 
         assert_eq!(
@@ -548,21 +571,30 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn canonical_workspace_escape_is_rejected_without_scheduling_a_read() {
+    #[tokio::test]
+    async fn canonical_workspace_escape_is_rejected_before_gate_admission() {
         let workspace = tempdir().unwrap();
         let outside = tempdir().unwrap();
         fs::write(outside.path().join("secret.txt"), "secret").unwrap();
         std::os::unix::fs::symlink(outside.path(), workspace.path().join("escape")).unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let turn = user_turn(&["@escape/secret.txt"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
 
         let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
 
-        assert!(update.invocations.is_empty());
+        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
+        for invocation in update.invocations {
+            scheduler.admit_user_materialization(invocation);
+        }
+        let Some(SchedulerEvent::Finished {
+            item_id, result, ..
+        }) = scheduler.next_event().await
+        else {
+            panic!("workspace escape must fail without reaching the gate");
+        };
         assert_eq!(
-            update.outcome,
+            coordinator.settle(item_id, result),
             Some(MaterializationOutcome::Rejected(vec![
                 crate::agent::protocol::FileReferenceFailure {
                     token: "@escape/secret.txt".to_string(),
@@ -576,14 +608,17 @@ mod tests {
     fn call_limit_rejects_excess_unique_paths_without_partial_snapshots() {
         let workspace = tempdir().unwrap();
         fs::write(workspace.path().join("a.txt"), "a").unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let turn = user_turn(&["@a.txt @b.txt"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
         let update = coordinator.prepare(&turn, &resolver, &limits(1));
         let item_id = one_started_item(update.invocations);
 
         let outcome = coordinator
-            .settle(item_id, Ok("secret contents".to_string().into()))
+            .settle(
+                item_id,
+                test_result(Ok("secret contents".to_string().into())),
+            )
             .unwrap();
 
         assert_eq!(
@@ -600,14 +635,14 @@ mod tests {
         let workspace = tempdir().unwrap();
         fs::write(workspace.path().join("a.txt"), "a").unwrap();
         fs::write(workspace.path().join("b.txt"), "b").unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let mut turn = user_turn(&["@a.txt"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
         let first = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
         let first_id = one_started_item(first.invocations);
 
         let first_outcome = coordinator
-            .settle(first_id, Ok("x".repeat(256 * 1024).into()))
+            .settle(first_id, test_result(Ok("x".repeat(256 * 1024).into())))
             .unwrap();
         assert!(matches!(first_outcome, MaterializationOutcome::Ready(_)));
 
@@ -617,7 +652,7 @@ mod tests {
         let second = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
         let second_id = one_started_item(second.invocations);
         let outcome = coordinator
-            .settle(second_id, Ok("y".to_string().into()))
+            .settle(second_id, test_result(Ok("y".to_string().into())))
             .unwrap();
 
         assert_eq!(
@@ -632,7 +667,7 @@ mod tests {
     #[test]
     fn cancellation_wins_over_other_failures_without_rejecting_the_turn() {
         let workspace = tempdir().unwrap();
-        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let resolver = crate::agent::projection::test_registry_at(workspace.path());
         let turn = user_turn(&["@missing.txt @cancelled.txt"]);
         let mut coordinator = MaterializationCoordinator::new(turn.id);
         let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -640,11 +675,11 @@ mod tests {
 
         assert!(
             coordinator
-                .settle(started[&0], Err(ToolFailure::NotFound))
+                .settle(started[&0], test_result(Err(ToolFailure::NotFound)))
                 .is_none()
         );
         let outcome = coordinator
-            .settle(started[&1], Err(ToolFailure::Cancelled))
+            .settle(started[&1], test_result(Err(ToolFailure::Cancelled)))
             .unwrap();
 
         assert_eq!(outcome, MaterializationOutcome::Cancelled);

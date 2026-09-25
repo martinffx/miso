@@ -6,7 +6,8 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const MAX_COMMAND_BYTES: usize = 4 * 1024;
 const MAX_TIMEOUT_MS: u64 = 600_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ShellOutputChunk {
     Stdout(String),
     Stderr(String),

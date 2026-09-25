@@ -78,7 +78,6 @@ async fn resolve_startup_state(
     config: &miso::config::Config,
     auth_path: &std::path::Path,
     auth_store: &miso::auth::AuthStore,
-    shell: std::path::PathBuf,
 ) -> std::io::Result<(
     miso::provider::factory::ActiveProvider,
     miso::agent::types::CallSettings,
@@ -86,13 +85,8 @@ async fn resolve_startup_state(
     let resolved_auth = miso::auth::resolve_credentials_for_startup(config, auth_store, auth_path)
         .await
         .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
-    let provider = miso::provider::factory::build_provider_with_shell(
-        config,
-        &resolved_auth,
-        auth_path,
-        shell,
-    )
-    .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
+    let provider = miso::provider::factory::build_provider(config, &resolved_auth, auth_path)
+        .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
     let initial_settings = miso::agent::types::CallSettings {
         model: config.model.clone(),
         reasoning_effort: config.reasoning_effort,
@@ -259,12 +253,7 @@ fn main() -> std::io::Result<()> {
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     let (provider, initial_settings) = runtime
-        .block_on(resolve_startup_state(
-            &config,
-            &auth_path,
-            &auth_store,
-            shell.clone(),
-        ))
+        .block_on(resolve_startup_state(&config, &auth_path, &auth_store))
         .map_err(|e| {
             tracing::error!(error = %e, "failed to resolve startup state");
             e
@@ -443,14 +432,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let (_provider, settings) = resolve_startup_state(
-            &config,
-            &path,
-            &auth_store,
-            std::path::PathBuf::from("/bin/sh"),
-        )
-        .await
-        .unwrap();
+        let (_provider, settings) = resolve_startup_state(&config, &path, &auth_store)
+            .await
+            .unwrap();
 
         assert_eq!(settings.model, "moonshotai/kimi-k2.6");
         assert_eq!(settings.reasoning_effort, Some(Effort::High));
@@ -466,14 +450,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let err = resolve_startup_state(
-            &config,
-            &path,
-            &AuthStore::default(),
-            std::path::PathBuf::from("/bin/sh"),
-        )
-        .await
-        .unwrap_err();
+        let err = resolve_startup_state(&config, &path, &AuthStore::default())
+            .await
+            .unwrap_err();
 
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(

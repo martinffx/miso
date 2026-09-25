@@ -1,6 +1,89 @@
-use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure, WriteArguments};
+use crate::tool::{
+    GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
+    WorkspaceResolver,
+};
+use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct WriteArguments {
+    pub(crate) path: String,
+    pub(crate) content: String,
+}
+
+impl WriteArguments {
+    pub(crate) fn validate(&self) -> Result<(), ToolFailure> {
+        if self.path.trim().is_empty() || self.content.len() > 1024 * 1024 {
+            Err(ToolFailure::InvalidArguments)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub struct WriteTool {
+    definition: ToolDefinition,
+    resolver: WorkspaceResolver,
+}
+
+impl WriteTool {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
+        Ok(Self {
+            definition: write_definition(),
+            resolver: WorkspaceResolver::new(root)?,
+        })
+    }
+}
+
+pub(crate) fn write_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "write".into(),
+        description: "Create or replace a UTF-8 text file in the workspace.".into(),
+        eligibility: ToolEligibility::NonPlanModes,
+        parameters: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "content": { "type": "string" }
+            },
+            "required": ["path", "content"]
+        }),
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for WriteTool {
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(
+        &self,
+        arguments: Value,
+        mut context: ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let arguments: WriteArguments = serde_json::from_value(arguments)
+            .map_err(|_| ToolError::failure("invalid_arguments", "invalid write arguments"))?;
+        arguments.validate()?;
+        context.check_cancelled()?;
+        let path = self.resolver.resolve(&arguments.path)?;
+        let mut gate = GateRequest::new(json!(arguments));
+        gate.exclusive_resource = Some(path.mutation_key().to_path_buf());
+        context.permission(gate).await?;
+        let cancellation = context.cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            write_file_with_cancellation(&arguments, &path, &cancellation).map(ToolOutput::from)
+        })
+        .await
+        .map_err(|error| ToolError::failure("io", error.to_string()))?
+        .map_err(ToolError::from)
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn write_file(
@@ -51,8 +134,9 @@ pub(crate) fn write_file_with_cancellation(
 
 #[cfg(test)]
 mod tests {
+    use super::WriteArguments;
     use super::{write_file, write_file_with_cancellation};
-    use crate::tool::{ToolCancellation, ToolFailure, WorkspaceResolver, WriteArguments};
+    use crate::tool::{ToolCancellation, ToolFailure, WorkspaceResolver};
     use std::fs;
     use tempfile::tempdir;
 

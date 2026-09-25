@@ -1,0 +1,443 @@
+{
+  "feature": "centralized-tool-interface",
+  "spec": "docs/specs/2026-09-25-centralized-tool-interface/design.md",
+  "goal": "Unify read, write, edit, shell, and user-requested File Reference reads behind one registry, execution contract, gate, and durable result format, with readiness-based scheduling and one shared execution limit.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Prove the interface with existing tools",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Establish the minimum shared contract",
+          "depends_on": [],
+          "inputs": [
+            "design.md: API Design and Execution Context and Runtime",
+            "Existing cancellation, scheduler events, and shell results"
+          ],
+          "description": "Define Tool, owned ToolDefinition, eligibility metadata, ToolContext, ToolOutput, ToolError, and the common terminal result. Context exposes only identity, cancellation, bounded progress, and an execution gate accepting canonical arguments, optional approval details, and an optional exclusive resource key. Tools receive no mutable Session access. Preserve commit-aware cancellation. Keep the contract provisional until read and shell exercise it. Use existing dependencies; no service container, configurable scheduling framework, renderer registry, MCP implementation, or compatibility decoder. Groups are ordered collections without group traits or execution behavior. The Agent owns approval and durable lifecycle decisions; the scheduler owns readiness-based admission, shared concurrency, and resource exclusion. The gate connects these responsibilities. Before the gate, allow only local validation and resolution; external calls and user interaction happen after admission. Miso-owned implementations and future MCP adapters obey this contract; remote tools do not receive ToolContext. Preserve source-hash metadata in the common read result path. Do not add file-effect tracking.",
+          "files": {
+            "create": [
+              "src/tool/protocol.rs",
+              "src/tool/context.rs"
+            ],
+            "modify": [
+              "src/tool/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Distinguish success, failure, denial, cancellation before execution, and interruption with partial output",
+              "Preserve commit-aware cancellation semantics"
+            ],
+            "acceptance": [
+              "Domain error codes require no central enum extension",
+              "Shared contract uses one async execute method and no prepare method",
+              "No new dependencies or speculative extension machinery"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Implement registry registration and validation",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Existing ToolCatalog schema compilation",
+            "design.md: US-1"
+          ],
+          "description": "Replace the fixed catalog with entries coupling owned definitions, compiled validators, and implementations. Support individual registration and atomic ordered bulk registration. Keep typed decoding inside implementations. Accept runtime-supplied names and schemas.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/catalog.rs",
+              "src/tool/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Individual and grouped registration preserve supplied order",
+              "Runtime-supplied names and schemas validate",
+              "Duplicate names within a group or against existing entries reject the entire submission",
+              "Invalid schemas reject the entire submission"
+            ],
+            "acceptance": [
+              "Registry contents are unchanged after any rejected registration",
+              "Advertisement and execution use the same registered definition"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Implement read against the contract",
+          "depends_on": [
+            "T1",
+            "T2"
+          ],
+          "inputs": [
+            "Existing read argument rules, WorkspaceResolver, and read_file"
+          ],
+          "description": "Add the read implementation in its existing module. Decode and resolve inside execute, await the gate, and invoke the existing bounded reader on the blocking pool. Inject the workspace dependency during construction. Use a small test runtime to exercise the gate, not a second production orchestrator. Introduce a runtime-defined test tool early to exercise the same interface. Every read reads fresh contents and computes its source hash; preserve both text and hash in the common output for model-requested reads and File References.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/read.rs",
+              "src/tool/catalog.rs",
+              "src/tool/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Adapt existing read tests for schema and semantic rejection, workspace confinement, and bounded output",
+              "Cancellation prevents an unstarted read",
+              "No file read occurs before permission",
+              "Register and execute a runtime-defined test tool through the shared contract",
+              "Repeated reads observe changed file contents and compute the corresponding source hash"
+            ],
+            "acceptance": [
+              "Reuse the existing reader and workspace safeguards",
+              "Contract is exercised by a real built-in and a runtime-defined implementation"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Adapt the scheduler to gated invocations",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "Existing execution queues, mutation exclusion, UserMaterialization priority, cancellation, and started-event acknowledgement"
+          ],
+          "description": "Replace file/shell invocation branches with common futures and readiness-based admission. Remove execution phases and Provider-order admission barriers: a ready call can pass earlier unready or approval-blocked calls. Retain the admission/checkpoint handshake: successful Agent checkpoint acknowledgement releases the gate. All executing tools share tools.limits.concurrent_tools, preserving its configured value and default of four; remove the shell-only limit of 20. Calls waiting for approval or scheduler admission consume no execution slots or exclusive resources. Resolved mutation keys prevent simultaneous same-target mutations, but a later ready mutation may run before an earlier approval-blocked one. Preserve UserMaterialization priority for available capacity without preempting running work or commits. Reuse existing cancellation and progress facilities.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/scheduler.rs",
+              "src/tool/context.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Ready calls of different tool kinds bypass earlier unready calls without phase barriers",
+              "All tool kinds share concurrent_tools, including shell and UserMaterialization reads",
+              "Later ready same-target mutations bypass approval-blocked mutations; active same-target mutations and aliases never overlap",
+              "UserMaterialization reads have priority for available capacity without preemption",
+              "Withholding checkpoint acknowledgement prevents action",
+              "Approval batches larger than the configured limit form without consuming slots or resource reservations",
+              "Cancellation, failure, and panic settle invocations and release capacity"
+            ],
+            "acceptance": [
+              "Every admitted invocation settles once",
+              "Readiness determines admission; Provider order determines neither execution dependencies nor phase barriers",
+              "One shared execution limit and same-target mutation exclusion",
+              "No separate gate orchestrator or arbitrary scheduling-group framework"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Exercise approval and progress with shell",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Existing shell parser, runner, output capture, and cleanup tests"
+          ],
+          "description": "Implement shell in its existing module, injecting Workspace Root and interpreter. Resolve canonical input once, retain it across the gate await, and execute exactly the reviewed command, timeout, root, and interpreter. Adapt the existing runner to shared progress and terminal output while preserving process management and capture algorithms. Process exit status, timeout, truncation, and captured streams remain structured result data; nonzero exit remains a completed process outcome. Resolve contract gaps exposed by read and shell before migrating other consumers.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/shell.rs",
+              "src/agent/tools/shell.rs",
+              "src/agent/tools/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Reuse runner tests for timeout, spawn failure, output bounds, and process cleanup",
+              "Reviewed execution facts remain immutable across approval",
+              "Denial never spawns a process",
+              "Cancellation preserves partial output",
+              "Map runner outcomes into common results, including completed nonzero exits"
+            ],
+            "acceptance": [
+              "Existing shell execution engine is reused",
+              "Shared contract supports approval and bounded progress without shell branches in dispatch"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Adapt write and edit and expose built-in groups",
+          "depends_on": [
+            "T3",
+            "T4"
+          ],
+          "inputs": [
+            "Existing mutation functions, argument validation, resolved mutation keys, and commit boundary"
+          ],
+          "description": "Implement typed decoding, resolution, and gate requests in the existing tool modules. Call existing mutation functions on the blocking pool after permission. Preserve atomicity and cancellation behavior. Expose ordered file and shell collections from existing module entry points; do not add a grouping module. File registration order is read, write, edit; shell registers independently.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/write.rs",
+              "src/tool/edit.rs",
+              "src/tool/catalog.rs",
+              "src/tool/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Adapt existing mutation and invalid-edit tests",
+              "Same-target mutations and aliases resolving to the same mutation key never execute simultaneously; a later ready call may pass an earlier approval-blocked call",
+              "Cancellation before commit prevents mutation",
+              "Cancellation after commit retains success",
+              "File group registration yields read, write, edit in order"
+            ],
+            "acceptance": [
+              "Existing mutation algorithms and safeguards are reused",
+              "No requested mutation occurs before gate permission",
+              "Groups use the same registry API as individual tools"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Integrate the Agent and durable lifecycle",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Use the registry for call assembly and advertisement",
+          "depends_on": [
+            "T2",
+            "T5",
+            "T6"
+          ],
+          "inputs": [
+            "ToolCallAssembly, Prompt Projection, Responses tool construction, and Agent startup",
+            "MaterializationCoordinator and User Turn File Reference submission"
+          ],
+          "description": "Assemble built-ins before Agent execution and pass the registry into the core Agent entry point. Adjust existing wrappers only where necessary; avoid another parallel entry-point family. Use the registry for schema validation, eligibility, execution lookup, and Provider definitions. Preserve argument limits, call limits, correlation, and duplicate-event handling. Snapshot eligibility per Provider call. Plan Mode advertises read; code and custom Modes advertise all current built-ins through registration metadata. Remove Provider-owned catalog construction and special shell advertisement. Remove obsolete shell plumbing only where this change makes it unused. Keep original completed arguments separate from canonical gate arguments for duplicate detection; the first completed arguments remain authoritative. Ignore later completions without user-facing errors, changed approvals, or repeat execution; log identical duplicates at debug and conflicting duplicates at warning with correlation identifiers but no raw arguments. Route User Turn File Reference reads through the same registered read implementation, execution gate, and result format as model-requested reads. Preserve User Turn ownership, scheduling priority, cancellation isolation, transactional submission, fresh reads, and source hashes. User-requested reads remain independent of Provider approval batches. Preserve existing snapshot deduplication and ordinary read-result projection; do not add file-effect metadata or new invalidation policies. Maintain deterministic history order and correlation independently of execution order.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/projection.rs",
+              "src/provider/responses_client.rs",
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs",
+              "src/provider/factory.rs",
+              "src/main.rs",
+              "tests/agent_loop.rs",
+              "src/agent/materialization.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Extend runtime-defined tool coverage through advertisement and Agent execution",
+              "Adapt Mode filtering, malformed and oversized arguments, call limits, duplicate events, conflicting completions, and incomplete-call tests",
+              "Verify deterministic definitions on both Provider backends",
+              "Both @path and model-requested reads use the registered reader and gate",
+              "A subsequent read after a shell mutation returns fresh contents and source hash",
+              "User-requested reads retain priority, cancellation isolation, and transactional submission failures",
+              "Existing File Reference deduplication and ordinary read-result projection remain intact",
+              "History and call correlation remain deterministic when execution completes out of order"
+            ],
+            "acceptance": [
+              "Registry assembly order is read, write, edit, shell",
+              "Adding the test tool requires no shared tool-name dispatch branch",
+              "Provider advertisement and execution use the same registry",
+              "File Reference materialization has no separate file-reading implementation and does not join Provider approval batches"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Coordinate generic approval and checkpoint decisions",
+          "depends_on": [
+            "T4",
+            "T7"
+          ],
+          "inputs": [
+            "Existing approval commands, response assembly, and persistence boundaries"
+          ],
+          "description": "Replace shell-specific approval bookkeeping with tool-supplied approval requests. The Agent forms one ordered batch after response assembly and after each invocation has reached its gate or settled. Require all approval decisions plus the existing explicit execution command. Persist decisions before committing them in memory. Persist the running boundary before acknowledging scheduler admission. Failed, denied, and cancelled calls cannot block the remaining batch. Keep approvals and durable lifecycle in the Agent and scheduling in the scheduler. Nonapproval calls become runnable as soon as their own gate requirements are met, including during Provider streaming, batch assembly, and review. Approval-required calls still wait for all decisions and the explicit batch start command. Waiting for approval must not reserve a slot or mutation target, or block later calls.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/protocol.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Adapt existing approval-persistence, denial, and cancellation tests",
+              "An approval batch larger than concurrent_tools forms and executes without deadlock",
+              "Nonapproval calls run during streaming and batch review while approval-required calls wait for all decisions and the explicit start command",
+              "Validation failure during assembly unblocks remaining calls",
+              "Repeated execution requests do not repeat actions",
+              "Persistence failure prevents side effects"
+            ],
+            "acceptance": [
+              "Denied calls never execute",
+              "No gate opens before required durable checkpoint and approval",
+              "No duplicated approval/admission state machine"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Cut over durable Tool Items and result projection",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "Existing Session validation, recovery, storage, and continuation projection"
+          ],
+          "description": "Store correlation, arguments, approval facts and decisions, lifecycle, and the common terminal result. Add a required tool-record format marker, including for unfinished calls. Remove old file-text and shell-result decoding. Generalize lifecycle transitions and recovery without tool-name checks. Recovery settles open work without execution or restored authority. Project model-facing results and structured data without UI metadata. Valid history remains usable without its implementation. Complete the coordinated consumer cutover with T10 before requiring the full suite to pass; do not build temporary compatibility machinery to preserve task boundaries. Tasks are implementation units, not necessarily separate commits. Include User Turn Tool Items and preserve read source hashes in the common result path. Replay and projection retain the existing File Reference behavior without rereading files or requiring the implementation.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/session_runtime.rs",
+              "src/session_store.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/projection.rs",
+              "src/agent/materialization.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Adapt lifecycle and persistence tests for common results",
+              "Explicit and latest-session loading clearly reject incompatible tool records, including unfinished records",
+              "Validate status/result consistency and reject duplicate settlement",
+              "Replay valid results without the implementation registered",
+              "Recover each open state without action or restored authority",
+              "Exclude UI metadata from Provider results",
+              "User Turn File Reference results and source hashes persist and replay through the common format"
+            ],
+            "acceptance": [
+              "Rejected records are not migrated, rewritten, or deleted",
+              "Sessions without Tool Items remain readable",
+              "New-format history is self-contained"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Update existing UI consumers",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "Approval component, tool cards, live output, and Session event handling"
+          ],
+          "description": "Consume generic approval facts, progress, and results. Provide a plain fallback for arbitrary tools and retain current shell review and output presentation through optional presentation metadata. Reuse existing bounds, sanitization, and draw coalescing. Clear progress on settlement and Session changes. Do not introduce a renderer registry or new interactive flows.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/agent_events.rs",
+              "src/ui/realm/components/approval.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Adapt existing UI tests and fixtures",
+              "Render an unknown tool without specialized presentation",
+              "Preserve shell review fidelity and stdout/stderr presentation",
+              "Verify bounded progress, terminal sanitization, stale-event handling, and progress cleanup",
+              "Render stored results without registry membership"
+            ],
+            "acceptance": [
+              "Generic fallback works for every registered tool",
+              "Existing shell review surface is preserved",
+              "Progress stays ephemeral"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Verify and document",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Complete acceptance checks and remove obsolete paths",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "Existing regression suites",
+            "design.md: Validation checklist"
+          ],
+          "description": "Extend the early runtime-defined tool test through persistence, continuation, and replay after removal. Reuse existing coverage for process cleanup, commit races, shutdown, and Session switching; add tests only for uncovered guarantees. Remove obsolete dispatch/result adapters within files already changed by T1-T10. Update documentation for the common interface and deliberate stored-format break. Avoid unrelated cleanup. The plan is the source of task details and beads tracks execution state. Document readiness-based admission, the shared concurrency limit, same-target mutation exclusion without Provider-order guarantees, and the shared reader for both request origins. Replace obsolete phase/order regression expectations with the approved scheduling behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "tests/agent_loop.rs",
+              "README.md",
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "src/provider/CONTEXT.md",
+              "src/ui/CONTEXT.md",
+              "src/tool/catalog.rs",
+              "src/tool/context.rs",
+              "src/tool/protocol.rs",
+              "src/tool/scheduler.rs",
+              "src/tool/mod.rs",
+              "src/tool/read.rs",
+              "src/tool/write.rs",
+              "src/tool/edit.rs",
+              "src/agent/shell.rs",
+              "src/agent/tools/shell.rs",
+              "src/agent/tools/mod.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/protocol.rs",
+              "src/agent/types.rs",
+              "src/agent/session_runtime.rs",
+              "src/session_store.rs",
+              "src/agent/projection.rs",
+              "src/provider/responses_client.rs",
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs",
+              "src/provider/factory.rs",
+              "src/main.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/agent_events.rs",
+              "src/ui/realm/components/approval.rs",
+              "src/agent/materialization.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Runtime-defined tool completes advertisement, execution, persistence, continuation, and replay after removal",
+              "Existing cleanup, commit-race, shutdown, and Session-switching regressions pass",
+              "Readiness-based mixed-tool scheduling, shared capacity, same-target exclusion, and both read origins satisfy the revised design",
+              "cargo check",
+              "cargo test",
+              "cargo fmt --check",
+              "cargo clippy --all-targets --all-features -- -D warnings"
+            ],
+            "acceptance": [
+              "Shared execution and lifecycle contain no built-in-name dispatch branches",
+              "Every design acceptance scenario has coverage without duplicated suites",
+              "Documentation describes the common interface and explicit legacy-format rejection",
+              "No unrelated cleanup or unrequested tool implementations"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

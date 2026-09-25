@@ -781,10 +781,18 @@ impl<T: MisoTerminal> Model<T> {
                 self.refresh_status();
                 self.redraw = true;
             }
-            UiMsg::Agent(AgentEvent::ShellOutput {
+            UiMsg::Agent(AgentEvent::ToolProgress {
                 tool_item_id,
-                chunks,
+                progress,
             }) => {
+                let chunks = progress
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.get("chunks"))
+                    .and_then(|value| serde_json::from_value(value.clone()).ok())
+                    .unwrap_or_else(|| {
+                        vec![crate::agent::shell::ShellOutputChunk::Stdout(progress.text)]
+                    });
                 let running = self.latest_session.as_ref().is_some_and(|session| {
                     session.turns().iter().any(|turn| matches!(turn,
                         Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
@@ -2876,22 +2884,28 @@ mod tests {
                     ReasoningItemStatus::Completed,
                 )),
                 Item::Tool(ToolItem {
+                                        format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,                    id: uuid::Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "bash".to_string(),
                     status: ToolItemStatus::Failed,
                     input: "pnpm test auth".to_string(),
-                    output: Some("FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string()),
+                    output: (Some("FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string())).map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Failed, text)),
                 }),
                 Item::Tool(ToolItem {
+                                        format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     source_sha256: None,                    id: uuid::Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "apply_patch".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "session guard".to_string(),
-                    output: Some("- reject before optional auth\n+ allow optional auth routes\n context line".to_string()),
+                    output: (Some("- reject before optional auth\n+ allow optional auth routes\n context line".to_string())).map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)),
                 }),
                 Item::Response(ResponseItem {
                     id: uuid::Uuid::new_v4(),
@@ -5104,6 +5118,9 @@ mod tests {
             TurnStatus::AwaitingToolResponse,
             vec![
                 Item::Tool(ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     id: first_id,
                     source_sha256: None,
                     provider_item_id: None,
@@ -5114,6 +5131,9 @@ mod tests {
                     output: None,
                 }),
                 Item::Tool(ToolItem {
+                    format: crate::agent::types::ToolRecordFormat::V1,
+                    canonical_arguments: None,
+                    approval: None,
                     id: second_id,
                     source_sha256: None,
                     provider_item_id: None,
@@ -5136,19 +5156,17 @@ mod tests {
                 calls: vec![
                     ApprovalCall {
                         tool_item_id: first_id,
-                        command: "printf first".to_string(),
-                        timeout_ms: 50,
+                        name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
                         decision: ApprovalDecision::Awaiting,
                     },
                     ApprovalCall {
                         tool_item_id: second_id,
-                        command: "printf second".to_string(),
-                        timeout_ms: 120_000,
+                        name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
                         decision: ApprovalDecision::Awaiting,
                     },
                 ],
-                workspace_root: "/workspace".to_string(),
-                shell: "/bin/sh".to_string(),
             },
         ))));
         model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
@@ -5169,19 +5187,17 @@ mod tests {
                 calls: vec![
                     ApprovalCall {
                         tool_item_id: first_id,
-                        command: "printf first".to_string(),
-                        timeout_ms: 50,
+                        name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
                         decision: ApprovalDecision::Approved,
                     },
                     ApprovalCall {
                         tool_item_id: second_id,
-                        command: "printf second".to_string(),
-                        timeout_ms: 120_000,
+                        name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
                         decision: ApprovalDecision::Denied,
                     },
                 ],
-                workspace_root: "/workspace".to_string(),
-                shell: "/bin/sh".to_string(),
             },
         ))));
         model.update(UiMsg::ApprovalConfirm);
@@ -5198,6 +5214,9 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::AwaitingToolResponse,
             vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
                 id: tool_item_id,
                 source_sha256: None,
                 provider_item_id: None,
@@ -5218,12 +5237,10 @@ mod tests {
             ApprovalBatch {
                 calls: vec![ApprovalCall {
                     tool_item_id,
-                    command: "printf hello".to_string(),
-                    timeout_ms: 50,
+                    name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf hello".to_string(),"timeout_ms":50,"workspace_root":"/agent-workspace".to_string(),"shell":"/bin/agent-shell".to_string()}) },
                     decision: ApprovalDecision::Awaiting,
                 }],
-                workspace_root: "/agent-workspace".to_string(),
-                shell: "/bin/agent-shell".to_string(),
             },
         ))));
         model.view().unwrap();
@@ -5282,8 +5299,11 @@ mod tests {
     #[test]
     fn shell_output_is_ignored_after_the_tool_settles() {
         let tool_id = uuid::Uuid::new_v4();
-        let shell_item = |status, output| {
+        let shell_item = |status, output: Option<String>| {
             Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
                 id: tool_id,
                 source_sha256: None,
                 provider_item_id: None,
@@ -5291,7 +5311,7 @@ mod tests {
                 name: "shell".to_string(),
                 status,
                 input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
-                output,
+                output: output.map(|text| crate::agent::types::fixture_tool_result(status, text)),
             })
         };
         let mut running = Session::default();
@@ -5304,15 +5324,21 @@ mod tests {
                 .unwrap();
 
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
-        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+        model.update(UiMsg::Agent(AgentEvent::ToolProgress {
             tool_item_id: tool_id,
-            chunks: vec![ShellOutputChunk::Stdout("hello".to_string())],
+            progress: crate::tool::context::ToolProgress {
+                text: "hello".into(),
+                data: None,
+            },
         }));
         assert!(model.shell_output.contains_key(&tool_id));
         assert!(model.shell_output_projection_dirty);
-        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+        model.update(UiMsg::Agent(AgentEvent::ToolProgress {
             tool_item_id: tool_id,
-            chunks: vec![ShellOutputChunk::Stdout("hello again".to_string())],
+            progress: crate::tool::context::ToolProgress {
+                text: "hello again".into(),
+                data: None,
+            },
         }));
         assert!(model.shell_output_projection_dirty);
         model.view().unwrap();
@@ -5323,13 +5349,83 @@ mod tests {
             TurnStatus::Finalized,
             vec![shell_item(
                 ToolItemStatus::Completed,
-                Some(r#"{"status":"completed","stdout":"hello","stderr":"","exit_code":0,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string()),
+                Some("hello".to_string()),
             )],
         ));
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
-        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+        model.update(UiMsg::Agent(AgentEvent::ToolProgress {
             tool_item_id: tool_id,
-            chunks: vec![ShellOutputChunk::Stdout("late".to_string())],
+            progress: crate::tool::context::ToolProgress {
+                text: "late".into(),
+                data: None,
+            },
+        }));
+
+        assert!(!model.shell_output.contains_key(&tool_id));
+    }
+    #[test]
+    fn generic_progress_is_coalesced_and_ignored_after_settlement() {
+        let tool_id = uuid::Uuid::new_v4();
+        let shell_item = |status, output: Option<String>| {
+            Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
+                id: tool_id,
+                source_sha256: None,
+                provider_item_id: None,
+                call_id: None,
+                name: "remote_action".to_string(),
+                status,
+                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
+                output: output.map(|text| crate::agent::types::fixture_tool_result(status, text)),
+            })
+        };
+        let mut running = Session::default();
+        running.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![shell_item(ToolItemStatus::Running, None)],
+        ));
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
+        model.update(UiMsg::Agent(AgentEvent::ToolProgress {
+            tool_item_id: tool_id,
+            progress: crate::tool::context::ToolProgress {
+                text: "hello".into(),
+                data: None,
+            },
+        }));
+        assert!(model.shell_output.contains_key(&tool_id));
+        assert!(model.shell_output_projection_dirty);
+        model.update(UiMsg::Agent(AgentEvent::ToolProgress {
+            tool_item_id: tool_id,
+            progress: crate::tool::context::ToolProgress {
+                text: "hello again".into(),
+                data: None,
+            },
+        }));
+        assert!(model.shell_output_projection_dirty);
+        model.view().unwrap();
+        assert!(!model.shell_output_projection_dirty);
+
+        let mut settled = Session::default();
+        settled.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![shell_item(
+                ToolItemStatus::Completed,
+                Some("hello".to_string()),
+            )],
+        ));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
+        model.update(UiMsg::Agent(AgentEvent::ToolProgress {
+            tool_item_id: tool_id,
+            progress: crate::tool::context::ToolProgress {
+                text: "late".into(),
+                data: None,
+            },
         }));
 
         assert!(!model.shell_output.contains_key(&tool_id));

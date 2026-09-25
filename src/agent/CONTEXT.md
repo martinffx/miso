@@ -99,7 +99,7 @@ One Provider-requested Shell Tool invocation, represented by a Tool Item and cor
 _Avoid_: Shell session, background job.
 
 **Approval Batch**:
-The immutable Agent-owned DTO for Shell Calls emitted by one Provider response, including item identities, canonical commands, timeouts, decisions, Workspace Root, and resolved shell. The UI reviews this data before approved calls execute.
+The immutable Agent-owned review data for approval-required calls emitted by one Provider response. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter. The batch forms after response assembly and after every invocation reaches its gate or settles. All decisions and an explicit execution command are required before approved calls become runnable.
 _Avoid_: Provider stream, permission policy.
 
 **Tool Answer**:
@@ -150,10 +150,13 @@ _Avoid_: Turn, Item.
 - After an accepted Provider stream fails or ends unexpectedly, cancel only Provider tool work, drain committing mutations, and interrupt the previous Assistant Turn. User-requested reads continue; the next durably Ready batch submits automatically. Pre-acceptance failure retains Ready snapshots without an automatic retry loop.
 - Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration. Emit the cleaned snapshot before the ordered session-scoped restoration batch. Remove records only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
 - Each new User Turn reads its files and stores full bounded snapshots with whole-source hashes. Prompt Projection omits a user-owned native pair only if the latest included snapshot for its normalized path matches hash, read options, and output. A → B → A emits all versions; distinct paths and Sessions remain separate. Provider write/edit activity invalidates affected paths, or all paths for an unknown target. Legacy unhashed snapshots emit normally. Replay requires no filesystem access.
-- Stored `Awaiting Tool Response` turns recover as `Interrupted` on startup or session switch. Only open `Pending` or `Running` tool items are marked `Cancelled`; terminal tool items keep their status and output.
-- A Shell Call moves from `AwaitingApproval` through durable `Approved` authority before it can run. Restoring an awaiting, approved, or running Shell Call records a structured `Interrupted` result and never preserves execution authority.
+- Stored open Assistant Turns recover as `Interrupted` on startup or session switch. Unstarted Tool Items become `Cancelled`; running items become `Interrupted`. Terminal items retain their common result. Recovery never executes tools.
+- Approval-required calls move from `AwaitingApproval` through durable `Approved` authority before they run. Recovery never restores execution authority.
 - An approval decision commits in memory only after its Session Record is durably written. A persistence failure retains the previous decision and permits retry.
-- Open Tool Item states are valid only inside an active Assistant Turn. Approval-only lifecycle states belong to Shell Calls and are rejected on other tool kinds during Session validation.
+- Open Provider Tool Items are valid only inside an active Assistant Turn. Approval states require stored approval facts, regardless of tool name.
+- Tool execution uses one registry, gate, and terminal result. Calls without approval requirements can run during Provider streaming and batch review. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
+- Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and do not join Provider approval batches.
+- Every stored Tool Item requires `miso-tool-v1`, even when unfinished. Incompatible records fail loading without migration or deletion; valid results remain usable without a registered implementation.
 - `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
 
 ## Diagram

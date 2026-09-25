@@ -61,8 +61,10 @@ Environment variables can override supported scalar settings:
 
 `file_reference_git_timeout_ms` limits the background `git status` used to rank File References. It defaults to `2000`; if Git does not finish in time, File References remain available without Git-change ranking.
 
-`tools.limits` bounds provider-controlled tool workloads. All values must be greater
-than zero; omitted values use the defaults shown above.
+`tools.limits` bounds tool workloads. All values must be greater than zero;
+omitted values use the defaults shown above. `concurrent_tools` is the shared
+execution limit for file tools, shell, and user-requested `@path` reads. Approval
+and admission waits consume no execution slots.
 
 ## Prompt Modes
 
@@ -144,6 +146,31 @@ text files and `edit` replaces one exact match (or all matches when requested).
 Plan Mode advertises `read` only. Code Mode and custom Modes advertise all three
 file tools plus `shell`. Tool calls and outputs are retained in the Session and Miso automatically
 continues the Assistant Turn after requested tools settle.
+
+One registry supplies both Provider definitions and executable implementations.
+File tools register in `read`, `write`, `edit` order; shell registers independently.
+Ready calls can run while other calls await approval. Calls do not execute in
+Provider order: a later ready mutation can pass an earlier approval-blocked one.
+Mutations to the same resolved target never run simultaneously. User-requested
+reads have priority for available capacity, without preempting running work.
+Both `@path` references and model-requested reads use the same registered reader
+and read fresh contents with a source hash.
+
+Tool authors implement `Tool::definition` and one async `Tool::execute` method,
+then register an implementation with `ToolRegistry::register` or an ordered
+collection with `register_all`. Bulk registration rejects duplicate names and
+invalid schemas atomically. Implementations receive their dependencies at
+construction, validate and resolve arguments locally, then await
+`ToolContext::permission` before any requested action. The gate waits for any
+approval, scheduler admission, and the Agent's durable execution checkpoint.
+Tools return a common result and may report bounded ephemeral progress.
+
+Stored Tool Items require the `miso-tool-v1` format marker, including unfinished
+calls. Sessions with older tool records fail to load with a format error; Miso
+does not migrate, rewrite, or delete them. Sessions without Tool Items remain
+readable. Valid results replay even when their implementation is no longer
+registered. Recovery cancels unstarted calls and interrupts running calls without
+rerunning them or restoring execution authority.
 
 The `shell` tool runs a canonicalized command once from the Workspace Root: the
 Git worktree root, or the canonical launch directory outside Git. Miso resolves a

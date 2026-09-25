@@ -32,8 +32,11 @@ _Avoid_: Event card, because Event refers to a live runtime signal.
 The UI-only visual classification used to style an ItemCard, such as thinking, shell, search, read, write, or edit.
 _Avoid_: EventKind, because Event refers to a live runtime signal.
 
-**Live Shell Output**:
-The bounded ephemeral output tail shown in a running Shell Call's ItemCard. Ready updates are coalesced into one projection at the next draw. It is runtime presentation, not durable Session content.
+**Tool Progress**:
+The bounded ephemeral update shown in a running Tool Item's card. Shell progress
+preserves stdout/stderr presentation; other tools have a plain text fallback.
+Updates are coalesced at the next draw and cleared on settlement or Session change.
+Stored common results render without requiring a registered implementation.
 _Avoid_: Tool result, Session output.
 
 The Approval surface renders the Agent-owned Approval Batch. Literal command tabs display as spaces and the label discloses that transformation; the UI does not alter the canonical command used for execution.

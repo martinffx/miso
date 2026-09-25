@@ -1,15 +1,12 @@
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::types::{CallSettings, Effort};
 use crate::provider::types::{ProviderError, ProviderEvent, ProviderReasoningItem, StopReason};
-use crate::tool::ToolCatalog;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use reqwest::{Response, StatusCode};
 use reqwest_middleware::ClientWithMiddleware;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use uuid::Uuid;
 
 const SAFE_RESPONSE_HEADERS: &[&str] = &[
@@ -42,12 +39,11 @@ pub(crate) struct ResponsesBackendPolicy {
 #[derive(Clone, Debug)]
 pub(crate) struct ResponsesClient {
     policy: ResponsesBackendPolicy,
-    shell: PathBuf,
 }
 
 impl ResponsesClient {
-    pub(crate) fn new_with_shell(policy: ResponsesBackendPolicy, shell: PathBuf) -> Self {
-        Self { policy, shell }
+    pub(crate) fn new(policy: ResponsesBackendPolicy) -> Self {
+        Self { policy }
     }
 
     pub(crate) fn backend_label(&self) -> &'static str {
@@ -59,7 +55,7 @@ impl ResponsesClient {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> ResponsesRequest {
-        build_request_with_shell(projection, settings, self.policy, &self.shell)
+        build_request(projection, settings, self.policy)
     }
 
     pub(crate) async fn send_request(
@@ -261,11 +257,10 @@ pub(crate) struct SseMessage {
     pub(crate) data: String,
 }
 
-pub(crate) fn build_request_with_shell(
+pub(crate) fn build_request(
     projection: &PromptProjection,
     settings: &CallSettings,
     policy: ResponsesBackendPolicy,
-    shell: &Path,
 ) -> ResponsesRequest {
     let input = projection
         .turns()
@@ -291,31 +286,16 @@ pub(crate) fn build_request_with_shell(
     } else {
         Vec::new()
     };
-    let mut tools = tool_catalog()
-        .definitions()
+    let tools = projection
+        .tool_definitions()
         .iter()
-        .filter(|definition| projection.has_tool(definition.name()))
         .map(|definition| ResponsesToolDefinition {
             kind: "function",
-            name: definition.name().to_string(),
-            description: definition.description().to_string(),
-            parameters: definition.parameters().clone(),
+            name: definition.name.clone(),
+            description: definition.description.clone(),
+            parameters: definition.parameters.clone(),
         })
-        .collect::<Vec<_>>();
-    if projection.has_tool("shell") {
-        let definition = crate::agent::shell::shell_tool_definition(
-            &crate::agent::shell::authority_path_display(shell),
-        );
-        tools.push(ResponsesToolDefinition {
-            kind: "function",
-            name: definition["name"].as_str().unwrap_or_default().to_string(),
-            description: definition["description"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            parameters: definition["parameters"].clone(),
-        });
-    }
+        .collect();
 
     ResponsesRequest {
         model,
@@ -330,25 +310,6 @@ pub(crate) fn build_request_with_shell(
         include,
         tools,
     }
-}
-
-#[cfg(test)]
-pub(crate) fn build_request(
-    projection: &PromptProjection,
-    settings: &CallSettings,
-    policy: ResponsesBackendPolicy,
-) -> ResponsesRequest {
-    build_request_with_shell(
-        projection,
-        settings,
-        policy,
-        &crate::agent::shell::resolved_shell(),
-    )
-}
-
-fn tool_catalog() -> &'static ToolCatalog {
-    static CATALOG: OnceLock<ToolCatalog> = OnceLock::new();
-    CATALOG.get_or_init(|| ToolCatalog::new().expect("built-in tool schemas must compile"))
 }
 
 fn is_known_reasoning_model(model: &str) -> bool {
@@ -979,6 +940,12 @@ mod tests {
 
     fn projection(system_context: &str, turns: Vec<PromptTurn>) -> PromptProjection {
         PromptProjection::new(SystemContext::from_prompt_body(system_context), turns)
+            .with_tool_definitions(
+                crate::agent::projection::test_registry()
+                    .definitions()
+                    .cloned()
+                    .collect(),
+            )
     }
 
     fn input_message(item: &ResponsesInputItem) -> &ResponsesInputMessage {
@@ -1066,7 +1033,13 @@ mod tests {
     #[test]
     fn shared_request_builder_limits_definitions_to_projection_tool_policy() {
         let request = build_request(
-            &projection("", Vec::new()).with_tool_names(vec!["read".to_string()]),
+            &projection("", Vec::new()).with_tool_definitions(
+                crate::agent::projection::test_registry()
+                    .definitions()
+                    .filter(|d| d.name == "read")
+                    .cloned()
+                    .collect(),
+            ),
             &CallSettings::default(),
             test_policy(),
         );
@@ -1084,7 +1057,13 @@ mod tests {
     #[test]
     fn shared_request_builder_uses_the_shell_tool_contract() {
         let request = build_request(
-            &projection("", Vec::new()).with_tool_names(vec!["shell".to_string()]),
+            &projection("", Vec::new()).with_tool_definitions(
+                crate::agent::projection::test_registry()
+                    .definitions()
+                    .filter(|d| d.name == "shell")
+                    .cloned()
+                    .collect(),
+            ),
             &CallSettings::default(),
             test_policy(),
         );
@@ -1097,9 +1076,14 @@ mod tests {
 
     #[test]
     fn shared_request_builder_uses_the_injected_shell() {
-        let client = ResponsesClient::new_with_shell(test_policy(), "/opt/miso-shell".into());
+        let client = ResponsesClient::new(test_policy());
         let request = client.build_request(
-            &projection("", Vec::new()).with_tool_names(vec!["shell".to_string()]),
+            &projection("", Vec::new()).with_tool_definitions(
+                crate::agent::tools::shell_tools(".".into(), "/opt/miso-shell".into())
+                    .iter()
+                    .map(|tool| tool.definition().clone())
+                    .collect(),
+            ),
             &CallSettings::default(),
         );
 
@@ -1285,7 +1269,7 @@ mod tests {
 
     #[test]
     fn shared_client_build_request_uses_backend_policy() {
-        let client = ResponsesClient::new_with_shell(test_policy(), "/bin/sh".into());
+        let client = ResponsesClient::new(test_policy());
         let request = client.build_request(
             &projection("", Vec::new()),
             &CallSettings {
@@ -1300,7 +1284,7 @@ mod tests {
 
     #[test]
     fn shared_client_non_success_error_uses_policy_label() {
-        let client = ResponsesClient::new_with_shell(test_policy(), "/bin/sh".into());
+        let client = ResponsesClient::new(test_policy());
         let err = client.non_success_error(
             StatusCode::BAD_REQUEST,
             &HeaderMap::new(),
@@ -1900,5 +1884,19 @@ mod tests {
                 }),
             ]
         );
+    }
+    #[test]
+    fn request_advertises_runtime_definitions_from_projection() {
+        let definition = crate::tool::ToolDefinition {
+            name: "runtime_lookup".into(),
+            description: "Look up a runtime resource".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}),
+            eligibility: crate::tool::ToolEligibility::AllModes,
+        };
+        let prompt = projection("", Vec::new()).with_tool_definitions(vec![definition.clone()]);
+        let request = build_request(&prompt, &CallSettings::default(), test_policy());
+        assert_eq!(request.tools.len(), 1);
+        assert_eq!(request.tools[0].name, definition.name);
+        assert_eq!(request.tools[0].parameters, definition.parameters);
     }
 }

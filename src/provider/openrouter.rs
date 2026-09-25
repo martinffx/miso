@@ -12,7 +12,6 @@ use futures::{Stream, StreamExt};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_tracing::TracingMiddleware;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 use uuid::Uuid;
@@ -29,10 +28,6 @@ pub struct OpenRouterProvider {
 
 impl OpenRouterProvider {
     pub fn new(api_key: SecretValue) -> Result<Self, ProviderError> {
-        Self::new_with_shell(api_key, crate::agent::shell::resolved_shell())
-    }
-
-    pub fn new_with_shell(api_key: SecretValue, shell: PathBuf) -> Result<Self, ProviderError> {
         if api_key.expose_secret().trim().is_empty() {
             return Err(ProviderError::Credential(
                 "OpenRouter credentials must not be empty".to_string(),
@@ -41,7 +36,7 @@ impl OpenRouterProvider {
 
         Ok(Self {
             client: build_client(api_key.expose_secret())?,
-            responses_client: responses_client_with_shell(shell),
+            responses_client: responses_client(),
         })
     }
 }
@@ -92,8 +87,8 @@ fn responses_policy() -> ResponsesBackendPolicy {
     }
 }
 
-fn responses_client_with_shell(shell: PathBuf) -> ResponsesClient {
-    ResponsesClient::new_with_shell(responses_policy(), shell)
+fn responses_client() -> ResponsesClient {
+    ResponsesClient::new(responses_policy())
 }
 
 impl Provider for OpenRouterProvider {
@@ -202,8 +197,14 @@ mod tests {
 
     #[test]
     fn openrouter_model_ids_pass_through_unchanged() {
-        let client = responses_client_with_shell(PathBuf::from("/bin/sh"));
-        let projection = PromptProjection::new(SystemContext::from_prompt_body(""), Vec::new());
+        let client = responses_client();
+        let projection = PromptProjection::new(SystemContext::from_prompt_body(""), Vec::new())
+            .with_tool_definitions(
+                crate::agent::projection::test_registry()
+                    .definitions()
+                    .cloned()
+                    .collect(),
+            );
         let request = client.build_request(
             &projection,
             &CallSettings {
@@ -232,7 +233,7 @@ mod tests {
 
     #[test]
     fn openrouter_request_builder_maps_prompt_turns() {
-        let client = responses_client_with_shell(PathBuf::from("/bin/sh"));
+        let client = responses_client();
         let projection = PromptProjection::new(
             SystemContext::from_prompt_body("mode instructions"),
             vec![
@@ -264,7 +265,7 @@ mod tests {
 
     #[test]
     fn openrouter_stream_events_are_normalized() {
-        let client = responses_client_with_shell(PathBuf::from("/bin/sh"));
+        let client = responses_client();
         let mut decoder = SseDecoder::default();
         let events = client
             .process_sse_messages(
@@ -286,7 +287,7 @@ mod tests {
 
     #[test]
     fn openrouter_done_incomplete_maps_to_length_stop() {
-        let client = responses_client_with_shell(PathBuf::from("/bin/sh"));
+        let client = responses_client();
         let mut decoder = SseDecoder::default();
         let events = client
             .process_sse_messages(
@@ -305,7 +306,7 @@ mod tests {
 
     #[test]
     fn openrouter_done_failed_surfaces_error_before_done_sentinel() {
-        let client = responses_client_with_shell(PathBuf::from("/bin/sh"));
+        let client = responses_client();
         let mut decoder = SseDecoder::default();
         let events = client
             .process_sse_messages(
