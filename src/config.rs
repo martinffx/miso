@@ -25,7 +25,7 @@ impl Default for ToolLimits {
         Self {
             arguments_bytes: 1024 * 1024,
             calls_per_turn: 32,
-            concurrent_tools: 4,
+            concurrent_tools: 128,
             edit_source_bytes: 10 * 1024 * 1024,
             edit_result_bytes: 10 * 1024 * 1024,
         }
@@ -38,7 +38,19 @@ pub struct ToolsConfig {
     pub limits: ToolLimits,
 }
 
-const SUPPORTED_PROVIDERS: &[&str] = &[
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AgentsConfig {
+    pub max_concurrent: usize,
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        Self { max_concurrent: 4 }
+    }
+}
+
+pub(crate) const SUPPORTED_PROVIDERS: &[&str] = &[
     OPENAI_OAUTH_PROVIDER,
     OPENAI_API_KEY_PROVIDER,
     OPENROUTER_PROVIDER,
@@ -63,6 +75,8 @@ pub struct Config {
     pub file_reference_git_timeout_ms: u64,
     #[serde(default)]
     pub tools: ToolsConfig,
+    #[serde(default)]
+    pub agents: AgentsConfig,
 }
 
 impl Default for Config {
@@ -76,6 +90,7 @@ impl Default for Config {
             reasoning_effort: None,
             file_reference_git_timeout_ms: default_file_reference_git_timeout_ms(),
             tools: ToolsConfig::default(),
+            agents: AgentsConfig::default(),
         }
     }
 }
@@ -206,6 +221,12 @@ impl Config {
         if self.file_reference_git_timeout_ms == 0 {
             return Err(ConfigError::Validation(
                 "file_reference_git_timeout_ms must be greater than zero".to_string(),
+            ));
+        }
+
+        if self.agents.max_concurrent == 0 {
+            return Err(ConfigError::Validation(
+                "agents.max_concurrent must be greater than zero".to_string(),
             ));
         }
 
@@ -376,10 +397,12 @@ fn default_config_toml() -> &'static str {
         "theme = \"\"\n",
         "log_level = \"info\"\n",
         "file_reference_git_timeout_ms = 2000\n",
+        "\n[agents]\n",
+        "max_concurrent = 4\n",
         "\n[tools.limits]\n",
         "arguments_bytes = 1048576\n",
         "calls_per_turn = 32\n",
-        "concurrent_tools = 4\n",
+        "concurrent_tools = 128\n",
         "edit_source_bytes = 10485760\n",
         "edit_result_bytes = 10485760\n"
     )
@@ -444,9 +467,23 @@ mod tests {
         assert_eq!(config.file_reference_git_timeout_ms, 2_000);
         assert_eq!(config.tools.limits.arguments_bytes, 1024 * 1024);
         assert_eq!(config.tools.limits.calls_per_turn, 32);
-        assert_eq!(config.tools.limits.concurrent_tools, 4);
+        assert_eq!(config.tools.limits.concurrent_tools, 128);
         assert_eq!(config.tools.limits.edit_source_bytes, 10 * 1024 * 1024);
         assert_eq!(config.tools.limits.edit_result_bytes, 10 * 1024 * 1024);
+    }
+
+    #[test]
+    fn agent_limits_default_and_validate() {
+        let config = Config::default();
+        assert_eq!(config.agents.max_concurrent, 4);
+        let config: Config = toml::from_str("[agents]\nmax_concurrent = 7").unwrap();
+        assert_eq!(config.agents.max_concurrent, 7);
+        assert!(config.validate().is_ok());
+        let config: Config = toml::from_str("[agents]\nmax_concurrent = 0").unwrap();
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "agents.max_concurrent must be greater than zero"
+        );
     }
 
     #[test]
@@ -688,6 +725,7 @@ file_reference_git_timeout_ms = 1500
             reasoning_effort: Some(Effort::Low),
             file_reference_git_timeout_ms: DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             tools: ToolsConfig::default(),
+            agents: AgentsConfig::default(),
         };
 
         config

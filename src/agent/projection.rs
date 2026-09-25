@@ -433,6 +433,7 @@ mod tests {
 
     fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
         Turn::Assistant(AssistantTurn {
+            attribution: None,
             id: Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: matches!(status, TurnStatus::Finalized | TurnStatus::Interrupted)

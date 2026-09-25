@@ -33,3 +33,14 @@ pub trait Provider {
         settings: &CallSettings,
     ) -> impl Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send;
 }
+
+impl<P: Provider + Send + Sync> Provider for std::sync::Arc<P> {
+    async fn stream(
+        &self,
+        session_id: Uuid,
+        projection: &PromptProjection,
+        settings: &CallSettings,
+    ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
+        self.as_ref().stream(session_id, projection, settings).await
+    }
+}

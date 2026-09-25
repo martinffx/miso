@@ -247,6 +247,7 @@ mod tests {
         let mut session = finalized_session("first");
         let tool_id = Uuid::new_v4();
         session.turns.push(Turn::Assistant(AssistantTurn {
+            attribution: None,
             id: Uuid::new_v4(),
             started_at: Utc::now(),
             ended_at: None,
@@ -714,6 +715,7 @@ mod tests {
         let other_id = Uuid::new_v4();
         let session = Session {
             turns: vec![Turn::Assistant(AssistantTurn {
+                attribution: None,
                 id: Uuid::new_v4(),
                 started_at: Utc::now(),
                 ended_at: None,
@@ -772,6 +774,7 @@ mod tests {
         let shell_ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
         let session = Session {
             turns: vec![Turn::Assistant(AssistantTurn {
+                attribution: None,
                 id: Uuid::new_v4(),
                 started_at: Utc::now(),
                 ended_at: None,

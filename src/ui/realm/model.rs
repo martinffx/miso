@@ -2380,6 +2380,7 @@ mod tests {
 
     fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
         Turn::Assistant(AssistantTurn {
+            attribution: None,
             id: uuid::Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: matches!(status, TurnStatus::Finalized | TurnStatus::Interrupted)
@@ -2394,6 +2395,7 @@ mod tests {
 
     fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
         Turn::Assistant(AssistantTurn {
+            attribution: None,
             id: uuid::Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),

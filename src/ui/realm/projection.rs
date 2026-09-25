@@ -1270,6 +1270,7 @@ mod tests {
 
     fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
         Turn::Assistant(AssistantTurn {
+            attribution: None,
             id: Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
@@ -1552,6 +1553,7 @@ mod tests {
     fn interrupted_assistant_tool_output_renders_with_assistant_history() {
         let mut session = Session::default();
         session.turns.push(Turn::Assistant(AssistantTurn {
+            attribution: None,
             id: Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: Some(timestamp()),

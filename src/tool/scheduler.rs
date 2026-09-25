@@ -9,10 +9,10 @@ use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 pub(crate) use super::context::ToolCancellation;
@@ -115,6 +115,7 @@ struct InvocationState {
     resource: Option<PathBuf>,
     admitted: Arc<AtomicBool>,
     task_id: tokio::task::Id,
+    _registration: Arc<AdmissionRegistration>,
 }
 
 struct Completion {
@@ -127,6 +128,97 @@ enum Signal {
     Progress(ItemId, ToolProgress),
 }
 
+/// Process-wide execution capacity and mutation exclusion shared by local schedulers.
+#[derive(Clone)]
+pub(crate) struct SharedAdmission {
+    state: Arc<Mutex<AdmissionState>>,
+    changed: watch::Sender<()>,
+}
+
+struct AdmissionState {
+    capacity: usize,
+    active: HashMap<ItemId, Option<PathBuf>>,
+    waiting: HashMap<ItemId, (SchedulerWork, Option<PathBuf>)>,
+}
+
+impl SharedAdmission {
+    pub(crate) fn new(capacity: NonZeroUsize) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(AdmissionState {
+                capacity: capacity.get(),
+                active: HashMap::new(),
+                waiting: HashMap::new(),
+            })),
+            changed: watch::channel(()).0,
+        }
+    }
+
+    fn queue(&self, id: ItemId, work: SchedulerWork, resource: Option<PathBuf>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
+            .insert(id, (work, resource));
+    }
+
+    fn try_acquire(&self, id: ItemId) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((work, resource)) = state.waiting.get(&id) else {
+            return false;
+        };
+        let available = |resource: &Option<PathBuf>| {
+            resource.as_ref().is_none_or(|key| {
+                !state
+                    .active
+                    .values()
+                    .any(|active| active.as_ref() == Some(key))
+            })
+        };
+        if state.active.len() >= state.capacity || !available(resource) {
+            return false;
+        }
+        if *work == SchedulerWork::ProviderTool
+            && state.waiting.values().any(|(work, resource)| {
+                *work == SchedulerWork::UserMaterialization && available(resource)
+            })
+        {
+            return false;
+        }
+        let resource = resource.clone();
+        state.waiting.remove(&id);
+        state.active.insert(id, resource);
+        drop(state);
+        self.changed.send_replace(());
+        true
+    }
+
+    fn remove_waiter(&self, id: ItemId) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
+            .remove(&id);
+        self.changed.send_replace(());
+    }
+}
+
+// Both scheduler and task retain this registration. Detached tasks keep capacity
+// reserved until their execution futures finish cleanup after scheduler shutdown.
+struct AdmissionRegistration {
+    shared: SharedAdmission,
+    id: ItemId,
+}
+
+impl Drop for AdmissionRegistration {
+    fn drop(&mut self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.active.remove(&self.id);
+        state.waiting.remove(&self.id);
+        drop(state);
+        self.shared.changed.send_replace(());
+    }
+}
+
 pub(crate) struct Scheduler {
     invocations: HashMap<ItemId, InvocationState>,
     ready: VecDeque<ItemId>,
@@ -135,7 +227,17 @@ pub(crate) struct Scheduler {
     signal_tx: mpsc::Sender<Signal>,
     signals: mpsc::Receiver<Signal>,
     cancelled: bool,
-    max_concurrency: usize,
+    admission: SharedAdmission,
+    admission_changed: watch::Receiver<()>,
+}
+
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        // Aborting a tool future cannot stop its spawn_blocking mutation or reap a
+        // shell process. Let cooperative cancellation finish execution cleanup.
+        self.cancel();
+        self.tasks.detach_all();
+    }
 }
 
 impl Scheduler {
@@ -145,7 +247,12 @@ impl Scheduler {
     }
 
     pub(crate) fn with_max_concurrency(max_concurrency: NonZeroUsize) -> Self {
+        Self::with_shared_admission(SharedAdmission::new(max_concurrency))
+    }
+
+    pub(crate) fn with_shared_admission(admission: SharedAdmission) -> Self {
         let (signal_tx, signals) = mpsc::channel(32);
+        let admission_changed = admission.changed.subscribe();
         Self {
             invocations: HashMap::new(),
             ready: VecDeque::new(),
@@ -154,7 +261,8 @@ impl Scheduler {
             signal_tx,
             signals,
             cancelled: false,
-            max_concurrency: max_concurrency.get(),
+            admission,
+            admission_changed,
         }
     }
 
@@ -176,6 +284,10 @@ impl Scheduler {
         if self.cancelled {
             cancellation.cancel();
         }
+        let registration = Arc::new(AdmissionRegistration {
+            shared: self.admission.clone(),
+            id: item_id,
+        });
         let sequence = invocation.sequence;
         let task_id = self
             .tasks
@@ -183,6 +295,7 @@ impl Scheduler {
                 invocation,
                 self.signal_tx.clone(),
                 Arc::clone(&admitted),
+                Arc::clone(&registration),
             ))
             .id();
         self.invocations.insert(
@@ -200,6 +313,7 @@ impl Scheduler {
                 resource: None,
                 admitted,
                 task_id,
+                _registration: registration,
             },
         );
     }
@@ -214,6 +328,8 @@ impl Scheduler {
         }
         if approved {
             state.stage = Stage::Ready;
+            self.admission
+                .queue(item_id, state.work, state.resource.clone());
             self.ready.push_back(item_id);
         } else {
             state.stage = Stage::Cancelled;
@@ -247,6 +363,7 @@ impl Scheduler {
             }
             state.cancellation.cancel();
             if state.stage != Stage::Running {
+                self.admission.remove_waiter(*id);
                 state.stage = Stage::Cancelled;
                 state.gate.take();
                 self.ready.retain(|queued| queued != id);
@@ -297,6 +414,7 @@ impl Scheduler {
             }
             tokio::select! {
                 biased;
+                _ = self.admission_changed.changed() => {},
                 signal = self.signals.recv() => if let Some(signal) = signal { self.receive_signal(signal); },
                 completed = self.tasks.join_next_with_id() => {
                     let Some(completed) = completed else { continue; };
@@ -371,6 +489,8 @@ impl Scheduler {
                 });
                 state.gate = Some(gate);
                 if state.stage == Stage::Ready {
+                    self.admission
+                        .queue(item_id, state.work, state.resource.clone());
                     self.ready.push_back(item_id);
                 }
             }
@@ -387,29 +507,17 @@ impl Scheduler {
         if self.cancelled {
             return;
         }
-        while self
-            .invocations
-            .values()
-            .filter(|s| matches!(s.stage, Stage::Starting | Stage::Running))
-            .count()
-            < self.max_concurrency
-        {
+        loop {
             let available = |id: &ItemId| {
                 self.invocations.get(id).is_some_and(|candidate| {
-                    candidate.stage == Stage::Ready
-                        && !candidate.resource.as_ref().is_some_and(|key| {
-                            self.invocations.values().any(|state| {
-                                matches!(state.stage, Stage::Starting | Stage::Running)
-                                    && state.resource.as_ref() == Some(key)
-                            })
-                        })
+                    candidate.stage == Stage::Ready && self.admission.try_acquire(*id)
                 })
             };
             let next = self
                 .ready
                 .iter()
                 .position(|id| {
-                    available(id) && self.invocations[id].work == SchedulerWork::UserMaterialization
+                    self.invocations[id].work == SchedulerWork::UserMaterialization && available(id)
                 })
                 .or_else(|| self.ready.iter().position(available));
             let Some(item_id) = next.and_then(|index| self.ready.remove(index)) else {
@@ -446,6 +554,7 @@ async fn run_invocation(
     invocation: ToolInvocation,
     signals: mpsc::Sender<Signal>,
     admitted: Arc<AtomicBool>,
+    _registration: Arc<AdmissionRegistration>,
 ) -> Completion {
     let item_id = invocation.item_id;
     let (mut context, mut runtime) = ToolContext::channel(item_id);
@@ -549,6 +658,311 @@ mod registered_tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn shared_capacity_limits_and_cancellation_wake_other_schedulers() {
+        for limit in [1, 128] {
+            let admission = SharedAdmission::new(NonZeroUsize::new(limit).unwrap());
+            let mut first = Scheduler::with_shared_admission(admission.clone());
+            let mut second = Scheduler::with_shared_admission(admission);
+            for n in 0..limit {
+                first.admit(invocation(n, json!({"hold":true})));
+            }
+            let mut started = 0;
+            while started < limit {
+                if let SchedulerEvent::Started { item_id, .. } = event(&mut first).await {
+                    assert!(first.acknowledge_started(item_id));
+                    started += 1;
+                }
+            }
+            second.admit(invocation(0, json!({})));
+            assert!(matches!(
+                event(&mut second).await,
+                SchedulerEvent::Prepared { .. }
+            ));
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), second.next_event())
+                    .await
+                    .is_err()
+            );
+            first.cancel();
+            let drain = async { while first.next_event().await.is_some() {} };
+            let resume = async {
+                let SchedulerEvent::Started { item_id, .. } = event(&mut second).await else {
+                    panic!("expected start")
+                };
+                assert!(second.acknowledge_started(item_id));
+                assert!(
+                    matches!(event(&mut second).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Completed)
+                );
+            };
+            tokio::join!(drain, resume);
+            assert!(first.is_idle() && second.is_idle());
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_resources_exclude_matches_but_not_approval_waiters() {
+        let admission = SharedAdmission::new(NonZeroUsize::new(2).unwrap());
+        let mut first = Scheduler::with_shared_admission(admission.clone());
+        let mut second = Scheduler::with_shared_admission(admission);
+        first.admit(invocation(0, json!({"resource":"same","hold":true})));
+        assert!(matches!(
+            event(&mut first).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        let SchedulerEvent::Started { item_id, .. } = event(&mut first).await else {
+            panic!("expected start")
+        };
+        first.acknowledge_started(item_id);
+        second.admit(invocation(1, json!({"resource":"same","panic_after":true})));
+        second.admit(invocation(2, json!({"resource":"other","approval":true})));
+        second.admit(invocation(3, json!({"resource":"other"})));
+        loop {
+            match event(&mut second).await {
+                SchedulerEvent::Started {
+                    sequence, item_id, ..
+                } => {
+                    assert_eq!(sequence, 3);
+                    second.acknowledge_started(item_id);
+                }
+                SchedulerEvent::Finished {
+                    sequence: 3,
+                    result,
+                    ..
+                } => {
+                    assert_eq!(result.status, ToolStatus::Completed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        second.cancel();
+        while let Some(event) = second.next_event().await {
+            if let SchedulerEvent::Finished { result, .. } = event {
+                assert_eq!(result.status, ToolStatus::Cancelled);
+            }
+        }
+        first.cancel();
+        while first.next_event().await.is_some() {}
+    }
+
+    #[tokio::test]
+    async fn shared_user_reads_take_priority_over_other_schedulers() {
+        let admission = SharedAdmission::new(NonZeroUsize::new(1).unwrap());
+        let mut blocker = Scheduler::with_shared_admission(admission.clone());
+        let mut provider = Scheduler::with_shared_admission(admission.clone());
+        let mut user = Scheduler::with_shared_admission(admission.clone());
+        blocker.admit(invocation(0, json!({})));
+        assert!(matches!(
+            event(&mut blocker).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        let SchedulerEvent::Started { item_id, .. } = event(&mut blocker).await else {
+            panic!("expected start")
+        };
+        provider.admit(invocation(1, json!({})));
+        user.admit_user_materialization(invocation(2, json!({"hold":true})));
+        assert!(matches!(
+            event(&mut provider).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        assert!(matches!(
+            event(&mut user).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        blocker.acknowledge_started(item_id);
+        assert!(matches!(
+            event(&mut blocker).await,
+            SchedulerEvent::Finished { .. }
+        ));
+        // Poll provider work first, while a read in another scheduler is ready.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), provider.next_event())
+                .await
+                .is_err()
+        );
+        let SchedulerEvent::Started { item_id, .. } = event(&mut user).await else {
+            panic!("expected read start")
+        };
+        user.acknowledge_started(item_id);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), provider.next_event())
+                .await
+                .is_err()
+        );
+        user.cancel();
+        while user.next_event().await.is_some() {}
+        let SchedulerEvent::Started { item_id, .. } = event(&mut provider).await else {
+            panic!("expected provider start")
+        };
+        provider.acknowledge_started(item_id);
+        assert!(matches!(
+            event(&mut provider).await,
+            SchedulerEvent::Finished { .. }
+        ));
+        let state = admission.state.lock().unwrap();
+        assert!(state.active.is_empty() && state.waiting.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shared_completion_wakes_another_scheduler() {
+        let admission = SharedAdmission::new(NonZeroUsize::new(1).unwrap());
+        let mut first = Scheduler::with_shared_admission(admission.clone());
+        let mut second = Scheduler::with_shared_admission(admission);
+        first.admit(invocation(0, json!({})));
+        assert!(matches!(
+            event(&mut first).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        let SchedulerEvent::Started { item_id, .. } = event(&mut first).await else {
+            panic!("expected start")
+        };
+        second.admit(invocation(1, json!({})));
+        assert!(matches!(
+            event(&mut second).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        let finish = async {
+            first.acknowledge_started(item_id);
+            assert!(matches!(
+                event(&mut first).await,
+                SchedulerEvent::Finished { .. }
+            ));
+        };
+        let resume = async {
+            let SchedulerEvent::Started { item_id, .. } = event(&mut second).await else {
+                panic!("expected start")
+            };
+            second.acknowledge_started(item_id);
+            assert!(matches!(
+                event(&mut second).await,
+                SchedulerEvent::Finished { .. }
+            ));
+        };
+        tokio::join!(finish, resume);
+    }
+
+    #[tokio::test]
+    async fn dropping_scheduler_releases_admission_after_task_cleanup() {
+        let admission = SharedAdmission::new(NonZeroUsize::new(1).unwrap());
+        let mut first = Scheduler::with_shared_admission(admission.clone());
+        let mut second = Scheduler::with_shared_admission(admission.clone());
+        first.admit(invocation(0, json!({"hold":true,"resource":"same"})));
+        assert!(matches!(
+            event(&mut first).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        let SchedulerEvent::Started { item_id, .. } = event(&mut first).await else {
+            panic!("expected start")
+        };
+        first.acknowledge_started(item_id);
+        second.admit(invocation(1, json!({"resource":"same"})));
+        assert!(matches!(
+            event(&mut second).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        drop(first);
+        let SchedulerEvent::Started { item_id, .. } = event(&mut second).await else {
+            panic!("expected start")
+        };
+        second.acknowledge_started(item_id);
+        assert!(
+            matches!(event(&mut second).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Completed)
+        );
+        let state = admission.state.lock().unwrap();
+        assert!(state.active.is_empty() && state.waiting.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dropped_scheduler_keeps_blocking_commit_reserved_until_cleanup() {
+        struct BlockingMutation {
+            definition: ToolDefinition,
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+        }
+        #[async_trait::async_trait]
+        impl Tool for BlockingMutation {
+            fn definition(&self) -> &ToolDefinition {
+                &self.definition
+            }
+            async fn execute(
+                &self,
+                args: Value,
+                mut context: ToolContext,
+            ) -> Result<ToolOutput, ToolError> {
+                let mut gate = GateRequest::new(args);
+                gate.exclusive_resource = Some(PathBuf::from("same"));
+                context.permission(gate).await?;
+                let cancellation = context.cancellation.clone();
+                let entered = self.entered.clone();
+                let release = self.release.clone();
+                tokio::task::spawn_blocking(move || {
+                    cancellation.begin_commit().unwrap();
+                    entered.notify_one();
+                    release
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_secs(2))
+                        .unwrap();
+                })
+                .await
+                .unwrap();
+                Ok("committed".into())
+            }
+        }
+        let admission = SharedAdmission::new(NonZeroUsize::new(2).unwrap());
+        let mut first = Scheduler::with_shared_admission(admission.clone());
+        let mut second = Scheduler::with_shared_admission(admission.clone());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let (release, receiver) = std::sync::mpsc::channel();
+        first.admit(ToolInvocation::registered(
+            0,
+            Uuid::new_v4(),
+            Arc::new(BlockingMutation {
+                definition: ToolDefinition {
+                    name: "mutation".into(),
+                    description: "test".into(),
+                    parameters: json!({}),
+                    eligibility: ToolEligibility::AllModes,
+                },
+                entered: entered.clone(),
+                release: Arc::new(Mutex::new(receiver)),
+            }),
+            json!({}),
+        ));
+        assert!(matches!(
+            event(&mut first).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        let SchedulerEvent::Started { item_id, .. } = event(&mut first).await else {
+            panic!("expected start")
+        };
+        first.acknowledge_started(item_id);
+        entered.notified().await;
+        second.admit(invocation(1, json!({"resource":"same"})));
+        assert!(matches!(
+            event(&mut second).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        drop(first);
+        let blocked =
+            tokio::time::timeout(std::time::Duration::from_millis(20), second.next_event()).await;
+        release.send(()).unwrap();
+        assert!(
+            blocked.is_err(),
+            "same-target work started before blocking commit cleanup"
+        );
+        let SchedulerEvent::Started { item_id, .. } = event(&mut second).await else {
+            panic!("expected start after cleanup")
+        };
+        second.acknowledge_started(item_id);
+        assert!(
+            matches!(event(&mut second).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Completed)
+        );
+        let state = admission.state.lock().unwrap();
+        assert!(state.active.is_empty() && state.waiting.is_empty());
     }
 
     #[tokio::test]
@@ -1004,7 +1418,9 @@ mod registered_tests {
                 entered: entered.clone(),
                 release: release.clone(),
             });
-            let mut s = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
+            let admission = SharedAdmission::new(NonZeroUsize::new(1).unwrap());
+            let mut s = Scheduler::with_shared_admission(admission.clone());
+            let mut waiting = Scheduler::with_shared_admission(admission);
             s.admit(ToolInvocation::registered(
                 0,
                 Uuid::new_v4(),
@@ -1018,8 +1434,18 @@ mod registered_tests {
                 }
             }
             entered.notified().await;
+            waiting.admit(invocation(1, json!({})));
+            assert!(matches!(
+                event(&mut waiting).await,
+                SchedulerEvent::Prepared { .. }
+            ));
             s.cancel_provider_tools();
             assert!(!s.is_idle());
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), waiting.next_event())
+                    .await
+                    .is_err()
+            );
             release.notify_one();
             let SchedulerEvent::Finished { result, .. } = event(&mut s).await else {
                 panic!("expected completion")
@@ -1037,6 +1463,13 @@ mod registered_tests {
             }
             assert!(s.is_idle());
             assert_eq!(s.next_event().await, None);
+            let SchedulerEvent::Started { item_id, .. } = event(&mut waiting).await else {
+                panic!("expected start after cleanup")
+            };
+            waiting.acknowledge_started(item_id);
+            assert!(
+                matches!(event(&mut waiting).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Completed)
+            );
         }
     }
 }
