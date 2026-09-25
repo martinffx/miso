@@ -991,6 +991,9 @@ pub(crate) fn render_session_lines_with_live_shell_output(
     for turn in &session.turns {
         match turn {
             Turn::User(user) => {
+                if user.status != crate::agent::types::UserTurnStatus::Done {
+                    stable_prefix_open = false;
+                }
                 let text = user_turn_text(user);
                 if text.is_empty() {
                     continue;
@@ -1166,15 +1169,11 @@ pub(crate) fn plan_line_commit(
         Vec::new()
     };
 
-    let visible_start = next_committed_line_count.min(rendered.lines.len());
-    let mut visible_tail = rendered.lines[visible_start..].to_vec();
-    if visible_tail.len() > stream_height {
-        let start = visible_tail.len() - stream_height;
-        let omitted_until = visible_start + start;
-        if omitted_until <= rendered.stable_line_count {
-            visible_tail = visible_tail[start..].to_vec();
-        }
-    }
+    // Viewport clipping does not commit or discard the hidden unstable lines.
+    let visible_start = next_committed_line_count
+        .max(rendered.lines.len().saturating_sub(stream_height))
+        .min(rendered.lines.len());
+    let visible_tail = rendered.lines[visible_start..].to_vec();
 
     LineCommitPlan {
         newly_committed,
@@ -1210,6 +1209,7 @@ mod tests {
             items: vec![UserItem {
                 text: text.to_string(),
             }],
+            tool_items: Vec::new(),
             status: UserTurnStatus::Done,
         })
     }
@@ -1225,6 +1225,7 @@ mod tests {
                     text: (*text).to_string(),
                 })
                 .collect(),
+            tool_items: Vec::new(),
             status,
         })
     }
@@ -1287,6 +1288,42 @@ mod tests {
 
     fn line_background(line: &Line<'static>) -> Option<ratatui::style::Color> {
         line.style.bg
+    }
+
+    #[test]
+    fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
+        for status in [
+            crate::agent::types::UserTurnStatus::Pending,
+            crate::agent::types::UserTurnStatus::Materializing,
+            crate::agent::types::UserTurnStatus::Ready,
+            crate::agent::types::UserTurnStatus::Submitting,
+        ] {
+            let mut session = Session::default();
+            session.create_pending_user_turn(crate::agent::types::UserMessage::new("rejectable"));
+            let Turn::User(user) = &mut session.turns[0] else {
+                panic!("user");
+            };
+            user.status = status;
+            session
+                .turns
+                .push(assistant_turn(TurnStatus::Finalized, &["later"]));
+            let rendered = render_session_lines_with_style_and_tick(
+                &session,
+                &crate::ui::theme::default_theme(),
+                80,
+                0,
+            );
+            assert_eq!(rendered.stable_line_count, 0);
+            assert!(!rendered.lines.is_empty());
+            session.turns.remove(0);
+            let after = render_session_lines_with_style_and_tick(
+                &session,
+                &crate::ui::theme::default_theme(),
+                80,
+                0,
+            );
+            assert!(after.stable_line_count > 0);
+        }
     }
 
     #[test]
@@ -1392,10 +1429,7 @@ mod tests {
         let plan = plan_line_commit(&rendered, 0, 1);
 
         assert_eq!(line_texts(&plan.newly_committed), ["> hello"]);
-        assert_eq!(
-            line_texts(&plan.visible_tail),
-            ["", "⏺ Hello! How can I help?"]
-        );
+        assert_eq!(line_texts(&plan.visible_tail), ["⏺ Hello! How can I help?"]);
     }
 
     #[test]
@@ -1446,8 +1480,8 @@ mod tests {
     }
 
     #[test]
-    fn commit_plan_does_not_drop_uncommitted_unstable_lines() {
-        let rendered = RenderedSession {
+    fn commit_plan_clips_the_viewport_but_retains_unstable_lines_for_later_commit() {
+        let mut rendered = RenderedSession {
             lines: [
                 "stable one",
                 "stable two",
@@ -1468,10 +1502,14 @@ mod tests {
             ["stable one", "stable two"]
         );
         assert_eq!(plan.next_committed_line_count, 2);
+        assert_eq!(line_texts(&plan.visible_tail), ["partial"]);
+        rendered.stable_line_count = rendered.lines.len();
+        let accepted = plan_line_commit(&rendered, plan.next_committed_line_count, 1);
         assert_eq!(
-            line_texts(&plan.visible_tail),
+            line_texts(&accepted.newly_committed),
             ["unstable one", "unstable two", "partial"]
         );
+        assert!(accepted.visible_tail.is_empty());
     }
 
     #[test]
@@ -1500,6 +1538,7 @@ mod tests {
                     text: "assistant asks:".to_string(),
                 }),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -1592,7 +1631,7 @@ mod tests {
 
         let plan = plan_line_commit(&rendered, 0, 1);
         assert_eq!(line_texts(&plan.newly_committed), ["> first"]);
-        assert_eq!(line_texts(&plan.visible_tail), ["", "> follow up"]);
+        assert_eq!(line_texts(&plan.visible_tail), ["> follow up"]);
     }
 
     #[test]
@@ -1673,6 +1712,7 @@ mod tests {
             TurnStatus::Finalized,
             vec![
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: Some("fc_write".to_string()),
                     call_id: Some("call_write".to_string()),
@@ -1682,6 +1722,7 @@ mod tests {
                     output: Some("created new.txt".to_string()),
                 }),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: Some("fc_edit".to_string()),
                     call_id: Some("call_edit".to_string()),
@@ -1734,6 +1775,7 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
+                source_sha256: None,
                 id: Uuid::new_v4(),
                 provider_item_id: None,
                 call_id: None,
@@ -1763,6 +1805,7 @@ mod tests {
             TurnStatus::Finalized,
             vec![
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -1772,6 +1815,7 @@ mod tests {
                     output: Some("+passed\n-rw-r--r--".to_string()),
                 }),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -1939,6 +1983,7 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
+                source_sha256: None,
                 id: Uuid::new_v4(),
                 provider_item_id: None,
                 call_id: None,
@@ -2000,6 +2045,7 @@ mod tests {
             vec![
                 thinking_item("first", ReasoningItemStatus::Completed),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -2131,6 +2177,7 @@ mod tests {
         session.turns.push(assistant_turn_with_items(
             TurnStatus::Streaming,
             vec![Item::Tool(ToolItem {
+                source_sha256: None,
                 id: Uuid::new_v4(),
                 provider_item_id: None,
                 call_id: None,
@@ -2154,6 +2201,7 @@ mod tests {
             TurnStatus::Streaming,
             vec![Item::Tool(ToolItem {
                 id: tool_id,
+                source_sha256: None,
                 provider_item_id: None,
                 call_id: None,
                 name: "shell".to_string(),
@@ -2196,6 +2244,7 @@ mod tests {
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
                 id: Uuid::new_v4(),
+                source_sha256: None,
                 provider_item_id: None,
                 call_id: None,
                 name: "shell".to_string(),
@@ -2226,6 +2275,7 @@ mod tests {
             TurnStatus::Finalized,
             vec![Item::Tool(ToolItem {
                 id: Uuid::new_v4(),
+                source_sha256: None,
                 provider_item_id: None,
                 call_id: None,
                 name: "shell".to_string(),
@@ -2286,6 +2336,7 @@ mod tests {
                     text: String::new(),
                 }),
                 Item::Tool(ToolItem {
+                    source_sha256: None,
                     id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
@@ -2607,7 +2658,7 @@ mod tests {
                     ReasoningItemStatus::Completed,
                 )),
                 Item::Tool(ToolItem {
-                    id: Uuid::new_v4(),
+                    source_sha256: None,                    id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "bash".to_string(),
@@ -2616,7 +2667,7 @@ mod tests {
                     output: Some("FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string()),
                 }),
                 Item::Tool(ToolItem {
-                    id: Uuid::new_v4(),
+                    source_sha256: None,                    id: Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "apply_patch".to_string(),

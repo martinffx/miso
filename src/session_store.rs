@@ -65,6 +65,17 @@ impl SessionStore {
         Ok(())
     }
 
+    pub(crate) fn checkpoint_recovery(
+        &self,
+        record: &SessionRecord,
+        session: Session,
+    ) -> Result<(), SessionStoreError> {
+        self.write(&SessionRecord {
+            session,
+            ..record.clone()
+        })
+    }
+
     pub fn read(&self, session_id: Uuid) -> Result<SessionRecord, SessionStoreError> {
         let path = self.session_path(session_id);
         if let Some(parent) = path.parent() {
@@ -269,8 +280,10 @@ mod tests {
     fn session_record(updated_at: DateTime<Utc>) -> SessionRecord {
         let created_at = updated_at - Duration::seconds(5);
         let mut session = Session::default();
-        session.create_submitting_user_turn(UserMessage::new("hello"));
-        let _ = session.mark_submitting_user_turn_done();
+        let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+        let _ = session.mark_user_turn_ready(turn_id);
+        let turn_ids = session.select_ready_user_turns();
+        let _ = session.mark_submitting_user_turns_done(&turn_ids);
         session.start_assistant_turn();
         session.append_response_text("world");
         session.finalize_assistant_turn().unwrap();
@@ -311,6 +324,35 @@ mod tests {
         let round_trip: SessionRecord = serde_json::from_str(&json).unwrap();
 
         assert_eq!(round_trip, record);
+    }
+
+    #[test]
+    fn session_record_deserializes_legacy_user_turns_without_tool_items() {
+        let now = Utc::now();
+        let record: SessionRecord = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "branch": null,
+            "created_at": now,
+            "updated_at": now,
+            "session": {
+                "id": Uuid::new_v4(),
+                "turns": [{
+                    "User": {
+                        "id": Uuid::new_v4(),
+                        "started_at": now,
+                        "ended_at": now,
+                        "items": [{ "text": "hello" }],
+                        "status": "Done"
+                    }
+                }]
+            }
+        }))
+        .unwrap();
+
+        let Turn::User(user) = &record.session.turns()[0] else {
+            panic!("expected user turn");
+        };
+        assert!(user.tool_items().is_empty());
     }
 
     #[test]
@@ -611,6 +653,7 @@ mod tests {
                 started_at: now,
                 ended_at: now,
                 items: vec![],
+                tool_items: vec![],
                 status: UserTurnStatus::Pending,
             }),
             Turn::User(UserTurn {
@@ -618,6 +661,7 @@ mod tests {
                 started_at: now,
                 ended_at: now,
                 items: vec![],
+                tool_items: vec![],
                 status: UserTurnStatus::Pending,
             }),
         ]);
@@ -673,7 +717,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
         let mut session = Session::default();
-        let _ = session.create_submitting_user_turn(UserMessage::new("hello"));
+        let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+        let _ = session.mark_user_turn_ready(turn_id);
+        let _ = session.select_ready_user_turns();
         session.start_assistant_turn();
         session.append_response_text("partial");
         let record = SessionRecord {
@@ -725,6 +771,7 @@ mod tests {
                     started_at: now,
                     ended_at: now,
                     items: vec![],
+                    tool_items: vec![],
                     status: UserTurnStatus::Pending,
                 }),
                 Turn::User(UserTurn {
@@ -732,6 +779,7 @@ mod tests {
                     started_at: now,
                     ended_at: now,
                     items: vec![],
+                    tool_items: vec![],
                     status: UserTurnStatus::Pending,
                 }),
             ],

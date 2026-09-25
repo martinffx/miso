@@ -28,6 +28,7 @@ use uuid::Uuid;
 enum StreamScript {
     Finite(Vec<ProviderEvent>),
     Hanging(Vec<ProviderEvent>),
+    BlockedStartup,
 }
 
 #[derive(Clone, Default)]
@@ -276,6 +277,7 @@ impl Provider for ScriptedProvider {
 
         async move {
             match script {
+                StreamScript::BlockedStartup => futures::future::pending().await,
                 StreamScript::Finite(events) => Box::pin(stream::iter(events))
                     as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
                 StreamScript::Hanging(events) => {
@@ -331,12 +333,26 @@ fn stored_record(session: Session, updated_at: chrono::DateTime<Utc>) -> Session
 
 fn finalized_session(user_text: &str, assistant_text: &str) -> Session {
     let mut session = Session::default();
-    session.create_submitting_user_turn(UserMessage::new(user_text));
-    let _ = session.mark_submitting_user_turn_done();
+    let turn_id = session.create_pending_user_turn(UserMessage::new(user_text));
+    let _ = session.mark_user_turn_ready(turn_id);
+    let turn_ids = session.select_ready_user_turns();
+    let _ = session.mark_submitting_user_turns_done(&turn_ids);
     session.start_assistant_turn();
     session.append_response_text(assistant_text);
     session.finalize_assistant_turn().unwrap();
     session
+}
+
+fn materializing_session(items: &[&str]) -> (Session, Uuid) {
+    let mut session = Session::default();
+    let turn_id = session.create_pending_user_turn(UserMessage::new(items[0]));
+    for item in &items[1..] {
+        session
+            .append_to_user_turn(turn_id, UserMessage::new(*item))
+            .unwrap();
+    }
+    session.start_user_turn_materialization(turn_id).unwrap();
+    (session, turn_id)
 }
 
 fn paused_tool_session(
@@ -345,8 +361,10 @@ fn paused_tool_session(
     tool_status: ToolItemStatus,
 ) -> (Session, ItemId) {
     let mut session = Session::default();
-    session.create_submitting_user_turn(UserMessage::new(user_text));
-    let _ = session.mark_submitting_user_turn_done();
+    let turn_id = session.create_pending_user_turn(UserMessage::new(user_text));
+    let _ = session.mark_user_turn_ready(turn_id);
+    let turn_ids = session.select_ready_user_turns();
+    let _ = session.mark_submitting_user_turns_done(&turn_ids);
     session.start_assistant_turn();
     session.append_response_text(assistant_text);
     let tool_item_id = session
@@ -397,6 +415,11 @@ async fn wait_for_snapshot(
             }
             Ok(Some(AgentEvent::ApprovalBatch(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
+            )) => {}
             Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected snapshot"),
@@ -527,6 +550,11 @@ async fn wait_for_shell_output(
             | Ok(Some(AgentEvent::ApprovalBatch(_)))
             | Ok(Some(AgentEvent::ModeChanged(_)))
             | Ok(Some(AgentEvent::ShellOutput { .. })) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
+            )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected shell output"),
             Err(_) => panic!("Timed out waiting for shell output"),
@@ -544,6 +572,11 @@ async fn wait_for_approval_batch(
             | Ok(Some(AgentEvent::ApprovalBatch(None)))
             | Ok(Some(AgentEvent::ModeChanged(_)))
             | Ok(Some(AgentEvent::ShellOutput { .. })) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
+            )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("event channel closed before approval batch"),
             Err(_) => panic!("timed out waiting for approval batch"),
@@ -559,6 +592,11 @@ async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -
             Ok(Some(AgentEvent::ModeChanged(mode_id))) => {
                 panic!("unexpected mode change before snapshot: {mode_id}")
             }
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
+            )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(Some(AgentEvent::ShellOutput { .. })) => {
                 panic!("unexpected shell output before snapshot")
@@ -590,6 +628,11 @@ async fn wait_for_error(
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
             Ok(Some(AgentEvent::ApprovalBatch(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
+            )) => {}
             Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(None) => panic!("Event channel closed before expected error"),
             Err(_) => panic!("Timed out waiting for expected agent error"),
@@ -611,11 +654,42 @@ async fn wait_for_mode_changed(
         match tokio::time::timeout(remaining, event_rx.recv()).await {
             Ok(Some(AgentEvent::ModeChanged(mode_id))) => return mode_id,
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
+            )) => {}
             Ok(Some(AgentEvent::ApprovalBatch(_))) => {}
             Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("Event channel closed before expected mode change"),
             Err(_) => panic!("Timed out waiting for mode change"),
+        }
+    }
+}
+
+async fn wait_for_submission_accepted(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+    expected: Uuid,
+) {
+    loop {
+        match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
+            Ok(Some(AgentEvent::SubmissionAccepted { submission_id }))
+                if submission_id == expected =>
+            {
+                return;
+            }
+            Ok(Some(AgentEvent::SubmissionAccepted { .. } | AgentEvent::SessionSnapshot(_))) => {}
+            Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(
+                AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. },
+            )) => {
+                panic!("unexpected User Turn event before submission acceptance")
+            }
+            Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(None) => panic!("event channel closed before submission acceptance"),
+            Ok(Some(AgentEvent::ShellOutput { .. } | AgentEvent::ApprovalBatch(_))) => {}
+            Err(_) => panic!("timed out waiting for submission acceptance"),
         }
     }
 }
@@ -645,6 +719,11 @@ async fn wait_for_error_and_snapshot(
             }
             Ok(Some(AgentEvent::ApprovalBatch(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
+            )) => {}
             Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(_))) => saw_error = true,
             Ok(None) => panic!("Event channel closed before expected error and snapshot"),
@@ -804,7 +883,10 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -863,7 +945,10 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -952,7 +1037,10 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1041,7 +1129,10 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("run command")))
+        .send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("run command"),
+        })
         .unwrap();
     let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status)
@@ -1178,7 +1269,10 @@ async fn conflicting_shell_call_does_not_block_valid_call_or_continuation() {
         ToolLimits::default(),
     ));
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("run commands")))
+        .send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("run commands"),
+        })
         .unwrap();
     wait_for_error(&mut event_rx, 500, |error| {
         error.contains("conflicting tool arguments completion")
@@ -1239,7 +1333,10 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
     );
     agent
         .commands
-        .send(Command::Enqueue(UserMessage::new("run command")))
+        .send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("run command"),
+        })
         .unwrap();
     let batch = wait_for_approval_batch(&mut agent.events).await;
     let tool_item_id = batch.calls[0].tool_item_id;
@@ -1336,7 +1433,10 @@ async fn shell_approval_requires_all_decisions_and_explicit_confirmation() {
     );
     agent
         .commands
-        .send(Command::Enqueue(UserMessage::new("run commands")))
+        .send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("run commands"),
+        })
         .unwrap();
     let batch = wait_for_approval_batch(&mut agent.events).await;
 
@@ -1406,7 +1506,10 @@ async fn shell_cancellation_revokes_pending_and_approved_authority() {
     );
     agent
         .commands
-        .send(Command::Enqueue(UserMessage::new("cancel commands")))
+        .send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("cancel commands"),
+        })
         .unwrap();
     let batch = wait_for_approval_batch(&mut agent.events).await;
     agent
@@ -1471,8 +1574,10 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         let marker = workspace.path().join("executions");
         let store = session_store(state.path());
         let (mut runtime, mut session) = start_runtime(store.clone(), StartupSessionMode::New);
-        session.create_submitting_user_turn(UserMessage::new("old command"));
-        session.mark_submitting_user_turn_done();
+        let turn_id = session.create_pending_user_turn(UserMessage::new("old command"));
+        session.mark_user_turn_ready(turn_id).unwrap();
+        let selected = session.select_ready_user_turns();
+        session.mark_submitting_user_turns_done(&selected).unwrap();
         session.start_assistant_turn();
         let tool_item_id = session
             .append_provider_tool_call(
@@ -1564,7 +1669,10 @@ async fn shell_batch_continues_once_after_denial_failure_and_gated_success_settl
     );
     agent
         .commands
-        .send(Command::Enqueue(UserMessage::new("run batch")))
+        .send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("run batch"),
+        })
         .unwrap();
     let batch = wait_for_approval_batch(&mut agent.events).await;
     for (index, call) in batch.calls.iter().enumerate() {
@@ -1696,7 +1804,10 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("do not run command")))
+        .send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("do not run command"),
+        })
         .unwrap();
     let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status)
@@ -1797,7 +1908,10 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("start command")))
+        .send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("start command"),
+        })
         .unwrap();
     let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status)
@@ -1949,7 +2063,10 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("update files")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("update files"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -2035,9 +2152,14 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
         cmd_rx, event_tx, provider, settings, session, runtime,
     ));
 
+    let first_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: first_submission,
+            message: UserMessage::new("first"),
+        })
         .unwrap();
+    wait_for_submission_accepted(&mut event_rx, first_submission).await;
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
             && provider_tool_items(&session.turns()[1])
@@ -2047,12 +2169,12 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("steer")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("steer"),
+        })
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.pending_user_turn_id().is_some()
-    })
-    .await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.has_ready_user_turn()).await;
     release_done.notify_one();
 
     wait_for_prompt_count(&observations, 2).await;
@@ -2118,7 +2240,10 @@ async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -2205,7 +2330,10 @@ async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution()
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -2247,7 +2375,10 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -2289,7 +2420,7 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
 }
 
 #[tokio::test]
-async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
+async fn submitting_while_streaming_prepares_user_turns_immediately() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
@@ -2310,7 +2441,10 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -2323,12 +2457,17 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
     })
     .await;
 
+    let steering_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: steering_submission,
+            message: UserMessage::new("second"),
+        })
         .unwrap();
+    wait_for_submission_accepted(&mut event_rx, steering_submission).await;
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().len() == 3 && session.pending_user_turn_id().is_some()
+        session.turns().len() == 3 && session.has_ready_user_turn()
     })
     .await;
 
@@ -2346,10 +2485,10 @@ async fn submitting_while_streaming_creates_pending_user_turns_immediately() {
     let Turn::User(user) = &session.turns()[2] else {
         panic!("expected second turn to be a user turn");
     };
-    assert_eq!(session.pending_user_turn_id(), Some(user.id()));
+    assert_eq!(session.open_accumulation_turn_id(), Some(user.id()));
     assert_eq!(
         user_turn_status(&session.turns()[2]),
-        Some(UserTurnStatus::Pending)
+        Some(UserTurnStatus::Ready)
     );
 }
 
@@ -2376,20 +2515,33 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
         cmd_rx, event_tx, provider, settings, session, runtime,
     ));
 
+    let first_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: first_submission,
+            message: UserMessage::new("first"),
+        })
         .unwrap();
+    wait_for_submission_accepted(&mut event_rx, first_submission).await;
     wait_for_snapshot(&mut event_rx, 500, Session::is_in_flight).await;
 
+    let second_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: second_submission,
+            message: UserMessage::new("second"),
+        })
         .unwrap();
+    wait_for_submission_accepted(&mut event_rx, second_submission).await;
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("third")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("third"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 3
-            && session.pending_user_turn_id().is_some()
+            && session.has_ready_user_turn()
             && user_turn_text(&session.turns()[2]).as_deref() == Some("second\n\nthird")
     })
     .await;
@@ -2398,7 +2550,7 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 3
-            && session.pending_user_turn_id().is_some()
+            && session.has_ready_user_turn()
             && session.turns().get(1).and_then(assistant_turn_status)
                 == Some(TurnStatus::Interrupted)
     })
@@ -2408,7 +2560,7 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
     let _ = handle.await;
 
     assert_eq!(session.turns().len(), 3);
-    assert!(session.pending_user_turn_id().is_some());
+    assert!(session.has_ready_user_turn());
     let prompts = observations.prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 2);
     assert_eq!(
@@ -2508,7 +2660,10 @@ async fn assistant_terminal_state_promotes_pending_steering() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -2522,10 +2677,13 @@ async fn assistant_terminal_state_promotes_pending_steering() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let terminal = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().len() == 3 && session.pending_user_turn_id().is_some()
+        session.turns().len() == 3 && session.has_ready_user_turn()
     })
     .await;
 
@@ -2533,7 +2691,7 @@ async fn assistant_terminal_state_promotes_pending_steering() {
 
     let finalized = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
-            && session.pending_user_turn_id().is_some()
+            && session.has_ready_user_turn()
     })
     .await;
 
@@ -2643,7 +2801,10 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -2657,10 +2818,13 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().len() == 3 && session.pending_user_turn_id().is_some()
+        session.turns().len() == 3 && session.has_ready_user_turn()
     })
     .await;
 
@@ -2668,7 +2832,7 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
 
     let interrupted = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
-            && session.pending_user_turn_id().is_some()
+            && session.has_ready_user_turn()
     })
     .await;
 
@@ -2728,7 +2892,10 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -2786,7 +2953,10 @@ async fn raw_reasoning_first_event_marks_submitting_user_turn_done() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("test")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("test"),
+        })
         .unwrap();
 
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -2999,12 +3169,15 @@ async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
     let _ = next_snapshot(&mut event_rx).await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 3
-            && session.pending_user_turn_id().is_some()
+            && session.has_ready_user_turn()
             && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Running)
     })
     .await;
@@ -3016,7 +3189,7 @@ async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
 
     let persisted = store.read(session.id()).unwrap();
 
-    assert!(session.pending_user_turn_id().is_some());
+    assert!(session.has_ready_user_turn());
     assert_eq!(
         session.tool_item_status(tool_item_id),
         Some(ToolItemStatus::Running)
@@ -3056,12 +3229,12 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
     let _ = next_snapshot(&mut event_rx).await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
-    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.pending_user_turn_id().is_some()
-    })
-    .await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.has_ready_user_turn()).await;
 
     cmd_tx.send(Command::Cancel).unwrap();
 
@@ -3170,7 +3343,10 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write repeatedly")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write repeatedly"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -3192,7 +3368,10 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("continue")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("continue"),
+        })
         .unwrap();
     let recovered = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -3237,7 +3416,10 @@ async fn cancel_when_idle_is_no_op() {
 
     cmd_tx.send(Command::Cancel).unwrap();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let session =
@@ -3287,7 +3469,10 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -3337,7 +3522,10 @@ async fn reasoning_done_first_creates_reasoning_item_for_replay() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -3380,7 +3568,10 @@ async fn initial_settings_are_passed_to_provider() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -3420,12 +3611,18 @@ async fn same_agent_session_id_is_reused_across_turns() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
 
@@ -3459,7 +3656,10 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let populated =
@@ -3549,7 +3749,10 @@ async fn startup_mode_controls_future_request_projection() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -3605,7 +3808,10 @@ async fn set_mode_changes_future_projection_without_session_turn() {
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
     assert_eq!(wait_for_mode_changed(&mut event_rx, 500).await, "plan");
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -3677,7 +3883,10 @@ async fn provider_receives_composed_instruction_context_without_session_history(
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         assert_instruction_free_snapshot(session);
@@ -3773,7 +3982,10 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("plan")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("plan"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -3841,14 +4053,20 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
     })
     .await;
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -3927,7 +4145,10 @@ async fn out_of_order_tool_completions_preserve_provider_effect_order() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -3995,7 +4216,10 @@ async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() > 1
@@ -4071,7 +4295,10 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() > 1
@@ -4143,7 +4370,10 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write"),
+        })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Interrupted)
@@ -4205,7 +4435,10 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
     })
     .await;
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -4254,7 +4487,10 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
@@ -4267,7 +4503,10 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     .await;
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
     cmd_tx.send(Command::Cancel).unwrap();
@@ -4317,7 +4556,10 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
     cmd_tx.send(Command::NewSession).unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().is_empty()).await;
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
@@ -4360,6 +4602,47 @@ async fn resumed_startup_emits_initial_session_snapshot() {
 }
 
 #[tokio::test]
+async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (session, turn_id) = materializing_session(&["first", "second"]);
+    let record = stored_record(session, Utc::now());
+    store.write(&record).unwrap();
+    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id));
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        session,
+        runtime,
+    ));
+
+    let snapshot = next_snapshot(&mut event_rx).await;
+    let restored = event_rx.recv().await.unwrap();
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert!(snapshot.turns().is_empty());
+    assert_eq!(
+        restored,
+        AgentEvent::UserTurnsRestored {
+            session_id: snapshot.id(),
+            turns: vec![miso::agent::types::RestoredUserTurn {
+                turn_id,
+                items: vec!["first".to_string(), "second".to_string()]
+            }],
+            failures: vec![],
+        }
+    );
+}
+
+#[tokio::test]
 async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
@@ -4383,7 +4666,10 @@ async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
 
     let _ = next_snapshot(&mut event_rx).await;
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("follow up")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("follow up"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
 
@@ -4403,7 +4689,7 @@ async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let mut session = Session::default();
-    session.append_to_pending_user_turn(UserMessage::new("saved"));
+    session.create_pending_user_turn(UserMessage::new("saved"));
     let record = stored_record(session, Utc::now());
     store.write(&record).unwrap();
     let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id));
@@ -4445,7 +4731,10 @@ async fn first_user_turn_persists_before_provider_completion() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
@@ -4487,7 +4776,10 @@ async fn streaming_deltas_do_not_write_on_every_token() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
@@ -4539,7 +4831,10 @@ async fn finalized_assistant_turn_persists() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
@@ -4579,7 +4874,10 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let _session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
@@ -4658,7 +4956,10 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
@@ -4713,7 +5014,10 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("read")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("read"),
+        })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -4771,7 +5075,10 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write repeatedly")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write repeatedly"),
+        })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -4825,7 +5132,10 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("write repeatedly")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("write repeatedly"),
+        })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -4845,6 +5155,138 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
 
     let persisted = store.read(active.id()).unwrap();
     assert!(provider_tools_are_terminal(&persisted.session, 1, 8));
+}
+
+#[tokio::test]
+async fn switching_prepares_durable_pending_input_from_every_runtime_state() {
+    for state in ["idle", "streaming", "startup"] {
+        for text in ["saved", "saved @src/lib.rs"] {
+            let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+            let observations = ProviderObservations::default();
+            let scripts = match state {
+                "streaming" => vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
+                    "working".into(),
+                )])],
+                "startup" => vec![StreamScript::BlockedStartup],
+                _ => vec![],
+            };
+            let provider = ScriptedProvider::new(scripts, observations.clone());
+            let dir = tempfile::tempdir().unwrap();
+            let store = session_store(dir.path());
+            let mut target = Session::default();
+            target.create_pending_user_turn(UserMessage::new(text));
+            store
+                .write(&stored_record(target.clone(), Utc::now()))
+                .unwrap();
+            let (runtime, session) = start_runtime(store, StartupSessionMode::New);
+            let handle = tokio::spawn(agent_task(
+                cmd_rx,
+                event_tx,
+                provider,
+                CallSettings::default(),
+                session,
+                runtime,
+            ));
+            if state != "idle" {
+                cmd_tx
+                    .send(Command::Enqueue {
+                        submission_id: Uuid::new_v4(),
+                        message: UserMessage::new("source"),
+                    })
+                    .unwrap();
+                if state == "streaming" {
+                    wait_for_snapshot(&mut event_rx, 2_000, |session| {
+                        session.has_active_assistant_turn()
+                    })
+                    .await;
+                } else {
+                    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        while observations.session_ids.lock().unwrap().is_empty() {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                }
+            }
+            cmd_tx.send(Command::SwitchSession(target.id())).unwrap();
+            wait_for_snapshot(&mut event_rx, 2_000, |session| {
+                session.id() == target.id() && session.turns().iter().any(|turn| matches!(turn, Turn::Assistant(assistant) if assistant.status() == TurnStatus::Finalized))
+            }).await;
+            cmd_tx
+                .send(Command::Enqueue {
+                    submission_id: Uuid::new_v4(),
+                    message: UserMessage::new("next"),
+                })
+                .unwrap();
+            let completed = wait_for_snapshot(&mut event_rx, 2_000, |session| {
+                session.turns().iter().filter(|turn| matches!(turn, Turn::Assistant(assistant) if assistant.status() == TurnStatus::Finalized)).count() == 2
+            }).await;
+            assert!(completed.validate().is_ok());
+            {
+                let prompts = observations.prompts.lock().unwrap();
+                let target_prompt = &prompts[usize::from(state != "idle")];
+                assert!(
+                    target_prompt.iter().any(
+                        |turn| matches!(turn, PromptTurn::User { content } if content == text)
+                    )
+                );
+                assert_eq!(
+                    target_prompt
+                        .iter()
+                        .filter(|turn| matches!(turn, PromptTurn::ToolOutput { .. }))
+                        .count(),
+                    usize::from(text.contains('@'))
+                );
+            }
+            drop(cmd_tx);
+            handle.await.unwrap().unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn switching_to_pending_invalid_reference_restores_text_before_any_provider_call() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(vec![], observations.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let mut target = Session::default();
+    let turn_id = target.create_pending_user_turn(UserMessage::new("use @../outside"));
+    store
+        .write(&stored_record(target.clone(), Utc::now()))
+        .unwrap();
+    let (runtime, session) = start_runtime(store.clone(), StartupSessionMode::New);
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        event_tx,
+        provider,
+        CallSettings::default(),
+        session,
+        runtime,
+    ));
+    cmd_tx.send(Command::SwitchSession(target.id())).unwrap();
+    let cleaned = wait_for_snapshot(&mut event_rx, 2_000, |session| {
+        session.id() == target.id() && session.turns().is_empty()
+    })
+    .await;
+    let event = event_rx.recv().await.unwrap();
+    let AgentEvent::UserTurnsRestored {
+        turns, failures, ..
+    } = event
+    else {
+        panic!("expected restoration")
+    };
+    assert_eq!(turns[0].turn_id, turn_id);
+    assert_eq!(turns[0].items, ["use @../outside"]);
+    assert_eq!(failures.len(), 1);
+    assert!(observations.prompts.lock().unwrap().is_empty());
+    assert_eq!(store.read(target.id()).unwrap().session, cleaned);
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -4889,6 +5331,56 @@ async fn switching_sessions_loads_requested_record_and_emits_snapshot() {
 }
 
 #[tokio::test]
+async fn switching_sessions_emits_cleaned_snapshot_before_restored_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let current = finalized_session("current", "history");
+    let (next, turn_id) = materializing_session(&["restore me"]);
+    let next_id = next.id();
+    store
+        .write(&stored_record(current.clone(), Utc::now()))
+        .unwrap();
+    store
+        .write(&stored_record(next, Utc::now() + Duration::seconds(1)))
+        .unwrap();
+    let settings = CallSettings::default();
+    let (runtime, session) = start_runtime_with_settings(
+        store,
+        StartupSessionMode::Resume(current.id()),
+        settings.clone(),
+    );
+
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+
+    let _ = next_snapshot(&mut event_rx).await;
+    cmd_tx.send(Command::SwitchSession(next_id)).unwrap();
+    let snapshot = next_snapshot(&mut event_rx).await;
+    let restored = event_rx.recv().await.unwrap();
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(snapshot.id(), next_id);
+    assert!(snapshot.turns().is_empty());
+    assert_eq!(
+        restored,
+        AgentEvent::UserTurnsRestored {
+            session_id: next_id,
+            turns: vec![miso::agent::types::RestoredUserTurn {
+                turn_id,
+                items: vec!["restore me".to_string()]
+            }],
+            failures: vec![],
+        }
+    );
+}
+
+#[tokio::test]
 async fn switching_sessions_while_streaming_persists_partial_output_before_loading_next() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
@@ -4913,7 +5405,10 @@ async fn switching_sessions_while_streaming_persists_partial_output_before_loadi
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("current")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("current"),
+        })
         .unwrap();
     let current = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
@@ -4994,7 +5489,10 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("old work")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("old work"),
+        })
         .unwrap();
     let old = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -5017,7 +5515,10 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("new work")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("new work"),
+        })
         .unwrap();
     let completed = loop {
         match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
@@ -5037,6 +5538,11 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
             }
             Ok(Some(AgentEvent::ApprovalBatch(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
+            Ok(Some(
+                AgentEvent::SubmissionAccepted { .. }
+                | AgentEvent::UserTurnsRestored { .. }
+                | AgentEvent::SubmissionFailed { .. },
+            )) => {}
             Ok(Some(AgentEvent::ShellOutput { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(None) => panic!("event channel closed before new session completed"),
@@ -5076,7 +5582,10 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
 
     let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -5167,7 +5676,10 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("old work")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("old work"),
+        })
         .unwrap();
     let old = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().get(1).is_some_and(|turn| {
@@ -5188,7 +5700,10 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("new work")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("new work"),
+        })
         .unwrap();
     let completed = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.id() == fresh.id()
@@ -5233,7 +5748,10 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.submitting_user_turn_id().is_some()
@@ -5249,7 +5767,7 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
 
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
     drop(cmd_tx);
 }
 
@@ -5273,16 +5791,17 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
     cmd_tx.send(Command::Cancel).unwrap();
 
     let cancelled = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.turns().len() == 1
-            && !session.is_in_flight()
-            && session.pending_user_turn_id().is_some()
+        session.turns().len() == 1 && !session.is_in_flight() && session.has_ready_user_turn()
     })
     .await;
 
@@ -5298,9 +5817,9 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     );
     assert_eq!(
         user_turn_status(&cancelled.turns()[0]),
-        Some(UserTurnStatus::Pending)
+        Some(UserTurnStatus::Ready)
     );
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
 }
 
 #[tokio::test]
@@ -5324,7 +5843,10 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.submitting_user_turn_id().is_some()
@@ -5335,7 +5857,7 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     cmd_tx.send(Command::Cancel).unwrap();
 
     let cancelled = wait_for_snapshot(&mut event_rx, 500, |session| {
-        session.submitting_user_turn_id().is_none() && session.pending_user_turn_id().is_some()
+        session.submitting_user_turn_id().is_none() && session.has_ready_user_turn()
     })
     .await;
 
@@ -5345,7 +5867,7 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(cancelled.id(), submitting.id());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
 }
 
 #[tokio::test]
@@ -5373,7 +5895,10 @@ async fn switch_session_after_stream_start_before_first_event_recovers_submittin
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.submitting_user_turn_id().is_some()
@@ -5396,7 +5921,7 @@ async fn switch_session_after_stream_start_before_first_event_recovers_submittin
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(switched.id(), next_session.id());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
 }
 
 #[tokio::test]
@@ -5419,7 +5944,10 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
@@ -5433,7 +5961,7 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
 
     let persisted = store.read(submitting.id()).unwrap();
     assert_ne!(cleared.id(), submitting.id());
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 }
 
@@ -5461,7 +5989,10 @@ async fn switch_session_during_submitting_gap_preserves_recoverable_user_turn_st
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
@@ -5480,7 +6011,7 @@ async fn switch_session_during_submitting_gap_preserves_recoverable_user_turn_st
 
     let persisted = store.read(submitting.id()).unwrap();
     assert_eq!(switched.id(), next_session.id());
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 }
 
@@ -5504,7 +6035,10 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("hello")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("hello"),
+        })
         .unwrap();
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
@@ -5513,7 +6047,7 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     let _ = handle.await;
 
     let persisted = store.read(submitting.id()).unwrap();
-    assert!(persisted.session.pending_user_turn_id().is_some());
+    assert!(persisted.session.has_ready_user_turn());
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 
     let (runtime, resumed) = start_runtime_with_settings(
@@ -5522,7 +6056,7 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
         CallSettings::default(),
     );
     drop(runtime);
-    assert!(resumed.pending_user_turn_id().is_some());
+    assert!(resumed.has_ready_user_turn());
     assert_eq!(resumed.submitting_user_turn_id(), None);
 }
 
@@ -5573,20 +6107,30 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
         runtime,
     ));
 
+    let first_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: first_submission,
+            message: UserMessage::new("first"),
+        })
         .unwrap();
+    wait_for_submission_accepted(&mut event_rx, first_submission).await;
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
     tokio::task::yield_now().await;
     assert_eq!(*stream_count.lock().unwrap(), 1);
 
+    let startup_gap_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: startup_gap_submission,
+            message: UserMessage::new("second"),
+        })
         .unwrap();
+    wait_for_submission_accepted(&mut event_rx, startup_gap_submission).await;
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
             && session.submitting_user_turn_id().is_some()
-            && session.pending_user_turn_id().is_some()
+            && session.has_ready_user_turn()
     })
     .await;
     tokio::task::yield_now().await;
@@ -5595,8 +6139,10 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
         !session.is_in_flight()
             && session.submitting_user_turn_id().is_none()
-            && session.pending_user_turn_id().is_some()
-            && user_turn_text(&session.turns()[0]).as_deref() == Some("first\n\nsecond")
+            && session.has_ready_user_turn()
+            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Ready)
+            && user_turn_text(&session.turns()[0]).as_deref() == Some("first")
+            && user_turn_text(&session.turns()[1]).as_deref() == Some("second")
     })
     .await;
 
@@ -5630,7 +6176,10 @@ async fn first_text_event_marks_submitting_user_turn_done() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("prompt")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("prompt"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -5669,7 +6218,10 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("prompt")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("prompt"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 2
@@ -5688,7 +6240,7 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
 }
 
 #[tokio::test]
-async fn provider_error_before_first_event_reverts_submitting_to_pending() {
+async fn provider_error_before_first_event_reverts_submitting_to_ready() {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let provider = ScriptedProvider::new(
@@ -5712,11 +6264,14 @@ async fn provider_error_before_first_event_reverts_submitting_to_pending() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("prompt")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("prompt"),
+        })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
-            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Pending)
+            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Ready)
     })
     .await;
 
@@ -5725,8 +6280,8 @@ async fn provider_error_before_first_event_reverts_submitting_to_pending() {
 
     let persisted = store.read(session.id()).unwrap();
     assert_eq!(
-        persisted.session.pending_user_turn_id(),
-        session.pending_user_turn_id()
+        persisted.session.has_ready_user_turn(),
+        session.has_ready_user_turn()
     );
     assert_eq!(persisted.session.submitting_user_turn_id(), None);
 }
@@ -5750,11 +6305,14 @@ async fn stream_end_before_first_event_does_not_create_empty_interrupted_assista
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("prompt")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("prompt"),
+        })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().len() == 1
-            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Pending)
+            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Ready)
     })
     .await;
 
@@ -5793,7 +6351,10 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     assert_eq!(snapshot.settings().model, "current/model");
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("follow up")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("follow up"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
 
@@ -5881,6 +6442,375 @@ async fn switching_to_missing_session_preserves_awaiting_source_lifecycle() {
 }
 
 #[tokio::test]
+async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("context.txt"), "context\n").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+    let submission_id = Uuid::new_v4();
+
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id,
+            message: UserMessage::new("Use @context.txt"),
+        })
+        .unwrap();
+
+    assert_eq!(
+        event_rx.recv().await.unwrap(),
+        AgentEvent::SubmissionAccepted { submission_id }
+    );
+    let materializing = next_snapshot(&mut event_rx).await;
+    let persisted = store.read(materializing.id()).unwrap();
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        user_turn_status(&materializing.turns()[0]),
+        Some(UserTurnStatus::Materializing)
+    );
+    assert_eq!(
+        user_turn_status(&persisted.session.turns()[0]),
+        Some(UserTurnStatus::Materializing)
+    );
+}
+
+#[tokio::test]
+async fn file_materialization_settles_to_a_durable_ready_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("first.txt"), "first\n").unwrap();
+    fs::write(workspace.path().join("second.txt"), "second\n").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+    let submission_id = Uuid::new_v4();
+
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id,
+            message: UserMessage::new("Use @first.txt then @second.txt"),
+        })
+        .unwrap();
+    wait_for_submission_accepted(&mut event_rx, submission_id).await;
+    let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().first().and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+    })
+    .await;
+    let persisted = store.read(ready.id()).unwrap().session;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    let Turn::User(user) = &ready.turns()[0] else {
+        panic!("expected user turn")
+    };
+    assert_eq!(
+        user.tool_items()
+            .iter()
+            .map(|item| item.output())
+            .collect::<Vec<_>>(),
+        vec![Some("1: first"), Some("1: second")]
+    );
+    let Turn::User(persisted_user) = &persisted.turns()[0] else {
+        panic!("expected persisted user turn")
+    };
+    assert_eq!(persisted_user.tool_items(), user.tool_items());
+    assert_ne!(persisted_user.status(), UserTurnStatus::Materializing);
+}
+
+#[tokio::test]
+async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+    let submission_id = Uuid::new_v4();
+
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id,
+            message: UserMessage::new("keep this text and missing @does-not-exist.txt"),
+        })
+        .unwrap();
+    wait_for_submission_accepted(&mut event_rx, submission_id).await;
+
+    let materializing = next_snapshot(&mut event_rx).await;
+    assert_eq!(
+        materializing.turns().first().and_then(user_turn_status),
+        Some(UserTurnStatus::Materializing)
+    );
+    let turn_id = materializing.open_accumulation_turn_id().unwrap();
+    let removed = next_snapshot(&mut event_rx).await;
+    assert!(removed.turns().is_empty());
+    let rejection = event_rx.recv().await.unwrap();
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(store.read(removed.id()).unwrap().session, removed);
+    match rejection {
+        AgentEvent::UserTurnsRestored {
+            turns, failures, ..
+        } => {
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0].turn_id, turn_id);
+            let items = &turns[0].items;
+            assert_eq!(
+                items,
+                &vec!["keep this text and missing @does-not-exist.txt"]
+            );
+            assert_eq!(failures.len(), 1);
+        }
+        event => panic!("expected rejection after removal snapshot, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Finite(vec![ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }])],
+        observations.clone(),
+    );
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+    let submission_id = Uuid::new_v4();
+
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id,
+            message: UserMessage::new("plain text"),
+        })
+        .unwrap();
+
+    assert_eq!(
+        event_rx.recv().await.unwrap(),
+        AgentEvent::SubmissionAccepted { submission_id }
+    );
+    let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session
+            .turns()
+            .first()
+            .and_then(user_turn_status)
+            .is_some_and(|status| status != UserTurnStatus::Pending)
+    })
+    .await;
+    wait_for_prompt_count(&observations, 1).await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_ne!(
+        user_turn_status(&ready.turns()[0]),
+        Some(UserTurnStatus::Pending)
+    );
+    assert_ne!(
+        user_turn_status(&store.read(ready.id()).unwrap().session.turns()[0]),
+        Some(UserTurnStatus::Pending)
+    );
+}
+
+#[tokio::test]
+async fn enqueue_checkpoint_failure_emits_no_acceptance_or_provider_call() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(vec![], observations.clone());
+    let state = tempfile::tempdir().unwrap();
+    let invalid_store_root = state.path().join("not-a-directory");
+    fs::write(&invalid_store_root, "occupied").unwrap();
+    let store = session_store(&invalid_store_root);
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task(
+        cmd_rx, event_tx, provider, settings, session, runtime,
+    ));
+    let submission_id = Uuid::new_v4();
+
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id,
+            message: UserMessage::new("recoverable text"),
+        })
+        .unwrap();
+
+    let event = event_rx.recv().await.unwrap();
+    let result = handle.await.unwrap();
+
+    assert!(
+        matches!(event, AgentEvent::SubmissionFailed {submission_id: id, ..} if id == submission_id)
+    );
+    assert!(result.is_err());
+    assert!(event_rx.try_recv().is_err());
+    assert!(observations.prompts.lock().unwrap().is_empty());
+    drop(cmd_tx);
+}
+
+#[tokio::test]
+async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("context.txt"), "context\n").unwrap();
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Hanging(vec![ProviderEvent::TextDelta(
+            "partial".to_string(),
+        )])],
+        observations.clone(),
+    );
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let settings = CallSettings::default();
+    let (runtime, session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        provider,
+        settings,
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+
+    let initial_submission = Uuid::new_v4();
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id: initial_submission,
+            message: UserMessage::new("initial"),
+        })
+        .unwrap();
+    wait_for_submission_accepted(&mut event_rx, initial_submission).await;
+    let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session
+            .turns()
+            .get(1)
+            .and_then(assistant_turn_text)
+            .as_deref()
+            == Some("partial")
+    })
+    .await;
+
+    let first_steering = Uuid::new_v4();
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id: first_steering,
+            message: UserMessage::new("first steering"),
+        })
+        .unwrap();
+    wait_for_submission_accepted(&mut event_rx, first_steering).await;
+    let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+    })
+    .await;
+    let open_turn_id = ready.open_accumulation_turn_id().unwrap();
+
+    let second_steering = Uuid::new_v4();
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id: second_steering,
+            message: UserMessage::new("add @context.txt"),
+        })
+        .unwrap();
+    wait_for_submission_accepted(&mut event_rx, second_steering).await;
+    let materializing = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Materializing)
+    })
+    .await;
+    let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
+        session.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+    })
+    .await;
+
+    drop(cmd_tx);
+    let _ = handle.await;
+
+    assert_eq!(
+        materializing.open_accumulation_turn_id(),
+        Some(open_turn_id)
+    );
+    assert_eq!(materializing.turns().len(), 3);
+    assert_eq!(
+        user_turn_text(&materializing.turns()[2]).as_deref(),
+        Some("first steering\n\nadd @context.txt")
+    );
+    assert_eq!(
+        ready.turns().get(1).and_then(assistant_turn_status),
+        Some(TurnStatus::Streaming)
+    );
+    assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     struct RecordingProvider {
         seen_settings: Arc<Mutex<Vec<String>>>,
@@ -5946,7 +6876,10 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("first")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
         .unwrap();
 
     let streaming = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -5973,7 +6906,10 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue(UserMessage::new("second")))
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("second"),
+        })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
 
@@ -5985,5 +6921,437 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     assert_eq!(
         seen,
         vec!["gpt-before".to_string(), "gpt-after".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("context.txt"), "context").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, session) = start_runtime_with_settings(
+        store.clone(),
+        StartupSessionMode::New,
+        CallSettings::default(),
+    );
+    let session_id = session.id();
+    // Queue commands before polling the loop so cancellation wins over read starts.
+    for text in ["read @context.txt", "and explain it"] {
+        cmd_tx
+            .send(Command::Enqueue {
+                submission_id: Uuid::new_v4(),
+                message: UserMessage::new(text),
+            })
+            .unwrap();
+    }
+    cmd_tx.send(Command::Cancel).unwrap();
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        CallSettings::default(),
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+    let restored = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while let Some(event) = event_rx.recv().await {
+            if let AgentEvent::UserTurnsRestored { turns, .. } = event {
+                return turns
+                    .into_iter()
+                    .flat_map(|turn| turn.items)
+                    .collect::<Vec<_>>();
+            }
+        }
+        panic!("missing restoration")
+    })
+    .await;
+    let stored = store.read(session_id).unwrap().session;
+    // Queue another read to verify the drained scheduler can be reused.
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("again @context.txt"),
+        })
+        .unwrap();
+    let ready = wait_for_snapshot(&mut event_rx, 500, |s| s.has_ready_user_turn()).await;
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
+    assert_eq!(
+        restored.unwrap(),
+        vec!["read @context.txt", "and explain it"]
+    );
+    assert!(stored.turns().is_empty());
+    assert_eq!(ready.turns().len(), 1);
+}
+
+#[tokio::test]
+async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("context.txt"), "context").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, session) = start_runtime_with_settings(
+        store.clone(),
+        StartupSessionMode::New,
+        CallSettings::default(),
+    );
+    let session_id = session.id();
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("read @context.txt"),
+        })
+        .unwrap();
+    cmd_tx.send(Command::Shutdown).unwrap();
+    agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        CallSettings::default(),
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    )
+    .await
+    .unwrap();
+    let stored = store.read(session_id).unwrap().session;
+    assert_eq!(
+        stored.turns().first().and_then(user_turn_status),
+        Some(UserTurnStatus::Materializing)
+    );
+    while let Ok(event) = event_rx.try_recv() {
+        assert!(!matches!(
+            event,
+            AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. }
+        ));
+    }
+    let (recovered_runtime, recovered) = start_runtime_with_settings(
+        store,
+        StartupSessionMode::Resume(session_id),
+        CallSettings::default(),
+    );
+    assert!(recovered.turns().is_empty());
+    let (resume_tx, resume_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(64);
+    resume_tx.send(Command::Shutdown).unwrap();
+    agent_task(
+        resume_rx,
+        events_tx,
+        BlockingStartupProvider,
+        CallSettings::default(),
+        recovered,
+        recovered_runtime,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        events_rx.recv().await,
+        Some(AgentEvent::SessionSnapshot(_))
+    ));
+    assert!(
+        matches!(events_rx.recv().await, Some(AgentEvent::UserTurnsRestored { turns, .. }) if turns.len() == 1 && turns[0].items == vec!["read @context.txt"])
+    );
+}
+
+#[tokio::test]
+async fn switch_materialization_preserves_old_text_and_does_not_change_target() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("context.txt"), "context").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, session) = start_runtime_with_settings(
+        store.clone(),
+        StartupSessionMode::New,
+        CallSettings::default(),
+    );
+    let session_id = session.id();
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("read @context.txt"),
+        })
+        .unwrap();
+    let target = finalized_session("target", "unchanged");
+    store
+        .write(&stored_record(target.clone(), Utc::now()))
+        .unwrap();
+    cmd_tx.send(Command::SwitchSession(target.id())).unwrap();
+    cmd_tx.send(Command::Shutdown).unwrap();
+    agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        BlockingStartupProvider,
+        CallSettings::default(),
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        store.read(target.id()).unwrap().session.turns(),
+        target.turns()
+    );
+    let stored = store.read(session_id).unwrap().session;
+    assert_eq!(
+        stored.turns().first().and_then(user_turn_status),
+        Some(UserTurnStatus::Materializing)
+    );
+    while let Ok(event) = event_rx.try_recv() {
+        assert!(!matches!(
+            event,
+            AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. }
+        ));
+    }
+    let (recovered_runtime, recovered) = start_runtime_with_settings(
+        store,
+        StartupSessionMode::Resume(session_id),
+        CallSettings::default(),
+    );
+    assert!(recovered.turns().is_empty());
+    let (resume_tx, resume_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(64);
+    resume_tx.send(Command::Shutdown).unwrap();
+    agent_task(
+        resume_rx,
+        events_tx,
+        BlockingStartupProvider,
+        CallSettings::default(),
+        recovered,
+        recovered_runtime,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        events_rx.recv().await,
+        Some(AgentEvent::SessionSnapshot(_))
+    ));
+    assert!(
+        matches!(events_rx.recv().await, Some(AgentEvent::UserTurnsRestored { turns, .. }) if turns.len() == 1 && turns[0].items == vec!["read @context.txt"])
+    );
+}
+
+struct GatedStartupProvider {
+    observations: ProviderObservations,
+    release: Arc<Notify>,
+    first_event: ProviderEvent,
+}
+
+impl Provider for GatedStartupProvider {
+    async fn stream(
+        &self,
+        _session_id: Uuid,
+        projection: &PromptProjection,
+        _settings: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        let first_call = {
+            let mut prompts = self.observations.prompts.lock().unwrap();
+            prompts.push(projection.turns().to_vec());
+            prompts.len() == 1
+        };
+        let event = if first_call {
+            self.release.notified().await;
+            self.first_event.clone()
+        } else {
+            ProviderEvent::TextDelta("retry accepted".to_string())
+        };
+        Box::pin(stream::once(async { event }).chain(stream::pending()))
+    }
+}
+
+#[tokio::test]
+async fn ready_batches_remain_immutable_while_new_materialization_settles_during_startup() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("context.txt"), "context").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, mut session) = start_runtime(store.clone(), StartupSessionMode::New);
+    let mut selected = Vec::new();
+    for text in ["first", "second"] {
+        let id = session.create_pending_user_turn(UserMessage::new(text));
+        session.mark_user_turn_ready(id).unwrap();
+        selected.push(id);
+    }
+    let observations = ProviderObservations::default();
+    let release = Arc::new(Notify::new());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        GatedStartupProvider {
+            observations: observations.clone(),
+            release: release.clone(),
+            first_event: ProviderEvent::TextDelta("accepted".to_string()),
+        },
+        CallSettings::default(),
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+    let submitting = wait_for_snapshot(&mut event_rx, 500, |s| {
+        s.submitting_user_turn_ids().len() == 2
+    })
+    .await;
+    assert_eq!(submitting.submitting_user_turn_ids(), selected);
+    assert_eq!(
+        store
+            .read(submitting.id())
+            .unwrap()
+            .session
+            .submitting_user_turn_ids(),
+        selected
+    );
+    wait_for_prompt_count(&observations, 1).await;
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("later @context.txt"),
+        })
+        .unwrap();
+    let ready = wait_for_snapshot(&mut event_rx, 500, |s| {
+        s.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+    })
+    .await;
+    assert_eq!(ready.submitting_user_turn_ids(), selected);
+    release.notify_one();
+    let accepted = wait_for_snapshot(&mut event_rx, 500, |s| {
+        s.turns()
+            .iter()
+            .filter(|t| matches!(t, Turn::Assistant(_)))
+            .count()
+            == 1
+    })
+    .await;
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
+    assert_eq!(
+        accepted.turns()[0..2]
+            .iter()
+            .map(user_turn_status)
+            .collect::<Vec<_>>(),
+        vec![Some(UserTurnStatus::Done); 2]
+    );
+    assert_eq!(
+        accepted.turns().get(2).and_then(user_turn_status),
+        Some(UserTurnStatus::Ready)
+    );
+    assert_eq!(
+        *observations.prompts.lock().unwrap(),
+        vec![vec![
+            PromptTurn::User {
+                content: "first".to_string()
+            },
+            PromptTurn::User {
+                content: "second".to_string()
+            }
+        ]]
+    );
+}
+
+#[tokio::test]
+async fn startup_failure_preserves_materialization_and_readiness_retries_the_exact_turns() {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("context.txt"), "context").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, mut session) = start_runtime(store, StartupSessionMode::New);
+    let first = session.create_pending_user_turn(UserMessage::new("first"));
+    session.mark_user_turn_ready(first).unwrap();
+    let second = session.create_pending_user_turn(UserMessage::new("second"));
+    session.mark_user_turn_ready(second).unwrap();
+    let observations = ProviderObservations::default();
+    let release = Arc::new(Notify::new());
+    let handle = tokio::spawn(agent_task_with_modes(
+        cmd_rx,
+        event_tx,
+        GatedStartupProvider {
+            observations: observations.clone(),
+            release: release.clone(),
+            first_event: ProviderEvent::Error(ProviderError::Internal(
+                "startup failed".to_string(),
+            )),
+        },
+        CallSettings::default(),
+        session,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".to_string(),
+        InstructionSet::default(),
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    ));
+    wait_for_prompt_count(&observations, 1).await;
+    // Both become ready to poll together: Enqueue wins, then startup fails before read settlement.
+    cmd_tx
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("later @context.txt"),
+        })
+        .unwrap();
+    release.notify_one();
+    let rolled_back = wait_for_error_and_snapshot(&mut event_rx, 500, |s| {
+        s.turns().first().and_then(user_turn_status) == Some(UserTurnStatus::Ready)
+            && s.turns().get(2).and_then(user_turn_status) == Some(UserTurnStatus::Materializing)
+    })
+    .await;
+    let retry = wait_for_snapshot(&mut event_rx, 500, |s| {
+        s.turns().get(3).and_then(assistant_turn_text).as_deref() == Some("retry accepted")
+    })
+    .await;
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
+    let Turn::User(first_user) = &retry.turns()[0] else {
+        panic!("expected user")
+    };
+    let Turn::User(later_user) = &retry.turns()[2] else {
+        panic!("expected user")
+    };
+    let Turn::User(rolled_back_user) = &rolled_back.turns()[2] else {
+        panic!("expected user")
+    };
+    assert_eq!(first_user.id(), first);
+    assert!(matches!(&retry.turns()[1], Turn::User(user) if user.id() == second));
+    assert!(
+        matches!(&rolled_back.turns()[1], Turn::User(user) if user.id() == second && user.status() == UserTurnStatus::Ready)
+    );
+    assert_eq!(later_user.id(), rolled_back_user.id());
+    assert_eq!(
+        retry.turns()[0..3]
+            .iter()
+            .map(user_turn_status)
+            .collect::<Vec<_>>(),
+        vec![Some(UserTurnStatus::Done); 3]
+    );
+    let prompts = observations.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        matches!(prompts[1].as_slice(), [PromptTurn::User { .. }, PromptTurn::User { .. }, PromptTurn::User { .. }, PromptTurn::ToolCall { .. }, PromptTurn::ToolOutput { output, .. }] if output == "1: context")
     );
 }

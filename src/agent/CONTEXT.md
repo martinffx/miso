@@ -12,6 +12,14 @@ _Avoid_: UI, product.
 A durable conversation context owned by the Agent.
 _Avoid_: Transcript, in-memory state only.
 
+**Pending Restoration**:
+A durable Session record retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections.
+_Avoid_: User Turn, persisted Composer draft.
+
+**Source Hash**:
+The SHA-256 of the complete raw file bytes used to produce a bounded File Reference snapshot. Optional Tool Item metadata used to deduplicate unchanged user-owned snapshots in Prompt Projection.
+_Avoid_: Hash of truncated output, shared file cache.
+
 **Session Store**:
 The durable storage boundary for Sessions.
 _Avoid_: Auth store, config file.
@@ -37,11 +45,19 @@ One user-authored message inside a User Turn.
 _Avoid_: Command payload, raw input line.
 
 **Pending User Turn**:
-A durable User Turn that accumulates steering input for the next provider call while assistant work is still active.
+A durable User Turn queued for preparation before a future Provider call. It may accumulate Steering while Assistant work is active.
 _Avoid_: Draft, Composer buffer, raw message queue.
 
+**Materializing User Turn**:
+A User Turn whose user-requested context is being prepared before it can be sent to the Provider.
+_Avoid_: Submitting User Turn, model-requested tool work.
+
+**Ready User Turn**:
+A durably prepared User Turn eligible for inclusion in the next Provider call.
+_Avoid_: Pending User Turn, Submitting User Turn.
+
 **Submitting User Turn**:
-A User Turn currently being submitted to the Provider and waiting for the first Provider Event.
+A User Turn included in a Provider call that is waiting for its first Provider Event. One call may submit an ordered batch of Ready User Turns.
 _Avoid_: Assistant turn, streaming response.
 
 **Done User Turn**:
@@ -49,7 +65,7 @@ A User Turn that has been accepted into Provider-facing history.
 _Avoid_: Completed assistant response.
 
 **Steering**:
-User-authored input captured while an Assistant Turn is already active, accumulated in the Pending User Turn, and submitted at the first safe boundary.
+User-authored input captured while an Assistant Turn is already active, accumulated in the next queued User Turn, and submitted after it is Ready at the first safe boundary.
 _Avoid_: Cancel, retry, tool response.
 
 **Assistant Turn**:
@@ -65,7 +81,7 @@ A Turn that carries a Session Summary into a compacted child Session.
 _Avoid_: Assistant turn, system turn.
 
 **Item**:
-A durable renderable unit inside a Turn.
+A durable unit inside a Turn. Provider-facing and UI Session Projections decide whether and how it appears.
 _Avoid_: Event when referring to persisted content.
 
 **Reasoning Item**:
@@ -73,8 +89,10 @@ A durable Item that captures provider reasoning continuity metadata and visible 
 _Avoid_: Hidden chain-of-thought, raw reasoning tokens, ordinary assistant response text.
 
 **Tool Item**:
-A durable Item that represents one tool interaction, including request, status, and result.
-_Avoid_: Tool call event, tool result event as separate durable units.
+A durable record of one tool interaction, including request, status, and result,
+owned by the Turn that requested it. User-requested File Reference reads belong
+to their User Turn; provider-requested tools belong to their Assistant Turn.
+_Avoid_: Tool call event, tool result event as separate durable units, Assistant-only item.
 
 **Shell Call**:
 One Provider-requested Shell Tool invocation, represented by a Tool Item and correlated by its Provider call identity. Its canonical command and resolved interpreter are fixed before approval.
@@ -122,9 +140,16 @@ _Avoid_: Turn, Item.
 
 ## Operational Rules
 
-- A `Pending User Turn` is ready to submit to the Provider. A `Submitting User Turn` is not ready; it means the Provider request has already started and the Agent is waiting for the first Provider Event.
-- `Submitting User Turn` checks exist for recovery and control paths only. If the request is cancelled, switched away, shut down, or fails before the first Provider Event, the Agent converts the submitting turn back to the single `Pending User Turn`.
-- The `Session` owns that submitting-to-pending recovery merge because it enforces the durable single-pending-turn invariant. If separate steering input already exists, recovery merges it into the recovered pending turn rather than leaving two pending user turns.
+- The UI retains and locks submitted Composer text until the Agent acknowledges its durable enqueue. A correlated submission failure preserves the text and unlocks editing. Appending a recognized reference to an open Ready turn atomically checkpoints the new text and Materializing status before acknowledgment.
+- Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.
+- Startup and Session Switch both prepare recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
+- A Provider call may select an ordered batch of `Ready User Turn`s. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
+- If a Provider call fails before its first Event, every selected `Submitting User Turn` returns to `Ready` without merging with later Turns.
+- User-requested File Reference reads may run while Assistant work is active. They have priority over queued Provider-requested tools but never preempt running work or a mutation commit.
+- User-requested Tool Items have no Provider Item identity because the Provider did not originate them. Their persisted Call identity correlates native call/output projection.
+- After an accepted Provider stream fails or ends unexpectedly, cancel only Provider tool work, drain committing mutations, and interrupt the previous Assistant Turn. User-requested reads continue; the next durably Ready batch submits automatically. Pre-acceptance failure retains Ready snapshots without an automatic retry loop.
+- Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration. Emit the cleaned snapshot before the ordered session-scoped restoration batch. Remove records only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
+- Each new User Turn reads its files and stores full bounded snapshots with whole-source hashes. Prompt Projection omits a user-owned native pair only if the latest included snapshot for its normalized path matches hash, read options, and output. A → B → A emits all versions; distinct paths and Sessions remain separate. Provider write/edit activity invalidates affected paths, or all paths for an unknown target. Legacy unhashed snapshots emit normally. Replay requires no filesystem access.
 - Stored `Awaiting Tool Response` turns recover as `Interrupted` on startup or session switch. Only open `Pending` or `Running` tool items are marked `Cancelled`; terminal tool items keep their status and output.
 - A Shell Call moves from `AwaitingApproval` through durable `Approved` authority before it can run. Restoring an awaiting, approved, or running Shell Call records a structured `Interrupted` result and never preserves execution authority.
 - An approval decision commits in memory only after its Session Record is durably written. A persistence failure retains the previous decision and permits retry.
@@ -146,8 +171,12 @@ sequenceDiagram
 
     User->>UI: submit first user item
     UI->>Agent: Agent Command
-    Agent->>Session: append Submitting User Turn
-    Agent->>Provider: send Prompt Projection as Provider Request
+    Agent->>Session: append Pending User Turn
+    Agent->>SessionStore: persist Pending User Turn
+    Agent-->>UI: acknowledge submission
+    Agent->>Session: materialize user-requested context
+    Agent->>Session: mark User Turn ready
+    Agent->>Provider: submit Ready User Turn batch
     Provider-->>Agent: first Provider Event
     Agent->>Session: mark User Turn done
     Agent->>Session: start Assistant Turn
@@ -166,11 +195,13 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     ActiveAssistant[Active Assistant Turn] --> PendingTurn[Pending User Turn]
-    PendingTurn --> SafeBoundary{First safe boundary?}
-    SafeBoundary -->|assistant terminal| SubmitPending[Submit Pending User Turn]
-    SafeBoundary -->|cancel| SubmitPending
-    SafeBoundary -->|tool reaches terminal with pending steering| InterruptOld[Interrupt previous Assistant Turn]
-    InterruptOld --> SubmitPending
+    PendingTurn --> Materializing[Materializing User Turn]
+    Materializing --> ReadyTurn[Ready User Turn]
+    ReadyTurn --> SafeBoundary{First safe boundary?}
+    SafeBoundary -->|assistant terminal| SubmitReady[Submit Ready User Turn batch]
+    SafeBoundary -->|cancel| SubmitReady
+    SafeBoundary -->|tool reaches terminal with ready steering| InterruptOld[Interrupt previous Assistant Turn]
+    InterruptOld --> SubmitReady
 ```
 
 ## Example Dialogue
@@ -189,7 +220,11 @@ Domain expert: "A `Session Record` in the `Session Store`, representing one dura
 
 Developer: "If the user submits another message while the assistant is still streaming, is that message outside the session until the next call starts?"
 
-Domain expert: "No. The submitted content becomes or extends the `Pending User Turn` immediately. That turn accumulates `User Item`s for steering until the current assistant work reaches a safe boundary."
+Domain expert: "No. After durable acknowledgment, the submitted content becomes or extends the `Pending User Turn`. User-requested context is materialized while current work continues, and only the resulting `Ready User Turn` is actionable Steering."
+
+Developer: "If a User Turn references a file, does the read belong to a synthetic Assistant Turn?"
+
+Domain expert: "No. The user requested that context, so the completed `Tool Item` belongs to the User Turn. The UI may hide it while the Provider projection includes its native call and output."
 
 Developer: "If the assistant is waiting for a tool response and the user answers, does that start a new User Turn?"
 

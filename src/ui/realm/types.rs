@@ -102,12 +102,18 @@ mod tests {
     fn command_sink_alias_targets_existing_agent_command_protocol() {
         let (tx, mut rx): (AgentCommandSink, mpsc::UnboundedReceiver<Command>) =
             tokio::sync::mpsc::unbounded_channel();
-        tx.send(Command::Enqueue(UserMessage::new("hello")))
-            .unwrap();
+        tx.send(Command::Enqueue {
+            submission_id: uuid::Uuid::nil(),
+            message: UserMessage::new("hello"),
+        })
+        .unwrap();
 
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("hello"))
+            Command::Enqueue {
+                submission_id: uuid::Uuid::nil(),
+                message: UserMessage::new("hello"),
+            }
         );
     }
 }

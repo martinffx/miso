@@ -1,4 +1,5 @@
-use crate::tool::{ReadArguments, ResolvedPath, ToolFailure};
+use crate::tool::{ReadArguments, ResolvedPath, ToolFailure, ToolOutput};
+use sha2::{Digest, Sha256};
 use std::fs;
 
 const MAX_SOURCE_BYTES: u64 = 10 * 1024 * 1024;
@@ -6,10 +7,15 @@ const MAX_OUTPUT_BYTES: usize = 50 * 1024;
 const MAX_LINE_CHARS: usize = 2_000;
 const TRUNCATION_RESERVE: usize = 80;
 
-pub(crate) fn read_file(
+#[cfg(test)]
+fn read_file(arguments: &ReadArguments, path: &ResolvedPath) -> Result<String, ToolFailure> {
+    read_file_with_metadata(arguments, path).map(|output| output.text)
+}
+
+pub(crate) fn read_file_with_metadata(
     arguments: &ReadArguments,
     path: &ResolvedPath,
-) -> Result<String, ToolFailure> {
+) -> Result<ToolOutput, ToolFailure> {
     let metadata = fs::metadata(path.execution_path()).map_err(map_io_error)?;
     if !metadata.is_file() {
         return Err(ToolFailure::NotAFile);
@@ -19,18 +25,29 @@ pub(crate) fn read_file(
     }
 
     let bytes = fs::read(path.execution_path()).map_err(map_io_error)?;
-    let text = String::from_utf8(bytes).map_err(|_| ToolFailure::InvalidUtf8)?;
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+        return Err(ToolFailure::TooLarge);
+    }
+    let source_sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+    let output = bounded_text(
+        arguments,
+        String::from_utf8(bytes).map_err(|_| ToolFailure::InvalidUtf8)?,
+    );
+    Ok(ToolOutput {
+        text: output,
+        source_sha256,
+    })
+}
+
+fn bounded_text(arguments: &ReadArguments, text: String) -> String {
     if text.is_empty() {
-        return Ok("File is empty.".to_string());
+        return "File is empty.".to_string();
     }
 
     let start = usize::try_from(arguments.offset.saturating_sub(1)).unwrap_or(usize::MAX);
     let mut lines = text.lines().enumerate().skip(start);
     let Some(first_line) = lines.next() else {
-        return Ok(format!(
-            "No lines available at offset {}.",
-            arguments.offset
-        ));
+        return format!("No lines available at offset {}.", arguments.offset);
     };
 
     let mut output = String::new();
@@ -57,7 +74,7 @@ pub(crate) fn read_file(
     if let Some(next_offset) = next_offset {
         output.push_str(&format!("\n... [truncated; use offset {next_offset}]"));
     }
-    Ok(output)
+    output
 }
 
 fn bounded_line(line: &str) -> String {
@@ -82,8 +99,57 @@ fn map_io_error(error: std::io::Error) -> ToolFailure {
 mod tests {
     use super::*;
     use crate::tool::{ReadArguments, ToolFailure, WorkspaceResolver};
+    use sha2::Digest;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn hash_covers_bytes_outside_the_bounded_snapshot() {
+        let workspace = tempdir().unwrap();
+        let file = workspace.path().join("notes.txt");
+        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let path = resolver.resolve("notes.txt").unwrap();
+        let arguments = ReadArguments {
+            path: "notes.txt".into(),
+            offset: 1,
+            limit: 1,
+        };
+        fs::write(&file, "first\nsecond").unwrap();
+        let first = read_file_with_metadata(&arguments, &path).unwrap();
+        fs::write(&file, "first\nchanged").unwrap();
+        let changed = read_file_with_metadata(&arguments, &path).unwrap();
+        assert_eq!(first.text, changed.text);
+        assert_ne!(first.source_sha256, changed.source_sha256);
+        assert_eq!(
+            changed.source_sha256,
+            Some(format!("{:x}", sha2::Sha256::digest(b"first\nchanged")))
+        );
+    }
+
+    #[test]
+    fn hashes_empty_files_and_files_with_no_selected_lines() {
+        let workspace = tempdir().unwrap();
+        let file = workspace.path().join("notes.txt");
+        let resolver = WorkspaceResolver::new(workspace.path()).unwrap();
+        let path = resolver.resolve("notes.txt").unwrap();
+        let arguments = ReadArguments {
+            path: "notes.txt".into(),
+            offset: 9,
+            limit: 1,
+        };
+        for (bytes, expected) in [
+            ("", "File is empty."),
+            ("one", "No lines available at offset 9."),
+        ] {
+            fs::write(&file, bytes).unwrap();
+            let output = read_file_with_metadata(&arguments, &path).unwrap();
+            assert_eq!(output.text, expected);
+            assert_eq!(
+                output.source_sha256,
+                Some(format!("{:x}", Sha256::digest(bytes.as_bytes())))
+            );
+        }
+    }
 
     #[test]
     fn reads_line_numbered_text_with_offsets_and_bounds() {

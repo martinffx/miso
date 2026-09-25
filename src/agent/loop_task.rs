@@ -1,12 +1,16 @@
+use crate::agent::file_reference::parse_file_references;
+use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
 use crate::agent::protocol::{
-    AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command,
+    AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, SubmissionId,
 };
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::shell::{
     ShellErrorCode, ShellResult, authority_path_display, parse_shell_input, resolved_shell,
 };
-use crate::agent::types::{CallSettings, ItemId, Session, ToolItemStatus};
+use crate::agent::types::{
+    CallSettings, ItemId, Session, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
+};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
@@ -87,6 +91,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
         AgentError::Config("tools.limits.concurrent_tools must be greater than zero".to_string())
     })?;
     let mut scheduler = Scheduler::with_max_concurrency(max_concurrency);
+    let mut materialization = None;
     let mut calls_this_turn = 0;
     let mut interrupt_after_tools_settle = false;
     let mut runtime_settings = initial_settings;
@@ -96,12 +101,41 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
 
-    if !session.turns().is_empty() && !send_snapshot(&event_tx, &session).await {
+    if (!session.turns().is_empty() || !session.pending_restorations().is_empty())
+        && !send_snapshot(&event_tx, &session).await
+    {
         shutdown_active_work(
             &mut session,
             &mut session_runtime,
             &event_tx,
             &mut scheduler,
+            &mut materialization,
+            &mut allow_startup_call,
+        )
+        .await?;
+        return Ok(());
+    }
+    if !send_restored_user_turns(&event_tx, &session).await {
+        return Ok(());
+    }
+    if !prepare_activated_session(
+        &mut session,
+        &mut session_runtime,
+        &event_tx,
+        &mut scheduler,
+        &mut materialization,
+        &workspace_root,
+        &tool_limits,
+        &mut allow_startup_call,
+    )
+    .await?
+    {
+        shutdown_active_work(
+            &mut session,
+            &mut session_runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut materialization,
             &mut allow_startup_call,
         )
         .await?;
@@ -126,6 +160,9 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                 &instruction_set,
                 &mut allow_startup_call,
                 &mut scheduler,
+                &mut materialization,
+                &workspace_root,
+                &tool_limits,
             )
             .await?
             {
@@ -153,6 +190,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
+                        &mut materialization,
                         &mut allow_startup_call,
                     )
                     .await?;
@@ -172,6 +210,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
+                            &mut materialization,
                             &mut allow_startup_call,
                         ).await?;
                         return Ok(());
@@ -183,13 +222,11 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                                 &mut session_runtime,
                                 &event_tx,
                                 &mut scheduler,
+                                &mut materialization,
                                 &mut allow_startup_call,
                             ).await?;
                             return Ok(());
                         };
-                        if matches!(cmd, Command::Enqueue(_)) {
-                            allow_startup_call = true;
-                        }
                         match process_idle_command(
                             &mut session,
                             &mut session_runtime,
@@ -200,6 +237,9 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                             &mut active_mode_id,
                             &mut allow_startup_call,
                             &mut scheduler,
+                            &mut materialization,
+                            &workspace_root,
+                            &tool_limits,
                             &mut tool_calls,
                         ).await? {
                             IdleAction::Continue => {}
@@ -209,6 +249,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                                     &mut session_runtime,
                                     &event_tx,
                                     &mut scheduler,
+                                    &mut materialization,
                                     &mut allow_startup_call,
                                 ).await?;
                                 break;
@@ -224,6 +265,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
+                            &mut materialization,
                             &mut allow_startup_call,
                             scheduler_event,
                             true,
@@ -233,6 +275,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                                 &mut session_runtime,
                                 &event_tx,
                                 &mut scheduler,
+                                &mut materialization,
                                 &mut allow_startup_call,
                             ).await?;
                             shutdown_without_stream(
@@ -244,7 +287,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                         }
                         if interrupt_after_tools_settle && scheduler.is_idle() {
                             session.interrupt_assistant_turn();
-                            allow_startup_call = session.has_pending_user_turn();
+                            allow_startup_call = session.has_ready_user_turn();
                             interrupt_after_tools_settle = false;
                             persist_required(&mut session_runtime, &session, &event_tx).await?;
                             if !send_snapshot(&event_tx, &session).await {
@@ -263,6 +306,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
+                        &mut materialization,
                         &mut allow_startup_call,
                     ).await?;
                     return Ok(());
@@ -277,15 +321,13 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
+                        &mut materialization,
                         &mut allow_startup_call,
                     )
                     .await?;
                     return Ok(());
                 }
             };
-            if matches!(cmd, Command::Enqueue(_)) {
-                allow_startup_call = true;
-            }
             match process_idle_command(
                 &mut session,
                 &mut session_runtime,
@@ -296,6 +338,9 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                 &mut active_mode_id,
                 &mut allow_startup_call,
                 &mut scheduler,
+                &mut materialization,
+                &workspace_root,
+                &tool_limits,
                 &mut tool_calls,
             )
             .await?
@@ -307,6 +352,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
+                        &mut materialization,
                         &mut allow_startup_call,
                     )
                     .await?;
@@ -328,6 +374,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                     &mut session_runtime,
                     &event_tx,
                     &mut scheduler,
+                    &mut materialization,
                     &mut allow_startup_call,
                 ).await?;
                 return Ok(());
@@ -343,6 +390,9 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                     &mut active_mode_id,
                     &mut allow_startup_call,
                     &mut scheduler,
+                    &mut materialization,
+                    &workspace_root,
+                    &tool_limits,
                 ).await? {
                     StreamCommandAction::Continue => {}
                     StreamCommandAction::DropStream => {
@@ -356,6 +406,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
+                            &mut materialization,
                             &mut allow_startup_call,
                         ).await?;
                         if emit_snapshot {
@@ -366,7 +417,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                 }
             }
             maybe_event = stream.next() => {
-                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut interrupt_after_tools_settle).await? {
+                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut materialization, &mut interrupt_after_tools_settle).await? {
                     StreamEventAction::Continue => {}
                     StreamEventAction::DropStream => {
                         calls_this_turn = tool_calls
@@ -380,6 +431,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
+                            &mut materialization,
                             &mut allow_startup_call,
                         ).await?;
                         break;
@@ -392,6 +444,7 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                     &mut session_runtime,
                     &event_tx,
                     &mut scheduler,
+                    &mut materialization,
                     &mut allow_startup_call,
                     scheduler_event,
                     true,
@@ -401,13 +454,14 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
+                        &mut materialization,
                         &mut allow_startup_call,
                     ).await?;
                     return Ok(());
                 }
                 if interrupt_after_tools_settle && scheduler.is_idle() {
                     session.interrupt_assistant_turn();
-                    allow_startup_call = session.has_pending_user_turn();
+                    allow_startup_call = session.has_ready_user_turn();
                     interrupt_after_tools_settle = false;
                     persist_required(&mut session_runtime, &session, &event_tx).await?;
                     if !send_snapshot(&event_tx, &session).await {
@@ -431,6 +485,267 @@ enum StartupAction {
     Shutdown,
 }
 
+// Recovered Pending input has never been submitted, so it can still accumulate
+// input while preparation runs. Ready snapshots from earlier submissions stay closed.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_activated_session(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
+    allow_startup_call: &mut bool,
+) -> Result<bool, AgentError> {
+    *allow_startup_call = has_user_turn_provider_start(session);
+    let Some(turn_id) = session.pending_user_turn_id() else {
+        return Ok(true);
+    };
+    session.open_accumulation_turn_id = Some(turn_id);
+    let has_file_references = session.turns().iter().any(|turn| match turn {
+        Turn::User(user) if user.id == turn_id => user
+            .items
+            .iter()
+            .any(|item| !parse_file_references(&item.text).is_empty()),
+        _ => false,
+    });
+    let rejection = prepare_user_turn(
+        session,
+        session_runtime,
+        event_tx,
+        scheduler,
+        materialization,
+        workspace_root,
+        tool_limits,
+        allow_startup_call,
+        turn_id,
+        has_file_references,
+    )
+    .await?;
+    if !send_snapshot(event_tx, session).await {
+        return Ok(false);
+    }
+    if let Some(event) = rejection {
+        return Ok(event_tx.send(event).await.is_ok());
+    }
+    Ok(true)
+}
+
+fn append_pending_user_turn(
+    session: &mut Session,
+    message: UserMessage,
+) -> Result<crate::agent::types::TurnId, AgentError> {
+    let turn_id = if let Some(turn_id) = session.open_accumulation_turn_id() {
+        let invalidates_ready = !parse_file_references(&message.content).is_empty()
+            && session.turns().iter().any(|turn| {
+                matches!(turn, Turn::User(user) if user.id == turn_id && user.status() == UserTurnStatus::Ready)
+            });
+        session
+            .append_to_user_turn(turn_id, message)
+            .map_err(map_user_turn_update_error)?;
+        if invalidates_ready {
+            session
+                .start_user_turn_materialization(turn_id)
+                .map_err(map_user_turn_update_error)?;
+        }
+        turn_id
+    } else {
+        session.create_pending_user_turn(message)
+    };
+    Ok(turn_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enqueue_user_message(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
+    allow_startup_call: &mut bool,
+    submission_id: SubmissionId,
+    message: UserMessage,
+) -> Result<bool, AgentError> {
+    let previous = session.clone();
+    let turn_id = append_pending_user_turn(session, message)?;
+    if let Err(error) = session_runtime.persist(session) {
+        *session = previous;
+        let error = AgentError::Other(format!("session persistence failed: {error}"));
+        let _ = event_tx
+            .send(AgentEvent::SubmissionFailed {
+                submission_id,
+                error: error.clone(),
+            })
+            .await;
+        return Err(error);
+    }
+    if event_tx
+        .send(AgentEvent::SubmissionAccepted { submission_id })
+        .await
+        .is_err()
+    {
+        return Ok(false);
+    }
+
+    let has_file_references = session
+        .turns()
+        .iter()
+        .find_map(|turn| match turn {
+            Turn::User(user) if user.id == turn_id => Some(
+                user.items
+                    .last()
+                    .is_some_and(|item| !parse_file_references(&item.text).is_empty()),
+            ),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+        .ok_or_else(|| AgentError::Other("enqueued user turn is missing".to_string()))?;
+    let rejection = prepare_user_turn(
+        session,
+        session_runtime,
+        event_tx,
+        scheduler,
+        materialization,
+        workspace_root,
+        tool_limits,
+        allow_startup_call,
+        turn_id,
+        has_file_references,
+    )
+    .await?;
+    if !send_snapshot(event_tx, session).await {
+        return Ok(false);
+    }
+    if let Some(event) = rejection
+        && event_tx.send(event).await.is_err()
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_user_turn(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
+    allow_startup_call: &mut bool,
+    turn_id: crate::agent::types::TurnId,
+    has_file_references: bool,
+) -> Result<Option<AgentEvent>, AgentError> {
+    let status = session
+        .turns()
+        .iter()
+        .find_map(|turn| match turn {
+            Turn::User(user) if user.id == turn_id => Some(user.status),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+        .ok_or_else(|| AgentError::Other("preparing user turn is missing".to_string()))?;
+    if !has_file_references {
+        if status == UserTurnStatus::Pending {
+            session
+                .mark_user_turn_ready(turn_id)
+                .map_err(map_user_turn_update_error)?;
+        }
+        persist_required(session_runtime, session, event_tx).await?;
+        *allow_startup_call = has_user_turn_provider_start(session);
+        return Ok(None);
+    }
+    if materialization
+        .as_ref()
+        .is_none_or(|coordinator| coordinator.turn_id() != turn_id)
+    {
+        *materialization = Some(MaterializationCoordinator::new(turn_id));
+    }
+    let resolver = WorkspaceResolver::new(workspace_root).map_err(|failure| {
+        AgentError::Other(format!(
+            "file reference workspace initialization failed: {}",
+            failure.code()
+        ))
+    })?;
+    let turn = session
+        .turns()
+        .iter()
+        .find_map(|turn| match turn {
+            Turn::User(user) if user.id == turn_id => Some(user),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+        .ok_or_else(|| AgentError::Other("materializing user turn is missing".to_string()))?;
+    let update = materialization
+        .as_mut()
+        .expect("materialization coordinator was initialized")
+        .prepare(turn, &resolver, tool_limits);
+    for invocation in update.invocations {
+        scheduler
+            .admit_user_materialization(invocation)
+            .map_err(|_| {
+                AgentError::Other("file reference materialization must use read tools".to_string())
+            })?;
+    }
+    let rejection = match update.outcome {
+        Some(MaterializationOutcome::Ready(snapshots)) if snapshots.is_empty() => {
+            if matches!(
+                status,
+                UserTurnStatus::Pending | UserTurnStatus::Materializing
+            ) {
+                session
+                    .mark_user_turn_ready(turn_id)
+                    .map_err(map_user_turn_update_error)?;
+            }
+            None
+        }
+        Some(MaterializationOutcome::Ready(snapshots)) => {
+            if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
+                session
+                    .start_user_turn_materialization(turn_id)
+                    .map_err(map_user_turn_update_error)?;
+            }
+            apply_materialization_outcome(
+                session,
+                materialization,
+                turn_id,
+                MaterializationOutcome::Ready(snapshots),
+            )?
+        }
+        Some(MaterializationOutcome::Rejected(failures)) => {
+            if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
+                session
+                    .start_user_turn_materialization(turn_id)
+                    .map_err(map_user_turn_update_error)?;
+            }
+            apply_materialization_outcome(
+                session,
+                materialization,
+                turn_id,
+                MaterializationOutcome::Rejected(failures),
+            )?
+        }
+        Some(MaterializationOutcome::Cancelled) | None => {
+            if matches!(status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
+                session
+                    .start_user_turn_materialization(turn_id)
+                    .map_err(map_user_turn_update_error)?;
+            }
+            None
+        }
+    };
+    persist_required(session_runtime, session, event_tx).await?;
+    *allow_startup_call = has_user_turn_provider_start(session);
+    Ok(rejection)
+}
+
+fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError> {
+    session
+        .revert_submitting_user_turns_to_ready(&session.submitting_user_turn_ids())
+        .map_err(map_user_turn_update_error)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn wait_for_stream_start<P: Provider>(
     provider: &P,
@@ -444,11 +759,18 @@ async fn wait_for_stream_start<P: Provider>(
     instruction_set: &InstructionSet,
     allow_startup_call: &mut bool,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
 ) -> Result<StartupAction, AgentError> {
     let continuation_start = session.has_assistant_continuation_ready();
 
     if !continuation_start && !session.has_submitting_user_turn() {
-        let _ = session.promote_pending_user_turn_to_submitting();
+        session.select_ready_user_turns();
+        persist_required(session_runtime, session, event_tx).await?;
+        if !send_snapshot(event_tx, session).await {
+            return Ok(StartupAction::Shutdown);
+        }
     }
     let startup_mode = prompt_modes
         .get(active_mode_id)
@@ -468,12 +790,24 @@ async fn wait_for_stream_start<P: Provider>(
             _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
             cmd = command_rx.recv() => {
                 match cmd {
-                    Some(Command::Enqueue(msg)) => {
-                        session.append_to_pending_user_turn(msg);
-                        persist_boundary(session_runtime, session, event_tx).await;
-                        if !send_snapshot(event_tx, session).await {
+                    Some(Command::Enqueue { submission_id, message }) => {
+                        if !enqueue_user_message(
+                            session,
+                            session_runtime,
+                            event_tx,
+                            scheduler,
+                            materialization,
+                            workspace_root,
+                            tool_limits,
+                            allow_startup_call,
+                            submission_id,
+                            message,
+                        ).await? {
                             return Ok(StartupAction::Shutdown);
                         }
+                    }
+                    Some(Command::AcknowledgeRestoration { session_id, turn_ids }) => {
+                        acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids).await;
                     }
                     Some(
                         Command::ToolResponse { .. }
@@ -492,19 +826,21 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::Cancel) => {
+                        restore_cancelled_materialization(session, session_runtime, event_tx, materialization).await?;
                         cancel_and_drain_scheduler(
                             session,
                             session_runtime,
                             event_tx,
                             scheduler,
+                            materialization,
                             allow_startup_call,
                         )
                         .await?;
                         if continuation_start {
                             session.interrupt_assistant_turn();
-                            *allow_startup_call = session.has_pending_user_turn();
+                            *allow_startup_call = session.has_ready_user_turn();
                         } else {
-                            let _ = session.revert_submitting_user_turn_to_pending();
+                            revert_submitting_user_turns(session)?;
                             *allow_startup_call = false;
                         }
                         persist_boundary(session_runtime, session, event_tx).await;
@@ -520,13 +856,14 @@ async fn wait_for_stream_start<P: Provider>(
                             session_runtime,
                             event_tx,
                             scheduler,
+                            materialization,
                             allow_startup_call,
                         )
                         .await?;
                         if continuation_start {
                             session.interrupt_assistant_turn();
                         } else {
-                            recover_startup_gap_user_turn(session);
+                            recover_startup_gap_user_turn(session)?;
                         }
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
@@ -564,8 +901,8 @@ async fn wait_for_stream_start<P: Provider>(
                     }
                     Some(Command::SwitchSession(session_id)) => {
                         let mut prepared_runtime = session_runtime.clone();
-                        let mut next_session = match prepared_runtime.switch_to(session_id) {
-                            Ok(next_session) => next_session,
+                        let prepared_recovery = match prepared_runtime.prepare_switch(session_id) {
+                            Ok(prepared_recovery) => prepared_recovery,
                             Err(err) => {
                                 if !send_snapshot(event_tx, session).await {
                                     return Ok(StartupAction::Shutdown);
@@ -581,22 +918,34 @@ async fn wait_for_stream_start<P: Provider>(
                             session_runtime,
                             event_tx,
                             scheduler,
+                            materialization,
                             allow_startup_call,
                         )
                         .await?;
                         if continuation_start {
                             session.interrupt_assistant_turn();
                         } else {
-                            recover_startup_gap_user_turn(session);
+                            recover_startup_gap_user_turn(session)?;
                         }
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
+                        let mut next_session = prepared_runtime
+                            .activate_switch(prepared_recovery)
+                            .map_err(|err| AgentError::Other(err.to_string()))?;
                         next_session.replace_settings(runtime_settings.clone());
                         *session_runtime = prepared_runtime;
                         *session = next_session;
                         *allow_startup_call = has_user_turn_provider_start(session);
                         if !send_snapshot(event_tx, session).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                        if !send_restored_user_turns(event_tx, session).await
+                            || !prepare_activated_session(
+                                session, session_runtime, event_tx, scheduler, materialization,
+                                workspace_root, tool_limits, allow_startup_call,
+                            ).await?
+                        {
                             return Ok(StartupAction::Shutdown);
                         }
                         return Ok(StartupAction::Aborted);
@@ -613,6 +962,14 @@ async fn wait_for_stream_start<P: Provider>(
                     tool_names: startup_prompt.tool_names(),
                     continuation_start,
                 });
+            }
+            scheduler_event = scheduler.next_event(), if !scheduler.is_idle() => {
+                if !handle_scheduler_event(
+                    session, session_runtime, event_tx, scheduler, materialization,
+                    allow_startup_call, scheduler_event, true,
+                ).await? {
+                    return Ok(StartupAction::Shutdown);
+                }
             }
         }
     }
@@ -634,17 +991,38 @@ async fn process_idle_command(
     active_mode_id: &mut String,
     allow_startup_call: &mut bool,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
     tool_calls: &mut Option<ToolCallAssembly>,
 ) -> Result<IdleAction, AgentError> {
     match cmd {
-        Command::Enqueue(msg) => {
-            if session.has_active_assistant_turn() || session.has_pending_user_turn() {
-                session.append_to_pending_user_turn(msg);
-            } else {
-                session.create_submitting_user_turn(msg);
-            }
-            persist_boundary(session_runtime, session, event_tx).await;
-            if !send_snapshot(event_tx, session).await {
+        Command::AcknowledgeRestoration {
+            session_id,
+            turn_ids,
+        } => {
+            acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids)
+                .await;
+            Ok(IdleAction::Continue)
+        }
+        Command::Enqueue {
+            submission_id,
+            message,
+        } => {
+            if !enqueue_user_message(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                materialization,
+                workspace_root,
+                tool_limits,
+                allow_startup_call,
+                submission_id,
+                message,
+            )
+            .await?
+            {
                 return Ok(IdleAction::Shutdown);
             }
             Ok(IdleAction::Continue)
@@ -660,7 +1038,7 @@ async fn process_idle_command(
                 return Ok(IdleAction::Continue);
             }
 
-            if session.has_pending_user_turn() && !session.has_open_tool_item() {
+            if session.has_ready_user_turn() && !session.has_open_tool_item() {
                 session.interrupt_assistant_turn();
                 *allow_startup_call = true;
             } else if session.has_assistant_continuation_ready() {
@@ -735,7 +1113,7 @@ async fn process_idle_command(
                         scheduler.admit(invocation);
                     }
                     persist_boundary(session_runtime, session, event_tx).await;
-                    if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                    if session.has_ready_user_turn() && !session.has_open_tool_item() {
                         session.interrupt_assistant_turn();
                         *allow_startup_call = true;
                     } else if session.has_assistant_continuation_ready() {
@@ -754,17 +1132,25 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::Cancel => {
-            if session.has_active_assistant_turn() {
+            let had_materialization = restore_cancelled_materialization(
+                session,
+                session_runtime,
+                event_tx,
+                materialization,
+            )
+            .await?;
+            if session.has_active_assistant_turn() || had_materialization {
                 cancel_and_drain_scheduler(
                     session,
                     session_runtime,
                     event_tx,
                     scheduler,
+                    materialization,
                     allow_startup_call,
                 )
                 .await?;
                 session.interrupt_assistant_turn();
-                *allow_startup_call = session.has_pending_user_turn();
+                *allow_startup_call = session.has_ready_user_turn();
                 persist_boundary(session_runtime, session, event_tx).await;
                 if !send_snapshot(event_tx, session).await {
                     return Ok(IdleAction::Shutdown);
@@ -782,6 +1168,7 @@ async fn process_idle_command(
                 session_runtime,
                 event_tx,
                 scheduler,
+                materialization,
                 allow_startup_call,
             )
             .await?;
@@ -827,8 +1214,8 @@ async fn process_idle_command(
         }
         Command::SwitchSession(session_id) => {
             let mut prepared_runtime = session_runtime.clone();
-            let mut next_session = match prepared_runtime.switch_to(session_id) {
-                Ok(next_session) => next_session,
+            let prepared_recovery = match prepared_runtime.prepare_switch(session_id) {
+                Ok(prepared_recovery) => prepared_recovery,
                 Err(err) => {
                     if !send_snapshot(event_tx, session).await {
                         return Ok(IdleAction::Shutdown);
@@ -844,6 +1231,7 @@ async fn process_idle_command(
                 session_runtime,
                 event_tx,
                 scheduler,
+                materialization,
                 allow_startup_call,
             )
             .await?;
@@ -851,6 +1239,9 @@ async fn process_idle_command(
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
             }
+            let mut next_session = prepared_runtime
+                .activate_switch(prepared_recovery)
+                .map_err(|err| AgentError::Other(err.to_string()))?;
             next_session.replace_settings(runtime_settings.clone());
             *session_runtime = prepared_runtime;
             *session = next_session;
@@ -859,6 +1250,21 @@ async fn process_idle_command(
                 return Ok(IdleAction::Shutdown);
             }
             if !send_snapshot(event_tx, session).await {
+                return Ok(IdleAction::Shutdown);
+            }
+            if !send_restored_user_turns(event_tx, session).await
+                || !prepare_activated_session(
+                    session,
+                    session_runtime,
+                    event_tx,
+                    scheduler,
+                    materialization,
+                    workspace_root,
+                    tool_limits,
+                    allow_startup_call,
+                )
+                .await?
+            {
                 return Ok(IdleAction::Shutdown);
             }
             Ok(IdleAction::Continue)
@@ -883,12 +1289,37 @@ async fn process_stream_command(
     active_mode_id: &mut String,
     allow_startup_call: &mut bool,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    workspace_root: &std::path::Path,
+    tool_limits: &ToolLimits,
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
-        Some(Command::Enqueue(msg)) => {
-            session.append_to_pending_user_turn(msg);
-            persist_boundary(session_runtime, session, event_tx).await;
-            if !send_snapshot(event_tx, session).await {
+        Some(Command::AcknowledgeRestoration {
+            session_id,
+            turn_ids,
+        }) => {
+            acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids)
+                .await;
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::Enqueue {
+            submission_id,
+            message,
+        }) => {
+            if !enqueue_user_message(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                materialization,
+                workspace_root,
+                tool_limits,
+                allow_startup_call,
+                submission_id,
+                message,
+            )
+            .await?
+            {
                 return Ok(StreamCommandAction::Shutdown {
                     emit_snapshot: false,
                 });
@@ -913,20 +1344,23 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::Cancel) => {
+            restore_cancelled_materialization(session, session_runtime, event_tx, materialization)
+                .await?;
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
                 event_tx,
                 scheduler,
+                materialization,
                 allow_startup_call,
             )
             .await?;
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session);
+                recover_startup_gap_user_turn(session)?;
                 *allow_startup_call = false;
             } else {
                 session.interrupt_assistant_turn();
-                *allow_startup_call = session.has_pending_user_turn();
+                *allow_startup_call = session.has_ready_user_turn();
             }
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
@@ -945,11 +1379,12 @@ async fn process_stream_command(
                 session_runtime,
                 event_tx,
                 scheduler,
+                materialization,
                 allow_startup_call,
             )
             .await?;
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session);
+                recover_startup_gap_user_turn(session)?;
             } else {
                 session.interrupt_assistant_turn();
             }
@@ -999,8 +1434,8 @@ async fn process_stream_command(
         }
         Some(Command::SwitchSession(session_id)) => {
             let mut prepared_runtime = session_runtime.clone();
-            let mut next_session = match prepared_runtime.switch_to(session_id) {
-                Ok(next_session) => next_session,
+            let prepared_recovery = match prepared_runtime.prepare_switch(session_id) {
+                Ok(prepared_recovery) => prepared_recovery,
                 Err(err) => {
                     if !send_snapshot(event_tx, session).await {
                         return Ok(StreamCommandAction::Shutdown {
@@ -1020,20 +1455,41 @@ async fn process_stream_command(
                 session_runtime,
                 event_tx,
                 scheduler,
+                materialization,
                 allow_startup_call,
             )
             .await?;
             if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session);
+                recover_startup_gap_user_turn(session)?;
             } else {
                 session.interrupt_assistant_turn();
             }
             persist_required(session_runtime, session, event_tx).await?;
+            let mut next_session = prepared_runtime
+                .activate_switch(prepared_recovery)
+                .map_err(|err| AgentError::Other(err.to_string()))?;
             next_session.replace_settings(runtime_settings.clone());
             *session_runtime = prepared_runtime;
             *session = next_session;
             *allow_startup_call = has_user_turn_provider_start(session);
             if !send_snapshot(event_tx, session).await {
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
+            }
+            if !send_restored_user_turns(event_tx, session).await
+                || !prepare_activated_session(
+                    session,
+                    session_runtime,
+                    event_tx,
+                    scheduler,
+                    materialization,
+                    workspace_root,
+                    tool_limits,
+                    allow_startup_call,
+                )
+                .await?
+            {
                 return Ok(StreamCommandAction::Shutdown {
                     emit_snapshot: false,
                 });
@@ -1066,6 +1522,10 @@ fn map_tool_item_update_error(err: crate::agent::types::ToolItemUpdateError) -> 
     }
 }
 
+fn map_user_turn_update_error(err: crate::agent::types::UserTurnUpdateError) -> AgentError {
+    AgentError::Other(format!("user turn update failed: {err}"))
+}
+
 fn set_active_mode(
     prompt_modes: &PromptModeRegistry,
     active_mode_id: &mut String,
@@ -1085,15 +1545,83 @@ enum StreamEventAction {
     Shutdown,
 }
 
+fn apply_materialization_outcome(
+    session: &mut Session,
+    materialization: &mut Option<MaterializationCoordinator>,
+    turn_id: crate::agent::types::TurnId,
+    outcome: MaterializationOutcome,
+) -> Result<Option<AgentEvent>, AgentError> {
+    match outcome {
+        MaterializationOutcome::Ready(snapshots) => {
+            if !snapshots.is_empty() {
+                session
+                    .attach_user_turn_snapshots(turn_id, snapshots)
+                    .map_err(map_user_turn_update_error)?;
+            }
+            Ok(None)
+        }
+        MaterializationOutcome::Rejected(failures) => {
+            session
+                .reject_user_turn(turn_id)
+                .map_err(map_user_turn_update_error)?;
+            *materialization = None;
+            Ok(Some(restoration_event(session, failures)))
+        }
+        MaterializationOutcome::Cancelled => Ok(None),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_scheduler_event(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
     allow_startup_call: &mut bool,
     event: Option<SchedulerEvent>,
     emit_snapshot: bool,
 ) -> Result<bool, AgentError> {
+    if event
+        .as_ref()
+        .is_some_and(SchedulerEvent::is_user_materialization)
+    {
+        return match event {
+            Some(SchedulerEvent::Started { item_id, .. }) => {
+                if !scheduler.acknowledge_started(item_id) {
+                    return Err(AgentError::Other(
+                        "scheduler could not acknowledge a started user read".to_string(),
+                    ));
+                }
+                Ok(true)
+            }
+            Some(SchedulerEvent::Finished {
+                item_id, result, ..
+            }) => {
+                let Some(coordinator) = materialization.as_mut() else {
+                    return Ok(true);
+                };
+                let turn_id = coordinator.turn_id();
+                let Some(outcome) = coordinator.settle(item_id, result) else {
+                    return Ok(true);
+                };
+                let rejection =
+                    apply_materialization_outcome(session, materialization, turn_id, outcome)?;
+                *allow_startup_call = has_user_turn_provider_start(session);
+                persist_required(session_runtime, session, event_tx).await?;
+                if !send_snapshot(event_tx, session).await {
+                    return Ok(false);
+                }
+                if let Some(event) = rejection
+                    && event_tx.send(event).await.is_err()
+                {
+                    return Ok(false);
+                }
+                Ok(true)
+            }
+            None | Some(SchedulerEvent::Output { .. }) => Ok(true),
+        };
+    }
     match event {
         Some(SchedulerEvent::Started { item_id, .. }) => {
             if matches!(
@@ -1137,7 +1665,7 @@ async fn handle_scheduler_event(
                 match outcome {
                     CompletionOutcome::File(_) => {
                         let (status, output) = match result {
-                            Ok(output) => (ToolItemStatus::Completed, output),
+                            Ok(output) => (ToolItemStatus::Completed, output.text),
                             Err(ToolFailure::Cancelled) => (
                                 ToolItemStatus::Cancelled,
                                 "Error [cancelled]: tool execution cancelled.".to_string(),
@@ -1159,7 +1687,7 @@ async fn handle_scheduler_event(
                             .map_err(map_tool_item_update_error)?;
                     }
                 }
-                if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                if session.has_ready_user_turn() && !session.has_open_tool_item() {
                     session.interrupt_assistant_turn();
                     *allow_startup_call = true;
                 } else if session.has_assistant_continuation_ready() {
@@ -1174,13 +1702,72 @@ async fn handle_scheduler_event(
     }
 }
 
+async fn restore_cancelled_materialization(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    materialization: &mut Option<MaterializationCoordinator>,
+) -> Result<bool, AgentError> {
+    let Some(coordinator) = materialization.take() else {
+        return Ok(false);
+    };
+    let turn_id = coordinator.turn_id();
+    if !session.turns().iter().any(|turn| {
+        matches!(turn, Turn::User(user)
+        if user.id == turn_id && user.status() == UserTurnStatus::Materializing)
+    }) {
+        return Ok(false);
+    }
+    session
+        .reject_user_turn(turn_id)
+        .map_err(map_user_turn_update_error)?;
+    persist_required(session_runtime, session, event_tx).await?;
+    if send_snapshot(event_tx, session).await {
+        let _ = send_restored_user_turns(event_tx, session).await;
+    }
+    Ok(true)
+}
+
+// A failed provider stream must not cancel the next User Turn's file reads.
+async fn cancel_and_drain_provider_tools(
+    session: &mut Session,
+    runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
+    allow_startup: &mut bool,
+) -> Result<(), AgentError> {
+    scheduler.cancel_provider_tools();
+    while scheduler.has_provider_work() {
+        let event = scheduler.next_event().await;
+        handle_scheduler_event(
+            session,
+            runtime,
+            event_tx,
+            scheduler,
+            materialization,
+            allow_startup,
+            event,
+            false,
+        )
+        .await?;
+    }
+    session.interrupt_shell_tool_items();
+    session.cancel_running_tool_items();
+    persist_required(runtime, session, event_tx).await
+}
+
 async fn cancel_and_drain_scheduler(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
     allow_startup_call: &mut bool,
 ) -> Result<(), AgentError> {
+    // Detach before draining: a completed read may still have an undelivered result.
+    // Switch and shutdown retain durable Materializing text for activation recovery.
+    *materialization = None;
     let had_scheduler_work = !scheduler.is_idle();
     scheduler.cancel();
     let mut first_error = None;
@@ -1191,6 +1778,7 @@ async fn cancel_and_drain_scheduler(
             session_runtime,
             event_tx,
             scheduler,
+            materialization,
             allow_startup_call,
             event,
             false,
@@ -1229,11 +1817,12 @@ async fn handle_stream_event(
     allow_startup_call: &mut bool,
     tool_calls: &mut ToolCallAssembly,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
     interrupt_after_tools_settle: &mut bool,
 ) -> Result<StreamEventAction, AgentError> {
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             session.append_response_text(&delta);
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1241,7 +1830,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningSummaryDelta { provider_id, delta }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             session.append_reasoning_summary_delta(provider_id, &delta);
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1249,7 +1838,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningStarted { provider_id }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             session.start_reasoning_item(provider_id);
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1257,7 +1846,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ReasoningDone(reasoning)) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             session.complete_reasoning_item(
                 reasoning.provider_id,
                 reasoning.summaries,
@@ -1271,7 +1860,7 @@ async fn handle_stream_event(
         }
         Some(ProviderEvent::ReasoningTextDelta { .. }) => {
             // Provider-only event support is intentionally ahead of Agent persistence and rendering.
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallStarted {
@@ -1279,7 +1868,7 @@ async fn handle_stream_event(
             call_id,
             name,
         }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             if let Err(error) = tool_calls.start(session, item_id, call_id, name)
                 && !send_error(event_tx, AgentError::Other(error)).await
             {
@@ -1293,7 +1882,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDelta { item_id, delta }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             if let Err(error) = tool_calls.append_delta(session, &item_id, delta)
                 && !send_error(event_tx, AgentError::Other(error)).await
             {
@@ -1311,7 +1900,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::ToolCallArgumentsDone { item_id, arguments }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             match tool_calls.complete(session, &item_id, arguments) {
                 Ok(()) => {
                     persist_required(session_runtime, session, event_tx).await?;
@@ -1332,7 +1921,7 @@ async fn handle_stream_event(
             Ok(StreamEventAction::Continue)
         }
         Some(ProviderEvent::Done { stop_reason }) => {
-            accept_submitting_turn_on_first_provider_event(session);
+            accept_submitting_turn_on_first_provider_event(session)?;
             let had_tool_calls = tool_calls.has_calls();
             let overflowed = tool_calls.overflowed();
             tool_calls.fail_incomplete(session);
@@ -1346,11 +1935,11 @@ async fn handle_stream_event(
                     *allow_startup_call = false;
                 } else {
                     session.interrupt_assistant_turn();
-                    *allow_startup_call = session.has_pending_user_turn();
+                    *allow_startup_call = session.has_ready_user_turn();
                 }
             } else if session.has_open_tool_item() || had_tool_calls {
                 let _ = session.await_tool_response();
-                if session.has_pending_user_turn() && !session.has_open_tool_item() {
+                if session.has_ready_user_turn() && !session.has_open_tool_item() {
                     session.interrupt_assistant_turn();
                     *allow_startup_call = true;
                 } else if session.has_assistant_continuation_ready() {
@@ -1358,7 +1947,7 @@ async fn handle_stream_event(
                 }
             } else {
                 let _ = session.finalize_assistant_turn();
-                *allow_startup_call = session.has_pending_user_turn();
+                *allow_startup_call = session.has_ready_user_turn();
             }
             persist_boundary(session_runtime, session, event_tx).await;
             let _ = stop_reason;
@@ -1372,18 +1961,10 @@ async fn handle_stream_event(
         }
         Some(ProviderEvent::Error(err)) => {
             tool_calls.fail_incomplete(session);
-            cancel_and_drain_scheduler(
-                session,
-                session_runtime,
-                event_tx,
-                scheduler,
-                allow_startup_call,
-            )
-            .await?;
             if session.has_submitting_user_turn() && !session.is_in_flight() {
-                let _ = session.revert_submitting_user_turn_to_pending();
+                revert_submitting_user_turns(session)?;
                 *allow_startup_call = false;
-                persist_boundary(session_runtime, session, event_tx).await;
+                persist_required(session_runtime, session, event_tx).await?;
                 if !send_snapshot(event_tx, session).await {
                     return Ok(StreamEventAction::Shutdown);
                 }
@@ -1392,8 +1973,17 @@ async fn handle_stream_event(
                 }
                 return Ok(StreamEventAction::DropStream);
             }
+            cancel_and_drain_provider_tools(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                materialization,
+                allow_startup_call,
+            )
+            .await?;
             session.interrupt_assistant_turn();
-            *allow_startup_call = session.has_pending_user_turn();
+            *allow_startup_call = session.has_ready_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1405,25 +1995,26 @@ async fn handle_stream_event(
         }
         None => {
             tool_calls.fail_incomplete(session);
-            cancel_and_drain_scheduler(
-                session,
-                session_runtime,
-                event_tx,
-                scheduler,
-                allow_startup_call,
-            )
-            .await?;
             if session.has_submitting_user_turn() && !session.is_in_flight() {
-                let _ = session.revert_submitting_user_turn_to_pending();
+                revert_submitting_user_turns(session)?;
                 *allow_startup_call = false;
-                persist_boundary(session_runtime, session, event_tx).await;
+                persist_required(session_runtime, session, event_tx).await?;
                 if !send_snapshot(event_tx, session).await {
                     return Ok(StreamEventAction::Shutdown);
                 }
                 return Ok(StreamEventAction::DropStream);
             }
+            cancel_and_drain_provider_tools(
+                session,
+                session_runtime,
+                event_tx,
+                scheduler,
+                materialization,
+                allow_startup_call,
+            )
+            .await?;
             session.interrupt_assistant_turn();
-            *allow_startup_call = session.has_pending_user_turn();
+            *allow_startup_call = session.has_ready_user_turn();
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
@@ -1932,27 +2523,31 @@ impl ToolCallAssembly {
     }
 }
 
-fn accept_submitting_turn_on_first_provider_event(session: &mut Session) {
+fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Result<(), AgentError> {
     if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-        let _ = session.mark_submitting_user_turn_done();
+        session
+            .mark_submitting_user_turns_done(&session.submitting_user_turn_ids())
+            .map_err(map_user_turn_update_error)?;
         session.start_assistant_turn();
     }
+    Ok(())
 }
 
 fn can_start_provider_call(session: &Session) -> bool {
-    ((session.has_pending_user_turn() || session.has_submitting_user_turn())
+    ((session.has_ready_user_turn() || session.has_submitting_user_turn())
         && !session.has_active_assistant_turn())
         || session.has_assistant_continuation_ready()
 }
 
 fn has_user_turn_provider_start(session: &Session) -> bool {
-    session.has_pending_user_turn() || session.has_submitting_user_turn()
+    session.has_ready_user_turn() || session.has_submitting_user_turn()
 }
 
-fn recover_startup_gap_user_turn(session: &mut Session) {
+fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError> {
     if session.has_submitting_user_turn() {
-        let _ = session.revert_submitting_user_turn_to_pending();
+        revert_submitting_user_turns(session)?;
     }
+    Ok(())
 }
 
 async fn shutdown_active_work(
@@ -1960,6 +2555,7 @@ async fn shutdown_active_work(
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     scheduler: &mut Scheduler,
+    materialization: &mut Option<MaterializationCoordinator>,
     allow_startup_call: &mut bool,
 ) -> Result<(), AgentError> {
     cancel_and_drain_scheduler(
@@ -1967,11 +2563,12 @@ async fn shutdown_active_work(
         session_runtime,
         event_tx,
         scheduler,
+        materialization,
         allow_startup_call,
     )
     .await?;
     if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-        recover_startup_gap_user_turn(session);
+        recover_startup_gap_user_turn(session)?;
     } else {
         session.interrupt_assistant_turn();
     }
@@ -1996,6 +2593,42 @@ async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -
         .send(AgentEvent::SessionSnapshot(session.clone()))
         .await
         .is_ok()
+}
+
+fn restoration_event(
+    session: &Session,
+    failures: Vec<crate::agent::protocol::FileReferenceFailure>,
+) -> AgentEvent {
+    AgentEvent::UserTurnsRestored {
+        session_id: session.id(),
+        turns: session.pending_restorations().to_vec(),
+        failures,
+    }
+}
+
+async fn send_restored_user_turns(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -> bool {
+    session.pending_restorations().is_empty()
+        || event_tx
+            .send(restoration_event(session, Vec::new()))
+            .await
+            .is_ok()
+}
+
+async fn acknowledge_restorations(
+    session: &mut Session,
+    runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    session_id: uuid::Uuid,
+    turn_ids: &[crate::agent::types::TurnId],
+) {
+    if let Err(err) = runtime.acknowledge_restorations(session, session_id, turn_ids) {
+        // Keep the durable copy for redelivery if acknowledgment cannot be committed.
+        let _ = send_error(
+            event_tx,
+            AgentError::Other(format!("restoration acknowledgment failed: {err}")),
+        )
+        .await;
+    }
 }
 
 async fn send_approval_batch(
@@ -2049,7 +2682,439 @@ async fn persist_required(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::session_runtime::StartupSessionMode;
+    use crate::project::Project;
+    use crate::session_store::SessionStore;
 
+    #[test]
+    fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let turn_id = session.create_pending_user_turn(UserMessage::new("first"));
+        session.mark_user_turn_ready(turn_id).unwrap();
+        append_pending_user_turn(&mut session, UserMessage::new("also @missing.txt")).unwrap();
+        runtime.persist(&session).unwrap();
+
+        let (_, recovered) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        assert!(
+            !recovered.has_ready_user_turn(),
+            "unread references must not be provider eligible"
+        );
+    }
+
+    #[tokio::test]
+    async fn activated_pending_references_keep_accumulating_while_reads_are_running() {
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("first.txt"), "first").unwrap();
+        std::fs::write(workspace.path().join("second.txt"), "second").unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(workspace.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let turn_id = session.create_pending_user_turn(UserMessage::new("@first.txt"));
+        runtime.persist(&session).unwrap();
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        assert_eq!(session.open_accumulation_turn_id(), None);
+        let (tx, _rx) = mpsc::channel(128);
+        let mut scheduler = Scheduler::new();
+        let mut coordinator = None;
+        let mut allow = false;
+        prepare_activated_session(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut coordinator,
+            workspace.path(),
+            &ToolLimits::default(),
+            &mut allow,
+        )
+        .await
+        .unwrap();
+        // Start the recovered read, but enqueue more input before consuming completion.
+        let event = scheduler.next_event().await;
+        handle_scheduler_event(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut coordinator,
+            &mut allow,
+            event,
+            true,
+        )
+        .await
+        .unwrap();
+        enqueue_user_message(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut coordinator,
+            workspace.path(),
+            &ToolLimits::default(),
+            &mut allow,
+            uuid::Uuid::new_v4(),
+            UserMessage::new("also @second.txt"),
+        )
+        .await
+        .unwrap();
+        while !scheduler.is_idle() {
+            let event = scheduler.next_event().await;
+            handle_scheduler_event(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut coordinator,
+                &mut allow,
+                event,
+                true,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(session.turns().len(), 1);
+        let Turn::User(user) = &session.turns()[0] else {
+            unreachable!()
+        };
+        assert_eq!(user.id, turn_id);
+        assert_eq!(user.status(), UserTurnStatus::Ready);
+        assert_eq!(user.items.len(), 2);
+        assert_eq!(user.tool_items().len(), 2);
+        assert!(session.validate().is_ok());
+    }
+
+    #[tokio::test]
+    async fn file_hashes_round_trip_and_deduplicate_actual_reads_across_turns() {
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(workspace.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (tx, _rx) = mpsc::channel(128);
+        let mut scheduler = Scheduler::new();
+        let mut coordinator = None;
+        let mut allow = false;
+        for (text, expected_outputs) in [("first", 1), ("first", 1), ("second", 2), ("first", 3)] {
+            std::fs::write(workspace.path().join("context.txt"), text).unwrap();
+            enqueue_user_message(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut coordinator,
+                workspace.path(),
+                &ToolLimits::default(),
+                &mut allow,
+                uuid::Uuid::new_v4(),
+                UserMessage::new("read @context.txt @./context.txt"),
+            )
+            .await
+            .unwrap();
+            while !scheduler.is_idle() {
+                let event = scheduler.next_event().await;
+                handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut coordinator,
+                    &mut allow,
+                    event,
+                    true,
+                )
+                .await
+                .unwrap();
+            }
+            let batch = session.select_ready_user_turns();
+            session.mark_submitting_user_turns_done(&batch).unwrap();
+            let Turn::User(user) = session.turns().last().unwrap() else {
+                panic!("missing user turn")
+            };
+            assert_eq!(user.tool_items().len(), 1);
+            use sha2::Digest;
+            assert_eq!(
+                user.tool_items()[0].source_sha256,
+                Some(format!("{:x}", sha2::Sha256::digest(text.as_bytes())))
+            );
+            let prompt = crate::agent::projection::prompt_turns_for_pending_call(&session);
+            assert_eq!(
+                prompt
+                    .iter()
+                    .filter(|turn| matches!(
+                        turn,
+                        crate::agent::projection::PromptTurn::ToolOutput { .. }
+                    ))
+                    .count(),
+                expected_outputs
+            );
+            runtime.persist(&session).unwrap();
+        }
+        std::fs::write(
+            workspace.path().join("context.txt"),
+            "changed after all submissions",
+        )
+        .unwrap();
+        let (_, replay) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        assert_eq!(
+            crate::agent::projection::prompt_turns_for_pending_call(&session),
+            crate::agent::projection::prompt_turns_for_pending_call(&replay)
+        );
+    }
+
+    #[tokio::test]
+    async fn rejected_text_survives_receiver_closure_after_acceptance() {
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(workspace.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut scheduler = Scheduler::new();
+        let mut coordinator = None;
+        let mut allow = false;
+        let limits = ToolLimits::default();
+        let submission = enqueue_user_message(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut coordinator,
+            workspace.path(),
+            &limits,
+            &mut allow,
+            uuid::Uuid::new_v4(),
+            UserMessage::new("keep @../invalid.txt"),
+        );
+        let (result, ()) = tokio::join!(submission, async move {
+            assert!(matches!(
+                rx.recv().await,
+                Some(AgentEvent::SubmissionAccepted { .. })
+            ));
+            drop(rx);
+        });
+        assert!(!result.unwrap());
+        assert!(session.turns().is_empty());
+        let (_, recovered) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        assert_eq!(
+            recovered.pending_restorations()[0].items,
+            ["keep @../invalid.txt"]
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
+        for event in [
+            None,
+            Some(ProviderEvent::Error(
+                crate::provider::types::ProviderError::Network {
+                    message: "connection lost".into(),
+                    retryable: true,
+                },
+            )),
+        ] {
+            let workspace = tempfile::tempdir().unwrap();
+            std::fs::write(workspace.path().join("next.txt"), "next context").unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(
+                state.path().to_path_buf(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            );
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let first = session.create_pending_user_turn(UserMessage::new("first"));
+            session.mark_user_turn_ready(first).unwrap();
+            let selected = session.select_ready_user_turns();
+            session.mark_submitting_user_turns_done(&selected).unwrap();
+            session.start_assistant_turn();
+            session.append_response_text("partial response");
+            let shell_id = session
+                .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+                .unwrap();
+            session.await_provider_shell_approval(shell_id).unwrap();
+            let (tx, _rx) = mpsc::channel(64);
+            let mut scheduler = Scheduler::new();
+            let mut materialization = None;
+            let mut allow = false;
+            enqueue_user_message(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut materialization,
+                workspace.path(),
+                &ToolLimits::default(),
+                &mut allow,
+                uuid::Uuid::new_v4(),
+                UserMessage::new("next @next.txt"),
+            )
+            .await
+            .unwrap();
+            // The queued Started event has not been acknowledged: failure deterministically
+            // occurs before any file read executes, without timing sleeps.
+            let mut calls = ToolCallAssembly::new(
+                workspace.path().to_path_buf(),
+                PathBuf::from("/bin/sh"),
+                vec!["read".into()],
+                ToolLimits::default(),
+                0,
+            )
+            .unwrap();
+            let mut interrupt_after = false;
+            handle_stream_event(
+                &mut session,
+                &mut runtime,
+                event,
+                &tx,
+                &mut allow,
+                &mut calls,
+                &mut scheduler,
+                &mut materialization,
+                &mut interrupt_after,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                session.tool_item_status(shell_id),
+                Some(ToolItemStatus::Interrupted)
+            );
+            assert!(matches!(
+                serde_json::from_str::<ShellResult>(session.tool_item_output(shell_id).unwrap())
+                    .unwrap(),
+                ShellResult::Interrupted { .. }
+            ));
+            assert!(
+                materialization.is_some(),
+                "provider failure must not detach user preparation"
+            );
+            while !scheduler.is_idle() {
+                let event = scheduler.next_event().await;
+                handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut materialization,
+                    &mut allow,
+                    event,
+                    true,
+                )
+                .await
+                .unwrap();
+            }
+            assert!(allow && can_start_provider_call(&session));
+            assert!(
+                matches!(&session.turns()[1], Turn::Assistant(turn) if turn.status() == crate::agent::types::TurnStatus::Interrupted)
+            );
+            let batch = session.select_ready_user_turns();
+            assert_eq!(batch.len(), 1);
+            let prompt = crate::agent::projection::prompt_turns_for_pending_call(&session);
+            assert!(prompt.iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::ToolOutput {output, ..} if output.contains("next context"))));
+            assert_eq!(
+                store
+                    .read(session.id())
+                    .unwrap()
+                    .session
+                    .turns()
+                    .last()
+                    .and_then(|turn| match turn {
+                        Turn::User(user) => Some(user.status()),
+                        _ => None,
+                    }),
+                Some(UserTurnStatus::Ready)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn drained_materialization_ignores_late_success_and_preserves_durable_text() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("context.txt"), "context").unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(workspace.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (event_tx, _event_rx) = mpsc::channel(64);
+        let mut scheduler = Scheduler::new();
+        let mut materialization = None;
+        let mut allow_startup = false;
+        enqueue_user_message(
+            &mut session,
+            &mut runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut materialization,
+            workspace.path(),
+            &ToolLimits::default(),
+            &mut allow_startup,
+            uuid::Uuid::new_v4(),
+            UserMessage::new("read @context.txt"),
+        )
+        .await
+        .unwrap();
+        let Some(SchedulerEvent::Started { item_id, .. }) = scheduler.next_event().await else {
+            panic!("expected read start")
+        };
+        assert!(scheduler.acknowledge_started(item_id));
+        let late_success = scheduler.next_event().await;
+        assert!(matches!(
+            &late_success,
+            Some(SchedulerEvent::Finished { result: Ok(_), .. })
+        ));
+        cancel_and_drain_scheduler(
+            &mut session,
+            &mut runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut materialization,
+            &mut allow_startup,
+        )
+        .await
+        .unwrap();
+        handle_scheduler_event(
+            &mut session,
+            &mut runtime,
+            &event_tx,
+            &mut scheduler,
+            &mut materialization,
+            &mut allow_startup,
+            late_success,
+            true,
+        )
+        .await
+        .unwrap();
+        let Turn::User(user) = &session.turns()[0] else {
+            panic!("expected user")
+        };
+        assert_eq!(user.status(), UserTurnStatus::Materializing);
+        assert!(user.tool_items().is_empty());
+        assert_eq!(
+            store.read(session.id()).unwrap().session.turns(),
+            session.turns()
+        );
+    }
     fn shell_assembly(allowed_tool_names: Vec<String>, limits: ToolLimits) -> ToolCallAssembly {
         ToolCallAssembly::new(
             PathBuf::from("."),
@@ -2172,6 +3237,138 @@ mod tests {
                 Some(ToolItemStatus::Failed)
             );
             assert_eq!(shell_error(&session, item_id)["status"], "error");
+        }
+    }
+    #[tokio::test]
+    async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+        session.start_assistant_turn();
+        let tool_id = session
+            .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+            .unwrap();
+        session.await_provider_shell_approval(tool_id).unwrap();
+        session.approve_provider_shell_call(tool_id).unwrap();
+        session.start_provider_tool_item(tool_id).unwrap();
+        session.await_tool_response();
+        let user_id = session.create_pending_user_turn(UserMessage::new("@context.txt"));
+        session.start_user_turn_materialization(user_id).unwrap();
+        let (tx, _rx) = mpsc::channel(16);
+        let mut scheduler = Scheduler::new();
+        let mut materialization = None;
+        let mut allow = false;
+        let result = ShellResult::completed("workspace", "", Some(0), None, false, false, false);
+        handle_scheduler_event(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut materialization,
+            &mut allow,
+            Some(SchedulerEvent::Finished {
+                sequence: 0,
+                item_id: tool_id,
+                result: Ok(serde_json::to_string(&result).unwrap().into()),
+                outcome: CompletionOutcome::Shell(result),
+                work: crate::tool::SchedulerWork::ProviderTool,
+            }),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            session.tool_item_status(tool_id),
+            Some(ToolItemStatus::Completed)
+        );
+        assert!(session.has_active_assistant_turn());
+        assert!(!session.has_ready_user_turn());
+        assert!(
+            matches!(&session.turns()[1], Turn::User(user) if user.status() == UserTurnStatus::Materializing)
+        );
+    }
+    #[tokio::test]
+    async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approval() {
+        for action in ["cancel", "new", "switch"] {
+            let workspace = tempfile::tempdir().unwrap();
+            std::fs::write(workspace.path().join("context.txt"), "context").unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(
+                state.path().to_path_buf(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            );
+            let (mut target_runtime, target) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            target_runtime.persist(&target).unwrap();
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let session_id = session.id();
+            let first = session.create_pending_user_turn(UserMessage::new("first"));
+            session.mark_user_turn_ready(first).unwrap();
+            let selected = session.select_ready_user_turns();
+            session.mark_submitting_user_turns_done(&selected).unwrap();
+            session.start_assistant_turn();
+            let shell_id = session
+                .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+                .unwrap();
+            session.await_provider_shell_approval(shell_id).unwrap();
+            session.approve_provider_shell_call(shell_id).unwrap();
+            session.await_tool_response();
+            let (tx, _rx) = mpsc::channel(128);
+            let mut scheduler = Scheduler::new();
+            let mut materialization = None;
+            let mut allow = false;
+            enqueue_user_message(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut materialization,
+                workspace.path(),
+                &ToolLimits::default(),
+                &mut allow,
+                uuid::Uuid::new_v4(),
+                UserMessage::new("@context.txt"),
+            )
+            .await
+            .unwrap();
+            assert!(materialization.is_some());
+            let command = match action {
+                "cancel" => Command::Cancel,
+                "new" => Command::NewSession,
+                _ => Command::SwitchSession(target.id()),
+            };
+            process_idle_command(
+                &mut session,
+                &mut runtime,
+                command,
+                &tx,
+                &mut CallSettings::default(),
+                &PromptModeRegistry::built_in(),
+                &mut "code".to_string(),
+                &mut allow,
+                &mut scheduler,
+                &mut materialization,
+                workspace.path(),
+                &ToolLimits::default(),
+                &mut None,
+            )
+            .await
+            .unwrap();
+            assert!(scheduler.is_idle());
+            let saved = store.read(session_id).unwrap().session;
+            assert_eq!(
+                saved.tool_item_status(shell_id),
+                Some(ToolItemStatus::Interrupted)
+            );
+            let (_, recovered) =
+                SessionRuntime::start(store, StartupSessionMode::Resume(session_id)).unwrap();
+            assert_eq!(recovered.pending_restorations()[0].items, ["@context.txt"]);
+            assert!(!recovered.has_ready_user_turn());
         }
     }
 }

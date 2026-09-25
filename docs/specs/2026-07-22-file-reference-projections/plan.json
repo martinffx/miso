@@ -1,0 +1,836 @@
+{
+  "feature": "file-reference-projections",
+  "spec": "docs/specs/2026-07-22-file-reference-projections/design.md",
+  "goal": "Materialize submitted File References as durable user-owned read snapshots and project them to Providers with session-scoped unchanged-file deduplication, lossless submission, durable restoration, and Steering recovery.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Reference Parsing",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Parse and normalize submitted File References",
+          "depends_on": [],
+          "inputs": [
+            "Reference grammar, normalization, deduplication, and path restrictions from design.md",
+            "Existing workspace resolver and read argument contract"
+          ],
+          "description": "Add pure Agent-side parsing for quoted and unquoted File References. Preserve original tokens and first decoded path spellings, normalize paths lexically for same-turn identity, and return references or structured lexical and path failures in textual order. Malformed grammar remains ordinary text, while recognized absolute, traversal, or otherwise unsupported paths remain reportable materialization failures. Do not consult picker state or the filesystem.",
+          "files": {
+            "create": ["src/agent/file_reference.rs"],
+            "modify": ["src/agent/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Recognize start, whitespace, and opening-punctuation boundaries",
+              "Handle closing punctuation, quoted paths, escaped literals, malformed tokens, and email-like text",
+              "Classify recognized absolute paths, traversal, empty paths, double quotes, and control characters as structured failures",
+              "Normalize repeated separators and dot components while preserving case",
+              "Keep the first occurrence of each normalized path in textual order"
+            ],
+            "acceptance": [
+              "Parsing depends only on submitted User Item text",
+              "Parser output retains original token text and first decoded path spelling or a structured failure",
+              "No filesystem access occurs during parsing or normalization"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Exclude unsupported files from picker results",
+          "depends_on": [],
+          "inputs": [
+            "Picker restrictions from design.md",
+            "Current File Reference discovery and token formatting behavior"
+          ],
+          "description": "Omit paths containing literal double quotes, control characters, or unrepresentable path text from File Reference discovery while preserving existing ranking and insertion behavior.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/realm/file_reference.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Picker discovery omits paths containing literal double quotes",
+              "Picker discovery omits paths containing control characters",
+              "Ordinary and whitespace-containing paths remain selectable"
+            ],
+            "acceptance": [
+              "The picker never inserts a File Reference the Agent grammar cannot represent",
+              "Existing discovery limits, ranking, and ignore behavior remain unchanged"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Durable User Turn Model",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Add user-owned Tool Items and lifecycle states",
+          "depends_on": [],
+          "inputs": [
+            "User Turn and Tool Item ownership rules from design.md",
+            "Current Session validation and serialized Session Record format"
+          ],
+          "description": "Add the backward-compatible User Turn Tool Item sidecar and Materializing and Ready states. Extend validation for completed user-owned reads, synthetic call correlation, legal statuses, and multiple Submitting turns while retaining Assistant-owned Tool Item invariants. Projection and UI files are modified only as needed for mechanical compatibility with the new durable fields and statuses; their behavior remains owned by T12 and T15.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/session_store.rs",
+              "src/agent/projection.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Deserialize existing Session Records with an empty user Tool Item sidecar",
+              "Accept completed user-owned read Tool Items with output and a non-empty call ID",
+              "Reject invalid user-owned names, statuses, outputs, Provider IDs, and call IDs",
+              "Accept an ordered batch of Submitting User Turns",
+              "Retain existing Assistant-owned Tool Item validation"
+            ],
+            "acceptance": [
+              "UserTurn durably owns ordered Tool Items without breaking existing records",
+              "Turn containment determines Tool Item ownership",
+              "Ready and Submitting snapshots satisfy completed-only invariants"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Implement User Turn transition and batch operations",
+          "depends_on": ["T3"],
+          "inputs": [
+            "Pending, Materializing, Ready, Submitting, and Done lifecycle rules",
+            "Incremental Steering and immutable Provider batch rules",
+            "Current singular Pending and Submitting Session operations"
+          ],
+          "description": "Replace singular Pending and Submitting operations with explicit APIs for accumulating Steering, attaching snapshots atomically, rejecting a turn, selecting all Ready turns in order, and transitioning an exact Provider batch to Done or back to Ready without merging. A Ready turn remains appendable only while it is the runtime's current never-submitted accumulation turn. Selection for Provider startup closes it permanently to further accumulation, including after rollback to Ready; new input then creates or extends a distinct accumulation turn.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/types.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Cover every legal User Turn transition and reject invalid transitions",
+              "Append new Steering to the current accumulated turn and return Ready to Materializing when needed",
+              "Prevent a previously selected turn from accepting new Steering after startup rollback",
+              "Attach completed snapshots in textual order only as one atomic operation",
+              "Reject and remove a whole accumulated turn while returning its original User Items",
+              "Select all Ready turns in Session order and transition only the selected IDs",
+              "Accept or roll back a multi-turn Submitting batch without merging contents"
+            ],
+            "acceptance": [
+              "Session methods express lifecycle changes without exposing mutable internals",
+              "Provider startup batches retain distinct Turn identities and snapshots",
+              "Ready status alone never determines whether a turn remains appendable",
+              "Failed materialization cannot leave partial user-owned Tool Items"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Add correlated submission protocol events",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Internal command and event contract from design.md",
+            "Current Agent protocol and UI event consumers"
+          ],
+          "description": "Define correlated Enqueue and acceptance contracts using SubmissionId, then define whole-turn rejection and recovery restoration contracts using durable TurnId. SubmissionId correlation ends at SubmissionAccepted or SubmissionFailed. R2 adds durable restoration acknowledgment. Mechanically migrate existing command producers and consumers so the project continues to compile without changing their behavior; T9 owns durable acceptance emission and T14 owns Composer acknowledgment behavior. Failure payloads identify original tokens and concise errors without including file content, and restoration payloads retain ordered User Item text. Do not add a legacy Enqueue variant.",
+          "files": {
+            "create": [],
+            "modify": [
+            "src/agent/protocol.rs",
+            "src/agent/loop_task.rs",
+            "src/ui/realm/model.rs",
+            "src/ui/realm/types.rs",
+            "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Enqueue commands carry a submission ID",
+              "Acceptance events preserve the matching submission ID",
+              "Rejection events carry durable Turn ID, original User Item text, and every File Reference failure",
+              "Recovery restoration events carry durable Turn ID and ordered User Item text",
+              "Failure events contain no file contents"
+            ],
+            "acceptance": [
+              "Durable enqueue acceptance is distinct from Provider acceptance",
+              "Submission ID correlation ends after durable acceptance",
+              "Post-acceptance rejection and recovery use durable Turn identity",
+              "The UI can correlate acknowledgments without clearing unrelated Composer text",
+              "Ordinary Agent commands retain their existing behavior"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Scheduling and Materialization",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Add a non-preemptive user-priority scheduler lane",
+          "depends_on": [],
+          "inputs": [
+            "ADR 0001 priority decision",
+            "Current Scheduler phase, concurrency, cancellation, and start-acknowledgment behavior"
+          ],
+          "description": "Distinguish user materialization reads from Provider-requested work. At scheduler boundaries, prioritize queued user batches without joining or interrupting active Provider phases or mutation commits. Preserve Provider queue order and resume it after user-batch settlement.",
+          "files": {
+            "create": [],
+            "modify": ["src/tool/scheduler.rs", "src/tool/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "User reads leapfrog queued Provider calls at a scheduler boundary",
+              "User reads do not join or preempt an active Provider read phase",
+              "Running mutations and mutation commit sections are never preempted",
+              "User read batches respect configured concurrency and settle exactly once",
+              "Provider queue ordering resumes after user-batch success or failure"
+            ],
+            "acceptance": [
+              "Scheduler events identify user materialization work separately from Assistant Tool Items",
+              "Priority changes queue selection only at non-preemptive boundaries",
+              "Scheduler remains independent of Session persistence and Provider logic"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Coordinate atomic File Reference materialization",
+          "depends_on": ["T1", "T3", "T4", "T6"],
+          "inputs": [
+            "Parsed and normalized File References",
+            "Bounded read and workspace confinement behavior",
+            "Tool call and concurrency limits",
+            "User-priority Scheduler API"
+          ],
+          "description": "Add an Agent-owned runtime coordinator for resolving and reading all missing references in an accumulated User Turn. Consume structured parser failures alongside resolver and read failures, track in-flight and stored normalized paths, collect all failures, enforce unique-call and aggregate 256 KiB limits, preserve textual result order, and produce completed Tool Items only after the full batch succeeds.",
+          "files": {
+            "create": ["src/agent/materialization.rs"],
+            "modify": ["src/agent/mod.rs", "src/tool/catalog.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Collect concurrently settled reads in first textual-reference order",
+              "Deduplicate against both stored snapshots and in-flight normalized paths",
+              "Reuse the first snapshot for incremental Steering in one User Turn",
+              "Read the same path again for a later User Turn",
+              "Keep distinct lexical aliases as distinct snapshots",
+              "Report every read and workspace failure before rejecting",
+              "Aggregate structured lexical and path failures with resolver and read failures",
+              "Enforce unique-call and exact post-truncation 256 KiB output limits",
+              "Generate stable non-empty synthetic call IDs only for successful snapshots"
+            ],
+            "acceptance": [
+              "No partial Tool Item batch is returned on failure",
+              "Reads use offset 1 and limit 2000 through existing bounded read behavior",
+              "Canonical confinement targets remain runtime-only",
+              "Materialization state contains no durable Pending or Running user Tool Items"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Recover durable User Turn states safely",
+          "depends_on": ["T4", "T5"],
+          "inputs": [
+            "Startup, resume, and Session Switch recovery rules",
+            "Current Session Runtime persistence and startup normalization"
+          ],
+          "description": "Introduce a recovery result carrying the normalized Session plus ordered restored User Turns. Recover Submitting batches to Ready without merging. Atomically remove stored Materializing turns and enqueue durable pending_restorations at the required activation checkpoint; return their durable Turn IDs and accumulated text without filesystem access. R2 retains restoration until acknowledgment. Startup and Session Switch emit the cleaned Session snapshot before Turn-based restoration events. Preserve Ready snapshots unchanged.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/session_runtime.rs",
+              "src/session_store.rs",
+              "src/agent/types.rs",
+              "src/agent/loop_task.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Startup and Session Switch return every stored Submitting turn to Ready",
+              "Recovery does not merge distinct User Turns or snapshots",
+              "Stored Materializing turns are removed durably and their text is exposed for restoration",
+              "The cleaned Session snapshot is emitted before recovery restoration events",
+              "Ready snapshots remain byte-identical through recovery",
+              "Recovery performs no File Reference read or path resolution"
+            ],
+            "acceptance": [
+              "No recovered Session retains impossible in-flight User Turn state",
+              "Recovered materialization always requires explicit resubmission",
+              "Existing Session Records remain readable"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Agent Lifecycle",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Acknowledge durable enqueue and start materialization",
+          "depends_on": ["T5", "T7"],
+          "inputs": [
+            "Required Pending checkpoint and submission acknowledgment sequence",
+            "Current idle, Provider-startup-gap, and streaming Enqueue paths"
+          ],
+          "description": "Route every Enqueue through a required Pending persistence checkpoint. Emit acceptance only after that checkpoint, then begin or extend materialization. Track the runtime-only open accumulation Turn ID: Ready remains appendable until selected for Provider startup, while a selected or recovered Ready turn stays closed. Persistence or channel failures must leave submitted text recoverable. Turns without references advance through the same durable lifecycle.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop_task.rs", "tests/agent_loop.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Acceptance follows the required Pending persistence checkpoint",
+              "File reads never start before durable acceptance",
+              "Idle, startup-gap, and active Steering submissions use the same enqueue sequence",
+              "A User Turn without references advances durably to Ready",
+              "New Steering reopens the current never-submitted Ready turn but never a selected or recovered Ready turn",
+              "Checkpoint failure emits no acceptance and starts no Provider call"
+            ],
+            "acceptance": [
+              "The Agent never acknowledges text it cannot recover",
+              "The Composer can become editable while materialization continues",
+              "File Reference metadata is derived from User Item text; R1 invalidates Ready before the append checkpoint"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Integrate materialization settlement and Ready Steering",
+          "depends_on": ["T8", "T9"],
+          "inputs": [
+            "Materialization coordinator and user-priority Scheduler events",
+            "Ctrl-C, Session Switch, shutdown, and Steering safe-boundary rules"
+          ],
+          "description": "Route user-read Scheduler events separately from Assistant Tool Items. Persist Ready snapshots atomically, emit session-scoped restoration batches for complete failed turns after atomically enqueueing their durable restoration records, re-enable startup when appropriate, and make only Ready Steering actionable at existing safe boundaries.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/session_runtime.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "User-read Started and Finished events do not invoke Assistant Tool lifecycle APIs",
+              "Successful results attach and checkpoint as one ordered Ready snapshot batch",
+              "Any failure removes and restores the complete accumulated User Turn",
+              "Materialization completion alone does not interrupt streaming prose",
+              "Only Ready Steering acts at existing assistant-terminal, tool-terminal, or explicit-cancel boundaries",
+              "Failed user batches allow queued Provider work to resume"
+            ],
+            "acceptance": [
+              "Pending and Materializing Steering are never actionable",
+              "No rejected turn reaches the Provider",
+              "Rejection preserves all User Item text and uses durable Turn identity"
+            ]
+          }
+        },
+        {
+          "id": "T10A",
+          "name": "Integrate materialization cancellation and preservation",
+          "depends_on": ["T8", "T9", "T10"],
+          "inputs": [
+            "Materialization settlement and Ready Steering integration",
+            "Ctrl-C, Session Switch, shutdown, and Scheduler drain rules",
+            "Turn-based rejection and recovery restoration contracts"
+          ],
+          "description": "Implement lifecycle-specific materialization cancellation. Ctrl-C cancels runtime reads, atomically removes the Materializing turn and enqueues its restoration, and emits the ordered restoration batch. Session Switch and shutdown cancel runtime reads while preserving durable Materializing text for activation-time recovery. Drain settled work safely and resume unaffected Provider queues.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/session_runtime.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Ctrl-C cancels active materialization, removes its turn durably, and restores all text",
+              "Session Switch cancels runtime reads while preserving durable Materializing text",
+              "Shutdown cancels runtime reads while preserving durable Materializing text",
+              "Late Scheduler settlements cannot attach snapshots after cancellation",
+              "Unaffected queued Provider work resumes after materialization cancellation or failure"
+            ],
+            "acceptance": [
+              "Cancellation paths lose no User Item text",
+              "Session Switch and shutdown never trigger automatic rereads",
+              "Cancelled materialization cannot mutate a later active Session"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Submit immutable batches of Ready User Turns",
+          "depends_on": ["T4", "T10A", "T12"],
+          "inputs": [
+            "Provider startup, first-event acceptance, and retry rules",
+            "Current Provider startup gate and Prompt Projection boundary"
+          ],
+          "description": "Select all currently Ready turns in Session order as one immutable Provider startup batch and consume the completed user-owned native Prompt Projection. Close every selected turn to further accumulation, transition and checkpoint exactly that set, mark it Done on the first Provider Event, and restore it to closed Ready on startup failure without merging. Re-enable startup when existing or newly materialized turns become eligible.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/types.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Provider startup selects all and only currently Ready turns in order",
+              "A turn becoming Ready after selection does not join the active batch",
+              "The first Provider Event marks the entire selected batch Done and creates one Assistant Turn",
+              "Startup failure restores exactly the selected batch to Ready without merging",
+              "Startup rollback leaves selected Ready turns closed to further accumulation",
+              "A new Enqueue re-enables startup for existing Ready turns",
+              "Materialization becoming Ready re-enables startup automatically"
+            ],
+            "acceptance": [
+              "A selected Provider batch never changes after startup begins",
+              "Every selected User Turn retains its own message and snapshots",
+              "Post-first-event Provider failures preserve user preparation and drain Provider work before automatic next-turn submission, as specified by R3"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Provider Projection",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Project user-owned native read history",
+          "depends_on": ["T4"],
+          "inputs": [
+            "Prompt ordering and User Turn status filtering rules",
+            "Existing native Tool call and output projection"
+          ],
+          "description": "Project each Done or selected Submitting User Turn as its original user message followed by ordered read call and output pairs. Exclude Pending, Materializing, and unselected Ready turns. Replay only persisted snapshots.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/projection.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Project exact user message, read call, and read output ordering",
+              "Preserve separate messages and Tool Item pairs for multiple User Turns",
+              "Exclude Pending, Materializing, and Ready turns from ordinary history",
+              "Include the immutable Submitting batch selected for the current request",
+              "Project no Provider item ID and preserve stable synthetic call IDs",
+              "Replay stored outputs without resolving paths or reading files"
+            ],
+            "acceptance": [
+              "Original visible @path text remains unchanged in the user message",
+              "Every nonredundant user-owned Tool Item becomes one adjacent native call and output pair; R6 defines cross-turn deduplication",
+              "Projection order matches durable Session order"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Verify shared Responses serialization",
+          "depends_on": ["T12"],
+          "inputs": [
+            "User-owned native Prompt Projection",
+            "Shared Responses adapter used by OpenAI and OpenRouter"
+          ],
+          "description": "Add test-only regression coverage proving projected synthetic reads serialize through the existing shared adapter as adjacent native function_call and function_call_output inputs for both backend request policies. Do not add a backend-specific serialization path.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/responses_client.rs",
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Serialize a user message followed by one synthetic read pair",
+              "Serialize multiple ordered synthetic read pairs with preserved call correlation",
+              "Exercise the shared request shape through both Provider policies",
+              "Retain existing Assistant-owned native Tool serialization"
+            ],
+            "acceptance": [
+              "Both supported Providers receive the same native input shape",
+              "No prose fallback or duplicate serialization path is introduced"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "UI Submission and Rendering",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "Retain Composer text until durable acceptance",
+          "depends_on": ["T5", "T8", "T9"],
+          "inputs": [
+            "Submission acknowledgment and rejection sequence",
+            "Current Composer, Model, and Agent event flow"
+          ],
+          "description": "Keep submitted text visible and non-editable while awaiting its matching SubmissionId acceptance. Clear and unlock only on that acceptance, after which SubmissionId correlation ends. Consume session-scoped restoration batches, preserving text on send failure and prepending restored User Items before any newer draft with blank-line separation. R4 specifies acknowledgment, duplicate delivery, and pending-submission buffering.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Submitting locks retained Composer text against edits and duplicate submission",
+              "Only the matching acceptance clears and unlocks the Composer",
+              "Stale acknowledgments do not clear a newer draft",
+              "Turn-based rejection and restoration do not depend on an in-memory Submission ID",
+              "Channel-send and durable-checkpoint failures preserve submitted text",
+              "Rejected User Items are restored before a newer draft with one blank-line separator",
+              "Acceptance and rejection events retain order around coalesced Session snapshots"
+            ],
+            "acceptance": [
+              "The UI never clears text based only on channel-send success",
+              "The Composer becomes editable after durable acceptance while Agent work continues",
+              "Restoration is lossless for accumulated User Item order"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Render preparation state without Tool cards",
+          "depends_on": ["T3", "T10", "T14"],
+          "inputs": [
+            "UI projection and Activity Row requirements",
+            "Current Native Scrollback stable-line behavior"
+          ],
+          "description": "Keep Pending, Materializing, Ready, and Submitting User Blocks visible but uncommitted until accepted. Hide user-owned Tool Items, expose materialization through Reading files..., and preserve existing Assistant Item rendering.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Render Pending, Materializing, Ready, and Submitting User Blocks as visible but uncommitted",
+              "Commit a User Block only after its turn becomes Done",
+              "Never render user-owned read Tool Items as ItemCards",
+              "Show Reading files... while the active Session contains materialization",
+              "Remove a rejected User Block before it enters Native Scrollback",
+              "Retain existing Assistant Tool Item cards and streaming stability"
+            ],
+            "acceptance": [
+              "Rejectable User Turns never become irreversible Native Scrollback",
+              "Automatic File Reference reads remain visually quiet",
+              "Activity state distinguishes materialization from generic Provider work"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "End-to-End Verification",
+      "tasks": [
+        {
+          "id": "T16",
+          "name": "Verify complete File Reference flows",
+          "depends_on": ["T2", "T10A", "T11", "T12", "T13", "T15"],
+          "inputs": [
+            "Completed File Reference implementation",
+            "Existing scripted Provider and temporary-workspace test harnesses"
+          ],
+          "description": "Add final integration coverage spanning submission acknowledgment, materialization, Provider batching, Steering, failure restoration, recovery, deterministic snapshots, and Prompt Projection. Focus this task on cross-boundary scenarios not already covered by the focused task suites.",
+          "files": {
+            "create": [],
+            "modify": ["tests/agent_loop.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Submit typed, pasted, picker-generated, quoted, and unquoted references",
+              "Verify repeated paths, changed later-turn files, distinct aliases, and deterministic concurrent ordering",
+              "Verify call-limit, aggregate-limit, missing-file, invalid-file, and workspace failures",
+              "Verify materialization while Provider tools are active or queued",
+              "Verify Steering readiness and all existing safe boundaries",
+              "Verify Ctrl-C, Session Switch, shutdown, restart, and startup failure recovery",
+              "Verify multiple Ready turns form one immutable Provider batch"
+            ],
+            "acceptance": [
+              "No Provider request contains an incomplete or rejected User Turn",
+              "Stored snapshots replay without later filesystem access",
+              "Submission and recovery paths lose no Composer or User Item text"
+            ]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Run automated quality gates",
+          "depends_on": ["T16"],
+          "inputs": ["Completed implementation and automated test suite"],
+          "description": "Run formatting, compilation, strict linting, focused tests, and the full Rust test suite.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo check",
+              "strict project Clippy command",
+              "focused Agent, Scheduler, Provider projection, and UI tests",
+              "cargo test"
+            ],
+            "acceptance": [
+              "All automated quality gates pass",
+              "No new lint exceptions or ignored failing tests are introduced"
+            ]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Run live Provider smoke tests",
+          "depends_on": ["T13", "T17"],
+          "inputs": [
+            "Valid OpenAI and OpenRouter credentials",
+            "Synthetic native read call and output projection"
+          ],
+          "description": "Submit a real File Reference through each backend and confirm both accept client-supplied native call and output history on the initial request and a subsequent Provider call.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [
+              "OpenAI consumes the stored File Reference snapshot and responds successfully",
+              "OpenRouter consumes the stored File Reference snapshot and responds successfully",
+              "A later request replays the stored native pair without reopening the file"
+            ],
+            "acceptance": [
+              "Both supported backends accept synthetic native Tool history",
+              "Any backend rejection returns the design for review rather than adding a prose fallback"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P8",
+      "name": "Approved Review Revision",
+      "tasks": [
+        {
+          "id": "R1",
+          "name": "Checkpoint Ready append invalidation atomically",
+          "beads_issue": "miso-5sl",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "Approved review revision in design.md"
+          ],
+          "description": "Before checkpointing an append with a recognized reference, move the open Ready turn to Materializing and persist text and status together. Preserve existing snapshots and deduplication; duplicate-only preparation returns to Ready.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Restart after append checkpoint before preparation restores text without reading",
+              "Duplicate-only append returns to Ready without rereading"
+            ],
+            "acceptance": [
+              "No checkpoint can expose appended unread references as Ready"
+            ]
+          }
+        },
+        {
+          "id": "R2",
+          "name": "Persist restoration through UI handoff",
+          "beads_issue": "miso-4rz",
+          "depends_on": [
+            "T8",
+            "T10A"
+          ],
+          "inputs": [
+            "Approved review revision in design.md"
+          ],
+          "description": "Add default-empty Session.pending_restorations with ordered Turn IDs and text. Atomically remove rejected, cancelled, or recovered turns and enqueue restoration. Emit cleaned snapshot before UserTurnsRestored {session_id, turns, failures}; process idempotent AcknowledgeRestoration {session_id, turn_ids} against the originating Session without switching. Remove records only after UI insertion acknowledgment.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/protocol.rs",
+              "src/agent/session_runtime.rs",
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Crash before delivery or acknowledgment retains restoration",
+              "Closed event channel preserves text",
+              "Duplicate and delayed acknowledgment after switching is harmless",
+              "Existing records deserialize with empty restorations"
+            ],
+            "acceptance": [
+              "Restoration never enters Provider prompts or conversation rendering",
+              "Acknowledged text becomes an ordinary unsaved Composer draft"
+            ]
+          }
+        },
+        {
+          "id": "R3",
+          "name": "Preserve next-turn reads after Provider failure",
+          "beads_issue": "miso-5jh",
+          "depends_on": [
+            "T10A",
+            "T11"
+          ],
+          "inputs": [
+            "Approved review revision in design.md"
+          ],
+          "description": "On accepted-stream error or unexpected EOF cancel Provider-only queued and cancellable tool work. Preserve user-read batches and coordinator, drain committing mutations and record actual outcomes, then interrupt the previous Assistant Turn and submit the next durably Ready batch. Pre-acceptance failure retains Ready snapshots without an automatic retry loop.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/scheduler.rs",
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Error and EOF during next-turn reads still submit completed snapshots",
+              "Queued calls cancel while committing mutations finish before the next Provider request",
+              "Explicit Ctrl-C remains global cancellation"
+            ],
+            "acceptance": [
+              "Provider failure cannot strand Materializing turns"
+            ]
+          }
+        },
+        {
+          "id": "R4",
+          "name": "Acknowledge Composer submission and restoration",
+          "beads_issue": "miso-mz8.14",
+          "depends_on": [
+            "T14",
+            "R2"
+          ],
+          "inputs": [
+            "Approved review revision in design.md"
+          ],
+          "description": "Lock retained Composer text until matching acceptance; block editing, paste, picker replacement, and duplicate submission. Correlated SubmissionFailed or send failure preserves text and unlocks. Prepend ordered restored items before newer drafts, deduplicate by Session and Turn ID, buffer while submission is pending, and acknowledge only after insertion.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs",
+              "src/ui/realm/components/composer.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Matching and stale acceptance or failure",
+              "Send and persistence failures preserve text",
+              "Repeated restoration does not duplicate text",
+              "Restoration buffered during pending submission preserves newer drafts"
+            ],
+            "acceptance": [
+              "Acknowledgment follows actual Composer insertion",
+              "User Item order and blank-line separation are preserved"
+            ]
+          }
+        },
+        {
+          "id": "R5",
+          "name": "Keep preparation cancellable and scrollback reversible",
+          "beads_issue": "miso-mz8.15",
+          "depends_on": [
+            "T15",
+            "R4"
+          ],
+          "inputs": [
+            "Approved review revision in design.md"
+          ],
+          "description": "Treat pending submission and preparation as active work, display Reading files... during materialization, and keep Ctrl-C cancellation active after Provider errors. Only Done User Blocks are stable; an unaccepted block closes the stable prefix. Keep user-owned tools hidden and preserve Assistant rendering.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Ctrl-C during preparation preserves a newer draft",
+              "Provider error does not disable cancellation of user reads",
+              "Rejection cannot leave permanent User text or suppress later output"
+            ],
+            "acceptance": [
+              "No rejectable User Turn enters Native Scrollback"
+            ]
+          }
+        },
+        {
+          "id": "R6",
+          "name": "Deduplicate unchanged file context across User Turns",
+          "beads_issue": "miso-mz8.20",
+          "depends_on": [
+            "T7",
+            "T12"
+          ],
+          "inputs": [
+            "Approved review revision in design.md"
+          ],
+          "description": "Compute whole-source SHA-256 from the bounded read source buffer using existing sha2 and carry it through typed Scheduler results into optional source_sha256 metadata. Keep full per-turn bounded snapshots. Project included history in order, omitting a user-owned native pair only if the latest snapshot for its normalized path matches hash, read options, and output. Replace latest versions so A/B/A emits all; invalidate Provider write/edit targets or clear all for unknown targets. Preserve Provider tools, distinct paths and Sessions, legacy unhashed outputs, current read limits, and filesystem-free replay.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/catalog.rs",
+              "src/tool/scheduler.rs",
+              "src/agent/materialization.rs",
+              "src/agent/types.rs",
+              "src/agent/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Unchanged, changed, and A/B/A versions across turns",
+              "Changed bytes beyond bounded output change the source hash",
+              "Normalized paths, aliases, separate Sessions and multiple selected turns",
+              "Legacy records emit and read failures reject",
+              "Provider mutations invalidate reuse",
+              "Replay and retries never reread files"
+            ],
+            "acceptance": [
+              "Only included history supplies a baseline",
+              "Deduplication reduces repeated Provider context, not stored snapshots"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

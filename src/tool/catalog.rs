@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const MAX_READ_LINES: u64 = 2_000;
@@ -38,13 +38,23 @@ pub(crate) enum ToolArguments {
     Edit(EditArguments),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct ReadArguments {
     pub(crate) path: String,
     #[serde(default = "default_offset")]
     pub(crate) offset: u64,
     #[serde(default = "default_limit")]
     pub(crate) limit: u64,
+}
+
+impl ReadArguments {
+    pub(crate) fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            offset: default_offset(),
+            limit: default_limit(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -338,6 +348,16 @@ mod tests {
                 &json!({"path": "", "old_string": "old", "new_string": "new"})
             ),
             Err(ToolFailure::InvalidArguments)
+        );
+    }
+
+    #[test]
+    fn bounded_read_arguments_serialize_with_explicit_defaults() {
+        let arguments = ReadArguments::new("src/lib.rs");
+
+        assert_eq!(
+            serde_json::to_string(&arguments).unwrap(),
+            r#"{"path":"src/lib.rs","offset":1,"limit":2000}"#
         );
     }
 }

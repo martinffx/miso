@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{
@@ -6,10 +7,16 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::agent::protocol::{AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command};
+use crate::agent::protocol::{
+    AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, FileReferenceFailureReason,
+};
 use crate::agent::shell::ShellOutputChunk;
-use crate::agent::types::{Item, ReasoningItemStatus, Session, ToolItemStatus, Turn, UserMessage};
+use crate::agent::types::{
+    Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserMessage,
+    UserTurnStatus,
+};
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
+use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_TEXT_ATTR};
 use crate::ui::realm::components::{
     APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalSurface, COMPOSER_CMD_CLEAR,
     COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
@@ -173,7 +180,12 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     command_sink: Option<AgentCommandSink>,
     agent_events: Option<AgentEventSource>,
     latest_session: Option<Session>,
+    pending_submission: Option<uuid::Uuid>,
+    agent_disconnected: bool,
+    buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
+    inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
     projection: RenderProjection,
+    stream_line_count: usize,
     turn: TurnSummary,
     status_tick: usize,
     cursor_tick: usize,
@@ -283,7 +295,12 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            pending_submission: None,
+            agent_disconnected: false,
+            buffered_restorations: Vec::new(),
+            inserted_restorations: HashSet::new(),
             projection: RenderProjection::default(),
+            stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
             cursor_tick: 0,
@@ -326,7 +343,12 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            pending_submission: None,
+            agent_disconnected: false,
+            buffered_restorations: Vec::new(),
+            inserted_restorations: HashSet::new(),
             projection: RenderProjection::default(),
+            stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
             cursor_tick: 0,
@@ -405,6 +427,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn activity_text(&self) -> String {
+        if self.agent_disconnected {
+            return String::new();
+        }
+        if self.is_materializing() {
+            return "Reading files...".into();
+        }
         match &self.turn {
             TurnSummary::Streaming => {
                 crate::ui::realm::thinking_indicator::live_activity_status(self.status_tick)
@@ -429,6 +457,7 @@ impl<T: MisoTerminal> Model<T> {
         if session.is_in_flight()
             || session.has_pending_user_turn()
             || session.has_submitting_user_turn()
+            || session.turns.iter().any(|turn| matches!(turn, Turn::User(user) if matches!(user.status, UserTurnStatus::Materializing | UserTurnStatus::Ready)))
         {
             TurnSummary::Streaming
         } else if session.has_active_assistant_turn() {
@@ -520,7 +549,18 @@ impl<T: MisoTerminal> Model<T> {
         }
 
         if drain.disconnected {
-            self.quit = true;
+            self.agent_events = None;
+            self.agent_disconnected = true;
+            self.finish_submission(false);
+            if self.composer_text().is_empty() {
+                self.quit = true;
+            } else {
+                if !matches!(self.turn, TurnSummary::Error(_)) {
+                    self.turn = TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into());
+                }
+                self.refresh_activity();
+                self.refresh_status();
+            }
         }
 
         drained
@@ -606,7 +646,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn apply_rendered_session(&mut self, rendered: crate::ui::realm::projection::RenderedSession) {
-        let stream_height = self.current_stream_height();
+        let next_committed = self
+            .projection
+            .committed_line_count
+            .max(rendered.stable_line_count);
+        let stream_height =
+            self.current_stream_height(rendered.lines.len().saturating_sub(next_committed));
         let plan = plan_line_commit(
             &rendered,
             self.projection.committed_line_count,
@@ -626,12 +671,22 @@ impl<T: MisoTerminal> Model<T> {
             self.projection.committed_line_count = plan.next_committed_line_count;
             plan.visible_tail
         } else {
-            rendered
+            let remaining = rendered
                 .lines
-                .get(self.projection.committed_line_count..)
-                .unwrap_or(&[])
-                .to_vec()
+                .len()
+                .saturating_sub(self.projection.committed_line_count);
+            let height = usize::from(self.current_stream_height(remaining));
+            let start = self
+                .projection
+                .committed_line_count
+                .max(rendered.lines.len().saturating_sub(height))
+                .min(rendered.lines.len());
+            rendered.lines[start..].to_vec()
         };
+        self.stream_line_count = rendered
+            .lines
+            .len()
+            .saturating_sub(self.projection.committed_line_count);
 
         let next_live_text = Self::rendered_lines_to_safe_text(&visible_tail);
 
@@ -645,7 +700,7 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    fn current_stream_height(&self) -> u16 {
+    fn current_stream_height(&self, stream_line_count: usize) -> u16 {
         let Some(terminal) = self.terminal.as_ref() else {
             return u16::MAX;
         };
@@ -653,6 +708,7 @@ impl<T: MisoTerminal> Model<T> {
         let terminal_height = terminal.size().map(|(_, height)| height).unwrap_or(24);
         Self::layout_metrics(
             self.composer_line_count(),
+            stream_line_count,
             terminal_height,
             self.activity_visible(),
             self.picker.as_ref(),
@@ -751,6 +807,58 @@ impl<T: MisoTerminal> Model<T> {
                 self.selection_metadata.current_mode = mode_id;
                 self.redraw = true;
             }
+            UiMsg::Agent(AgentEvent::SubmissionAccepted { submission_id }) => {
+                if self.pending_submission == Some(submission_id) {
+                    self.finish_submission(true);
+                }
+            }
+            UiMsg::Agent(AgentEvent::SubmissionFailed {
+                submission_id,
+                error,
+            }) => {
+                if self.pending_submission == Some(submission_id) {
+                    self.finish_submission(false);
+                    self.update(UiMsg::Agent(AgentEvent::Error(error)));
+                }
+            }
+            UiMsg::Agent(AgentEvent::UserTurnsRestored {
+                session_id,
+                turns,
+                failures,
+            }) => {
+                self.buffered_restorations.push((session_id, turns));
+                self.flush_restorations();
+                if !failures.is_empty() {
+                    self.turn = TurnSummary::Error(
+                        failures
+                            .iter()
+                            .map(|failure| {
+                                format!(
+                                    "{}: {}",
+                                    failure.token,
+                                    match failure.reason {
+                                        FileReferenceFailureReason::InvalidPath => "invalid path",
+                                        FileReferenceFailureReason::OutsideWorkspace =>
+                                            "outside workspace",
+                                        FileReferenceFailureReason::MissingFile => "file not found",
+                                        FileReferenceFailureReason::NotAFile => "not a file",
+                                        FileReferenceFailureReason::InvalidUtf8 => "not UTF-8 text",
+                                        FileReferenceFailureReason::TooLarge => "file too large",
+                                        FileReferenceFailureReason::ReadFailed => "read failed",
+                                        FileReferenceFailureReason::CallLimitExceeded =>
+                                            "too many file references",
+                                        FileReferenceFailureReason::AggregateLimitExceeded =>
+                                            "combined file output too large",
+                                    }
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    );
+                    self.refresh_status();
+                }
+                self.redraw = true;
+            }
             UiMsg::Agent(AgentEvent::Error(err)) => {
                 self.turn = TurnSummary::Error(err.to_string());
                 self.refresh_activity();
@@ -761,7 +869,82 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
+    fn set_composer_locked(&mut self, locked: bool) {
+        let _ = self.app.attr(
+            &Id::Composer,
+            Attribute::Custom(COMPOSER_LOCKED_ATTR),
+            AttrValue::Flag(locked),
+        );
+    }
+
+    fn finish_submission(&mut self, accepted: bool) {
+        if self.pending_submission.take().is_some() {
+            self.set_composer_locked(false);
+            if accepted {
+                self.clear_composer();
+            }
+        }
+        self.flush_restorations();
+        self.redraw = true;
+    }
+
+    fn flush_restorations(&mut self) {
+        if self.pending_submission.is_some() {
+            return;
+        }
+        let batches = std::mem::take(&mut self.buffered_restorations);
+        let mut text = Vec::new();
+        let mut newly_inserted = Vec::new();
+        for (session_id, turns) in &batches {
+            for turn in turns {
+                if self
+                    .inserted_restorations
+                    .insert((*session_id, turn.turn_id))
+                {
+                    newly_inserted.push((*session_id, turn.turn_id));
+                    text.extend(turn.items.iter().cloned());
+                }
+            }
+        }
+        if !text.is_empty() {
+            let draft = self.composer_text();
+            if !draft.is_empty() {
+                text.push(draft);
+            }
+            if self
+                .app
+                .attr(
+                    &Id::Composer,
+                    Attribute::Custom(COMPOSER_TEXT_ATTR),
+                    AttrValue::String(text.join("\n\n")),
+                )
+                .is_err()
+            {
+                for key in newly_inserted {
+                    self.inserted_restorations.remove(&key);
+                }
+                self.buffered_restorations = batches;
+                return;
+            }
+            self.composer_line_count = self.composer_text().split('\n').count();
+        }
+        for (session_id, turns) in batches {
+            self.send_agent_command_or_error(Command::AcknowledgeRestoration {
+                session_id,
+                turn_ids: turns.iter().map(|turn| turn.turn_id).collect(),
+            });
+        }
+    }
+
+    fn is_materializing(&self) -> bool {
+        self.latest_session.as_ref().is_some_and(|session| session.turns.iter().any(|turn| matches!(turn, Turn::User(user) if user.status == UserTurnStatus::Materializing)))
+    }
+
     fn submit_composer(&mut self, text: String) {
+        if self.pending_submission.is_some() {
+            return;
+        }
+
         if self.approval_active() {
             return;
         }
@@ -778,12 +961,18 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         self.last_interrupt = None;
+        let submission_id = uuid::Uuid::new_v4();
         if self.command_sink.is_some()
-            && !self.send_agent_command_or_error(Command::Enqueue(UserMessage::new(text.clone())))
+            && !self.send_agent_command_or_error(Command::Enqueue {
+                submission_id,
+                message: UserMessage::new(text),
+            })
         {
             return;
         }
-        self.clear_composer();
+        self.close_picker();
+        self.pending_submission = Some(submission_id);
+        self.set_composer_locked(true);
         self.turn = TurnSummary::Streaming;
         self.refresh_activity();
         self.refresh_status();
@@ -863,6 +1052,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn open_picker(&mut self, kind: PickerKind) {
+        if self.pending_submission.is_some() {
+            return;
+        }
         tracing::debug!(
             target: "miso::file_reference",
             kind = ?kind,
@@ -1171,6 +1363,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_select(&mut self) {
+        if self.pending_submission.is_some() {
+            return;
+        }
         let kind = self.picker.as_ref().map(PickerState::kind);
         let selected = self
             .picker
@@ -1362,11 +1557,18 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self) {
-        let has_active_work = matches!(
-            self.turn,
-            TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
-        );
-        if has_active_work {
+        let has_active_work = self.pending_submission.is_some()
+            || self.latest_session.as_ref().is_some_and(|session| {
+                matches!(
+                    Self::turn_from_session(session),
+                    TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
+                )
+            })
+            || matches!(
+                self.turn,
+                TurnSummary::Streaming | TurnSummary::AwaitingToolResponse
+            );
+        if has_active_work && !self.agent_disconnected {
             if self.command_sink.is_some() && !self.send_agent_command_or_error(Command::Cancel) {
                 self.redraw = true;
                 return;
@@ -1539,9 +1741,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     pub fn view(&mut self) -> io::Result<()> {
-        if self.shell_output_projection_dirty {
-            self.replan_latest_session();
-        }
+        // Width, composer and picker changes can alter both wrapping and the
+        // available live area even without a new Agent snapshot.
+        self.replan_latest_session();
         let approval_active = self.approval_active();
         let composer_line_count = self.composer_line_count();
         let activity_visible = self.activity_visible();
@@ -1555,6 +1757,7 @@ impl<T: MisoTerminal> Model<T> {
         let terminal_height = terminal_size.1;
         let metrics = Self::layout_metrics(
             composer_line_count,
+            self.stream_line_count,
             terminal_height,
             activity_visible,
             picker.as_ref(),
@@ -1591,7 +1794,8 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn activity_visible(&self) -> bool {
-        matches!(self.turn, TurnSummary::Streaming)
+        !self.agent_disconnected
+            && (self.is_materializing() || matches!(self.turn, TurnSummary::Streaming))
     }
 
     fn composer_height(
@@ -1636,6 +1840,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn layout_metrics(
         line_count: usize,
+        stream_line_count: usize,
         terminal_height: u16,
         activity_visible: bool,
         picker: Option<&PickerState>,
@@ -1644,11 +1849,12 @@ impl<T: MisoTerminal> Model<T> {
         let status_height = Self::picker_status_height(terminal_height, picker);
         let composer_height =
             Self::composer_height(line_count, terminal_height, activity_visible, status_height);
-        let desired_height = MIN_STREAM_HEIGHT
-            + STREAM_COMPOSER_GAP_HEIGHT
-            + activity_height
-            + status_height
-            + composer_height;
+        let reserved_height =
+            STREAM_COMPOSER_GAP_HEIGHT + activity_height + status_height + composer_height;
+        let desired_stream_height = u16::try_from(stream_line_count)
+            .unwrap_or(u16::MAX)
+            .max(MIN_STREAM_HEIGHT);
+        let desired_height = reserved_height.saturating_add(desired_stream_height);
         let viewport_height = desired_height.min(terminal_height);
         let stream_height = viewport_height
             .saturating_sub(status_height)
@@ -1713,6 +1919,8 @@ mod tests {
         restored: bool,
         width: u16,
         last_height: u16,
+        screen_height: Option<u16>,
+        buffer: Option<ratatui::buffer::Buffer>,
     }
 
     impl Default for FakeTerminal {
@@ -1724,6 +1932,8 @@ mod tests {
                 restored: false,
                 width: 80,
                 last_height: 0,
+                screen_height: None,
+                buffer: None,
             }
         }
     }
@@ -1739,16 +1949,24 @@ mod tests {
             Ok(())
         }
 
-        fn draw_with_height<F>(&mut self, height: u16, _render: F) -> io::Result<()>
+        fn draw_with_height<F>(&mut self, height: u16, render: F) -> io::Result<()>
         where
             F: FnOnce(&mut Frame<'_>),
         {
             self.last_height = height;
-            self.draw(_render)
+            if self.screen_height.is_some() && !self.fail_draw {
+                let backend = ratatui::backend::TestBackend::new(self.width, height);
+                let mut terminal = ratatui::Terminal::new(backend).unwrap();
+                terminal.draw(render).unwrap();
+                self.buffer = Some(terminal.backend().buffer().clone());
+                Ok(())
+            } else {
+                self.draw(render)
+            }
         }
 
         fn size(&self) -> io::Result<(u16, u16)> {
-            Ok((self.width, self.last_height))
+            Ok((self.width, self.screen_height.unwrap_or(self.last_height)))
         }
 
         fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
@@ -2040,12 +2258,18 @@ mod tests {
         )
         .unwrap();
 
-        model.send_agent_command(Command::Enqueue(UserMessage::new("hello")));
+        model.send_agent_command(Command::Enqueue {
+            submission_id: uuid::Uuid::nil(),
+            message: UserMessage::new("hello"),
+        });
         model.send_agent_command(Command::Cancel);
 
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("hello"))
+            Command::Enqueue {
+                submission_id: uuid::Uuid::nil(),
+                message: UserMessage::new("hello"),
+            }
         );
         assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     }
@@ -2077,6 +2301,47 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_after_submission_failure_keeps_draft_available() {
+        let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = tokio::sync::mpsc::channel(4);
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme())
+                .with_command_sink(command_tx)
+                .with_agent_events(AgentEventSource::new(event_rx)),
+        )
+        .unwrap();
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("keep me".into()));
+        model.update(UiMsg::SubmitComposer("keep me".into()));
+        let Command::Enqueue { submission_id, .. } = command_rx.try_recv().unwrap() else {
+            panic!("enqueue");
+        };
+        event_tx
+            .try_send(AgentEvent::SubmissionFailed {
+                submission_id,
+                error: crate::agent::protocol::AgentError::Other("disk full".into()),
+            })
+            .unwrap();
+        drop(event_tx);
+        drop(command_rx);
+        model.drain_agent_events();
+        assert!(!model.quit);
+        assert_eq!(model.composer_text(), "keep me");
+        assert_eq!(status_text(&model), "error: disk full");
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("!".into()));
+        assert_eq!(model.composer_text(), "keep me!");
+        model.update(UiMsg::Interrupt);
+        assert_eq!(model.composer_text(), "");
+    }
+
+    #[test]
     fn drain_agent_events_quits_when_agent_channel_disconnects() {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         drop(tx);
@@ -2100,6 +2365,7 @@ mod tests {
             items: vec![UserItem {
                 text: text.to_string(),
             }],
+            tool_items: Vec::new(),
             status: UserTurnStatus::Done,
         })
     }
@@ -2299,9 +2565,154 @@ mod tests {
     }
 
     #[test]
+    fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
+        let terminal = FakeTerminal {
+            screen_height: Some(12),
+            ..FakeTerminal::default()
+        };
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        let mut session = Session::default();
+        session.turns.push(user_turn("ok"));
+        session
+            .turns
+            .push(assistant_turn("Ready when you are.", TurnStatus::Finalized));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.view().unwrap();
+        let minimum = model.terminal.as_ref().unwrap().last_height;
+        let committed = model.projection.committed_line_count;
+        let id = session.create_pending_user_turn(UserMessage::new("k"));
+        session.mark_user_turn_ready(id).unwrap();
+        session.select_ready_user_turns();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.view().unwrap();
+        let terminal = model.terminal.as_ref().unwrap();
+        assert!(terminal.last_height > minimum);
+        assert!(
+            terminal
+                .buffer
+                .as_ref()
+                .unwrap()
+                .content()
+                .chunks(80)
+                .any(|row| row
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+                    .contains("> k"))
+        );
+        assert_eq!(model.projection.committed_line_count, committed);
+
+        let Turn::User(user) = session.turns.last_mut().unwrap() else {
+            unreachable!()
+        };
+        user.items[0].text = (0..20)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.view().unwrap();
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.last_height, 12);
+        assert!(
+            terminal
+                .buffer
+                .as_ref()
+                .unwrap()
+                .content()
+                .chunks(80)
+                .any(|row| row
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+                    .contains("> line 19"))
+        );
+        assert_eq!(model.projection.committed_line_count, committed);
+
+        session.mark_submitting_user_turns_done(&[id]).unwrap();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        model.view().unwrap();
+        let terminal = model.terminal.as_ref().unwrap();
+        assert_eq!(terminal.last_height, minimum);
+        let history: Vec<_> = terminal
+            .inserted
+            .iter()
+            .flatten()
+            .map(ToString::to_string)
+            .collect();
+        for n in 0..20 {
+            assert_eq!(
+                history
+                    .iter()
+                    .filter(|line| line.trim() == format!("> line {n}"))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
+        let terminal = FakeTerminal {
+            screen_height: Some(24),
+            width: 40,
+            ..FakeTerminal::default()
+        };
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        let mut session = Session::default();
+        session.turns.push(user_turn("ok"));
+        let id = session.create_pending_user_turn(UserMessage::new(
+            "a long message that must wrap across several rows in a narrow terminal\nlast",
+        ));
+        session.start_user_turn_materialization(id).unwrap();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.view().unwrap();
+        let wide_height = model.terminal.as_ref().unwrap().last_height;
+        model.terminal.as_mut().unwrap().width = 20;
+        model.view().unwrap();
+        assert!(model.terminal.as_ref().unwrap().last_height > wide_height);
+        assert!(model.projection.live_text.as_str().contains("> last"));
+
+        model.terminal.as_mut().unwrap().screen_height = Some(12);
+        model.composer_changed(3);
+        model.open_picker(PickerKind::Help);
+        model.view().unwrap();
+        assert_eq!(model.terminal.as_ref().unwrap().last_height, 12);
+        assert!(model.projection.live_text.as_str().contains("> last"));
+        assert!(activity_text(&model).contains("Reading files"));
+        assert_eq!(model.projection.committed_line_count, 1);
+
+        model.close_picker();
+        model.composer_changed(1);
+        session.reject_user_turn(id).unwrap();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        model.view().unwrap();
+        assert!(model.terminal.as_ref().unwrap().last_height < 12);
+        assert!(model.projection.live_text.as_str().is_empty());
+        assert_eq!(model.projection.committed_line_count, 1);
+        let history: Vec<_> = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .inserted
+            .iter()
+            .flatten()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].trim(), "> ok");
+    }
+
+    #[test]
     fn finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails() {
         let terminal = FakeTerminal {
             fail_insert: true,
+            screen_height: Some(12),
             ..FakeTerminal::default()
         };
         let mut session = Session::default();
@@ -2320,6 +2731,13 @@ mod tests {
             normalize_rendered_text(model.projection.live_text.as_str()),
             "⏺ hi"
         );
+        model.view().unwrap();
+        assert_eq!(model.projection.committed_line_count, 0);
+        model.terminal.as_mut().unwrap().fail_insert = false;
+        model.view().unwrap();
+        model.view().unwrap();
+        assert_eq!(model.terminal.as_ref().unwrap().inserted.len(), 1);
+        assert_eq!(model.projection.committed_line_count, 1);
     }
 
     #[test]
@@ -2458,7 +2876,7 @@ mod tests {
                     ReasoningItemStatus::Completed,
                 )),
                 Item::Tool(ToolItem {
-                    id: uuid::Uuid::new_v4(),
+                    source_sha256: None,                    id: uuid::Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "bash".to_string(),
@@ -2467,7 +2885,7 @@ mod tests {
                     output: Some("FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string()),
                 }),
                 Item::Tool(ToolItem {
-                    id: uuid::Uuid::new_v4(),
+                    source_sha256: None,                    id: uuid::Uuid::new_v4(),
                     provider_item_id: None,
                     call_id: None,
                     name: "apply_patch".to_string(),
@@ -2630,7 +3048,7 @@ mod tests {
     #[test]
     fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
         let mut session = Session::default();
-        session.append_to_pending_user_turn(UserMessage::new("hello"));
+        session.create_pending_user_turn(UserMessage::new("hello"));
 
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -2646,7 +3064,9 @@ mod tests {
     #[test]
     fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
         let mut session = Session::default();
-        session.create_submitting_user_turn(UserMessage::new("hello"));
+        let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+        session.mark_user_turn_ready(turn_id).unwrap();
+        session.select_ready_user_turns();
 
         let mut model =
             Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -2678,240 +3098,162 @@ mod tests {
     }
 
     #[test]
-    fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
+    fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let first_id = uuid::Uuid::new_v4();
-        let second_id = uuid::Uuid::new_v4();
-        let mut session = Session::default();
-        session.turns.push(assistant_turn_with_items(
-            TurnStatus::AwaitingToolResponse,
-            vec![
-                Item::Tool(ToolItem {
-                    id: first_id,
-                    provider_item_id: None,
-                    call_id: None,
-                    name: "shell".to_string(),
-                    status: ToolItemStatus::AwaitingApproval,
-                    input: r#"{"command":"printf first","timeout_ms":50}"#.to_string(),
-                    output: None,
-                }),
-                Item::Tool(ToolItem {
-                    id: second_id,
-                    provider_item_id: None,
-                    call_id: None,
-                    name: "shell".to_string(),
-                    status: ToolItemStatus::AwaitingApproval,
-                    input: r#"{"command":"printf second"}"#.to_string(),
-                    output: None,
-                }),
-            ],
-        ));
         let mut model = Model::<RealmTerminal>::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
         )
         .unwrap();
-
-        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
-            ApprovalBatch {
-                calls: vec![
-                    ApprovalCall {
-                        tool_item_id: first_id,
-                        command: "printf first".to_string(),
-                        timeout_ms: 50,
-                        decision: ApprovalDecision::Awaiting,
-                    },
-                    ApprovalCall {
-                        tool_item_id: second_id,
-                        command: "printf second".to_string(),
-                        timeout_ms: 120_000,
-                        decision: ApprovalDecision::Awaiting,
-                    },
-                ],
-                workspace_root: "/workspace".to_string(),
-                shell: "/bin/sh".to_string(),
-            },
-        ))));
-        model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
-        model.update(UiMsg::ApprovalDecide(0, true));
-
-        assert_eq!(model.app.focus(), Some(&Id::Approval));
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("submitted".into()));
+        model.update(UiMsg::SubmitComposer("submitted".into()));
+        let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+            panic!("enqueue");
+        };
+        let session_id = uuid::Uuid::new_v4();
+        let turn_id = uuid::Uuid::new_v4();
+        let event = AgentEvent::UserTurnsRestored {
+            session_id,
+            turns: vec![RestoredUserTurn {
+                turn_id,
+                items: vec!["first".into(), "second".into()],
+            }],
+            failures: vec![],
+        };
+        model.update(UiMsg::Agent(event.clone()));
+        // The Composer is global: delayed delivery still belongs to its original session.
+        model.update(UiMsg::Agent(
+            AgentEvent::SessionSnapshot(Session::default()),
+        ));
+        assert_eq!(model.composer_text(), "submitted");
+        assert!(rx.try_recv().is_err());
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id,
+        }));
+        assert_eq!(model.composer_text(), "first\n\nsecond");
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::ToolApproval {
-                tool_item_id: first_id,
-                approved: true,
+            Command::AcknowledgeRestoration {
+                session_id,
+                turn_ids: vec![turn_id]
             }
         );
-        assert!(rx.try_recv().is_err());
-
-        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
-            ApprovalBatch {
-                calls: vec![
-                    ApprovalCall {
-                        tool_item_id: first_id,
-                        command: "printf first".to_string(),
-                        timeout_ms: 50,
-                        decision: ApprovalDecision::Approved,
-                    },
-                    ApprovalCall {
-                        tool_item_id: second_id,
-                        command: "printf second".to_string(),
-                        timeout_ms: 120_000,
-                        decision: ApprovalDecision::Denied,
-                    },
-                ],
-                workspace_root: "/workspace".to_string(),
-                shell: "/bin/sh".to_string(),
-            },
-        ))));
-        model.update(UiMsg::ApprovalConfirm);
-
-        assert_eq!(rx.try_recv().unwrap(), Command::ExecuteApprovedTools);
-        assert!(rx.try_recv().is_err());
+        model.update(UiMsg::Agent(event));
+        assert_eq!(model.composer_text(), "first\n\nsecond");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::AcknowledgeRestoration {
+                session_id,
+                turn_ids: vec![turn_id]
+            }
+        );
     }
 
     #[test]
-    fn shell_approval_surface_renders_agent_context_and_warns_once() {
-        let terminal = TestBackendTerminal::new(80, 24);
-        let tool_item_id = uuid::Uuid::new_v4();
-        let mut session = Session::default();
-        session.turns.push(assistant_turn_with_items(
-            TurnStatus::AwaitingToolResponse,
-            vec![Item::Tool(ToolItem {
-                id: tool_item_id,
-                provider_item_id: None,
-                call_id: None,
-                name: "shell".to_string(),
-                status: ToolItemStatus::AwaitingApproval,
-                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
-                output: None,
-            })],
-        ));
-        let mut model = Model::new_test(
-            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+    fn failed_submission_preserves_draft_before_buffered_restoration() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
         )
         .unwrap();
-
-        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
-            ApprovalBatch {
-                calls: vec![ApprovalCall {
-                    tool_item_id,
-                    command: "printf hello".to_string(),
-                    timeout_ms: 50,
-                    decision: ApprovalDecision::Awaiting,
-                }],
-                workspace_root: "/agent-workspace".to_string(),
-                shell: "/bin/agent-shell".to_string(),
-            },
-        ))));
-        model.view().unwrap();
-        let first_render = model
-            .terminal
-            .as_ref()
+        model
+            .app
+            .get_component_mut(&Id::Composer)
             .unwrap()
-            .terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>();
-        assert!(first_render.contains("printf hello"));
-        assert!(first_render.contains("Timeout: 50 ms"));
-        assert!(first_render.contains("Workspace Root: /agent-workspace"));
-        assert!(first_render.contains("Shell: /bin/agent-shell -c"));
-        assert!(first_render.contains("run unsandboxed"));
-
-        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
-        model.update(UiMsg::Tick);
-        model.view().unwrap();
-        let second_render = model
-            .terminal
-            .as_ref()
+            .on(&tuirealm::event::Event::Paste("new draft".into()));
+        model.update(UiMsg::SubmitComposer("new draft".into()));
+        let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+            panic!("enqueue");
+        };
+        model.update(UiMsg::Agent(AgentEvent::UserTurnsRestored {
+            session_id: uuid::Uuid::new_v4(),
+            turns: vec![RestoredUserTurn {
+                turn_id: uuid::Uuid::new_v4(),
+                items: vec!["old".into()],
+            }],
+            failures: vec![],
+        }));
+        model.update(UiMsg::Agent(AgentEvent::SubmissionFailed {
+            submission_id,
+            error: crate::agent::protocol::AgentError::Other("disk full".into()),
+        }));
+        assert_eq!(model.composer_text(), "old\n\nnew draft");
+        model
+            .app
+            .get_component_mut(&Id::Composer)
             .unwrap()
-            .terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>();
-        assert!(second_render.contains("run unsandboxed"));
-
-        let mut next_batch = model.approval_batch.clone().unwrap();
-        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
-        next_batch.calls[0].tool_item_id = uuid::Uuid::new_v4();
-        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(next_batch))));
-        model.view().unwrap();
-        let later_batch_render = model
-            .terminal
-            .as_ref()
-            .unwrap()
-            .terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>();
-        assert!(!later_batch_render.contains("run unsandboxed"));
+            .on(&tuirealm::event::Event::Paste("!".into()));
+        assert_eq!(model.composer_text(), "old\n\nnew draft!");
     }
 
     #[test]
-    fn shell_output_is_ignored_after_the_tool_settles() {
-        let tool_id = uuid::Uuid::new_v4();
-        let shell_item = |status, output| {
-            Item::Tool(ToolItem {
-                id: tool_id,
-                provider_item_id: None,
-                call_id: None,
-                name: "shell".to_string(),
-                status,
-                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
-                output,
-            })
+    fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        let mut session = Session::default();
+        session.create_pending_user_turn(UserMessage::new("@file"));
+        let Turn::User(user) = &mut session.turns[0] else {
+            panic!("user");
         };
-        let mut running = Session::default();
-        running.turns.push(assistant_turn_with_items(
-            TurnStatus::Streaming,
-            vec![shell_item(ToolItemStatus::Running, None)],
-        ));
-        let mut model =
-            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-                .unwrap();
+        user.status = UserTurnStatus::Materializing;
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        model.update(UiMsg::Agent(AgentEvent::Error(
+            crate::agent::protocol::AgentError::Other("provider".into()),
+        )));
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("newer".into()));
+        assert_eq!(model.activity_text(), "Reading files...");
+        assert!(model.activity_visible());
+        model.update(UiMsg::Interrupt);
+        assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+        assert_eq!(model.composer_text(), "newer");
+    }
 
-        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
-        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
-            tool_item_id: tool_id,
-            chunks: vec![ShellOutputChunk::Stdout("hello".to_string())],
+    #[test]
+    fn submission_waits_for_matching_acceptance() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("hello".into()));
+        model.update(UiMsg::SubmitComposer("hello".into()));
+        let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+            panic!("enqueue");
+        };
+        assert_eq!(model.composer_text(), "hello");
+        model.update(UiMsg::Agent(AgentEvent::Error(
+            crate::agent::protocol::AgentError::Other("previous provider failed".into()),
+        )));
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Paste("ignored".into()));
+        assert_eq!(model.composer_text(), "hello");
+        model.update(UiMsg::SubmitComposer("duplicate".into()));
+        assert!(rx.try_recv().is_err());
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id: uuid::Uuid::new_v4(),
         }));
-        assert!(model.shell_output.contains_key(&tool_id));
-        assert!(model.shell_output_projection_dirty);
-        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
-            tool_item_id: tool_id,
-            chunks: vec![ShellOutputChunk::Stdout("hello again".to_string())],
+        assert_eq!(model.composer_text(), "hello");
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id,
         }));
-        assert!(model.shell_output_projection_dirty);
-        model.view().unwrap();
-        assert!(!model.shell_output_projection_dirty);
-
-        let mut settled = Session::default();
-        settled.turns.push(assistant_turn_with_items(
-            TurnStatus::Finalized,
-            vec![shell_item(
-                ToolItemStatus::Completed,
-                Some(r#"{"status":"completed","stdout":"hello","stderr":"","exit_code":0,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string()),
-            )],
-        ));
-        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
-        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
-            tool_item_id: tool_id,
-            chunks: vec![ShellOutputChunk::Stdout("late".to_string())],
-        }));
-
-        assert!(!model.shell_output.contains_key(&tool_id));
+        assert_eq!(model.composer_text(), "");
     }
 
     #[test]
@@ -2924,10 +3266,10 @@ mod tests {
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
 
-        assert_eq!(
+        assert!(matches!(
             rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("hello"))
-        );
+            Command::Enqueue { message, .. } if message == UserMessage::new("hello")
+        ));
         assert_eq!(model.turn, TurnSummary::Streaming);
         assert_eq!(activity_text(&model), "⠋ working...");
         assert_eq!(status_text(&model), "");
@@ -2979,7 +3321,7 @@ mod tests {
     }
 
     #[test]
-    fn submit_clears_and_refocuses_composer() {
+    fn accepted_submit_clears_and_refocuses_composer() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut model = Model::<RealmTerminal>::new_test(
             ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
@@ -2995,6 +3337,9 @@ mod tests {
 
         model.update(UiMsg::SubmitComposer("a".to_string()));
 
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id: model.pending_submission.unwrap(),
+        }));
         assert_eq!(model.composer_text(), "");
         assert_eq!(model.app.focus(), Some(&Id::Composer));
         assert!(
@@ -3100,10 +3445,10 @@ mod tests {
         .unwrap();
 
         model.update(UiMsg::SubmitComposer("hello".to_string()));
-        assert_eq!(
+        assert!(matches!(
             command_rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("hello"))
-        );
+            Command::Enqueue { message, .. } if message == UserMessage::new("hello")
+        ));
         assert_eq!(model.drain_agent_events(), 1);
         assert_eq!(model.turn, TurnSummary::Streaming);
     }
@@ -3179,7 +3524,7 @@ mod tests {
 
     #[test]
     fn layout_metrics_use_full_terminal_height_cap() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(30, 10, false, None);
+        let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None);
 
         assert_eq!(metrics.viewport_height, 10);
         assert_eq!(metrics.stream_height, 1);
@@ -3191,7 +3536,7 @@ mod tests {
 
     #[test]
     fn layout_areas_order_stream_composer_status() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(2, 10, false, None);
+        let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None);
         let areas = Model::<RealmTerminal>::layout_areas(
             ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
             metrics,
@@ -3206,7 +3551,7 @@ mod tests {
 
     #[test]
     fn layout_areas_insert_activity_row_while_streaming() {
-        let metrics = Model::<RealmTerminal>::layout_metrics(2, 10, true, None);
+        let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, true, None);
         let areas = Model::<RealmTerminal>::layout_areas(
             ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
             metrics,
@@ -4460,10 +4805,10 @@ mod tests {
 
         model.update(UiMsg::SubmitComposer("/unknown".to_string()));
 
-        assert_eq!(
+        assert!(matches!(
             rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("/unknown"))
-        );
+            Command::Enqueue { message, .. } if message == UserMessage::new("/unknown")
+        ));
     }
 
     #[test]
@@ -4480,10 +4825,10 @@ mod tests {
         }
         model.update(UiMsg::PickerSelect);
 
-        assert_eq!(
+        assert!(matches!(
             rx.try_recv().unwrap(),
-            Command::Enqueue(UserMessage::new("/unknown"))
-        );
+            Command::Enqueue { message, .. } if message == UserMessage::new("/unknown")
+        ));
         assert!(model.picker.is_none());
     }
 
@@ -4748,5 +5093,245 @@ mod tests {
             .find(|item| item.current)
             .unwrap();
         assert_eq!(current.value, "custom/model");
+    }
+    #[test]
+    fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let first_id = uuid::Uuid::new_v4();
+        let second_id = uuid::Uuid::new_v4();
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::AwaitingToolResponse,
+            vec![
+                Item::Tool(ToolItem {
+                    id: first_id,
+                    source_sha256: None,
+                    provider_item_id: None,
+                    call_id: None,
+                    name: "shell".to_string(),
+                    status: ToolItemStatus::AwaitingApproval,
+                    input: r#"{"command":"printf first","timeout_ms":50}"#.to_string(),
+                    output: None,
+                }),
+                Item::Tool(ToolItem {
+                    id: second_id,
+                    source_sha256: None,
+                    provider_item_id: None,
+                    call_id: None,
+                    name: "shell".to_string(),
+                    status: ToolItemStatus::AwaitingApproval,
+                    input: r#"{"command":"printf second"}"#.to_string(),
+                    output: None,
+                }),
+            ],
+        ));
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![
+                    ApprovalCall {
+                        tool_item_id: first_id,
+                        command: "printf first".to_string(),
+                        timeout_ms: 50,
+                        decision: ApprovalDecision::Awaiting,
+                    },
+                    ApprovalCall {
+                        tool_item_id: second_id,
+                        command: "printf second".to_string(),
+                        timeout_ms: 120_000,
+                        decision: ApprovalDecision::Awaiting,
+                    },
+                ],
+                workspace_root: "/workspace".to_string(),
+                shell: "/bin/sh".to_string(),
+            },
+        ))));
+        model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
+        model.update(UiMsg::ApprovalDecide(0, true));
+
+        assert_eq!(model.app.focus(), Some(&Id::Approval));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::ToolApproval {
+                tool_item_id: first_id,
+                approved: true,
+            }
+        );
+        assert!(rx.try_recv().is_err());
+
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![
+                    ApprovalCall {
+                        tool_item_id: first_id,
+                        command: "printf first".to_string(),
+                        timeout_ms: 50,
+                        decision: ApprovalDecision::Approved,
+                    },
+                    ApprovalCall {
+                        tool_item_id: second_id,
+                        command: "printf second".to_string(),
+                        timeout_ms: 120_000,
+                        decision: ApprovalDecision::Denied,
+                    },
+                ],
+                workspace_root: "/workspace".to_string(),
+                shell: "/bin/sh".to_string(),
+            },
+        ))));
+        model.update(UiMsg::ApprovalConfirm);
+
+        assert_eq!(rx.try_recv().unwrap(), Command::ExecuteApprovedTools);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn shell_approval_surface_renders_agent_context_and_warns_once() {
+        let terminal = TestBackendTerminal::new(80, 24);
+        let tool_item_id = uuid::Uuid::new_v4();
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::AwaitingToolResponse,
+            vec![Item::Tool(ToolItem {
+                id: tool_item_id,
+                source_sha256: None,
+                provider_item_id: None,
+                call_id: None,
+                name: "shell".to_string(),
+                status: ToolItemStatus::AwaitingApproval,
+                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
+                output: None,
+            })],
+        ));
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![ApprovalCall {
+                    tool_item_id,
+                    command: "printf hello".to_string(),
+                    timeout_ms: 50,
+                    decision: ApprovalDecision::Awaiting,
+                }],
+                workspace_root: "/agent-workspace".to_string(),
+                shell: "/bin/agent-shell".to_string(),
+            },
+        ))));
+        model.view().unwrap();
+        let first_render = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(first_render.contains("printf hello"));
+        assert!(first_render.contains("Timeout: 50 ms"));
+        assert!(first_render.contains("Workspace Root: /agent-workspace"));
+        assert!(first_render.contains("Shell: /bin/agent-shell -c"));
+        assert!(first_render.contains("run unsandboxed"));
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        model.update(UiMsg::Tick);
+        model.view().unwrap();
+        let second_render = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(second_render.contains("run unsandboxed"));
+
+        let mut next_batch = model.approval_batch.clone().unwrap();
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+        next_batch.calls[0].tool_item_id = uuid::Uuid::new_v4();
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(next_batch))));
+        model.view().unwrap();
+        let later_batch_render = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(!later_batch_render.contains("run unsandboxed"));
+    }
+
+    #[test]
+    fn shell_output_is_ignored_after_the_tool_settles() {
+        let tool_id = uuid::Uuid::new_v4();
+        let shell_item = |status, output| {
+            Item::Tool(ToolItem {
+                id: tool_id,
+                source_sha256: None,
+                provider_item_id: None,
+                call_id: None,
+                name: "shell".to_string(),
+                status,
+                input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
+                output,
+            })
+        };
+        let mut running = Session::default();
+        running.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![shell_item(ToolItemStatus::Running, None)],
+        ));
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
+        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+            tool_item_id: tool_id,
+            chunks: vec![ShellOutputChunk::Stdout("hello".to_string())],
+        }));
+        assert!(model.shell_output.contains_key(&tool_id));
+        assert!(model.shell_output_projection_dirty);
+        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+            tool_item_id: tool_id,
+            chunks: vec![ShellOutputChunk::Stdout("hello again".to_string())],
+        }));
+        assert!(model.shell_output_projection_dirty);
+        model.view().unwrap();
+        assert!(!model.shell_output_projection_dirty);
+
+        let mut settled = Session::default();
+        settled.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![shell_item(
+                ToolItemStatus::Completed,
+                Some(r#"{"status":"completed","stdout":"hello","stderr":"","exit_code":0,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":false}"#.to_string()),
+            )],
+        ));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
+        model.update(UiMsg::Agent(AgentEvent::ShellOutput {
+            tool_item_id: tool_id,
+            chunks: vec![ShellOutputChunk::Stdout("late".to_string())],
+        }));
+
+        assert!(!model.shell_output.contains_key(&tool_id));
     }
 }

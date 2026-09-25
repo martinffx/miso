@@ -10,9 +10,12 @@ pub(crate) use catalog::{
     WriteArguments,
 };
 pub(crate) use edit::edit_file_with_cancellation;
-pub(crate) use read::read_file;
+pub(crate) use read::read_file_with_metadata;
 pub(crate) use scheduler::{
-    CompletionOutcome, Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation,
+    CompletionOutcome, Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation, ToolOutput,
 };
 pub(crate) use workspace::{ResolvedPath, WorkspaceResolver};
 pub(crate) use write::write_file_with_cancellation;
+
+#[cfg(test)]
+pub(crate) use scheduler::SchedulerWork;
