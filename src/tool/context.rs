@@ -92,6 +92,7 @@ impl GateRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolProgress {
     pub text: String,
+    pub data: Option<Box<Value>>,
 }
 
 /// Runtime side of the execution gate. Acknowledgement follows approval and checkpointing.
@@ -168,13 +169,27 @@ impl ToolContext {
     }
 
     /// Progress is best-effort and bounded; implementations return durable output separately.
-    pub fn report_progress(&self, mut text: String) {
+    pub fn report_progress(&self, text: String) {
+        self.report_progress_with_data(text, None);
+    }
+
+    /// Structured snapshots are limited to 16 KiB; oversized snapshots are dropped.
+    pub fn report_progress_with_data(&self, mut text: String, data: Option<Value>) {
+        if data
+            .as_ref()
+            .is_some_and(|value| value.to_string().len() > 16 * 1024)
+        {
+            return;
+        }
         let mut boundary = text.len().min(PROGRESS_BYTES);
         while !text.is_char_boundary(boundary) {
             boundary -= 1;
         }
         text.truncate(boundary);
-        let _ = self.progress.try_send(ToolProgress { text });
+        let _ = self.progress.try_send(ToolProgress {
+            text,
+            data: data.map(Box::new),
+        });
     }
 }
 
@@ -258,5 +273,17 @@ mod tests {
             received += 1;
         }
         assert_eq!(received, PROGRESS_CAPACITY);
+    }
+
+    #[test]
+    fn structured_progress_drops_oversized_snapshots() {
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        context.report_progress_with_data(String::new(), Some(json!({"text":"x".repeat(16*1024)})));
+        assert!(runtime.progress.try_recv().is_err());
+        context.report_progress_with_data("update".into(), Some(json!({"stdout":"partial"})));
+        assert_eq!(
+            runtime.progress.try_recv().unwrap().data.unwrap()["stdout"],
+            "partial"
+        );
     }
 }

@@ -1,7 +1,8 @@
-use super::protocol::{Tool, ToolDefinition, ToolEligibility, ToolError};
+use super::edit::EditArguments;
+use super::protocol::{Tool, ToolDefinition, ToolError};
 use super::read::ReadArguments;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use super::write::WriteArguments;
+use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -93,8 +94,6 @@ impl ToolRegistry {
     }
 }
 
-const MAX_WRITE_BYTES: usize = 1024 * 1024;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolEffect {
     Read,
@@ -106,21 +105,6 @@ pub(crate) enum ToolArguments {
     Read(ReadArguments),
     Write(WriteArguments),
     Edit(EditArguments),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct WriteArguments {
-    pub(crate) path: String,
-    pub(crate) content: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct EditArguments {
-    pub(crate) path: String,
-    pub(crate) old_string: String,
-    pub(crate) new_string: String,
-    #[serde(default)]
-    pub(crate) replace_all: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,36 +158,8 @@ impl ToolCatalog {
     pub(crate) fn new() -> Result<Self, ToolCatalogError> {
         let definitions = vec![
             super::read::read_definition(),
-            ToolDefinition {
-                name: "write".into(),
-                description: "Create or replace a UTF-8 text file in the workspace.".into(),
-                eligibility: ToolEligibility::NonPlanModes,
-                parameters: json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "path": { "type": "string", "minLength": 1 },
-                        "content": { "type": "string" }
-                    },
-                    "required": ["path", "content"]
-                }),
-            },
-            ToolDefinition {
-                name: "edit".into(),
-                description: "Replace exact text in a UTF-8 workspace file.".into(),
-                eligibility: ToolEligibility::NonPlanModes,
-                parameters: json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "path": { "type": "string", "minLength": 1 },
-                        "old_string": { "type": "string", "minLength": 1 },
-                        "new_string": { "type": "string" },
-                        "replace_all": { "type": "boolean" }
-                    },
-                    "required": ["path", "old_string", "new_string"]
-                }),
-            },
+            super::write::write_definition(),
+            super::edit::edit_definition(),
         ];
         let validators = definitions
             .iter()
@@ -264,18 +220,8 @@ fn validate_semantics(arguments: &ToolArguments) -> Result<(), ToolFailure> {
         ToolArguments::Read(arguments) if arguments.path.trim().is_empty() => {
             Err(ToolFailure::InvalidArguments)
         }
-        ToolArguments::Write(arguments)
-            if arguments.path.trim().is_empty() || arguments.content.len() > MAX_WRITE_BYTES =>
-        {
-            Err(ToolFailure::InvalidArguments)
-        }
-        ToolArguments::Edit(arguments)
-            if arguments.path.trim().is_empty()
-                || arguments.old_string.is_empty()
-                || arguments.old_string == arguments.new_string =>
-        {
-            Err(ToolFailure::InvalidArguments)
-        }
+        ToolArguments::Write(arguments) => arguments.validate(),
+        ToolArguments::Edit(arguments) => arguments.validate(),
         _ => Ok(()),
     }
 }

@@ -1619,7 +1619,12 @@ async fn handle_scheduler_event(
                 }
                 Ok(true)
             }
-            None | Some(SchedulerEvent::Output { .. }) => Ok(true),
+            None
+            | Some(
+                SchedulerEvent::Output { .. }
+                | SchedulerEvent::Prepared { .. }
+                | SchedulerEvent::Progress { .. },
+            ) => Ok(true),
         };
     }
     match event {
@@ -1663,7 +1668,7 @@ async fn handle_scheduler_event(
                 Some(ToolItemStatus::Pending | ToolItemStatus::Running)
             ) {
                 match outcome {
-                    CompletionOutcome::File(_) => {
+                    CompletionOutcome::File(_) | CompletionOutcome::Tool(_) => {
                         let (status, output) = match result {
                             Ok(output) => (ToolItemStatus::Completed, output.text),
                             Err(ToolFailure::Cancelled) => (
@@ -1698,7 +1703,7 @@ async fn handle_scheduler_event(
             }
             Ok(true)
         }
-        None => Ok(true),
+        None | Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. }) => Ok(true),
     }
 }
 

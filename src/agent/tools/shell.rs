@@ -1,14 +1,109 @@
 #[cfg(test)]
-use crate::agent::shell::{DEFAULT_TIMEOUT_MS, parse_shell_input, shell_tool_definition};
+use crate::agent::shell::DEFAULT_TIMEOUT_MS;
 use crate::agent::shell::{ShellErrorCode, ShellInput, ShellOutputChunk, ShellResult};
+use crate::agent::shell::{authority_path_display, parse_shell_input, shell_tool_definition};
+use crate::tool::{
+    GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
+    ToolOutput,
+};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
+use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::Notify;
+
+pub struct ShellTool {
+    definition: ToolDefinition,
+    workspace_root: PathBuf,
+    shell: PathBuf,
+}
+
+impl ShellTool {
+    pub fn new(workspace_root: PathBuf, shell: PathBuf) -> Self {
+        let definition = shell_tool_definition(&authority_path_display(&shell));
+        Self {
+            definition: ToolDefinition {
+                name: "shell".into(),
+                description: definition["description"].as_str().unwrap().into(),
+                parameters: definition["parameters"].clone(),
+                eligibility: ToolEligibility::NonPlanModes,
+            },
+            workspace_root,
+            shell,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for ShellTool {
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(
+        &self,
+        arguments: Value,
+        mut context: ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let input = parse_shell_input(&arguments.to_string()).map_err(|result| match result {
+            ShellResult::Error { code, message } => ToolError::failure(code.to_string(), message),
+            _ => unreachable!("parser returns only argument errors"),
+        })?;
+        let mut gate = GateRequest::new(json!(input));
+        gate.approval = Some(ToolApproval {
+            title: "Run shell command".into(),
+            details: json!({
+                "command": input.command,
+                "timeout_ms": input.timeout_ms,
+                "workspace_root": authority_path_display(&self.workspace_root),
+                "shell": authority_path_display(&self.shell),
+            }),
+        });
+        context.permission(gate).await?;
+        let notify = Arc::new(Notify::new());
+        let (output, monitor) = shell_output_state(Arc::clone(&notify));
+        let run = execute_shell_with_cancellation_and_output(
+            &input,
+            &self.workspace_root,
+            &self.shell,
+            context.cancellation.token(),
+            Some(output),
+        );
+        tokio::pin!(run);
+        let result = loop {
+            tokio::select! {
+                result = &mut run => break result,
+                _ = notify.notified() => if let Some(chunks) = monitor.take_update() {
+                    context.report_progress_with_data(String::new(), Some(json!({"chunks": chunks})));
+                }
+            }
+        };
+        let data = Some(Box::new(json!(result)));
+        match result {
+            ShellResult::Completed { stdout, stderr, .. } => Ok(ToolOutput {
+                text: format!("{stdout}{stderr}"),
+                data,
+                ..ToolOutput::default()
+            }),
+            ShellResult::Interrupted { stdout, stderr } => {
+                Err(ToolError::interrupted(ToolOutput {
+                    text: format!("{stdout}{stderr}"),
+                    data,
+                    ..ToolOutput::default()
+                }))
+            }
+            ShellResult::Error { code, message } => {
+                Err(ToolError::failure(code.to_string(), message))
+            }
+            ShellResult::Denied { message } => Err(ToolError::denied(message)),
+        }
+    }
+}
 
 const MAX_OUTPUT_BYTES: usize = 4 * 1024;
 const STREAM_RESERVE_BYTES: usize = MAX_OUTPUT_BYTES / 2;
@@ -1326,5 +1421,132 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("process {pid} did not exit");
+    }
+}
+
+#[cfg(test)]
+mod tool_contract_tests {
+    use super::*;
+    use crate::tool::{Tool, ToolContext, ToolError, ToolResult, ToolStatus};
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn reviewed_facts_are_retained_and_denial_never_spawns() {
+        let root = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new(root.path().to_path_buf(), PathBuf::from("/bin/sh"));
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move {
+            tool.execute(json!({"command":"touch denied","timeout_ms":1000}), context)
+                .await
+        });
+        let gate = runtime.requests.recv().await.unwrap();
+        assert_eq!(
+            gate.request.arguments,
+            json!({"command":"touch denied","timeout_ms":1000})
+        );
+        let details = gate.request.approval.unwrap().details;
+        assert_eq!(details["workspace_root"], root.path().to_str().unwrap());
+        assert_eq!(details["shell"], "/bin/sh");
+        assert!(!root.path().join("denied").exists());
+        gate.decision.send(Err(ToolError::denied("no"))).unwrap();
+        assert!(matches!(task.await.unwrap(), Err(ToolError::Denied { .. })));
+        assert!(!root.path().join("denied").exists());
+    }
+
+    #[tokio::test]
+    async fn completed_nonzero_exit_keeps_structured_process_facts() {
+        let root = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new(root.path().to_path_buf(), PathBuf::from("/bin/sh"));
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move {
+            tool.execute(
+                json!({"command":"printf out; printf err >&2; exit 7"}),
+                context,
+            )
+            .await
+        });
+        let gate = runtime.requests.recv().await.unwrap();
+        assert_eq!(gate.request.arguments["timeout_ms"], 120000);
+        gate.decision.send(Ok(())).unwrap();
+        let result = ToolResult::from_execution(task.await.unwrap(), true);
+        assert_eq!(result.status, ToolStatus::Completed);
+        let data = result.output.unwrap().data.unwrap();
+        assert_eq!(data["exit_code"], 7);
+        assert_eq!(data["stdout"], "out");
+        assert_eq!(data["stderr"], "err");
+        assert_eq!(data["timed_out"], false);
+    }
+
+    #[tokio::test]
+    async fn cancellation_keeps_partial_output_and_structured_progress() {
+        let root = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new(root.path().to_path_buf(), PathBuf::from("/bin/sh"));
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move {
+            tool.execute(json!({"command":"printf partial; sleep 30"}), context)
+                .await
+        });
+        runtime
+            .requests
+            .recv()
+            .await
+            .unwrap()
+            .decision
+            .send(Ok(()))
+            .unwrap();
+        let progress = tokio::time::timeout(Duration::from_secs(3), runtime.progress.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(progress.data.is_some());
+        runtime.cancellation.cancel();
+        let result = ToolResult::from_execution(task.await.unwrap(), true);
+        assert_eq!(result.status, ToolStatus::Interrupted);
+        assert_eq!(result.output.unwrap().data.unwrap()["stdout"], "partial");
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn admission_executes_the_reviewed_command_root_and_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let interpreter = root.path().join("interpreter");
+        std::fs::write(
+            &interpreter,
+            "#!/bin/sh\nprintf 'chosen\\n'\nexec /bin/sh \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&interpreter, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tool = ShellTool::new(root.path().to_path_buf(), interpreter.clone());
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let command = "printf original > executed; pwd";
+        let task = tokio::spawn(async move {
+            tool.execute(json!({"command":command,"timeout_ms":1000}), context)
+                .await
+        });
+        let gate = runtime.requests.recv().await.unwrap();
+        let details = gate.request.approval.as_ref().unwrap().details.clone();
+        assert_eq!(details["command"], command);
+        assert_eq!(details["timeout_ms"], 1000);
+        assert_eq!(
+            details["workspace_root"],
+            authority_path_display(root.path())
+        );
+        assert_eq!(details["shell"], authority_path_display(&interpreter));
+        assert!(!root.path().join("executed").exists());
+        assert!(!task.is_finished());
+        gate.decision.send(Ok(())).unwrap();
+        let output = task.await.unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("executed")).unwrap(),
+            "original"
+        );
+        assert_eq!(
+            output.data.unwrap()["stdout"],
+            format!(
+                "chosen\n{}\n",
+                root.path().canonicalize().unwrap().display()
+            )
+        );
     }
 }

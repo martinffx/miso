@@ -1,8 +1,114 @@
 #[cfg(test)]
 use crate::config::ToolLimits;
-use crate::tool::{EditArguments, ResolvedPath, ToolCancellation, ToolFailure};
+use crate::tool::{
+    GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
+    WorkspaceResolver,
+};
+use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct EditArguments {
+    pub(crate) path: String,
+    pub(crate) old_string: String,
+    pub(crate) new_string: String,
+    #[serde(default)]
+    pub(crate) replace_all: bool,
+}
+
+impl EditArguments {
+    pub(crate) fn validate(&self) -> Result<(), ToolFailure> {
+        if self.path.trim().is_empty()
+            || self.old_string.is_empty()
+            || self.old_string == self.new_string
+        {
+            Err(ToolFailure::InvalidArguments)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub struct EditTool {
+    definition: ToolDefinition,
+    resolver: WorkspaceResolver,
+    source_bytes: usize,
+    result_bytes: usize,
+}
+
+impl EditTool {
+    pub fn new(
+        root: impl AsRef<Path>,
+        limits: &crate::config::ToolLimits,
+    ) -> Result<Self, ToolError> {
+        Ok(Self {
+            definition: edit_definition(),
+            resolver: WorkspaceResolver::new(root)?,
+            source_bytes: limits.edit_source_bytes,
+            result_bytes: limits.edit_result_bytes,
+        })
+    }
+}
+
+pub(crate) fn edit_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "edit".into(),
+        description: "Replace exact text in a UTF-8 workspace file.".into(),
+        eligibility: ToolEligibility::NonPlanModes,
+        parameters: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "old_string": { "type": "string", "minLength": 1 },
+                "new_string": { "type": "string" },
+                "replace_all": { "type": "boolean" }
+            },
+            "required": ["path", "old_string", "new_string"]
+        }),
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for EditTool {
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(
+        &self,
+        arguments: Value,
+        mut context: ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let arguments: EditArguments = serde_json::from_value(arguments)
+            .map_err(|_| ToolError::failure("invalid_arguments", "invalid edit arguments"))?;
+        arguments.validate()?;
+        context.check_cancelled()?;
+        let path = self.resolver.resolve(&arguments.path)?;
+        let mut gate = GateRequest::new(json!(arguments));
+        gate.exclusive_resource = Some(path.mutation_key().to_path_buf());
+        context.permission(gate).await?;
+        let cancellation = context.cancellation.clone();
+        let (source_bytes, result_bytes) = (self.source_bytes, self.result_bytes);
+        tokio::task::spawn_blocking(move || {
+            edit_file_with_cancellation(
+                &arguments,
+                &path,
+                &cancellation,
+                source_bytes,
+                result_bytes,
+            )
+            .map(ToolOutput::from)
+        })
+        .await
+        .map_err(|error| ToolError::failure("io", error.to_string()))?
+        .map_err(ToolError::from)
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn edit_file(
@@ -137,9 +243,10 @@ fn persist_if_unchanged(
 
 #[cfg(test)]
 mod tests {
+    use super::EditArguments;
     use super::{edit_file, edit_file_with_cancellation, persist_if_unchanged};
     use crate::config::ToolLimits;
-    use crate::tool::{EditArguments, ToolCancellation, ToolFailure, WorkspaceResolver};
+    use crate::tool::{ToolCancellation, ToolFailure, WorkspaceResolver};
     use std::fs;
     use tempfile::tempdir;
 

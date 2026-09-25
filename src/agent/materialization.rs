@@ -306,27 +306,36 @@ mod tests {
     }
 
     fn started_items(invocations: Vec<crate::tool::ToolInvocation>) -> HashMap<usize, Uuid> {
-        let expected = invocations.len();
-        let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
-        for invocation in invocations {
-            assert!(scheduler.admit_user_materialization(invocation).is_ok());
-        }
-        let mut started = HashMap::new();
-        while started.len() < expected {
-            let Some(event) = futures::executor::block_on(scheduler.next_event()) else {
-                break;
-            };
-            match event {
-                SchedulerEvent::Started {
-                    sequence, item_id, ..
-                } => {
-                    started.insert(sequence, item_id);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let expected = invocations.len();
+                let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
+                for invocation in invocations {
+                    assert!(scheduler.admit_user_materialization(invocation).is_ok());
                 }
-                SchedulerEvent::Finished { .. } => break,
-                SchedulerEvent::Output { .. } => panic!("user reads cannot emit shell output"),
-            }
-        }
-        started
+                let mut started = HashMap::new();
+                while started.len() < expected {
+                    let Some(event) = scheduler.next_event().await else {
+                        break;
+                    };
+                    match event {
+                        SchedulerEvent::Started {
+                            sequence, item_id, ..
+                        } => {
+                            started.insert(sequence, item_id);
+                        }
+                        SchedulerEvent::Finished { .. } => break,
+                        SchedulerEvent::Output { .. } => {
+                            panic!("user reads cannot emit shell output")
+                        }
+                        SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. } => {}
+                    }
+                }
+                started
+            })
     }
 
     fn one_started_item(invocations: Vec<crate::tool::ToolInvocation>) -> Uuid {
