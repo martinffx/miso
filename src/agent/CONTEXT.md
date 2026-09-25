@@ -33,6 +33,11 @@ _Avoid_: Hash of truncated output, shared file cache.
 The durable storage boundary for Sessions.
 _Avoid_: Auth store, config file.
 
+Completed Tool outcomes remain in memory while a failed Session Store I/O
+checkpoint retries. Provider continuation and new execution gates wait for that
+checkpoint. Graceful shutdown also waits; forced termination can lose outcomes
+that have not been saved. There is no separate crash-recovery journal.
+
 **Session Record**:
 The serialized durable representation of one Session in the Session Store.
 _Avoid_: Session when the stored form matters.
@@ -114,6 +119,14 @@ _Avoid_: Provider stream, permission policy.
 **Tool Answer**:
 A user-authored or tool-produced response recorded on the matching Tool Item inside the current Assistant Turn.
 _Avoid_: Pending User Turn, steering input, standalone item.
+
+**Questionnaire**:
+A batch of single-choice questions requested by one Tool Item. Submitted answers and optional notes become its Tool Answer in the same Assistant Turn.
+_Avoid_: Approval Batch, User Turn.
+
+**Questionnaire Dismissal**:
+Declining an entire Questionnaire without submitting any of its drafts. It completes that Tool Item normally and does not interrupt other work.
+_Avoid_: Turn cancellation, permission denial, skipped answer.
 
 **Response Item**:
 The final user-facing assistant content inside an Assistant Turn.

@@ -181,6 +181,11 @@ mod tests {
     use crate::provider::responses_client::ResponsesContentPart;
     use crate::provider::types::StopReason;
 
+    #[test]
+    fn file_reference_snapshots_serialize_through_openrouter_policy() {
+        responses_client::assert_file_reference_serialization(responses_policy());
+    }
+
     fn input_message(
         item: &responses_client::ResponsesInputItem,
     ) -> &responses_client::ResponsesInputMessage {

@@ -60,6 +60,7 @@ pub(crate) struct AnswerBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ItemKind {
     Thinking,
+    Question,
     Shell,
     Search,
     Read,
@@ -322,10 +323,19 @@ fn project_assistant_item_block(
             })
         }
         Item::Tool(tool) => {
-            let kind = ItemKind::from_tool_name(&tool.name);
+            let mut kind = ItemKind::from_tool_name(&tool.name);
             let classify_diff_lines = kind == ItemKind::Edit;
+            let question = (tool.name == "question")
+                .then(|| question_body(tool))
+                .flatten();
+            let specialized_question = question.is_some();
+            if specialized_question {
+                kind = ItemKind::Question;
+            }
             let mut body = Vec::new();
-            if tool.name == "shell" {
+            if let Some(question) = question {
+                body = question;
+            } else if tool.name == "shell" {
                 body = shell_body(tool, live_shell_output.get(&tool.id()));
             } else if tool.name != "todo" && !tool.input.is_empty() {
                 body.push(RenderedContentBlock::Pre(pre_block(
@@ -333,7 +343,8 @@ fn project_assistant_item_block(
                     classify_diff_lines,
                 )));
             }
-            if tool.name != "shell"
+            if !specialized_question
+                && tool.name != "shell"
                 && tool.name != "todo"
                 && tool.status == ToolItemStatus::Running
                 && let Some(chunks) = live_shell_output.get(&tool.id())
@@ -349,7 +360,8 @@ fn project_assistant_item_block(
                     .join("\n");
                 body.push(RenderedContentBlock::Pre(pre_block(&text, false)));
             }
-            if tool.name != "shell"
+            if !specialized_question
+                && tool.name != "shell"
                 && tool.name != "todo"
                 && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
             {
@@ -363,7 +375,9 @@ fn project_assistant_item_block(
                 block: RenderBlock::ItemCard(ItemCard {
                     kind,
                     title: tool_title(&tool.name, kind),
-                    summary: if tool.name == "todo" {
+                    summary: if specialized_question {
+                        None
+                    } else if tool.name == "todo" {
                         tool.result().map(|result| match result.status {
                             crate::tool::ToolStatus::Completed => result
                                 .output
@@ -399,6 +413,45 @@ fn project_assistant_item_block(
             })
         }
     }
+}
+
+fn question_body(tool: &crate::agent::types::ToolItem) -> Option<Vec<RenderedContentBlock>> {
+    use crate::agent::question::{QuestionAnswer, QuestionRequest, QuestionResult};
+    let request: QuestionRequest = serde_json::from_str(&tool.input).ok()?;
+    request.validate_structure().ok()?;
+    let result = tool.result();
+    let batch = if tool.status == ToolItemStatus::Completed {
+        let data = result?.output.as_ref()?.data.as_deref()?;
+        Some(serde_json::from_value::<QuestionResult>(data.clone()).ok()?)
+    } else {
+        None
+    };
+    let mut lines = Vec::new();
+    for question in &request.questions {
+        lines.push(question.question.clone());
+        if let Some(QuestionResult::Answered { answers }) = &batch {
+            let (answer, note) = match answers.get(&question.id)? {
+                QuestionAnswer::Option { label, note, .. } => (label.as_str(), note.as_deref()),
+                QuestionAnswer::None { note } => ("None of the above", note.as_deref()),
+                QuestionAnswer::Skipped {} => ("Skipped", None),
+            };
+            lines.push(format!("Answer: {answer}"));
+            if let Some(note) = note {
+                lines.push(format!("Note: {note}"));
+            }
+        }
+    }
+    if matches!(batch, Some(QuestionResult::Declined {})) {
+        lines.push("Questionnaire dismissed".into());
+    } else if batch.is_none()
+        && let Some(result) = result
+    {
+        lines.push(result.model_content());
+    }
+    Some(vec![RenderedContentBlock::Pre(pre_block(
+        &lines.join("\n"),
+        false,
+    ))])
 }
 
 fn shell_body(
@@ -474,6 +527,7 @@ fn shell_body(
 fn tool_title(name: &str, kind: ItemKind) -> String {
     match kind {
         ItemKind::Thinking => "thinking".to_string(),
+        ItemKind::Question => "question".to_string(),
         ItemKind::Shell => "shell".to_string(),
         ItemKind::Search => "search".to_string(),
         ItemKind::Read => "read".to_string(),
@@ -703,6 +757,9 @@ fn render_item_card_body(
     )
     .then_some(10)
     .unwrap_or(5);
+    if card.kind == ItemKind::Question {
+        remaining_logical_lines = usize::MAX;
+    }
     let mut hidden_logical_lines = 0;
 
     for block in &card.body {
@@ -908,7 +965,7 @@ pub(crate) fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     if logical_line.is_empty() {
         return vec![String::new()];
@@ -966,6 +1023,7 @@ fn content_width(width: usize, indent_width: usize) -> usize {
 fn item_kind_style(kind: ItemKind, theme: &UiTheme) -> Style {
     match kind {
         ItemKind::Thinking => theme.thinking_accent,
+        ItemKind::Question => theme.accent_bold,
         ItemKind::Shell => theme.shell_accent,
         ItemKind::Search => theme.search_accent,
         ItemKind::Read => theme.read_accent,
@@ -1273,6 +1331,12 @@ mod tests {
                     "c",
                     "todo",
                     r#"{"todos":[{"content":"private task description","status":"todo"}]}"#,
+                )
+                .unwrap();
+            session
+                .prepare_provider_tool(
+                    id,
+                    crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
                 )
                 .unwrap();
             session.start_provider_tool_item(id).unwrap();
@@ -2925,5 +2989,114 @@ mod tests {
         assert_eq!(line_background(&rendered.lines[20]), None);
         assert_eq!(first_span_style(&rendered.lines[20]), theme.diff_delete);
         assert_eq!(first_span_style(&rendered.lines[21]), theme.diff_add);
+    }
+    fn question_history(result: Result<serde_json::Value, crate::tool::ToolError>) -> Session {
+        let common = crate::tool::ToolResult::from_execution(
+            result.map(|data| crate::tool::ToolOutput {
+                data: Some(Box::new(data)),
+                ..Default::default()
+            }),
+            true,
+        );
+        let status = match common.status {
+            crate::tool::ToolStatus::Completed => ToolItemStatus::Completed,
+            crate::tool::ToolStatus::Interrupted => ToolItemStatus::Interrupted,
+            _ => ToolItemStatus::Failed,
+        };
+        let input = serde_json::json!({"questions": [
+            {"id":"a", "question":"Which language?", "options":[{"label":"Rust"}]},
+            {"id":"b", "question":"Which café?", "options":[{"label":"Near"}]},
+            {"id":"c", "question":"When?", "options":[{"label":"Now"}]}
+        ]})
+        .to_string();
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
+                id: Uuid::new_v4(),
+                source_sha256: None,
+                provider_item_id: None,
+                call_id: None,
+                name: "question".into(),
+                input,
+                status,
+                output: Some(common),
+            })],
+        ));
+        session
+    }
+
+    #[test]
+    fn question_history_replays_structured_answers_without_registration() {
+        let session = question_history(Ok(serde_json::json!({"outcome":"answered", "answers": {
+            "a":{"kind":"option", "option_index":0, "label":"Rust", "note":"Use existing code"},
+            "b":{"kind":"none", "note":"café\u{1b}[31m outside"}, "c":{"kind":"skipped"}
+        }})));
+        let restored: Session =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        let text = line_texts(&render_session_lines(&restored).lines).join("\n");
+        for expected in [
+            "Which language?",
+            "Rust",
+            "Use existing code",
+            "None of the above",
+            "café outside",
+            "Skipped",
+        ] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+        assert!(!text.contains("option_index"));
+        assert!(!text.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn legacy_question_history_keeps_text_above_new_limits() {
+        let mut session = question_history(Ok(serde_json::json!({"outcome":"declined"})));
+        let Turn::Assistant(turn) = &mut session.turns[0] else {
+            panic!()
+        };
+        let Item::Tool(tool) = &mut turn.items[0] else {
+            panic!()
+        };
+        let mut input: serde_json::Value = serde_json::from_str(&tool.input).unwrap();
+        input["questions"][0]["question"] =
+            serde_json::json!(format!("{} legacy tail", "x".repeat(2_001)));
+        tool.input = input.to_string();
+        let body = question_body(tool).unwrap();
+        let RenderedContentBlock::Pre(block) = &body[0] else {
+            panic!()
+        };
+        assert!(block.lines[0].text.ends_with("legacy tail"));
+    }
+
+    #[test]
+    fn question_history_distinguishes_dismissal_interruption_and_failure() {
+        for (result, expected) in [
+            (
+                Ok(serde_json::json!({"outcome":"declined"})),
+                "Questionnaire dismissed",
+            ),
+            (Err(crate::tool::ToolError::cancelled()), "interrupted"),
+            (
+                Err(crate::tool::ToolError::failure("closed", "UI unavailable")),
+                "UI unavailable",
+            ),
+        ] {
+            let session = question_history(result);
+            let text = line_texts(&render_session_lines(&session).lines).join("\n");
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains("Which language?"));
+            assert!(!text.contains("Use existing code"));
+        }
+    }
+
+    #[test]
+    fn question_history_preserves_generic_fallback_for_unknown_results() {
+        let session = question_history(Ok(serde_json::json!({"future":"unknown result"})));
+        let text = line_texts(&render_session_lines(&session).lines).join("\n");
+        assert!(text.contains("unknown result"));
     }
 }

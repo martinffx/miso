@@ -3,6 +3,7 @@ pub mod loop_task;
 pub(crate) mod materialization;
 pub mod projection;
 pub mod protocol;
+pub mod question;
 pub mod session_runtime;
 pub mod shell;
 pub mod todo;

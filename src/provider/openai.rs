@@ -670,6 +670,13 @@ mod tests {
     use base64::Engine;
     use std::io;
 
+    #[test]
+    fn file_reference_snapshots_serialize_through_both_openai_policies() {
+        for backend in [OpenAiBackend::PublicApi, OpenAiBackend::ChatGptCodex] {
+            responses_client::assert_file_reference_serialization(responses_policy(backend));
+        }
+    }
+
     fn secret(value: &str) -> SecretValue {
         SecretValue::from(value)
     }

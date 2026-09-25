@@ -6,6 +6,7 @@ pub mod app;
 pub mod auth;
 pub mod cli;
 pub mod config;
+pub(crate) mod input_limits;
 pub mod instructions;
 pub mod project;
 pub mod prompt;

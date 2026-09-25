@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crate::agent::protocol::{
     AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, FileReferenceFailureReason,
 };
+use crate::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
     Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserMessage,
@@ -17,6 +18,9 @@ use crate::agent::types::{
 };
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_TEXT_ATTR};
+use crate::ui::realm::components::question::{
+    QUESTION_ERROR_ATTR, QUESTION_THEME_ATTR, QuestionPanel,
+};
 use crate::ui::realm::components::{
     APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalSurface, COMPOSER_CMD_CLEAR,
     COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
@@ -188,6 +192,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
     inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
     projection: RenderProjection,
+    render_cache: Option<SessionRenderCache>,
+    #[cfg(test)]
+    projection_builds: usize,
     stream_line_count: usize,
     turn: TurnSummary,
     status_tick: usize,
@@ -212,8 +219,17 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     startup_banner_inserted: bool,
     approval_confirmed: bool,
     approval_batch: Option<ApprovalBatch>,
+    active_question: Option<QuestionId>,
+    question_submitted: bool,
     shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     shell_output_projection_dirty: bool,
+}
+
+struct SessionRenderCache {
+    width: u16,
+    theme: UiTheme,
+    thinking_tick: usize,
+    rendered: Arc<crate::ui::realm::projection::RenderedSession>,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -304,6 +320,9 @@ impl<T: MisoTerminal> Model<T> {
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
             projection: RenderProjection::default(),
+            render_cache: None,
+            #[cfg(test)]
+            projection_builds: 0,
             stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -328,6 +347,8 @@ impl<T: MisoTerminal> Model<T> {
             startup_banner_inserted: false,
             approval_confirmed: false,
             approval_batch: None,
+            active_question: None,
+            question_submitted: false,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
         };
@@ -353,6 +374,9 @@ impl<T: MisoTerminal> Model<T> {
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
             projection: RenderProjection::default(),
+            render_cache: None,
+            #[cfg(test)]
+            projection_builds: 0,
             stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -377,6 +401,8 @@ impl<T: MisoTerminal> Model<T> {
             startup_banner_inserted: false,
             approval_confirmed: false,
             approval_batch: None,
+            active_question: None,
+            question_submitted: false,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
         };
@@ -516,7 +542,7 @@ impl<T: MisoTerminal> Model<T> {
             let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_CLEAR));
         }
         self.composer_line_count = 1;
-        let _ = self.app.active(&Id::Composer);
+        self.restore_input_focus();
         self.refresh_cursor_style();
     }
 
@@ -557,7 +583,10 @@ impl<T: MisoTerminal> Model<T> {
             self.agent_events = None;
             self.agent_disconnected = true;
             self.finish_submission(false);
-            if self.composer_text().is_empty() {
+            if self.active_question.is_some() {
+                self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
+            }
+            if self.composer_text().is_empty() && self.active_question.is_none() {
                 self.quit = true;
             } else {
                 if !matches!(self.turn, TurnSummary::Error(_)) {
@@ -595,6 +624,7 @@ impl<T: MisoTerminal> Model<T> {
         }
 
         if is_new_session {
+            self.clear_question();
             self.projection = RenderProjection::default();
             let _ = self.app.attr(
                 &Id::Stream,
@@ -623,19 +653,41 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn replan_latest_session(&mut self) {
-        let Some(rendered) = self.latest_session.as_ref().map(|session| {
-            render_session_lines_with_live_shell_output(
-                session,
-                &self.theme,
-                self.current_stream_width(),
-                self.status_tick,
-                &self.shell_output,
-            )
-        }) else {
+        let Some(session) = self.latest_session.as_ref() else {
             return;
         };
-
-        self.apply_rendered_session(rendered);
+        let width = self.current_stream_width();
+        let thinking_tick = if self.latest_session_needs_tick_reprojection() {
+            self.status_tick
+        } else {
+            0
+        };
+        if self.shell_output_projection_dirty
+            || self.render_cache.as_ref().is_none_or(|cache| {
+                cache.width != width
+                    || cache.theme != self.theme
+                    || cache.thinking_tick != thinking_tick
+            })
+        {
+            #[cfg(test)]
+            {
+                self.projection_builds += 1;
+            }
+            self.render_cache = Some(SessionRenderCache {
+                width,
+                theme: self.theme.clone(),
+                thinking_tick,
+                rendered: Arc::new(render_session_lines_with_live_shell_output(
+                    session,
+                    &self.theme,
+                    width,
+                    thinking_tick,
+                    &self.shell_output,
+                )),
+            });
+        }
+        let rendered = Arc::clone(&self.render_cache.as_ref().unwrap().rendered);
+        self.apply_rendered_session(&rendered);
         self.shell_output_projection_dirty = false;
     }
 
@@ -657,17 +709,33 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn replan_session(&mut self, session: &Session) {
-        let rendered = render_session_lines_with_live_shell_output(
+        #[cfg(test)]
+        {
+            self.projection_builds += 1;
+        }
+        let width = self.current_stream_width();
+        let thinking_tick = if self.latest_session_needs_tick_reprojection() {
+            self.status_tick
+        } else {
+            0
+        };
+        let rendered = Arc::new(render_session_lines_with_live_shell_output(
             session,
             &self.theme,
-            self.current_stream_width(),
-            self.status_tick,
+            width,
+            thinking_tick,
             &self.shell_output,
-        );
-        self.apply_rendered_session(rendered);
+        ));
+        self.apply_rendered_session(&rendered);
+        self.render_cache = Some(SessionRenderCache {
+            width,
+            theme: self.theme.clone(),
+            thinking_tick,
+            rendered,
+        });
     }
 
-    fn apply_rendered_session(&mut self, rendered: crate::ui::realm::projection::RenderedSession) {
+    fn apply_rendered_session(&mut self, rendered: &crate::ui::realm::projection::RenderedSession) {
         let next_committed = self
             .projection
             .committed_line_count
@@ -675,7 +743,7 @@ impl<T: MisoTerminal> Model<T> {
         let stream_height =
             self.current_stream_height(rendered.lines.len().saturating_sub(next_committed));
         let plan = plan_line_commit(
-            &rendered,
+            rendered,
             self.projection.committed_line_count,
             stream_height,
         );
@@ -751,7 +819,8 @@ impl<T: MisoTerminal> Model<T> {
     pub fn update(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::ToggleTodos => {
-                if !self.approval_active()
+                if self.active_question.is_none()
+                    && !self.approval_active()
                     && self.picker.is_none()
                     && self
                         .latest_session
@@ -764,7 +833,11 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
             UiMsg::PageTodos(down) => {
-                if self.todo_view.full && !self.approval_active() && self.picker.is_none() {
+                if self.todo_view.full
+                    && self.active_question.is_none()
+                    && !self.approval_active()
+                    && self.picker.is_none()
+                {
                     let (width, height) = self
                         .terminal
                         .as_ref()
@@ -778,6 +851,7 @@ impl<T: MisoTerminal> Model<T> {
                     self.redraw = true;
                 }
             }
+            UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::ApprovalDecide(index, approved) => self.decide_approval(index, approved),
             UiMsg::ApprovalConfirm => self.confirm_approvals(),
@@ -829,22 +903,35 @@ impl<T: MisoTerminal> Model<T> {
                 tool_item_id,
                 progress,
             }) => {
-                let chunks = progress
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.get("chunks"))
-                    .and_then(|value| serde_json::from_value(value.clone()).ok())
-                    .unwrap_or_else(|| {
-                        vec![crate::agent::shell::ShellOutputChunk::Stdout(progress.text)]
-                    });
-                let running = self.latest_session.as_ref().is_some_and(|session| {
-                    session.turns().iter().any(|turn| matches!(turn,
-                        Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
-                            Item::Tool(tool) if tool.id() == tool_item_id && tool.status == ToolItemStatus::Running
-                        ))
-                    ))
+                let running_tool = self.latest_session.as_ref().and_then(|session| {
+                    session.turns().iter().find_map(|turn| match turn {
+                        Turn::Assistant(assistant) => {
+                            assistant.items.iter().find_map(|item| match item {
+                                Item::Tool(tool)
+                                    if tool.id() == tool_item_id
+                                        && tool.status == ToolItemStatus::Running =>
+                                {
+                                    Some(tool)
+                                }
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    })
                 });
-                if running {
+                if let Some(tool) = running_tool {
+                    let chunks = (tool.name() == "shell")
+                        .then(|| {
+                            progress
+                                .data
+                                .as_ref()
+                                .and_then(|data| data.get("chunks"))
+                                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                        })
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            vec![crate::agent::shell::ShellOutputChunk::Stdout(progress.text)]
+                        });
                     self.shell_output.insert(tool_item_id, chunks);
                     self.shell_output_projection_dirty = true;
                     self.redraw = true;
@@ -920,7 +1007,102 @@ impl<T: MisoTerminal> Model<T> {
                 self.refresh_status();
                 self.redraw = true;
             }
+            UiMsg::Agent(AgentEvent::Question(event)) => self.question_event(event),
             UiMsg::Quit => self.quit = true,
+        }
+    }
+
+    fn restore_input_focus(&mut self) {
+        let target = if self.active_question.is_some() {
+            Id::Question
+        } else if self.approval_active() {
+            Id::Approval
+        } else {
+            Id::Composer
+        };
+        let _ = self.app.active(&target);
+    }
+
+    fn clear_question(&mut self) {
+        if self.active_question.take().is_some() {
+            let _ = self.app.umount(&Id::Question);
+        }
+        self.question_submitted = false;
+        self.restore_input_focus();
+        self.redraw = true;
+    }
+
+    fn question_error(&mut self, error: String) {
+        self.question_submitted = false;
+        let _ = self.app.attr(
+            &Id::Question,
+            Attribute::Custom(QUESTION_ERROR_ATTR),
+            AttrValue::String(error),
+        );
+        self.redraw = true;
+    }
+
+    fn question_event(&mut self, event: QuestionEvent) {
+        match event {
+            QuestionEvent::Presented { id, request } => {
+                if self.active_question.is_some()
+                    || self
+                        .latest_session
+                        .as_ref()
+                        .is_some_and(|session| session.id() != id.session_id)
+                    || request.validate().is_err()
+                {
+                    return;
+                }
+                self.close_picker();
+                if let Err(error) = self.app.mount(
+                    Id::Question,
+                    Box::new(QuestionPanel::new(id, request, self.theme.clone())),
+                    Vec::new(),
+                ) {
+                    self.turn = TurnSummary::Error(error.to_string());
+                    self.refresh_status();
+                    return;
+                }
+                self.active_question = Some(id);
+                self.question_submitted = false;
+                self.restore_input_focus();
+            }
+            QuestionEvent::Completed { id } | QuestionEvent::Withdrawn { id } => {
+                if self.active_question == Some(id) {
+                    self.clear_question();
+                }
+            }
+            QuestionEvent::Failed { id, error } => {
+                if self.active_question == Some(id) {
+                    self.question_error(error.to_string());
+                }
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn reply_to_question(&mut self, response: QuestionResponse) {
+        if self.active_question != Some(response.id) || self.question_submitted {
+            return;
+        }
+        let declined = matches!(
+            response.reply,
+            crate::agent::question::QuestionReply::Declined {}
+        );
+        if self.agent_disconnected && declined {
+            self.clear_question();
+            return;
+        }
+        if self.send_agent_command(Command::QuestionResponse(response)) {
+            self.question_submitted = true;
+        } else {
+            self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
+            if declined {
+                self.turn = TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into());
+                self.clear_question();
+                self.refresh_status();
+            }
         }
     }
 
@@ -1000,7 +1182,13 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        if self.approval_active() {
+        if self.approval_active() || self.active_question.is_some() {
+            return;
+        }
+        if !crate::input_limits::input_fits(&text) {
+            self.turn = TurnSummary::Error(crate::input_limits::INPUT_LIMIT_ERROR.into());
+            self.refresh_status();
+            self.redraw = true;
             return;
         }
         if let Some(outcome) = dispatch(&text) {
@@ -1054,7 +1242,7 @@ impl<T: MisoTerminal> Model<T> {
                 AttrValue::String("null".to_string()),
             );
             if self.app.focus() == Some(&Id::Approval) {
-                let _ = self.app.active(&Id::Composer);
+                self.restore_input_focus();
             }
             return;
         }
@@ -1075,7 +1263,7 @@ impl<T: MisoTerminal> Model<T> {
                 AttrValue::String(data),
             );
         }
-        let _ = self.app.active(&Id::Approval);
+        self.restore_input_focus();
     }
 
     fn decide_approval(&mut self, index: usize, approved: bool) {
@@ -1322,7 +1510,9 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.picker = None;
         self.set_composer_picker_inactive();
-        let _ = self.app.active(&Id::Composer);
+        self.restore_input_focus();
+        self.cursor_visible = true;
+        self.cursor_tick = 0;
         self.refresh_cursor_style();
         self.redraw = true;
     }
@@ -1543,6 +1733,11 @@ impl<T: MisoTerminal> Model<T> {
 
     fn refresh_themed_components(&mut self) {
         let theme_name = self.current_theme_name().to_string();
+        let _ = self.app.attr(
+            &Id::Question,
+            Attribute::Custom(QUESTION_THEME_ATTR),
+            AttrValue::String(theme_name.clone()),
+        );
         let _ = self.app.attr(
             &Id::Approval,
             Attribute::Custom(APPROVAL_THEME_ATTR),
@@ -1799,7 +1994,8 @@ impl<T: MisoTerminal> Model<T> {
         // Width, composer and picker changes can alter both wrapping and the
         // available live area even without a new Agent snapshot.
         self.replan_latest_session();
-        let approval_active = self.approval_active();
+        let question_active = self.active_question.is_some();
+        let approval_active = self.approval_active() && !question_active;
         let picker = self.picker.clone();
         let theme = self.theme.clone();
         let Some(terminal) = self.terminal.as_ref() else {
@@ -1838,7 +2034,15 @@ impl<T: MisoTerminal> Model<T> {
             app.view(&Id::Stream, frame, areas.stream);
             app.view(&Id::Activity, frame, areas.activity);
             frame.render_widget(ratatui::widgets::Paragraph::new(todo_lines), areas.todos);
-            app.view(&Id::Composer, frame, areas.composer);
+            app.view(
+                if question_active {
+                    &Id::Question
+                } else {
+                    &Id::Composer
+                },
+                frame,
+                areas.composer,
+            );
             if let Some(picker) = picker.as_ref() {
                 render_picker_inline(frame, areas.status, picker, &theme);
             } else {
@@ -1850,7 +2054,16 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn composer_line_count(&self) -> usize {
-        self.composer_line_count
+        if self.active_question.is_some() {
+            let height = self
+                .terminal
+                .as_ref()
+                .and_then(|terminal| terminal.size().ok())
+                .map_or(24, |(_, height)| height);
+            usize::from((height / 2).clamp(3, 16))
+        } else {
+            self.composer_line_count
+        }
     }
 
     fn todo_layout_metrics(
@@ -2539,6 +2752,12 @@ mod tests {
         let snapshot = serde_json::json!({"todos": session.todos()});
         let id = session
             .append_provider_tool_call("p", "c", "todo", snapshot.to_string())
+            .unwrap();
+        session
+            .prepare_provider_tool(
+                id,
+                crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+            )
             .unwrap();
         session.start_provider_tool_item(id).unwrap();
         model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
@@ -4698,7 +4917,10 @@ mod tests {
 
         type_text(&mut model, "@sr");
         finish_file_search(&mut model, &["src/main.rs"]);
+        model.cursor_visible = false;
         model.update(UiMsg::PickerSelect);
+        assert!(model.cursor_visible);
+        assert_eq!(model.cursor_tick, 0);
 
         assert_eq!(model.composer_text(), "@src/main.rs ");
         assert!(model.picker.is_none());
@@ -5687,10 +5909,15 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
             tool_item_id: tool_id,
             progress: crate::tool::context::ToolProgress {
                 text: "hello".into(),
-                data: None,
+                data: Some(Box::new(serde_json::json!({"chunks": []}))),
             },
         }));
-        assert!(model.shell_output.contains_key(&tool_id));
+        assert_eq!(
+            model.shell_output[&tool_id],
+            vec![crate::agent::shell::ShellOutputChunk::Stdout(
+                "hello".into()
+            )]
+        );
         assert!(model.shell_output_projection_dirty);
         model.update(UiMsg::Agent(AgentEvent::ToolProgress {
             tool_item_id: tool_id,
@@ -5721,5 +5948,347 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
         }));
 
         assert!(!model.shell_output.contains_key(&tool_id));
+    }
+    fn present_question<T: MisoTerminal>(
+        model: &mut Model<T>,
+    ) -> crate::agent::protocol::QuestionId {
+        let id = crate::agent::protocol::QuestionId {
+            session_id: model
+                .latest_session
+                .as_ref()
+                .map_or(uuid::Uuid::nil(), Session::id),
+            tool_item_id: uuid::Uuid::new_v4(),
+        };
+        let request = serde_json::from_value(serde_json::json!({"questions":[{"id":"a","question":"Choose language", "options":[{"label":"Rust"}]}]})).unwrap();
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            crate::agent::protocol::QuestionEvent::Presented { id, request },
+        )));
+        id
+    }
+
+    fn question_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
+        let msg = model.app.get_component_mut(&Id::Question).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                code,
+                modifiers: tuirealm::event::KeyModifiers::NONE,
+            }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    #[test]
+    fn closing_picker_preserves_question_focus_and_resets_cursor() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        present_question(&mut model);
+        model.open_picker(PickerKind::Commands);
+        assert!(model.picker.is_some());
+        model.cursor_visible = false;
+        model.cursor_tick = 3;
+
+        model.close_picker();
+
+        assert!(model.picker.is_none());
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        assert!(model.cursor_visible);
+        assert_eq!(model.cursor_tick, 0);
+    }
+
+    #[test]
+    fn question_focus_preserves_composer_and_approval_decisions() {
+        use crate::agent::protocol::QuestionEvent;
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        model.apply_session_snapshot(todo_session(20));
+        model.update(UiMsg::ToggleTodos);
+        model.todo_view.scroll = 5;
+        send_key(&mut model, tuirealm::event::Key::Char('x'));
+        let id = present_question(&mut model);
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        assert_eq!(model.composer_text(), "x");
+        model.update(UiMsg::ToggleTodos);
+        model.update(UiMsg::PageTodos(true));
+        question_key(&mut model, tuirealm::event::Key::PageDown);
+        assert!(model.todo_view.full);
+        assert_eq!(model.todo_view.scroll, 5);
+        let batch = ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "Run".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Approved,
+            }],
+        };
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(batch.clone()))));
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Completed { id },
+        )));
+        assert_eq!(model.app.focus(), Some(&Id::Approval));
+        assert_eq!(model.approval_batch, Some(batch));
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+        assert_eq!(model.composer_text(), "x");
+    }
+
+    #[test]
+    fn question_focus_survives_delayed_composer_acknowledgment() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        model.update(UiMsg::SubmitComposer("sent".into()));
+        let submission_id = model.pending_submission.unwrap();
+        present_question(&mut model);
+        model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id,
+        }));
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+    }
+
+    #[test]
+    fn question_submission_is_correlated_locked_and_retained_on_failure() {
+        use crate::agent::protocol::{AgentError, QuestionEvent, QuestionResponse};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        let id = present_question(&mut model);
+        question_key(&mut model, tuirealm::event::Key::Tab);
+        question_key(&mut model, tuirealm::event::Key::Char('é'));
+        question_key(&mut model, tuirealm::event::Key::Enter);
+        let Command::QuestionResponse(response) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(response.id, id);
+        model.update(UiMsg::QuestionReply(response.clone()));
+        assert!(rx.try_recv().is_err());
+        let stale = crate::agent::protocol::QuestionId {
+            tool_item_id: uuid::Uuid::new_v4(),
+            ..id
+        };
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Completed { id: stale },
+        )));
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
+            id,
+            error: AgentError::Other("save failed".into()),
+        })));
+        assert_eq!(
+            Composer::text_from_state(model.app.state(&Id::Question).unwrap()).unwrap(),
+            "é"
+        );
+        question_key(&mut model, tuirealm::event::Key::Enter);
+        assert!(
+            matches!(rx.try_recv().unwrap(), Command::QuestionResponse(QuestionResponse { id: actual, .. }) if actual == id)
+        );
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Completed { id },
+        )));
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+    }
+
+    #[test]
+    fn question_disconnect_preserves_drafts_without_success_or_quit() {
+        let (events, receiver) = tokio::sync::mpsc::channel(4);
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        model.agent_events = Some(AgentEventSource::new(receiver));
+        present_question(&mut model);
+        question_key(&mut model, tuirealm::event::Key::Tab);
+        question_key(&mut model, tuirealm::event::Key::Char('x'));
+        drop(events);
+        model.drain_agent_events();
+        assert!(!model.quit);
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+        assert!(matches!(model.turn, TurnSummary::Error(_)));
+        assert_eq!(
+            Composer::text_from_state(model.app.state(&Id::Question).unwrap()).unwrap(),
+            "x"
+        );
+        question_key(&mut model, tuirealm::event::Key::Esc);
+        assert!(model.active_question.is_some());
+        question_key(&mut model, tuirealm::event::Key::Esc);
+        assert!(model.active_question.is_none());
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+        assert!(matches!(model.turn, TurnSummary::Error(_)));
+        model.interrupt();
+        model.interrupt();
+        assert!(model.quit);
+    }
+
+    #[test]
+    fn session_render_cache_tracks_content_width_and_theme_but_not_height_or_idle_ticks() {
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme())
+                .with_terminal(FakeTerminal::default()),
+        )
+        .unwrap();
+        let mut session = Session::default();
+        session.create_pending_user_turn(UserMessage::new("Cache me"));
+        model.apply_session_snapshot(session.clone());
+        let built = model.projection_builds;
+        for _ in 0..3 {
+            model.tick();
+            model.view().unwrap();
+        }
+        model.composer_changed(3);
+        model.terminal.as_mut().unwrap().screen_height = Some(12);
+        model.view().unwrap();
+        assert_eq!(model.projection_builds, built);
+        model.terminal.as_mut().unwrap().width = 30;
+        model.view().unwrap();
+        assert_eq!(model.projection_builds, built + 1);
+        model.apply_theme("catppuccin");
+        model.view().unwrap();
+        assert_eq!(model.projection_builds, built + 2);
+        model.shell_output_projection_dirty = true;
+        model.view().unwrap();
+        assert_eq!(model.projection_builds, built + 3);
+        session.create_pending_user_turn(UserMessage::new("New content"));
+        model.apply_session_snapshot(session);
+        assert_eq!(model.projection_builds, built + 4);
+        let mut thinking = Session::default();
+        thinking.turns.push(assistant_turn_with_thinking(
+            "Thinking",
+            "",
+            TurnStatus::Streaming,
+        ));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(thinking)));
+        let built = model.projection_builds;
+        let old = model.projection.live_text.clone();
+        model.tick();
+        model.view().unwrap();
+        assert_eq!(model.projection_builds, built + 1);
+        assert_ne!(model.projection.live_text, old);
+    }
+
+    #[test]
+    fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
+        let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, receiver) = tokio::sync::mpsc::channel(4);
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(commands),
+        )
+        .unwrap();
+        model.agent_events = Some(AgentEventSource::new(receiver));
+        present_question(&mut model);
+        question_key(&mut model, tuirealm::event::Key::Enter);
+        assert!(model.question_submitted);
+        assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(_))));
+        drop(rx);
+        drop(events);
+        model.drain_agent_events();
+        assert!(!model.question_submitted);
+        let message = model.app.get_component_mut(&Id::Question).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                code: tuirealm::event::Key::Char('c'),
+                modifiers: tuirealm::event::KeyModifiers::CONTROL,
+            }),
+        );
+        model.process_realm_messages(message.into_iter().collect());
+        assert!(model.active_question.is_none());
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+        assert!(matches!(model.turn, TurnSummary::Error(_)));
+    }
+
+    #[test]
+    fn question_panel_keeps_history_visible_during_resizing_and_updates() {
+        let terminal = FakeTerminal {
+            screen_height: Some(24),
+            ..FakeTerminal::default()
+        };
+        let mut model = Model::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        )
+        .unwrap();
+        let mut session = todo_session(20);
+        session.create_pending_user_turn(UserMessage::new("Visible history"));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        let id = present_question(&mut model);
+        for (width, height) in [(80, 24), (30, 24), (30, 12)] {
+            model.terminal.as_mut().unwrap().width = width;
+            model.terminal.as_mut().unwrap().screen_height = Some(height);
+            model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+            model.update(UiMsg::Tick);
+            model.view().unwrap();
+            let rendered: String = model
+                .terminal
+                .as_ref()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(rendered.contains("Choose language"));
+            assert!(rendered.contains("Visible history"));
+            assert_eq!(model.app.focus(), Some(&Id::Question));
+        }
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            crate::agent::protocol::QuestionEvent::Withdrawn { id },
+        )));
+        assert_eq!(model.app.focus(), Some(&Id::Composer));
+    }
+    #[test]
+    fn question_replacement_session_rejects_obsolete_events() {
+        use crate::agent::protocol::QuestionEvent;
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        model.apply_session_snapshot(Session::default());
+        let old_id = present_question(&mut model);
+        model.apply_session_snapshot(Session::default());
+        assert!(model.active_question.is_none());
+        let new_id = present_question(&mut model);
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Withdrawn { id: old_id },
+        )));
+        model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
+            id: old_id,
+            error: crate::agent::protocol::AgentError::Other("stale".into()),
+        })));
+        assert_eq!(model.active_question, Some(new_id));
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+    }
+
+    #[test]
+    fn question_command_disconnect_and_dismissal_never_send_cancel() {
+        use crate::agent::protocol::QuestionEvent;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        let id = present_question(&mut model);
+        question_key(&mut model, tuirealm::event::Key::Esc);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Command::QuestionResponse(QuestionResponse {
+                reply: crate::agent::question::QuestionReply::Declined {},
+                ..
+            })
+        ));
+        assert!(rx.try_recv().is_err());
+        model.update(UiMsg::Agent(AgentEvent::Question(
+            QuestionEvent::Completed { id },
+        )));
+        let next = present_question(&mut model);
+        drop(rx);
+        question_key(&mut model, tuirealm::event::Key::Enter);
+        assert_eq!(model.active_question, Some(next));
+        assert!(!model.question_submitted);
+        assert_eq!(model.app.focus(), Some(&Id::Question));
     }
 }
