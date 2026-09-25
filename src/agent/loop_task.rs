@@ -4,6 +4,7 @@ use crate::agent::projection::prompt_projection_for_pending_call_with_instructio
 use crate::agent::protocol::{
     AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, SubmissionId,
 };
+use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
 use crate::agent::session_runtime::SessionRuntime;
 #[cfg(test)]
 use crate::agent::shell::ShellResult;
@@ -91,7 +92,13 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
             shell.clone(),
         ))
         .map_err(|e| AgentError::Config(e.to_string()))?;
-    agent_task_with_modes_and_tools(
+    let (question_client, question_requests) = QuestionClient::channel();
+    registry
+        .register(Arc::new(crate::agent::tools::question::QuestionTool::new(
+            question_client,
+        )))
+        .map_err(|error| AgentError::Config(error.to_string()))?;
+    agent_task_with_modes_and_question_tools(
         command_rx,
         event_tx,
         provider,
@@ -103,30 +110,98 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
         instruction_set,
         Arc::new(registry),
         tool_limits,
+        Some(question_requests),
     )
     .await
 }
 
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_task_with_modes_and_tools<P: Provider>(
-    mut command_rx: mpsc::UnboundedReceiver<Command>,
+    command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
     initial_settings: CallSettings,
     initial_session: Session,
-    mut session_runtime: SessionRuntime,
+    session_runtime: SessionRuntime,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
     registry: Arc<ToolRegistry>,
     tool_limits: ToolLimits,
 ) -> Result<(), AgentError> {
+    agent_task_with_modes_and_question_tools(
+        command_rx,
+        event_tx,
+        provider,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        registry,
+        tool_limits,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    registry: Arc<ToolRegistry>,
+    tool_limits: ToolLimits,
+    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
+) -> Result<(), AgentError> {
+    let mut session = initial_session;
+    let mut questions = QuestionService::new(question_requests);
+    let result = run_agent(
+        command_rx,
+        event_tx.clone(),
+        provider,
+        initial_settings,
+        &mut session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        registry,
+        tool_limits,
+        &mut questions,
+    )
+    .await;
+    questions.finish(&session, &result, &event_tx).await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_agent<P: Provider>(
+    mut command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    initial_settings: CallSettings,
+    session: &mut Session,
+    mut session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    registry: Arc<ToolRegistry>,
+    tool_limits: ToolLimits,
+    questions: &mut QuestionService,
+) -> Result<(), AgentError> {
     if prompt_modes.get(&initial_mode_id).is_none() {
         return Err(AgentError::Config(format!(
             "unsupported mode '{initial_mode_id}'"
         )));
     }
-    let mut session = initial_session;
     let mut tool_calls = None;
     let max_concurrency = NonZeroUsize::new(tool_limits.concurrent_tools).ok_or_else(|| {
         AgentError::Config("tools.limits.concurrent_tools must be greater than zero".to_string())
@@ -138,15 +213,15 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
     let mut runtime_settings = initial_settings;
     let mut active_mode_id = initial_mode_id;
     session.replace_settings(runtime_settings.clone());
-    let mut allow_startup_call = has_user_turn_provider_start(&session);
+    let mut allow_startup_call = has_user_turn_provider_start(session);
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
 
     if (!session.turns().is_empty() || !session.pending_restorations().is_empty())
-        && !send_snapshot(&event_tx, &session).await
+        && !send_snapshot(&event_tx, session).await
     {
         shutdown_active_work(
-            &mut session,
+            session,
             &mut session_runtime,
             &event_tx,
             &mut scheduler,
@@ -156,11 +231,11 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         .await?;
         return Ok(());
     }
-    if !send_restored_user_turns(&event_tx, &session).await {
+    if !send_restored_user_turns(&event_tx, session).await {
         return Ok(());
     }
     if !prepare_activated_session(
-        &mut session,
+        session,
         &mut session_runtime,
         &event_tx,
         &mut scheduler,
@@ -172,7 +247,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
     .await?
     {
         shutdown_active_work(
-            &mut session,
+            session,
             &mut session_runtime,
             &event_tx,
             &mut scheduler,
@@ -185,13 +260,20 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
 
     let mut displayed_batch = None;
     loop {
+        questions.reconcile(session);
+        while questions.has_events() {
+            let Ok(permit) = event_tx.try_reserve() else {
+                break;
+            };
+            questions.deliver(permit);
+        }
         let batch = tool_calls
             .as_ref()
-            .and_then(|calls: &ToolCallAssembly| calls.approval_batch(&session));
+            .and_then(|calls: &ToolCallAssembly| calls.approval_batch(session));
         if batch != displayed_batch {
             if !send_approval_batch(&event_tx, batch.clone()).await {
                 shutdown_active_work(
-                    &mut session,
+                    session,
                     &mut session_runtime,
                     &event_tx,
                     &mut scheduler,
@@ -204,14 +286,15 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
             displayed_batch = batch;
         }
         if allow_startup_call
+            && !questions.has_events()
             && displayed_batch.is_none()
             && active_stream.is_none()
             && !session.is_in_flight()
-            && can_start_provider_call(&session)
+            && can_start_provider_call(session)
         {
             match wait_for_stream_start(
                 &provider,
-                &mut session,
+                session,
                 &mut session_runtime,
                 &mut command_rx,
                 &event_tx,
@@ -224,6 +307,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                 &mut materialization,
                 &registry,
                 &tool_limits,
+                questions,
             )
             .await?
             {
@@ -246,7 +330,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                 StartupAction::Aborted => {}
                 StartupAction::Shutdown => {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -266,7 +350,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                     biased;
                     _ = event_tx.closed() => {
                         shutdown_active_work(
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
@@ -278,7 +362,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                     cmd = command_rx.recv() => {
                         let Some(cmd) = cmd else {
                             shutdown_active_work(
-                                &mut session,
+                                session,
                                 &mut session_runtime,
                                 &event_tx,
                                 &mut scheduler,
@@ -287,8 +371,12 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                             ).await?;
                             return Ok(());
                         };
+                        if let Command::QuestionResponse(response) = cmd {
+                            questions.respond(response);
+                            continue;
+                        }
                         match process_idle_command(
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             cmd,
                             &event_tx,
@@ -305,7 +393,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => {
                                 shutdown_active_work(
-                                    &mut session,
+                                    session,
                                     &mut session_runtime,
                                     &event_tx,
                                     &mut scheduler,
@@ -319,9 +407,17 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                             interrupt_after_tools_settle = false;
                         }
                     }
+
+                    message = questions.receive() => {
+                        if let Some(message) = message { questions.register(session, message); }
+                        else { questions.requests = None; }
+                    }
+                    permit = event_tx.reserve(), if questions.has_events() => {
+                        if let Ok(permit) = permit { questions.deliver(permit); }
+                    }
                     scheduler_event = scheduler.next_event() => {
                         if !handle_scheduler_event(
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
@@ -331,7 +427,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                             true,
                         ).await? {
                             cancel_and_drain_scheduler(
-                                &mut session,
+                                session,
                                 &mut session_runtime,
                                 &event_tx,
                                 &mut scheduler,
@@ -339,7 +435,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                                 &mut allow_startup_call,
                             ).await?;
                             shutdown_without_stream(
-                                &mut session,
+                                session,
                                 &mut session_runtime,
                                 &event_tx,
                             ).await?;
@@ -349,8 +445,8 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                             session.interrupt_assistant_turn();
                             allow_startup_call = session.has_ready_user_turn();
                             interrupt_after_tools_settle = false;
-                            persist_required(&mut session_runtime, &session, &event_tx).await?;
-                            if !send_snapshot(&event_tx, &session).await {
+                            persist_required(&mut session_runtime, session, &event_tx).await?;
+                            if !send_snapshot(&event_tx, session).await {
                                 return Ok(());
                             }
                         }
@@ -362,7 +458,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                 biased;
                 _ = event_tx.closed() => {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -371,13 +467,22 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                     ).await?;
                     return Ok(());
                 }
+                message = questions.receive() => {
+                    if let Some(message) = message { questions.register(session, message); }
+                    else { questions.requests = None; }
+                    continue;
+                }
+                permit = event_tx.reserve(), if questions.has_events() => {
+                    if let Ok(permit) = permit { questions.deliver(permit); }
+                    continue;
+                }
                 cmd = command_rx.recv() => cmd,
             };
             let cmd = match cmd {
                 Some(cmd) => cmd,
                 None => {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -388,8 +493,12 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                     return Ok(());
                 }
             };
+            if let Command::QuestionResponse(response) = cmd {
+                questions.respond(response);
+                continue;
+            }
             match process_idle_command(
-                &mut session,
+                session,
                 &mut session_runtime,
                 cmd,
                 &event_tx,
@@ -408,7 +517,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                 IdleAction::Continue => {}
                 IdleAction::Shutdown => {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -430,7 +539,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
             biased;
             _ = event_tx.closed() => {
                 shutdown_active_work(
-                    &mut session,
+                    session,
                     &mut session_runtime,
                     &event_tx,
                     &mut scheduler,
@@ -440,8 +549,12 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                 return Ok(());
             }
             cmd = command_rx.recv() => {
+                if let Some(Command::QuestionResponse(response)) = cmd {
+                    questions.respond(response);
+                    continue;
+                }
                 match process_stream_command(
-                    &mut session,
+                    session,
                     &mut session_runtime,
                     cmd,
                     &event_tx,
@@ -462,7 +575,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                     }
                     StreamCommandAction::Shutdown { emit_snapshot } => {
                         shutdown_active_work(
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
@@ -470,14 +583,14 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                             &mut allow_startup_call,
                         ).await?;
                         if emit_snapshot {
-                            let _ = send_snapshot(&event_tx, &session).await;
+                            let _ = send_snapshot(&event_tx, session).await;
                         }
                         return Ok(());
                     },
                 }
             }
             maybe_event = stream.next() => {
-                match handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut materialization, &mut interrupt_after_tools_settle).await? {
+                match handle_stream_event(session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut materialization, &mut interrupt_after_tools_settle).await? {
                     StreamEventAction::Continue => {}
                     StreamEventAction::DropStream => {
                         calls_this_turn = tool_calls
@@ -487,7 +600,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                     }
                     StreamEventAction::Shutdown => {
                         shutdown_active_work(
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
@@ -498,9 +611,17 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                     },
                 }
             }
+
+            message = questions.receive() => {
+                if let Some(message) = message { questions.register(session, message); }
+                else { questions.requests = None; }
+            }
+            permit = event_tx.reserve(), if questions.has_events() => {
+                if let Ok(permit) = permit { questions.deliver(permit); }
+            }
             scheduler_event = scheduler.next_event(), if !scheduler.is_idle() => {
                 if !handle_scheduler_event(
-                    &mut session,
+                    session,
                     &mut session_runtime,
                     &event_tx,
                     &mut scheduler,
@@ -510,7 +631,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                     true,
                 ).await? {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -523,8 +644,8 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
                     session.interrupt_assistant_turn();
                     allow_startup_call = session.has_ready_user_turn();
                     interrupt_after_tools_settle = false;
-                    persist_required(&mut session_runtime, &session, &event_tx).await?;
-                    if !send_snapshot(&event_tx, &session).await {
+                    persist_required(&mut session_runtime, session, &event_tx).await?;
+                    if !send_snapshot(&event_tx, session).await {
                         return Ok(());
                     }
                 }
@@ -812,6 +933,7 @@ async fn wait_for_stream_start<P: Provider>(
     materialization: &mut Option<MaterializationCoordinator>,
     registry: &ToolRegistry,
     tool_limits: &ToolLimits,
+    questions: &mut QuestionService,
 ) -> Result<StartupAction, AgentError> {
     let continuation_start = session.has_assistant_continuation_ready();
 
@@ -839,8 +961,12 @@ async fn wait_for_stream_start<P: Provider>(
         tokio::select! {
             biased;
             _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
+            permit = event_tx.reserve(), if questions.has_events() => {
+                if let Ok(permit) = permit { questions.deliver(permit); }
+            }
             cmd = command_rx.recv() => {
                 match cmd {
+                    Some(Command::QuestionResponse(response)) => { questions.respond(response); }
                     Some(Command::Enqueue { submission_id, message }) => {
                         if !enqueue_user_message(
                             session,
@@ -1048,6 +1174,8 @@ async fn process_idle_command(
     tool_calls: &mut Option<ToolCallAssembly>,
 ) -> Result<IdleAction, AgentError> {
     match cmd {
+        // The main loop routes these to the question service before dispatch.
+        Command::QuestionResponse(_) => Ok(IdleAction::Continue),
         Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -1345,6 +1473,8 @@ async fn process_stream_command(
     tool_limits: &ToolLimits,
 ) -> Result<StreamCommandAction, AgentError> {
     match cmd {
+        // The main loop routes these to the question service before dispatch.
+        Some(Command::QuestionResponse(_)) => Ok(StreamCommandAction::Continue),
         Some(Command::AcknowledgeRestoration {
             session_id,
             turn_ids,

@@ -873,6 +873,8 @@ impl<T: MisoTerminal> Model<T> {
                 self.refresh_status();
                 self.redraw = true;
             }
+            // T7 connects questionnaire events to the focused question panel.
+            UiMsg::Agent(AgentEvent::Question(_)) => {}
             UiMsg::Quit => self.quit = true,
         }
     }

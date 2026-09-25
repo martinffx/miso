@@ -106,6 +106,14 @@ _Avoid_: Provider stream, permission policy.
 A user-authored or tool-produced response recorded on the matching Tool Item inside the current Assistant Turn.
 _Avoid_: Pending User Turn, steering input, standalone item.
 
+**Questionnaire**:
+A batch of single-choice questions requested by one Tool Item. Submitted answers and optional notes become its Tool Answer in the same Assistant Turn.
+_Avoid_: Approval Batch, User Turn.
+
+**Questionnaire Dismissal**:
+Declining an entire Questionnaire without submitting any of its drafts. It completes that Tool Item normally and does not interrupt other work.
+_Avoid_: Turn cancellation, permission denial, skipped answer.
+
 **Response Item**:
 The final user-facing assistant content inside an Assistant Turn.
 _Avoid_: Provider response.
