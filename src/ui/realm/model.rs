@@ -200,6 +200,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     pending_model: Option<String>,
     picker: Option<PickerState>,
     file_references: Vec<FileReference>,
+    agent_catalog: Option<Arc<crate::agent::definitions::AgentCatalog>>,
     file_reference_search_generation: u64,
     active_file_reference_search_generation: Arc<AtomicU64>,
     file_reference_search_state: Arc<Mutex<FileReferenceSearchState>>,
@@ -283,6 +284,10 @@ impl Model<RealmTerminal> {
 }
 
 impl<T: MisoTerminal> Model<T> {
+    pub fn set_agent_catalog(&mut self, catalog: Arc<crate::agent::definitions::AgentCatalog>) {
+        self.agent_catalog = Some(catalog);
+    }
+
     fn new(opts: ModelOpts<T>) -> io::Result<Self> {
         let theme_name = theme_name_for(&opts.theme, &opts.selection_metadata.current_theme);
         let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -315,6 +320,7 @@ impl<T: MisoTerminal> Model<T> {
             pending_model: None,
             picker: None,
             file_references: Vec::new(),
+            agent_catalog: None,
             file_reference_search_generation: 0,
             active_file_reference_search_generation,
             file_reference_search_state,
@@ -363,6 +369,7 @@ impl<T: MisoTerminal> Model<T> {
             pending_model: None,
             picker: None,
             file_references: Vec::new(),
+            agent_catalog: None,
             file_reference_search_generation: 0,
             active_file_reference_search_generation,
             file_reference_search_state,
@@ -1083,7 +1090,9 @@ impl<T: MisoTerminal> Model<T> {
             PickerKind::Help => Vec::new(),
             PickerKind::Files => {
                 self.start_file_reference_search();
-                vec![Self::file_picker_loading_item()]
+                let mut items = self.file_picker_items("");
+                items.push(Self::file_picker_loading_item());
+                items
             }
             PickerKind::Models => model_catalog(
                 &self.selection_metadata.provider_profile,
@@ -1112,10 +1121,32 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn file_picker_items(&self, query: &str) -> Vec<PickerItem> {
-        let ranked = rank_file_references(&self.file_references, query)
+        let catalog = self.agent_catalog.as_deref();
+        let mut ranked = catalog
             .into_iter()
-            .map(|file| PickerItem::new(file.path.clone(), file.path, "file"))
+            .flat_map(|catalog| catalog.definitions())
+            .filter(|agent| {
+                !query.starts_with("./")
+                    && agent.name.to_lowercase().contains(&query.to_lowercase())
+            })
+            .map(|agent| PickerItem::new(&agent.name, &agent.name, "agent"))
             .collect::<Vec<_>>();
+        ranked.extend(
+            rank_file_references(
+                &self.file_references,
+                query.strip_prefix("./").unwrap_or(query),
+            )
+            .into_iter()
+            .map(|file| {
+                let value = if crate::agent::file_reference::is_agent_reference(&file.path, catalog)
+                {
+                    format!("./{}", file.path)
+                } else {
+                    file.path.clone()
+                };
+                PickerItem::new(value, file.path, "file")
+            }),
+        );
         tracing::debug!(
             target: "miso::file_reference",
             discovered_count = self.file_references.len(),
@@ -4387,6 +4418,94 @@ mod tests {
 
         assert!(model.picker.is_none());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn agent_mentions_completion_prioritizes_agents_and_disambiguates_files() {
+        let mut model = model_with_cwd(std::path::Path::new("."));
+        model.set_agent_catalog(Arc::new(crate::agent::definitions::AgentCatalog::default()));
+        model.file_references = vec![
+            FileReference::from_path("general"),
+            FileReference::from_path("general.rs"),
+        ];
+        let items = model.file_picker_items("gen");
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| (item.value.as_str(), item.description.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("general", "agent"),
+                ("./general", "file"),
+                ("general.rs", "file")
+            ]
+        );
+        let forced = model.file_picker_items("./general");
+        assert!(forced.iter().all(|item| item.description == "file"));
+        assert!(forced.iter().any(|item| item.value == "./general"));
+    }
+
+    #[test]
+    fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
+        for paste in [false, true] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+                command_sink: Some(tx),
+                agent_events: None,
+                terminal: None,
+                theme: crate::ui::theme::default_theme(),
+                selection_metadata: StartupSelectionMetadata::default(),
+            })
+            .unwrap();
+            let catalog = Arc::new(crate::agent::definitions::AgentCatalog::default());
+            model.set_agent_catalog(catalog.clone());
+            let text = "Ask @general about @./general";
+            if paste {
+                paste_text(&mut model, text);
+            } else {
+                type_text(&mut model, text);
+            }
+            model.close_picker();
+            send_key(&mut model, tuirealm::event::Key::Enter);
+            let Command::Enqueue { message, .. } = rx.try_recv().unwrap() else {
+                panic!("expected parent submission")
+            };
+            assert_eq!(message.content, text);
+            let references = crate::agent::file_reference::parse_file_references_with_catalog(
+                &message.content,
+                Some(&catalog),
+            );
+            assert!(
+                matches!(references.as_slice(), [crate::agent::file_reference::ParsedFileReference::Reference(reference)] if reference.token == "@./general")
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn typed_and_pasted_agent_mentions_select_without_launching() {
+        for paste in [false, true] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+                command_sink: Some(tx),
+                agent_events: None,
+                terminal: None,
+                theme: crate::ui::theme::default_theme(),
+                selection_metadata: StartupSelectionMetadata::default(),
+            })
+            .unwrap();
+            model.set_agent_catalog(Arc::new(crate::agent::definitions::AgentCatalog::default()));
+            type_text(&mut model, "@");
+            if paste {
+                paste_text(&mut model, "gen");
+            } else {
+                type_text(&mut model, "gen");
+            }
+            finish_file_search(&mut model, &["general"]);
+            model.update(UiMsg::PickerSelect);
+            assert_eq!(model.composer_text(), "@general ");
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]

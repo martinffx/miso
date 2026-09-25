@@ -1,4 +1,4 @@
-use crate::agent::file_reference::{ParsedFileReference, parse_file_references};
+use crate::agent::file_reference::{ParsedFileReference, parse_file_references_with_catalog};
 use crate::agent::protocol::{FileReferenceFailure as ProtocolFailure, FileReferenceFailureReason};
 use crate::agent::types::{ItemId, ToolItem, ToolItemStatus, TurnId, UserTurn};
 use crate::config::ToolLimits;
@@ -55,16 +55,27 @@ impl MaterializationCoordinator {
         self.turn_id
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare(
         &mut self,
         turn: &UserTurn,
         registry: &ToolRegistry,
         limits: &ToolLimits,
     ) -> MaterializationUpdate {
+        self.prepare_with_catalog(turn, registry, limits, None)
+    }
+
+    pub(crate) fn prepare_with_catalog(
+        &mut self,
+        turn: &UserTurn,
+        registry: &ToolRegistry,
+        limits: &ToolLimits,
+        catalog: Option<&crate::agent::definitions::AgentCatalog>,
+    ) -> MaterializationUpdate {
         debug_assert_eq!(turn.id, self.turn_id);
         let mut invocations = Vec::new();
         for item in turn.items.iter().skip(self.processed_items) {
-            for parsed in parse_file_references(&item.text) {
+            for parsed in parse_file_references_with_catalog(&item.text, catalog) {
                 let sequence = self.next_sequence;
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 match parsed {
@@ -282,6 +293,24 @@ mod tests {
     use std::num::NonZeroUsize;
     use tempfile::tempdir;
     use uuid::Uuid;
+
+    #[test]
+    fn agent_mentions_schedule_no_read_and_preserve_assignment_text() {
+        let turn = user_turn(&["Ask @general to review this naturally"]);
+        let mut coordinator = MaterializationCoordinator::new(turn.id);
+        let update = coordinator.prepare_with_catalog(
+            &turn,
+            &ToolRegistry::default(),
+            &ToolLimits::default(),
+            Some(&crate::agent::definitions::AgentCatalog::default()),
+        );
+        assert!(update.invocations.is_empty());
+        assert_eq!(
+            update.outcome,
+            Some(MaterializationOutcome::Ready(Vec::new()))
+        );
+        assert_eq!(turn.items[0].text, "Ask @general to review this naturally");
+    }
 
     fn test_result(result: Result<ToolOutput, ToolFailure>) -> ToolResult {
         ToolResult::from_execution(result.map_err(Into::into), false)

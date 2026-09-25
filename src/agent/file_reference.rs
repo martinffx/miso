@@ -1,3 +1,4 @@
+use crate::agent::definitions::AgentCatalog;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +29,15 @@ pub(crate) enum ParsedFileReference {
     Failure(FileReferenceFailure),
 }
 
+#[cfg(test)]
 pub(crate) fn parse_file_references(text: &str) -> Vec<ParsedFileReference> {
+    parse_file_references_with_catalog(text, None)
+}
+
+pub(crate) fn parse_file_references_with_catalog(
+    text: &str,
+    catalog: Option<&AgentCatalog>,
+) -> Vec<ParsedFileReference> {
     let mut references = Vec::new();
     let mut paths = HashSet::new();
     let mut index = 0;
@@ -51,6 +60,10 @@ pub(crate) fn parse_file_references(text: &str) -> Vec<ParsedFileReference> {
         let token = text[at..end].to_string();
         index = end;
 
+        // Classify the raw path first: ./ is the explicit file escape for collisions.
+        if is_agent_reference(&path, catalog) {
+            continue;
+        }
         match normalize_path(&path) {
             Ok(normalized_path) if paths.insert(normalized_path.clone()) => {
                 references.push(ParsedFileReference::Reference(FileReference {
@@ -69,6 +82,10 @@ pub(crate) fn parse_file_references(text: &str) -> Vec<ParsedFileReference> {
     }
 
     references
+}
+
+pub(crate) fn is_agent_reference(path: &str, catalog: Option<&AgentCatalog>) -> bool {
+    !path.starts_with("./") && catalog.is_some_and(|catalog| catalog.get(path).is_some())
 }
 
 fn is_boundary(text: &str, at: usize) -> bool {
@@ -131,6 +148,18 @@ mod tests {
 
     fn references(text: &str) -> Vec<ParsedFileReference> {
         parse_file_references(text)
+    }
+
+    #[test]
+    fn known_agent_mentions_are_classified_before_file_normalization() {
+        let catalog = AgentCatalog::default();
+        assert_eq!(
+            parse_file_references_with_catalog(
+                "ask @general to review @./general @other.rs @general/notes",
+                Some(&catalog)
+            ),
+            parse_file_references("@./general @other.rs @general/notes")
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
-use crate::agent::file_reference::parse_file_references;
+use crate::agent::definitions::AgentCatalog;
+use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
 use crate::agent::protocol::{
@@ -136,13 +137,47 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         registry,
         tool_limits,
         None,
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_task_with_modes_and_tools_and_catalog<P: Provider>(
+    catalog: Arc<AgentCatalog>,
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    registry: Arc<ToolRegistry>,
+    tool_limits: ToolLimits,
+) -> Result<(), AgentError> {
+    run_agent_loop(
+        command_rx,
+        event_tx,
+        provider,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        registry,
+        tool_limits,
+        None,
+        Some(catalog),
     )
     .await
     .map(|_| ())
 }
 
 /// Run one fresh delegated assignment, returning only after its terminal outcome is durable.
-#[allow(dead_code)] // Wired into the child coordinator in the next plan task.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn child_task<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
@@ -177,6 +212,7 @@ pub(crate) async fn child_task<P: Provider>(
         Arc::new(settings.tools),
         limits,
         Some(admission),
+        None,
     )
     .await
 }
@@ -195,7 +231,9 @@ async fn run_agent_loop<P: Provider>(
     registry: Arc<ToolRegistry>,
     tool_limits: ToolLimits,
     shared_admission: Option<crate::tool::SharedAdmission>,
+    agent_catalog: Option<Arc<AgentCatalog>>,
 ) -> Result<Session, AgentError> {
+    let catalog = agent_catalog.as_deref();
     if prompt_modes.get(&initial_mode_id).is_none() {
         return Err(AgentError::Config(format!(
             "unsupported mode '{initial_mode_id}'"
@@ -240,6 +278,7 @@ async fn run_agent_loop<P: Provider>(
         return Ok(());
     }
     if !prepare_activated_session(
+        catalog,
         &mut session,
         &mut session_runtime,
         &event_tx,
@@ -294,6 +333,7 @@ async fn run_agent_loop<P: Provider>(
             && can_start_provider_call(&session)
         {
             match wait_for_stream_start(
+                catalog,
                 &provider,
                 &mut session,
                 &mut session_runtime,
@@ -372,6 +412,7 @@ async fn run_agent_loop<P: Provider>(
                             return Ok(());
                         };
                         match process_idle_command(
+                            catalog,
                             &mut session,
                             &mut session_runtime,
                             cmd,
@@ -473,6 +514,7 @@ async fn run_agent_loop<P: Provider>(
                 }
             };
             match process_idle_command(
+                catalog,
                 &mut session,
                 &mut session_runtime,
                 cmd,
@@ -525,6 +567,7 @@ async fn run_agent_loop<P: Provider>(
             }
             cmd = command_rx.recv() => {
                 match process_stream_command(
+                    catalog,
                     &mut session,
                     &mut session_runtime,
                     cmd,
@@ -724,6 +767,7 @@ enum StartupAction {
 // input while preparation runs. Ready snapshots from earlier submissions stay closed.
 #[allow(clippy::too_many_arguments)]
 async fn prepare_activated_session(
+    catalog: Option<&AgentCatalog>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
@@ -742,10 +786,11 @@ async fn prepare_activated_session(
         Turn::User(user) if user.id == turn_id => user
             .items
             .iter()
-            .any(|item| !parse_file_references(&item.text).is_empty()),
+            .any(|item| !parse_file_references_with_catalog(&item.text, catalog).is_empty()),
         _ => false,
     });
     let rejection = prepare_user_turn(
+        catalog,
         session,
         session_runtime,
         event_tx,
@@ -768,11 +813,12 @@ async fn prepare_activated_session(
 }
 
 fn append_pending_user_turn(
+    catalog: Option<&AgentCatalog>,
     session: &mut Session,
     message: UserMessage,
 ) -> Result<crate::agent::types::TurnId, AgentError> {
     let turn_id = if let Some(turn_id) = session.open_accumulation_turn_id() {
-        let invalidates_ready = !parse_file_references(&message.content).is_empty()
+        let invalidates_ready = !parse_file_references_with_catalog(&message.content, catalog).is_empty()
             && session.turns().iter().any(|turn| {
                 matches!(turn, Turn::User(user) if user.id == turn_id && user.status() == UserTurnStatus::Ready)
             });
@@ -793,6 +839,7 @@ fn append_pending_user_turn(
 
 #[allow(clippy::too_many_arguments)]
 async fn enqueue_user_message(
+    catalog: Option<&AgentCatalog>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
@@ -805,7 +852,7 @@ async fn enqueue_user_message(
     message: UserMessage,
 ) -> Result<bool, AgentError> {
     let previous = session.clone();
-    let turn_id = append_pending_user_turn(session, message)?;
+    let turn_id = append_pending_user_turn(catalog, session, message)?;
     if let Err(error) = session_runtime.persist(session) {
         *session = previous;
         let error = AgentError::Other(format!("session persistence failed: {error}"));
@@ -829,15 +876,14 @@ async fn enqueue_user_message(
         .turns()
         .iter()
         .find_map(|turn| match turn {
-            Turn::User(user) if user.id == turn_id => Some(
-                user.items
-                    .last()
-                    .is_some_and(|item| !parse_file_references(&item.text).is_empty()),
-            ),
+            Turn::User(user) if user.id == turn_id => Some(user.items.last().is_some_and(|item| {
+                !parse_file_references_with_catalog(&item.text, catalog).is_empty()
+            })),
             Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
         })
         .ok_or_else(|| AgentError::Other("enqueued user turn is missing".to_string()))?;
     let rejection = prepare_user_turn(
+        catalog,
         session,
         session_runtime,
         event_tx,
@@ -863,6 +909,7 @@ async fn enqueue_user_message(
 
 #[allow(clippy::too_many_arguments)]
 async fn prepare_user_turn(
+    catalog: Option<&AgentCatalog>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
@@ -909,7 +956,7 @@ async fn prepare_user_turn(
     let update = materialization
         .as_mut()
         .expect("materialization coordinator was initialized")
-        .prepare(turn, registry, tool_limits);
+        .prepare_with_catalog(turn, registry, tool_limits, catalog);
     for invocation in update.invocations {
         scheduler.admit_user_materialization(invocation);
     }
@@ -973,6 +1020,7 @@ fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError>
 
 #[allow(clippy::too_many_arguments)]
 async fn wait_for_stream_start<P: Provider>(
+    catalog: Option<&AgentCatalog>,
     provider: &P,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -1021,6 +1069,7 @@ async fn wait_for_stream_start<P: Provider>(
                 match cmd {
                     Some(Command::Enqueue { submission_id, message }) => {
                         if !enqueue_user_message(
+                            catalog,
                             session,
                             session_runtime,
                             event_tx,
@@ -1173,6 +1222,7 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                         if !send_restored_user_turns(event_tx, session).await
                             || !prepare_activated_session(
+                                catalog,
                                 session, session_runtime, event_tx, scheduler, materialization,
                                 registry, tool_limits, allow_startup_call,
                             ).await?
@@ -1213,6 +1263,7 @@ enum IdleAction {
 
 #[allow(clippy::too_many_arguments)]
 async fn process_idle_command(
+    catalog: Option<&AgentCatalog>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     cmd: Command,
@@ -1244,6 +1295,7 @@ async fn process_idle_command(
             message,
         } => {
             if !enqueue_user_message(
+                catalog,
                 session,
                 session_runtime,
                 event_tx,
@@ -1488,6 +1540,7 @@ async fn process_idle_command(
             }
             if !send_restored_user_turns(event_tx, session).await
                 || !prepare_activated_session(
+                    catalog,
                     session,
                     session_runtime,
                     event_tx,
@@ -1514,6 +1567,7 @@ enum StreamCommandAction {
 
 #[allow(clippy::too_many_arguments)]
 async fn process_stream_command(
+    catalog: Option<&AgentCatalog>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     cmd: Option<Command>,
@@ -1547,6 +1601,7 @@ async fn process_stream_command(
             message,
         }) => {
             if !enqueue_user_message(
+                catalog,
                 session,
                 session_runtime,
                 event_tx,
@@ -1719,6 +1774,7 @@ async fn process_stream_command(
             }
             if !send_restored_user_turns(event_tx, session).await
                 || !prepare_activated_session(
+                    catalog,
                     session,
                     session_runtime,
                     event_tx,
@@ -2723,7 +2779,8 @@ mod tests {
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let turn_id = session.create_pending_user_turn(UserMessage::new("first"));
         session.mark_user_turn_ready(turn_id).unwrap();
-        append_pending_user_turn(&mut session, UserMessage::new("also @missing.txt")).unwrap();
+        append_pending_user_turn(None, &mut session, UserMessage::new("also @missing.txt"))
+            .unwrap();
         runtime.persist(&session).unwrap();
 
         let (_, recovered) =
@@ -2818,6 +2875,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file_reads() {
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("general"), "file contents").unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(workspace.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+        let (tx, _rx) = mpsc::channel(128);
+        let mut scheduler = Scheduler::new();
+        let mut coordinator = None;
+        let mut allow = false;
+        let catalog = AgentCatalog::default();
+        let registry = crate::agent::projection::test_registry_at(workspace.path());
+        enqueue_user_message(
+            Some(&catalog),
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut coordinator,
+            &registry,
+            &ToolLimits::default(),
+            &mut allow,
+            uuid::Uuid::new_v4(),
+            UserMessage::new("Ask @general to inspect this"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            coordinator.is_none(),
+            "agent-only text must not enter file materialization"
+        );
+        assert!(scheduler.is_idle());
+        let Turn::User(user) = &session.turns()[0] else {
+            unreachable!()
+        };
+        assert_eq!(user.items[0].text, "Ask @general to inspect this");
+        assert_eq!(user.status(), UserTurnStatus::Ready);
+        enqueue_user_message(
+            Some(&catalog),
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut scheduler,
+            &mut coordinator,
+            &registry,
+            &ToolLimits::default(),
+            &mut allow,
+            uuid::Uuid::new_v4(),
+            UserMessage::new("also @./general"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !scheduler.is_idle(),
+            "explicit ./ must still schedule the colliding file"
+        );
+    }
+
+    #[tokio::test]
     async fn activated_pending_references_keep_accumulating_while_reads_are_running() {
         let workspace = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
@@ -2839,6 +2959,7 @@ mod tests {
         let mut coordinator = None;
         let mut allow = false;
         prepare_activated_session(
+            None,
             &mut session,
             &mut runtime,
             &tx,
@@ -2865,6 +2986,7 @@ mod tests {
         .await
         .unwrap();
         enqueue_user_message(
+            None,
             &mut session,
             &mut runtime,
             &tx,
@@ -2921,6 +3043,7 @@ mod tests {
         for (text, expected_outputs) in [("first", 1), ("first", 1), ("second", 2), ("first", 3)] {
             std::fs::write(workspace.path().join("context.txt"), text).unwrap();
             enqueue_user_message(
+                None,
                 &mut session,
                 &mut runtime,
                 &tx,
@@ -3003,6 +3126,7 @@ mod tests {
         let limits = ToolLimits::default();
         let registry = crate::agent::projection::test_registry_at(workspace.path());
         let submission = enqueue_user_message(
+            None,
             &mut session,
             &mut runtime,
             &tx,
@@ -3081,6 +3205,7 @@ mod tests {
             let mut materialization = None;
             let mut allow = false;
             enqueue_user_message(
+                None,
                 &mut session,
                 &mut runtime,
                 &tx,
@@ -3188,6 +3313,7 @@ mod tests {
         let mut materialization = None;
         let mut allow_startup = false;
         enqueue_user_message(
+            None,
             &mut session,
             &mut runtime,
             &event_tx,
@@ -3498,6 +3624,7 @@ mod tests {
             let mut materialization = None;
             let mut allow = false;
             enqueue_user_message(
+                None,
                 &mut session,
                 &mut runtime,
                 &tx,
@@ -3518,6 +3645,7 @@ mod tests {
                 _ => Command::SwitchSession(target.id()),
             };
             process_idle_command(
+                None,
                 &mut session,
                 &mut runtime,
                 command,
