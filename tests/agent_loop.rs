@@ -2166,8 +2166,8 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     assert_eq!(
         observations.tool_names.lock().unwrap().as_slice(),
         &[
-            vec!["read", "write", "edit", "shell"],
-            vec!["read", "write", "edit", "shell"],
+            vec!["read", "write", "edit", "shell", "skill"],
+            vec!["read", "write", "edit", "shell", "skill"],
         ]
     );
     let tools = provider_tool_items(&session.turns()[1]);
@@ -3847,7 +3847,7 @@ async fn startup_mode_controls_future_request_projection() {
     );
     assert_eq!(
         observations.tool_names.lock().unwrap().as_slice(),
-        &[vec!["read".to_string()]]
+        &[vec!["read".to_string(), "skill".to_string()]]
     );
 }
 
@@ -3913,7 +3913,7 @@ async fn set_mode_changes_future_projection_without_session_turn() {
     );
     assert_eq!(
         observations.tool_names.lock().unwrap().as_slice(),
-        &[vec!["read"]]
+        &[vec!["read", "skill"]]
     );
     let json = serde_json::to_string(&session).unwrap();
     assert!(!json.contains("plan"));

@@ -136,9 +136,94 @@ pub fn recognize(input: &str) -> RecognizedSlash<'_> {
     }
 }
 
+pub fn skill_command_name(name: &str) -> String {
+    if lookup(name).is_some() {
+        format!("skill:{name}")
+    } else {
+        name.into()
+    }
+}
+
+pub fn resolve_skill(
+    input: &str,
+    catalog: &crate::skills::SkillCatalog,
+) -> Result<Option<crate::agent::types::SkillRequest>, String> {
+    let RecognizedSlash::Unknown(invocation) = recognize(input) else {
+        return Ok(None);
+    };
+    let name = invocation
+        .name
+        .strip_prefix("skill:")
+        .unwrap_or(invocation.name);
+    if catalog.is_blocked(name) {
+        return Err(format!("Skill {name} has an invalid startup package"));
+    }
+    let Some(skill) = catalog.get(name) else {
+        return Ok(None);
+    };
+    if !skill.metadata().user_invocable {
+        return Err(format!("Skill {name} does not allow user invocation"));
+    }
+    Ok(Some(crate::agent::types::SkillRequest {
+        name: name.into(),
+        arguments: invocation.args.into(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_resolution_respects_builtin_aliases_flags_and_qualified_names() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, extra) in [
+            ("review", ""),
+            ("help", ""),
+            ("exit", ""),
+            ("hidden", "user-invocable: false\n"),
+            ("broken", "name: mismatch\n"),
+        ] {
+            let path = root.path().join(".agents/skills").join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(
+                path.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Do work\n{extra}---\nBody"),
+            )
+            .unwrap();
+        }
+        let catalog = crate::skills::SkillCatalog::discover(
+            None,
+            root.path(),
+            None,
+            &crate::config::ToolLimits::default(),
+        );
+        let request = resolve_skill("/review @path plain text", &catalog)
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.name, "review");
+        assert_eq!(request.arguments, "@path plain text");
+        for builtin in ["help", "exit"] {
+            assert!(
+                resolve_skill(&format!("/{builtin}"), &catalog)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                resolve_skill(&format!("/skill:{builtin}"), &catalog)
+                    .unwrap()
+                    .unwrap()
+                    .name,
+                builtin
+            );
+            assert_eq!(skill_command_name(builtin), format!("skill:{builtin}"));
+        }
+        for denied in ["hidden", "broken", "skill:hidden", "skill:broken"] {
+            assert!(resolve_skill(&format!("/{denied}"), &catalog).is_err());
+        }
+        assert!(resolve_skill("/unknown", &catalog).unwrap().is_none());
+        assert!(resolve_skill("/skill:unknown", &catalog).unwrap().is_none());
+    }
 
     #[test]
     fn registry_contains_all_v1_builtins() {

@@ -16,6 +16,34 @@ impl ModeCatalogEntry {
     }
 }
 
+pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> Vec<PickerItem> {
+    let mut items: Vec<_> = super::registry::commands()
+        .iter()
+        .map(|command| {
+            PickerItem::new(
+                command.name,
+                format!("/{}", command.name),
+                command.description,
+            )
+        })
+        .collect();
+    items.extend(
+        skills
+            .skills()
+            .filter(|skill| skill.metadata().user_invocable)
+            .map(|skill| {
+                let metadata = skill.metadata();
+                let name = super::registry::skill_command_name(&metadata.name);
+                let label = match metadata.argument_hint.as_deref() {
+                    Some(hint) => format!("/{name} {hint}"),
+                    None => format!("/{name}"),
+                };
+                PickerItem::new(name, label, &metadata.description)
+            }),
+    );
+    items
+}
+
 pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {
     let mut models = models_for_provider(provider)
         .iter()

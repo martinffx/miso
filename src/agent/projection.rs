@@ -115,6 +115,7 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
 pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<PromptTurn> {
     let mut prompt = Vec::new();
     let mut snapshots = HashMap::new();
+    let mut skill_bodies = HashMap::new();
 
     for turn in &session.turns {
         match turn {
@@ -132,6 +133,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                 }
                 for tool in user.tool_items() {
                     if let (Some(call_id), Some(output)) = (&tool.call_id, tool.model_output()) {
+                        let output = projected_skill_output(tool, output, &mut skill_bodies);
                         if tool.name == "read"
                             && let Ok(arguments) =
                                 serde_json::from_str::<ReadArguments>(&tool.input)
@@ -160,7 +162,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                 }
             }
             Turn::Assistant(assistant) if assistant.status != TurnStatus::Streaming => {
-                prompt.extend(prompt_assistant_turns(assistant, limits));
+                prompt.extend(prompt_assistant_turns(assistant, limits, &mut skill_bodies));
                 for item in &assistant.items {
                     let Item::Tool(tool) = item else { continue };
                     if !matches!(tool.name.as_str(), "write" | "edit")
@@ -195,7 +197,11 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
     prompt
 }
 
-fn prompt_assistant_turns(assistant: &AssistantTurn, limits: &ToolLimits) -> Vec<PromptTurn> {
+fn prompt_assistant_turns(
+    assistant: &AssistantTurn,
+    limits: &ToolLimits,
+    skill_bodies: &mut HashMap<(String, String), String>,
+) -> Vec<PromptTurn> {
     let mut turns = Vec::new();
     let mut blocks = Vec::new();
     let mut response = String::new();
@@ -227,7 +233,7 @@ fn prompt_assistant_turns(assistant: &AssistantTurn, limits: &ToolLimits) -> Vec
                 }
             }
             Item::Tool(tool) => {
-                if let Some((call, result)) = prompt_tool_item_call_and_result(tool) {
+                if let Some((call, result)) = prompt_tool_item_call_and_result(tool, skill_bodies) {
                     flush_text(&mut turns, &mut blocks, &mut response);
                     turns.push(call);
                     turns.push(result);
@@ -247,7 +253,10 @@ fn prompt_assistant_turns(assistant: &AssistantTurn, limits: &ToolLimits) -> Vec
     turns
 }
 
-fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, PromptTurn)> {
+fn prompt_tool_item_call_and_result(
+    tool: &ToolItem,
+    skill_bodies: &mut HashMap<(String, String), String>,
+) -> Option<(PromptTurn, PromptTurn)> {
     let call_id = tool.call_id.as_ref()?;
     let output = tool.model_output()?;
     match tool.status {
@@ -259,7 +268,7 @@ fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, Prom
             },
             PromptTurn::ToolOutput {
                 call_id: call_id.clone(),
-                output: output.clone(),
+                output: projected_skill_output(tool, output, skill_bodies),
             },
         )),
         ToolItemStatus::Pending
@@ -269,6 +278,48 @@ fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, Prom
         | ToolItemStatus::Cancelled
         | ToolItemStatus::Interrupted => None,
     }
+}
+
+// This state is local to the projected history, shared by both invocation origins.
+fn projected_skill_output(
+    tool: &ToolItem,
+    original: String,
+    bodies: &mut HashMap<(String, String), String>,
+) -> String {
+    if tool.name != "skill" || tool.status != ToolItemStatus::Completed {
+        return original;
+    }
+    let Some(result) = tool.result() else {
+        return original;
+    };
+    let Some(output) = result.output.as_ref() else {
+        return original;
+    };
+    let Some(data) = output.data.as_ref() else {
+        return original;
+    };
+    let (Some(name), Some(directory)) = (
+        data.get("name").and_then(|v| v.as_str()),
+        data.get("base_directory").and_then(|v| v.as_str()),
+    ) else {
+        return original;
+    };
+    let identity = (name.to_string(), directory.to_string());
+    let Some(hash) = output
+        .source_sha256
+        .as_ref()
+        .or(tool.source_sha256.as_ref())
+    else {
+        bodies.remove(&identity);
+        return original;
+    };
+    if bodies.insert(identity, hash.clone()).as_ref() != Some(hash) {
+        return original;
+    }
+    let mut reference = result.clone();
+    reference.output.as_mut().unwrap().text =
+        "Use the previously loaded instructions for this skill; the body is unchanged.".into();
+    reference.model_content()
 }
 
 fn prompt_tool_item_text(tool: &ToolItem, limits: &ToolLimits) -> Option<String> {
@@ -357,6 +408,109 @@ mod tests {
     use crate::prompt::PromptMode;
     use chrono::{DateTime, Utc};
     use uuid::Uuid;
+
+    fn skill_snapshot(
+        name: &str,
+        directory: &str,
+        body: &str,
+        args: &str,
+        assistant: bool,
+    ) -> Turn {
+        use sha2::Digest;
+        let mut turn = snapshot_turn("unused", None, body, UserTurnStatus::Done);
+        let Turn::User(user) = &mut turn else {
+            unreachable!()
+        };
+        let tool = &mut user.tool_items[0];
+        tool.name = "skill".into();
+        tool.input = serde_json::json!({"name":name,"arguments":args}).to_string();
+        tool.source_sha256 = Some(format!("{:x}", sha2::Sha256::digest(body)));
+        tool.output = Some(crate::tool::ToolResult::from_execution(
+            Ok(crate::tool::ToolOutput {
+                text: body.into(),
+                data: Some(Box::new(
+                    serde_json::json!({"name":name,"base_directory":directory,"arguments":args}),
+                )),
+                source_sha256: tool.source_sha256.clone(),
+                ui: None,
+            }),
+            true,
+        ));
+        if assistant {
+            assistant_turn(TurnStatus::Finalized, vec![Item::Tool(tool.clone())])
+        } else {
+            turn
+        }
+    }
+
+    #[test]
+    fn skill_projection_references_unchanged_bodies_across_origins_with_current_arguments() {
+        let turns = vec![
+            skill_snapshot("review", "/deleted/review", "UNIQUE BODY A", "first", false),
+            skill_snapshot("review", "/deleted/review", "UNIQUE BODY A", "second", true),
+            skill_snapshot("review", "/deleted/review", "UNIQUE BODY B", "third", false),
+            skill_snapshot("review", "/deleted/review", "UNIQUE BODY A", "fourth", true),
+            skill_snapshot("review", "/other/review", "UNIQUE BODY A", "fifth", false),
+            skill_snapshot("other", "/deleted/review", "UNIQUE BODY A", "sixth", true),
+        ];
+        let session = Session {
+            turns,
+            ..Session::default()
+        };
+        let original = serde_json::to_string(&session).unwrap();
+        let projection = prompt_turns_for_pending_call(&session);
+        let outputs: Vec<_> = projection
+            .iter()
+            .filter_map(|p| match p {
+                PromptTurn::ToolOutput { output, .. } => Some(output),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs.len(), 6);
+        assert!(outputs[0].contains("UNIQUE BODY A"));
+        assert!(!outputs[1].contains("UNIQUE BODY A"));
+        assert!(outputs[1].contains("previously loaded"));
+        assert!(outputs[1].contains("second"));
+        assert!(outputs[2].contains("UNIQUE BODY B"));
+        assert!(
+            outputs[3..]
+                .iter()
+                .all(|output| output.contains("UNIQUE BODY A"))
+        );
+        assert_eq!(
+            projection
+                .iter()
+                .filter(|p| matches!(p, PromptTurn::ToolCall { .. }))
+                .count(),
+            6
+        );
+        assert_eq!(serde_json::to_string(&session).unwrap(), original);
+        // A projection with no predecessor must include its first body in full.
+        assert!(projected_outputs(vec![session.turns[1].clone()])[0].contains("UNIQUE BODY A"));
+        let replay: Session = serde_json::from_str(&original).unwrap();
+        assert_eq!(prompt_turns_for_pending_call(&replay), projection);
+    }
+
+    #[test]
+    fn unprojected_skill_predecessors_do_not_suppress_body() {
+        for status in [
+            UserTurnStatus::Pending,
+            UserTurnStatus::Ready,
+            UserTurnStatus::Materializing,
+        ] {
+            let mut first = skill_snapshot("review", "/review", "body", "", false);
+            let Turn::User(user) = &mut first else {
+                unreachable!()
+            };
+            user.status = status;
+            let outputs = projected_outputs(vec![
+                first,
+                skill_snapshot("review", "/review", "body", "", true),
+            ]);
+            assert_eq!(outputs.len(), 1);
+            assert!(outputs[0].starts_with("body"));
+        }
+    }
 
     #[test]
     fn stored_results_project_without_registration_and_exclude_presentation_metadata() {

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use tokio::task::JoinHandle;
 
-use crate::agent::loop_task::agent_task_with_modes_and_shell;
+use crate::agent::loop_task::agent_task_with_skills;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::types::{CallSettings, Session};
@@ -33,6 +33,7 @@ impl MisoApp {
             config,
             prompt_modes,
             instruction_set,
+            skills,
             workspace_root,
             shell,
         } = inputs;
@@ -51,6 +52,7 @@ impl MisoApp {
             ui: MisoUi {
                 theme,
                 selection_metadata: StartupSelectionMetadata {
+                    skills: skills.clone(),
                     provider_profile: config.provider.clone(),
                     current_model: config.model.clone(),
                     current_theme,
@@ -71,7 +73,8 @@ impl MisoApp {
                 workspace_root,
                 shell,
                 config.tools.limits.clone(),
-            )?,
+            )?
+            .with_skills(skills),
         })
     }
 
@@ -114,6 +117,7 @@ pub struct MisoAppInputs<'a> {
     pub config: &'a Config,
     pub prompt_modes: PromptModeRegistry,
     pub instruction_set: InstructionSet,
+    pub skills: std::sync::Arc<crate::skills::SkillCatalog>,
     pub workspace_root: PathBuf,
     pub shell: PathBuf,
 }
@@ -149,6 +153,7 @@ pub struct MisoAgent {
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
+    skills: std::sync::Arc<crate::skills::SkillCatalog>,
     workspace_root: PathBuf,
     shell: PathBuf,
     tool_limits: ToolLimits,
@@ -183,10 +188,16 @@ impl MisoAgent {
             prompt_modes,
             initial_mode_id,
             instruction_set,
+            skills: Default::default(),
             workspace_root,
             shell,
             tool_limits,
         })
+    }
+
+    fn with_skills(mut self, skills: std::sync::Arc<crate::skills::SkillCatalog>) -> Self {
+        self.skills = skills;
+        self
     }
 
     fn spawn(
@@ -194,7 +205,7 @@ impl MisoAgent {
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
         event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
     ) -> JoinHandle<Result<(), AgentError>> {
-        tokio::spawn(agent_task_with_modes_and_shell(
+        tokio::spawn(agent_task_with_skills(
             command_rx,
             event_tx,
             self.provider,
@@ -207,6 +218,7 @@ impl MisoAgent {
             self.workspace_root,
             self.shell,
             self.tool_limits,
+            self.skills,
         ))
     }
 }
@@ -278,6 +290,7 @@ mod tests {
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
+            skills: Default::default(),
             workspace_root,
             shell: PathBuf::from("/bin/sh"),
         })
@@ -330,6 +343,7 @@ mod tests {
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
+            skills: Default::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
             shell: PathBuf::from("/bin/sh"),
         })
@@ -382,6 +396,7 @@ mod tests {
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
+            skills: Default::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
             shell: PathBuf::from("/bin/sh"),
         })
