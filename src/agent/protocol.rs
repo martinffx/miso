@@ -36,16 +36,20 @@ pub enum QuestionEvent {
     },
 }
 
-/// A concise File Reference materialization failure safe to send to the UI.
+/// A concise user-context preparation failure safe to send to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileReferenceFailure {
+pub struct PreparationFailure {
     pub token: String,
-    pub reason: FileReferenceFailureReason,
+    pub reason: PreparationFailureReason,
 }
 
-/// The bounded set of File Reference failures that may cross into the UI.
+/// The bounded set of preparation failures that may cross into the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileReferenceFailureReason {
+pub enum PreparationFailureReason {
+    UnknownSkill,
+    InvalidSkill,
+    SkillInvocationDisabled,
+    SkillLoadFailed,
     InvalidPath,
     OutsideWorkspace,
     MissingFile,
@@ -56,6 +60,10 @@ pub enum FileReferenceFailureReason {
     CallLimitExceeded,
     AggregateLimitExceeded,
 }
+
+// Existing file-reference callers share the generalized preparation contract.
+pub type FileReferenceFailure = PreparationFailure;
+pub type FileReferenceFailureReason = PreparationFailureReason;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,7 +155,7 @@ pub enum AgentEvent {
     UserTurnsRestored {
         session_id: Uuid,
         turns: Vec<RestoredUserTurn>,
-        failures: Vec<FileReferenceFailure>,
+        failures: Vec<PreparationFailure>,
     },
     // ApprovalRequest is stubbed for v2
     /// Something went wrong.

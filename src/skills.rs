@@ -1,0 +1,467 @@
+use crate::config::ToolLimits;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SkillMetadata {
+    pub name: String,
+    pub description: String,
+    #[serde(default = "default_user_invocable", rename = "user-invocable")]
+    pub user_invocable: bool,
+    #[serde(default, rename = "disable-model-invocation")]
+    pub disable_model_invocation: bool,
+    #[serde(default, rename = "argument-hint")]
+    pub argument_hint: Option<String>,
+}
+
+fn default_user_invocable() -> bool {
+    true
+}
+
+#[derive(Debug, Clone)]
+pub struct Skill {
+    metadata: SkillMetadata,
+    base_directory: PathBuf,
+}
+
+impl Skill {
+    pub fn metadata(&self) -> &SkillMetadata {
+        &self.metadata
+    }
+    pub fn base_directory(&self) -> &Path {
+        &self.base_directory
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillDiagnostic {
+    pub path: PathBuf,
+    pub name: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SkillCatalog {
+    skills: BTreeMap<String, Skill>,
+    blocked: BTreeSet<String>,
+    diagnostics: Vec<SkillDiagnostic>,
+}
+
+impl SkillCatalog {
+    pub fn get(&self, name: &str) -> Option<&Skill> {
+        self.skills.get(name)
+    }
+    pub fn is_blocked(&self, name: &str) -> bool {
+        self.blocked.contains(name)
+    }
+    pub fn skills(&self) -> impl Iterator<Item = &Skill> {
+        self.skills.values()
+    }
+    pub fn read_roots(&self) -> impl Iterator<Item = &Path> {
+        self.skills().map(Skill::base_directory)
+    }
+    pub fn diagnostics(&self) -> &[SkillDiagnostic] {
+        &self.diagnostics
+    }
+
+    /// The caller supplies the resolved Git worktree root, or None outside Git.
+    pub fn discover(
+        home: Option<&Path>,
+        launch: &Path,
+        git_root: Option<&Path>,
+        limits: &ToolLimits,
+    ) -> Self {
+        let mut catalog = Self::default();
+        let mut roots = Vec::new();
+        if let Some(home) = home {
+            roots.push(home.join(".agents/skills"));
+        }
+        let project_dirs = (|| -> Result<Vec<PathBuf>, std::io::Error> {
+            let launch = launch.canonicalize()?;
+            if let Some(root) = git_root {
+                let root = root.canonicalize()?;
+                if !launch.starts_with(&root) {
+                    return Err(std::io::Error::other(
+                        "launch directory is outside the Git worktree",
+                    ));
+                }
+                let mut dirs: Vec<_> = launch
+                    .ancestors()
+                    .take_while(|dir| dir.starts_with(&root))
+                    .map(Path::to_path_buf)
+                    .collect();
+                dirs.reverse();
+                Ok(dirs)
+            } else {
+                Ok(vec![launch])
+            }
+        })();
+        match project_dirs {
+            Ok(dirs) => roots.extend(dirs.into_iter().map(|dir| dir.join(".agents/skills"))),
+            Err(error) => catalog.diagnostics.push(SkillDiagnostic {
+                path: launch.into(),
+                name: None,
+                message: error.to_string(),
+            }),
+        }
+        let mut candidates = BTreeMap::new();
+        for root in roots {
+            let entries = match fs::read_dir(&root) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    catalog.diagnostics.push(SkillDiagnostic {
+                        path: root,
+                        name: None,
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        catalog.diagnostics.push(SkillDiagnostic {
+                            path: root.clone(),
+                            name: None,
+                            message: error.to_string(),
+                        });
+                        continue;
+                    }
+                };
+                let path = entry.path();
+                if entry
+                    .file_type()
+                    .is_ok_and(|kind| !kind.is_dir() && !kind.is_symlink())
+                {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    catalog.diagnostics.push(SkillDiagnostic {
+                        path,
+                        name: None,
+                        message: "skill directory name must be UTF-8".into(),
+                    });
+                    continue;
+                };
+                candidates.insert(name, path);
+            }
+        }
+        for (name, path) in candidates {
+            let result = (|| -> Result<Skill, String> {
+                let base_directory = path.canonicalize().map_err(|e| e.to_string())?;
+                if !base_directory.is_dir() {
+                    return Err("skill package must be a directory".into());
+                }
+                let source = read_skill_source(&base_directory, limits.skill_source_bytes)
+                    .map_err(|e| e.to_string())?;
+                let (yaml, _) = split_frontmatter(&source)?;
+                let metadata = parse_metadata(yaml, &name)?;
+                Ok(Skill {
+                    metadata,
+                    base_directory,
+                })
+            })();
+            match result {
+                Ok(skill) => {
+                    catalog.skills.insert(name, skill);
+                }
+                Err(message) => {
+                    catalog.blocked.insert(name.clone());
+                    catalog.diagnostics.push(SkillDiagnostic {
+                        path,
+                        name: Some(name),
+                        message,
+                    });
+                }
+            }
+        }
+        catalog
+            .diagnostics
+            .sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.message.cmp(&b.message)));
+        catalog
+    }
+}
+
+pub(crate) fn valid_skill_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'-')
+}
+
+fn parse_metadata(yaml: &str, directory_name: &str) -> Result<SkillMetadata, String> {
+    let metadata: SkillMetadata =
+        serde_yaml_ng::from_str(yaml).map_err(|e| format!("invalid skill metadata: {e}"))?;
+    if !valid_skill_name(&metadata.name) || metadata.name != directory_name {
+        return Err("skill name must match its directory and use 1–64 lowercase letters, digits, or single hyphens".into());
+    }
+    if metadata.description.trim().is_empty() || metadata.description.chars().count() > 1024 {
+        return Err("skill description must be nonblank and at most 1024 characters".into());
+    }
+    Ok(metadata)
+}
+
+pub(crate) fn split_frontmatter(source: &str) -> Result<(&str, &str), String> {
+    let mut lines = source.split_inclusive('\n');
+    let first = lines.next().ok_or("missing YAML frontmatter")?;
+    if first.trim_end_matches(['\r', '\n']) != "---" {
+        return Err("missing YAML frontmatter".into());
+    }
+    let start = first.len();
+    let mut offset = start;
+    for line in lines {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return Ok((&source[start..offset], &source[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    Err("unterminated YAML frontmatter".into())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct SkillLoadError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+}
+
+pub(crate) fn read_skill_source(base: &Path, max_bytes: usize) -> Result<String, SkillLoadError> {
+    let io_error = |error: std::io::Error| SkillLoadError {
+        code: if error.kind() == std::io::ErrorKind::NotFound {
+            "not_found"
+        } else {
+            "io"
+        },
+        message: format!("failed to read SKILL.md: {error}"),
+    };
+    // A replaced SKILL.md may be a FIFO; inspect its opened descriptor without blocking.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(base.join("SKILL.md"))
+        .map_err(io_error)?;
+    let metadata = file.metadata().map_err(io_error)?;
+    if !metadata.is_file() {
+        return Err(SkillLoadError {
+            code: "not_a_file",
+            message: "SKILL.md must be a regular file".into(),
+        });
+    }
+    let too_large = || SkillLoadError {
+        code: "too_large",
+        message: format!("SKILL.md exceeds the {max_bytes}-byte source limit"),
+    };
+    if metadata.len() > max_bytes as u64 {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() > max_bytes {
+        return Err(too_large());
+    }
+    String::from_utf8(bytes).map_err(|_| SkillLoadError {
+        code: "invalid_utf8",
+        message: "SKILL.md must be UTF-8 text".into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn package(root: &Path, name: &str, metadata: &str) -> PathBuf {
+        let dir = root.join(".agents/skills").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: useful\n{metadata}---\nBody\n"),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn special_sources_are_rejected_without_waiting_for_a_writer() {
+        let dir = tempdir().unwrap();
+        let fifo = dir.path().join("SKILL.md");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let base = dir.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || tx.send(read_skill_source(&base, 512)).unwrap());
+        let result = rx.recv_timeout(std::time::Duration::from_secs(1));
+        // Release a regressed blocking open so a failing test leaves no worker behind.
+        if result.is_err() {
+            let _release = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&fifo)
+                .unwrap();
+            worker.join().unwrap();
+        } else {
+            worker.join().unwrap();
+        }
+        assert_eq!(
+            result
+                .expect("non-files must be rejected before opening")
+                .unwrap_err()
+                .code,
+            "not_a_file"
+        );
+    }
+
+    #[test]
+    fn nearest_project_wins_and_invalid_winner_blocks_fallback() {
+        let home = tempdir().unwrap();
+        let project = tempdir().unwrap();
+        let launch = project.path().join("src/deep");
+        fs::create_dir_all(&launch).unwrap();
+        package(home.path(), "review", "");
+        package(project.path(), "review", "");
+        let nearest = package(
+            &project.path().join("src"),
+            "review",
+            "argument-hint: files\n",
+        );
+        let discover = || {
+            SkillCatalog::discover(
+                Some(home.path()),
+                &launch,
+                Some(project.path()),
+                &ToolLimits::default(),
+            )
+        };
+        let catalog = discover();
+        let skill = catalog.get("review").unwrap();
+        assert_eq!(skill.base_directory(), nearest.canonicalize().unwrap());
+        assert_eq!(skill.metadata().argument_hint.as_deref(), Some("files"));
+        fs::write(nearest.join("SKILL.md"), "broken").unwrap();
+        let catalog = discover();
+        assert!(catalog.get("review").is_none());
+        assert!(catalog.is_blocked("review"));
+        assert_eq!(catalog.diagnostics().len(), 1);
+        assert_eq!(catalog.read_roots().count(), 0);
+    }
+
+    #[test]
+    fn outside_git_discovers_only_launch_and_global_direct_packages() {
+        let home = tempdir().unwrap();
+        let parent = tempdir().unwrap();
+        let launch = parent.path().join("launch");
+        fs::create_dir(&launch).unwrap();
+        package(home.path(), "global", "");
+        package(parent.path(), "ancestor", "");
+        let local = package(&launch, "local", "");
+        package(&local, "nested", "");
+        let catalog =
+            SkillCatalog::discover(Some(home.path()), &launch, None, &ToolLimits::default());
+        assert_eq!(
+            catalog
+                .skills()
+                .map(|s| s.metadata().name.as_str())
+                .collect::<Vec<_>>(),
+            ["global", "local"]
+        );
+        assert!(catalog.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn metadata_validates_names_description_types_and_flags() {
+        for name in ["a", "one-two", &"a".repeat(64)] {
+            assert!(valid_skill_name(name));
+        }
+        for name in ["", "A", "a_b", "-a", "a-", "a--b", "é", &"a".repeat(65)] {
+            assert!(!valid_skill_name(name));
+        }
+        for user in [false, true] {
+            for model_disabled in [false, true] {
+                let metadata = parse_metadata(&format!("name: review\ndescription: test\nuser-invocable: {user}\ndisable-model-invocation: {model_disabled}\nignored: [anything]"), "review").unwrap();
+                assert_eq!(metadata.user_invocable, user);
+                assert_eq!(metadata.disable_model_invocation, model_disabled);
+            }
+        }
+        let defaults = parse_metadata("name: review\ndescription: test", "review").unwrap();
+        assert!(defaults.user_invocable && !defaults.disable_model_invocation);
+        assert!(
+            parse_metadata(
+                &format!("name: review\ndescription: {}", "é".repeat(1024)),
+                "review"
+            )
+            .is_ok()
+        );
+        for yaml in [
+            "name: other\ndescription: test".into(),
+            "name: review\ndescription: ' '".into(),
+            "name: review".into(),
+            "name: review\ndescription: test\nuser-invocable: 'false'".into(),
+            format!("name: review\ndescription: {}", "a".repeat(1025)),
+            "[not: metadata".into(),
+        ] {
+            assert!(parse_metadata(&yaml, "review").is_err(), "{yaml}");
+        }
+    }
+
+    #[test]
+    fn source_limit_counts_whole_file_and_body_preserves_bytes() {
+        let launch = tempdir().unwrap();
+        let dir = package(launch.path(), "review", "");
+        let len = fs::metadata(dir.join("SKILL.md")).unwrap().len() as usize;
+        let limits = ToolLimits {
+            skill_source_bytes: len,
+            ..Default::default()
+        };
+        assert!(
+            SkillCatalog::discover(None, launch.path(), None, &limits)
+                .get("review")
+                .is_some()
+        );
+        let limits = ToolLimits {
+            skill_source_bytes: len - 1,
+            ..limits
+        };
+        assert!(SkillCatalog::discover(None, launch.path(), None, &limits).is_blocked("review"));
+        let (yaml, body) = split_frontmatter("---\r\nname: review\r\n---\r\n\r\nbody\r\n").unwrap();
+        assert_eq!(yaml, "name: review\r\n");
+        assert_eq!(body, "\r\nbody\r\n");
+        assert!(split_frontmatter("---\nunterminated").is_err());
+        fs::write(dir.join("SKILL.md"), [0xff]).unwrap();
+        assert!(
+            SkillCatalog::discover(None, launch.path(), None, &ToolLimits::default())
+                .is_blocked("review")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_packages_use_alias_name_and_canonical_directory() {
+        let launch = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let target = package(outside.path(), "review", "");
+        let root = launch.path().join(".agents/skills");
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("review")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("missing"), root.join("broken")).unwrap();
+        let catalog = SkillCatalog::discover(None, launch.path(), None, &ToolLimits::default());
+        assert_eq!(
+            catalog.get("review").unwrap().base_directory(),
+            target.canonicalize().unwrap()
+        );
+        assert!(catalog.is_blocked("broken"));
+    }
+}

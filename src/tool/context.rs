@@ -1,5 +1,6 @@
 use super::ToolFailure;
 use super::protocol::ToolError;
+use crate::config::ToolLimits;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -14,8 +15,6 @@ use uuid::Uuid;
 const ACTIVE: u8 = 0;
 const CANCELLED: u8 = 1;
 const COMMITTING: u8 = 2;
-const PROGRESS_CAPACITY: usize = 16;
-const PROGRESS_BYTES: usize = 2 * 1024;
 
 /// Cancellation preserves an atomic file mutation once it has begun committing.
 #[derive(Clone)]
@@ -107,26 +106,42 @@ pub struct ToolRuntime {
     pub cancellation: ToolCancellation,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOrigin {
+    Model,
+    User,
+}
+
 pub struct ToolContext {
+    pub(super) origin: ToolOrigin,
     pub item_id: Uuid,
     pub(crate) cancellation: ToolCancellation,
     requests: mpsc::Sender<GateMessage>,
     progress: mpsc::Sender<ToolProgress>,
     requested: bool,
+    progress_text_bytes: usize,
+    progress_data_bytes: usize,
 }
 
 impl ToolContext {
     pub fn channel(item_id: Uuid) -> (Self, ToolRuntime) {
+        Self::channel_with_limits(item_id, &ToolLimits::default())
+    }
+
+    pub fn channel_with_limits(item_id: Uuid, limits: &ToolLimits) -> (Self, ToolRuntime) {
         let (requests, receiver) = mpsc::channel(1);
-        let (progress, progress_receiver) = mpsc::channel(PROGRESS_CAPACITY);
+        let (progress, progress_receiver) = mpsc::channel(limits.progress_queue_capacity);
         let cancellation = ToolCancellation::new();
         (
             Self {
+                origin: ToolOrigin::Model,
                 item_id,
                 cancellation: cancellation.clone(),
                 requests,
                 progress,
                 requested: false,
+                progress_text_bytes: limits.progress_text_bytes,
+                progress_data_bytes: limits.progress_data_bytes,
             },
             ToolRuntime {
                 requests: receiver,
@@ -134,6 +149,10 @@ impl ToolContext {
                 cancellation,
             },
         )
+    }
+
+    pub fn origin(&self) -> ToolOrigin {
+        self.origin
     }
 
     pub fn check_cancelled(&self) -> Result<(), ToolError> {
@@ -173,15 +192,15 @@ impl ToolContext {
         self.report_progress_with_data(text, None);
     }
 
-    /// Structured snapshots are limited to 16 KiB; oversized snapshots are dropped.
+    /// Structured snapshots exceeding the configured byte limit are dropped.
     pub fn report_progress_with_data(&self, mut text: String, data: Option<Value>) {
         if data
             .as_ref()
-            .is_some_and(|value| value.to_string().len() > 16 * 1024)
+            .is_some_and(|value| value.to_string().len() > self.progress_data_bytes)
         {
             return;
         }
-        let mut boundary = text.len().min(PROGRESS_BYTES);
+        let mut boundary = text.len().min(self.progress_text_bytes);
         while !text.is_char_boundary(boundary) {
             boundary -= 1;
         }
@@ -198,6 +217,26 @@ mod tests {
     use super::*;
     use crate::tool::protocol::{ToolError, ToolOutput, ToolResult, ToolStatus};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn configured_progress_limits_bound_queue_utf8_and_structured_data() {
+        let limits = crate::config::ToolLimits {
+            progress_queue_capacity: 1,
+            progress_text_bytes: 3,
+            progress_data_bytes: 4,
+            ..Default::default()
+        };
+        let (context, mut runtime) =
+            ToolContext::channel_with_limits(uuid::Uuid::new_v4(), &limits);
+        context.report_progress_with_data("ignored".into(), Some(json!("long")));
+        assert!(runtime.progress.try_recv().is_err());
+        context.report_progress_with_data("éé".into(), Some(json!(1)));
+        context.report_progress("dropped".into());
+        let progress = runtime.progress.recv().await.unwrap();
+        assert_eq!(progress.text, "é");
+        assert_eq!(progress.data.as_deref(), Some(&json!(1)));
+        assert!(runtime.progress.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn gate_waits_for_runtime_acknowledgement_and_accepts_only_one_request() {
@@ -263,16 +302,16 @@ mod tests {
     #[test]
     fn progress_is_bounded_without_blocking_the_tool() {
         let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
-        for _ in 0..PROGRESS_CAPACITY * 2 {
-            context.report_progress("界".repeat(PROGRESS_BYTES));
+        for _ in 0..ToolLimits::default().progress_queue_capacity * 2 {
+            context.report_progress("界".repeat(ToolLimits::default().progress_text_bytes));
         }
         let mut received = 0;
         while let Ok(progress) = runtime.progress.try_recv() {
-            assert!(progress.text.len() <= PROGRESS_BYTES);
+            assert!(progress.text.len() <= ToolLimits::default().progress_text_bytes);
             assert!(progress.text.chars().all(|c| c == '界'));
             received += 1;
         }
-        assert_eq!(received, PROGRESS_CAPACITY);
+        assert_eq!(received, ToolLimits::default().progress_queue_capacity);
     }
 
     #[test]

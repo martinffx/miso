@@ -1,10 +1,9 @@
+use crate::config::ToolLimits;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-const MAX_COMMAND_BYTES: usize = 4 * 1024;
-const MAX_TIMEOUT_MS: u64 = 600_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,6 +116,13 @@ impl ShellResult {
 }
 
 pub fn parse_shell_input(arguments: &str) -> Result<ShellInput, ShellResult> {
+    parse_shell_input_with_limits(arguments, &ToolLimits::default())
+}
+
+pub fn parse_shell_input_with_limits(
+    arguments: &str,
+    limits: &ToolLimits,
+) -> Result<ShellInput, ShellResult> {
     let raw: RawShellInput = serde_json::from_str(arguments).map_err(|_| {
         ShellResult::error(
             ShellErrorCode::InvalidArguments,
@@ -129,18 +135,26 @@ pub fn parse_shell_input(arguments: &str) -> Result<ShellInput, ShellResult> {
             "missing required field: command",
         )
     })?);
-    if command.len() > MAX_COMMAND_BYTES {
+    if command.len() > limits.shell_command_bytes {
         return Err(ShellResult::error(
             ShellErrorCode::InvalidArguments,
-            "command must be at most 4096 bytes",
+            format!(
+                "command must be at most {} bytes",
+                limits.shell_command_bytes
+            ),
         ));
     }
 
-    let timeout_ms = raw.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
-    if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
+    let timeout_ms = raw
+        .timeout_ms
+        .unwrap_or(limits.shell_default_timeout_ms as u64);
+    if !(1..=limits.shell_max_timeout_ms as u64).contains(&timeout_ms) {
         return Err(ShellResult::error(
             ShellErrorCode::InvalidArguments,
-            "timeout_ms must be between 1 and 600000",
+            format!(
+                "timeout_ms must be between 1 and {}",
+                limits.shell_max_timeout_ms
+            ),
         ));
     }
 
@@ -194,6 +208,10 @@ fn encode_hex(bytes: &[u8]) -> String {
 }
 
 pub fn shell_tool_definition(resolved_shell: &str) -> Value {
+    shell_tool_definition_with_limits(resolved_shell, &ToolLimits::default())
+}
+
+pub fn shell_tool_definition_with_limits(resolved_shell: &str, limits: &ToolLimits) -> Value {
     json!({
         "type": "function",
         "name": "shell",
@@ -203,8 +221,8 @@ pub fn shell_tool_definition(resolved_shell: &str) -> Value {
         "parameters": {
             "type": "object",
             "properties": {
-                "command": { "type": "string" },
-                "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MS }
+                "command": { "type": "string", "description": format!("At most {} UTF-8 bytes after control-character normalization.", limits.shell_command_bytes) },
+                "timeout_ms": { "type": "integer", "minimum": 1, "maximum": limits.shell_max_timeout_ms, "default": limits.shell_default_timeout_ms }
             },
             "required": ["command"],
             "additionalProperties": false

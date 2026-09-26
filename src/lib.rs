@@ -12,5 +12,6 @@ pub mod project;
 pub mod prompt;
 pub mod provider;
 pub mod session_store;
+pub mod skills;
 pub mod tool;
 pub mod ui;

@@ -72,6 +72,8 @@ pub enum Item {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserItem {
     pub(crate) text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skill_request: Option<SkillRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,16 +401,32 @@ pub enum AssistantTurnUpdateError {
     InvalidToolCall,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillRequest {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: String,
+}
+
 /// A user message arriving at the agent command boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserMessage {
     pub content: String,
+    pub skill_request: Option<SkillRequest>,
 }
 
 impl UserMessage {
+    pub fn with_skill(content: impl Into<String>, skill_request: SkillRequest) -> Self {
+        Self {
+            content: content.into(),
+            skill_request: Some(skill_request),
+        }
+    }
+
     pub fn new(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
+            skill_request: None,
         }
     }
 }
@@ -602,6 +620,7 @@ impl Session {
             started_at: now,
             ended_at: now,
             items: vec![UserItem {
+                skill_request: message.skill_request,
                 text: message.content,
             }],
             tool_items: Vec::new(),
@@ -627,6 +646,7 @@ impl Session {
             return Err(UserTurnUpdateError::InvalidUserTurnStatus);
         }
         user.items.push(UserItem {
+            skill_request: message.skill_request,
             text: message.content,
         });
         user.ended_at = Utc::now();
@@ -653,7 +673,7 @@ impl Session {
         if snapshots.is_empty() {
             return Err(UserTurnUpdateError::EmptySnapshotBatch);
         }
-        if snapshots.iter().any(|tool| !is_user_read_snapshot(tool)) {
+        if snapshots.iter().any(|tool| !is_user_context_result(tool)) {
             return Err(UserTurnUpdateError::InvalidUserSnapshot);
         }
         let mut call_ids = HashSet::new();
@@ -1480,7 +1500,7 @@ impl Session {
                     let mut call_ids = HashSet::new();
                     for tool in &user.tool_items {
                         tool.validate_result()?;
-                        if tool.name != "read"
+                        if !matches!(tool.name.as_str(), "read" | "skill")
                             || tool.status != ToolItemStatus::Completed
                             || tool.output.is_none()
                             || tool.call_id.as_deref().is_none_or(str::is_empty)
@@ -1579,8 +1599,9 @@ impl Session {
     }
 }
 
-fn is_user_read_snapshot(tool: &ToolItem) -> bool {
-    tool.name == "read"
+fn is_user_context_result(tool: &ToolItem) -> bool {
+    matches!(tool.name.as_str(), "read" | "skill")
+        && tool.validate_result().is_ok()
         && tool.status == ToolItemStatus::Completed
         && tool.output.is_some()
         && tool
@@ -1624,7 +1645,7 @@ pub enum SessionValidationError {
     DuplicateToolCorrelation,
     #[error("tool status and output do not agree")]
     InvalidToolLifecycle,
-    #[error("user-owned tool items must be completed read snapshots with a call ID")]
+    #[error("user-owned tool items must be completed read or skill results with a call ID")]
     InvalidUserToolItem,
 }
 
@@ -1640,6 +1661,7 @@ mod tests {
             started_at: now,
             ended_at: now,
             items: vec![UserItem {
+                skill_request: None,
                 text: "hello".to_string(),
             }],
             tool_items: Vec::new(),
@@ -1755,6 +1777,82 @@ mod tests {
     }
 
     #[test]
+    fn skill_request_round_trips_and_legacy_items_remain_unchanged() {
+        let legacy = serde_json::json!({"text":"hello"});
+        let item: UserItem = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(item).unwrap(), legacy);
+        let requested = serde_json::json!({"text":"/review @src", "skill_request":{"name":"review", "arguments":"@src"}});
+        let item: UserItem = serde_json::from_value(requested.clone()).unwrap();
+        assert_eq!(serde_json::to_value(item).unwrap(), requested);
+    }
+
+    #[test]
+    fn user_skill_results_attach_and_replay_without_catalog() {
+        let mut session = Session::default();
+        let turn = session.create_pending_user_turn(UserMessage::new("/review @src"));
+        session.start_user_turn_materialization(turn).unwrap();
+        let mut skill = user_read_tool_item("skill_1");
+        skill.name = "skill".into();
+        skill.input = r#"{"name":"review","arguments":"@src"}"#.into();
+        session
+            .attach_user_turn_snapshots(turn, vec![skill])
+            .unwrap();
+        session.validate().unwrap();
+        let replay: Session =
+            serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        replay.validate().unwrap();
+        assert_eq!(session.turns(), replay.turns());
+    }
+
+    #[test]
+    fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
+        for variant in 0..4 {
+            let mut session = Session::default();
+            let turn = session.create_pending_user_turn(UserMessage::new("/review"));
+            session.start_user_turn_materialization(turn).unwrap();
+            let mut tool = user_read_tool_item("skill_1");
+            tool.name = "skill".into();
+            match variant {
+                0 => tool.provider_item_id = Some("provider".into()),
+                1 => tool.call_id = None,
+                2 => tool.status = ToolItemStatus::Failed,
+                _ => tool.output = None,
+            }
+            assert_eq!(
+                session.attach_user_turn_snapshots(turn, vec![tool]),
+                Err(UserTurnUpdateError::InvalidUserSnapshot)
+            );
+        }
+    }
+
+    #[test]
+    fn skill_messages_preserve_requests_on_initial_and_steering_items() {
+        let request = SkillRequest {
+            name: "review".into(),
+            arguments: "@src".into(),
+        };
+        let mut session = Session::default();
+        let turn = session
+            .create_pending_user_turn(UserMessage::with_skill("/review @src", request.clone()));
+        session
+            .append_to_user_turn(
+                turn,
+                UserMessage::with_skill("/skill:review @src", request.clone()),
+            )
+            .unwrap();
+        let Turn::User(user) = &session.turns[0] else {
+            panic!("expected user turn");
+        };
+        assert_eq!(user.items[0].text, "/review @src");
+        assert_eq!(user.items[1].text, "/skill:review @src");
+        assert!(
+            user.items
+                .iter()
+                .all(|item| item.skill_request.as_ref() == Some(&request))
+        );
+    }
+
+    #[test]
     fn user_message_new() {
         let msg = UserMessage::new("hello");
 
@@ -1813,6 +1911,7 @@ mod tests {
                     started_at: base,
                     ended_at: base,
                     items: vec![UserItem {
+                        skill_request: None,
                         text: "hello".to_string(),
                     }],
                     tool_items: Vec::new(),
@@ -2214,6 +2313,7 @@ mod tests {
                 started_at: now,
                 ended_at: now,
                 items: vec![UserItem {
+                    skill_request: None,
                     text: "hello".to_string(),
                 }],
                 tool_items: vec![
@@ -2834,9 +2934,11 @@ mod tests {
             ended_at: Utc::now(),
             items: vec![
                 UserItem {
+                    skill_request: None,
                     text: "hello".to_string(),
                 },
                 UserItem {
+                    skill_request: None,
                     text: " world".to_string(),
                 },
             ],

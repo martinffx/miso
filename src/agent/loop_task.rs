@@ -1,6 +1,6 @@
 use crate::agent::file_reference::parse_file_references;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
-use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
+use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
     AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, SubmissionId,
 };
@@ -79,18 +79,65 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
     shell: PathBuf,
     tool_limits: ToolLimits,
 ) -> Result<(), AgentError> {
+    agent_task_with_skills(
+        command_rx,
+        event_tx,
+        provider,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        workspace_root,
+        shell,
+        tool_limits,
+        Arc::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_task_with_skills<P: Provider>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    workspace_root: PathBuf,
+    shell: PathBuf,
+    tool_limits: ToolLimits,
+    skills: Arc<crate::skills::SkillCatalog>,
+) -> Result<(), AgentError> {
     let mut registry = ToolRegistry::default();
     registry
         .register_all(
-            crate::tool::file_tools(&workspace_root, &tool_limits)
-                .map_err(|e| AgentError::Config(format!("{e:?}")))?,
+            crate::tool::file_tools_with_read_roots(
+                &workspace_root,
+                &tool_limits,
+                &skills
+                    .read_roots()
+                    .map(std::path::Path::to_path_buf)
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|e| AgentError::Config(format!("{e:?}")))?,
         )
         .map_err(|e| AgentError::Config(e.to_string()))?;
     registry
-        .register_all(crate::agent::tools::shell_tools(
-            workspace_root.clone(),
-            shell.clone(),
+        .register(Arc::new(
+            crate::agent::tools::shell::ShellTool::with_limits(
+                workspace_root.clone(),
+                shell.clone(),
+                &tool_limits,
+            ),
         ))
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    registry
+        .register(Arc::new(crate::tool::SkillTool::new(skills, &tool_limits)))
         .map_err(|e| AgentError::Config(e.to_string()))?;
     registry
         .register(Arc::new(crate::agent::tools::todo::TodoTool::default()))
@@ -209,7 +256,7 @@ async fn run_agent<P: Provider>(
     let max_concurrency = NonZeroUsize::new(tool_limits.concurrent_tools).ok_or_else(|| {
         AgentError::Config("tools.limits.concurrent_tools must be greater than zero".to_string())
     })?;
-    let mut scheduler = Scheduler::with_max_concurrency(max_concurrency);
+    let mut scheduler = Scheduler::with_limits(max_concurrency, &tool_limits);
     let mut materialization = None;
     let mut calls_this_turn = 0;
     let mut interrupt_after_tools_settle = false;
@@ -687,11 +734,10 @@ async fn prepare_activated_session(
         return Ok(true);
     };
     session.open_accumulation_turn_id = Some(turn_id);
-    let has_file_references = session.turns().iter().any(|turn| match turn {
-        Turn::User(user) if user.id == turn_id => user
-            .items
-            .iter()
-            .any(|item| !parse_file_references(&item.text).is_empty()),
+    let needs_preparation = session.turns().iter().any(|turn| match turn {
+        Turn::User(user) if user.id == turn_id => user.items.iter().any(|item| {
+            item.skill_request.is_some() || !parse_file_references(&item.text).is_empty()
+        }),
         _ => false,
     });
     let rejection = prepare_user_turn(
@@ -704,7 +750,7 @@ async fn prepare_activated_session(
         tool_limits,
         allow_startup_call,
         turn_id,
-        has_file_references,
+        needs_preparation,
     )
     .await?;
     if !send_snapshot(event_tx, session).await {
@@ -721,7 +767,7 @@ fn append_pending_user_turn(
     message: UserMessage,
 ) -> Result<crate::agent::types::TurnId, AgentError> {
     let turn_id = if let Some(turn_id) = session.open_accumulation_turn_id() {
-        let invalidates_ready = !parse_file_references(&message.content).is_empty()
+        let invalidates_ready = (message.skill_request.is_some() || !parse_file_references(&message.content).is_empty())
             && session.turns().iter().any(|turn| {
                 matches!(turn, Turn::User(user) if user.id == turn_id && user.status() == UserTurnStatus::Ready)
             });
@@ -783,15 +829,13 @@ async fn enqueue_user_message(
         return Ok(false);
     }
 
-    let has_file_references = session
+    let needs_preparation = session
         .turns()
         .iter()
         .find_map(|turn| match turn {
-            Turn::User(user) if user.id == turn_id => Some(
-                user.items
-                    .last()
-                    .is_some_and(|item| !parse_file_references(&item.text).is_empty()),
-            ),
+            Turn::User(user) if user.id == turn_id => Some(user.items.last().is_some_and(|item| {
+                item.skill_request.is_some() || !parse_file_references(&item.text).is_empty()
+            })),
             Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
         })
         .ok_or_else(|| AgentError::Other("enqueued user turn is missing".to_string()))?;
@@ -805,7 +849,7 @@ async fn enqueue_user_message(
         tool_limits,
         allow_startup_call,
         turn_id,
-        has_file_references,
+        needs_preparation,
     )
     .await?;
     if !send_snapshot(event_tx, session).await {
@@ -830,7 +874,7 @@ async fn prepare_user_turn(
     tool_limits: &ToolLimits,
     allow_startup_call: &mut bool,
     turn_id: crate::agent::types::TurnId,
-    has_file_references: bool,
+    needs_preparation: bool,
 ) -> Result<Option<AgentEvent>, AgentError> {
     let status = session
         .turns()
@@ -840,7 +884,7 @@ async fn prepare_user_turn(
             Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
         })
         .ok_or_else(|| AgentError::Other("preparing user turn is missing".to_string()))?;
-    if !has_file_references {
+    if !needs_preparation {
         if status == UserTurnStatus::Pending {
             session
                 .mark_user_turn_ready(turn_id)
@@ -959,11 +1003,12 @@ async fn wait_for_stream_start<P: Provider>(
     let startup_mode = prompt_modes
         .get(active_mode_id)
         .ok_or_else(|| AgentError::Config(format!("unsupported mode '{active_mode_id}'")))?;
-    let startup_prompt = prompt_projection_for_pending_call_with_instructions(
+    let startup_prompt = prompt_projection_with_limits(
         startup_mode,
         instruction_set,
         session,
         registry,
+        tool_limits,
     );
     let startup_settings = runtime_settings.clone();
     let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
@@ -1783,7 +1828,7 @@ async fn handle_scheduler_event(
             Some(SchedulerEvent::Started { item_id, .. }) => {
                 if !scheduler.acknowledge_started(item_id) {
                     return Err(AgentError::Other(
-                        "scheduler could not acknowledge a started user read".to_string(),
+                        "scheduler could not acknowledge a started user context load".to_string(),
                     ));
                 }
                 Ok(true)
@@ -2707,6 +2752,136 @@ mod tests {
     use crate::agent::session_runtime::StartupSessionMode;
     use crate::project::Project;
     use crate::session_store::SessionStore;
+
+    #[tokio::test]
+    async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
+        for outcome in ["success", "missing", "cancel"] {
+            let workspace = tempfile::tempdir().unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let package = workspace.path().join(".agents/skills/review");
+            std::fs::create_dir_all(&package).unwrap();
+            std::fs::write(
+                package.join("SKILL.md"),
+                "---\nname: review\ndescription: Review\n---\nFull instructions",
+            )
+            .unwrap();
+            let limits = ToolLimits::default();
+            let catalog =
+                crate::skills::SkillCatalog::discover(None, workspace.path(), None, &limits);
+            let mut registry = crate::agent::projection::test_registry_at(workspace.path());
+            registry
+                .register(std::sync::Arc::new(crate::tool::SkillTool::new(
+                    std::sync::Arc::new(catalog),
+                    &limits,
+                )))
+                .unwrap();
+            if outcome == "missing" {
+                std::fs::remove_file(package.join("SKILL.md")).unwrap();
+            }
+            let store = SessionStore::new(
+                state.path().into(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            );
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let text = "/review plain arguments";
+            let message = UserMessage::with_skill(
+                text,
+                crate::agent::types::SkillRequest {
+                    name: "review".into(),
+                    arguments: "plain arguments".into(),
+                },
+            );
+            // Activation of a never-submitted request follows the same preparation path.
+            session.create_pending_user_turn(message);
+            runtime.persist(&session).unwrap();
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::Resume(session.id()))
+                    .unwrap();
+            let (tx, _rx) = mpsc::channel(128);
+            let mut scheduler = Scheduler::new();
+            let mut coordinator = None;
+            let mut allow = false;
+            prepare_activated_session(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut coordinator,
+                &registry,
+                &limits,
+                &mut allow,
+            )
+            .await
+            .unwrap();
+            assert!(!allow);
+            assert!(!session.has_ready_user_turn());
+            if outcome == "cancel" {
+                scheduler.cancel();
+            }
+            while !scheduler.is_idle() {
+                let event = scheduler.next_event().await;
+                handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut coordinator,
+                    &mut allow,
+                    event,
+                    true,
+                )
+                .await
+                .unwrap();
+            }
+            if outcome == "cancel" {
+                restore_cancelled_materialization(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut coordinator,
+                )
+                .await
+                .unwrap();
+            }
+            let persisted = store.read(session.id()).unwrap().session;
+            if outcome == "success" {
+                assert!(allow);
+                assert!(persisted.has_ready_user_turn());
+                let Turn::User(user) = &persisted.turns()[0] else {
+                    panic!("user")
+                };
+                assert_eq!(user.tool_items()[0].name(), "skill");
+                assert_eq!(user.tool_items()[0].output(), Some("Full instructions"));
+            } else {
+                assert!(!persisted.has_ready_user_turn());
+                assert!(persisted.turns().is_empty());
+                assert_eq!(persisted.pending_restorations()[0].items, [text]);
+            }
+        }
+    }
+
+    #[test]
+    fn skill_steering_invalidates_ready_before_checkpoint() {
+        let mut session = Session::new();
+        let id = session.create_pending_user_turn(UserMessage::new("first"));
+        session.mark_user_turn_ready(id).unwrap();
+        append_pending_user_turn(
+            &mut session,
+            UserMessage::with_skill(
+                "/review",
+                crate::agent::types::SkillRequest {
+                    name: "review".into(),
+                    arguments: String::new(),
+                },
+            ),
+        )
+        .unwrap();
+        assert!(
+            !session.has_ready_user_turn(),
+            "skill-only steering must prepare before inference"
+        );
+    }
 
     fn todo_snapshot(content: &str, status: &str) -> serde_json::Value {
         serde_json::json!({"todos": [{"content": content, "status": status}]})

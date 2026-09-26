@@ -1,0 +1,504 @@
+{
+  "feature": "agent-skills",
+  "spec": "docs/specs/2026-09-25-agent-skills/design.md",
+  "goal": "Add durable Agent Skills with shared loading, slash invocation, supporting reads, and configurable tool limits.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Foundation",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Record revised design and terminology",
+          "depends_on": [],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json"
+          ],
+          "description": "Record the six approved changes: broken overrides block names, arguments retain file-reference preparation, shared preparation budget, configurable operational tool limits, compact receipts, UI and log diagnostics. This task is pending: the existing design.md is preserved until implementation. Its older skip-invalid rule is superseded by this approved plan.",
+          "files": {
+            "create": [],
+            "modify": [
+              "docs/specs/2026-09-25-agent-skills/design.md",
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "No conflicting requirements; glossary contains domain definitions."
+            ],
+            "acceptance": [
+              "No conflicting requirements; glossary contains domain definitions.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.1"
+        },
+        {
+          "id": "T2",
+          "name": "Define configurable limits",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T1"
+          ],
+          "description": "Extend tools.limits with all operational limits and defaults from the approved draft. Validate positive values and default shell timeout <= maximum. Document and emit defaults. New settings under [tools.limits] and defaults: skill_source_bytes=51200, materialization_output_bytes=262144, read_source_bytes=10485760, read_output_bytes=51200, read_lines=2000, read_line_chars=2000, write_content_bytes=1048576, shell_command_bytes=4096, shell_default_timeout_ms=120000, shell_max_timeout_ms=600000, shell_drain_timeout_ms=2000, shell_output_bytes=4096, shell_live_output_bytes=2048, shell_live_output_lines=10, progress_queue_capacity=16, progress_text_bytes=2048, progress_data_bytes=16384, scheduler_signal_capacity=32, projection_tool_input_chars=8000, projection_tool_output_chars=24000. Omitted settings use defaults; reject zero and shell_default_timeout_ms above shell_max_timeout_ms. Schemas, validation, execution and diagnostics use the same effective values. Derived allocations and formatting reserves follow their parent budget; format constraints and protocol invariants remain fixed. Native skill results retain complete accepted bodies.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/config.rs",
+              "README.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Legacy configuration loads; overrides work; invalid values name their setting."
+            ],
+            "acceptance": [
+              "Legacy configuration loads; overrides work; invalid values name their setting.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.2"
+        },
+        {
+          "id": "T3",
+          "name": "Apply limits to file tools",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T2"
+          ],
+          "description": "Use effective limits in file tools, schemas, omitted read defaults, and canonical arguments. Preserve atomic mutations.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/read.rs",
+              "src/tool/write.rs",
+              "src/tool/edit.rs",
+              "src/tool/mod.rs",
+              "src/tool/catalog.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Custom small bounds, UTF-8 truncation, schema/runtime agreement, mutation approval and atomicity."
+            ],
+            "acceptance": [
+              "Custom small bounds, UTF-8 truncation, schema/runtime agreement, mutation approval and atomicity.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.3"
+        },
+        {
+          "id": "T4",
+          "name": "Apply limits to shell execution",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T2"
+          ],
+          "description": "Configure command bounds, timeouts, retained and live output, and drain timeout. Preserve stdout/stderr allocation behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/shell.rs",
+              "src/agent/tools/shell.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Custom bounds, omitted timeout, truncation, cancellation and descendant cleanup."
+            ],
+            "acceptance": [
+              "Custom bounds, omitted timeout, truncation, cancellation and descendant cleanup.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.4"
+        },
+        {
+          "id": "T5",
+          "name": "Apply shared runtime limits",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T2"
+          ],
+          "description": "Configure progress and scheduler capacities, preparation output budget, and text fallback projection.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/context.rs",
+              "src/tool/scheduler.rs",
+              "src/agent/materialization.rs",
+              "src/agent/projection.rs",
+              "src/agent/loop_task.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Small budgets work without deadlocks or lost terminal results; native projection unchanged."
+            ],
+            "acceptance": [
+              "Small budgets work without deadlocks or lost terminal results; native projection unchanged.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.5"
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Catalog and tools",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Implement discovery and metadata validation",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T2"
+          ],
+          "description": "Immutable catalog with validated metadata, canonical directories, blocked names and diagnostics. Use serde_yaml_ng 0.10. Resolve precedence before validating the winner. Discover only direct packages, including symlinked directories.",
+          "files": {
+            "create": [
+              "src/skills.rs"
+            ],
+            "modify": [
+              "src/lib.rs",
+              "Cargo.toml",
+              "Cargo.lock"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Global/project/nearest precedence, outside Git, nonrecursive discovery, symlinks, metadata/name/size boundaries, blocked overrides, flag combinations."
+            ],
+            "acceptance": [
+              "Global/project/nearest precedence, outside Git, nonrecursive discovery, symlinks, metadata/name/size boundaries, blocked overrides, flag combinations.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.6"
+        },
+        {
+          "id": "T7",
+          "name": "Permit supporting-resource reads",
+          "depends_on": [
+            "T3",
+            "T6"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T3",
+            "Completed T6"
+          ],
+          "description": "Read workspace and effective canonical skill roots in all Modes; relative paths remain workspace-relative. Preserve file-reference syntax, mutation and shell authority.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/workspace.rs",
+              "src/tool/read.rs",
+              "src/tool/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Global/project reads, canonical escapes, permitted symlinks, unchanged write/edit restrictions."
+            ],
+            "acceptance": [
+              "Global/project reads, canonical escapes, permitted symlinks, unchanged write/edit restrictions.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.7"
+        },
+        {
+          "id": "T8",
+          "name": "Implement shared skill tool",
+          "depends_on": [
+            "T5",
+            "T6"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T5",
+            "Completed T6"
+          ],
+          "description": "Trusted scheduler origin reaches ToolContext. One loader enforces frozen invocation flags, gates execution, reads fresh body, strips YAML, computes body SHA-256, returns name/base_directory/arguments. Advertise model-eligible entries only.",
+          "files": {
+            "create": [
+              "src/tool/skill.rs"
+            ],
+            "modify": [
+              "src/tool/context.rs",
+              "src/tool/scheduler.rs",
+              "src/tool/mod.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Both origins, spoof rejection, plain arguments, changed body, missing/invalid/oversize files, cancellation, metadata frozen until restart."
+            ],
+            "acceptance": [
+              "Both origins, spoof rejection, plain arguments, changed body, missing/invalid/oversize files, cancellation, metadata frozen until restart.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.8"
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Durable invocation and projection",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Extend Session records for explicit invocation",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T6"
+          ],
+          "description": "Optional SkillRequest on UserMessage/UserItem retaining original text. Accept completed user-owned skill results. Generalize preparation failures to skill errors.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/protocol.rs",
+              "src/session_store.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Backward-compatible loading, valid ownership/results/correlation without installed catalog."
+            ],
+            "acceptance": [
+              "Backward-compatible loading, valid ownership/results/correlation without installed catalog.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.9"
+        },
+        {
+          "id": "T10",
+          "name": "Prepare skills and files transactionally",
+          "depends_on": [
+            "T5",
+            "T8",
+            "T9"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T5",
+            "Completed T8",
+            "Completed T9"
+          ],
+          "description": "Prepare each skill request plus references in original text under shared call/output budgets. Preserve order, restoration, steering, cancellation and durable checkpoints. Do not deduplicate skill invocations during preparation.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/materialization.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/session_runtime.rs",
+              "src/ui/realm/agent_events.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Mixed failures, aggregate limits, steering, cancellation, persistence failure, activation recovery, session switch, no inference on rejected preparation."
+            ],
+            "acceptance": [
+              "Mixed failures, aggregate limits, steering, cancellation, persistence failure, activation recovery, session switch, no inference on rejected preparation.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.10"
+        },
+        {
+          "id": "T11",
+          "name": "Deduplicate projected skill bodies",
+          "depends_on": [
+            "T8",
+            "T9"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T8",
+            "Completed T9"
+          ],
+          "description": "Track latest successful body by name+canonical directory across origins. Reference unchanged body while retaining calls/correlation/arguments. Keep full stored results.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "First load, changed arguments, metadata changes, body changes, A-B-A, identities, missing predecessors, deleted package replay."
+            ],
+            "acceptance": [
+              "First load, changed arguments, metadata changes, body changes, A-B-A, identities, missing predecessors, deleted package replay.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.11"
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Startup UI and verification",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Wire catalog and slash invocation",
+          "depends_on": [
+            "T6",
+            "T7",
+            "T8",
+            "T9",
+            "T10"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T6",
+            "Completed T7",
+            "Completed T8",
+            "Completed T9",
+            "Completed T10"
+          ],
+          "description": "Discover once and share catalog between UI and Agent. Register skill in every Mode. Dynamic slash resolution and qualified names; reject blocked/user-disabled skills.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "src/app.rs",
+              "src/agent/loop_task.rs",
+              "src/ui/realm/mod.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/slash/registry.rs",
+              "src/ui/realm/slash/dispatch.rs",
+              "src/ui/realm/slash/catalog.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Builtin/alias precedence, qualified invocations, unchanged unknown slash behavior."
+            ],
+            "acceptance": [
+              "Builtin/alias precedence, qualified invocations, unchanged unknown slash behavior.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.12"
+        },
+        {
+          "id": "T13",
+          "name": "Render completion receipts and diagnostics",
+          "depends_on": [
+            "T12"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T12"
+          ],
+          "description": "Descriptions and argument hints; picker inserts without submitting. Compact name/arguments/source receipts for both origins including replay; startup UI/log diagnostics.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/slash/picker.rs",
+              "src/ui/realm/slash/render.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Insertion, collisions, hints, failures, both origins, sanitization, replay without catalog."
+            ],
+            "acceptance": [
+              "Insertion, collisions, hints, failures, both origins, sanitization, replay without catalog.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.13"
+        },
+        {
+          "id": "T14",
+          "name": "Integration verification and documentation",
+          "depends_on": [
+            "T3",
+            "T4",
+            "T5",
+            "T7",
+            "T10",
+            "T11",
+            "T13"
+          ],
+          "inputs": [
+            "docs/specs/2026-09-25-agent-skills/design.md",
+            "Approved decisions and task contracts in this plan.json",
+            "Completed T3",
+            "Completed T4",
+            "Completed T5",
+            "Completed T7",
+            "Completed T10",
+            "Completed T11",
+            "Completed T13"
+          ],
+          "description": "Test explicit/model loading, mixed preparation, restoration, steering, replay. Document configuration and restart behavior. Audit remaining hardcoded operational tool limits.",
+          "files": {
+            "create": [],
+            "modify": [
+              "tests/agent_loop.rs",
+              "README.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check; cargo test; cargo fmt --check; cargo clippy --all-targets --all-features -- -D warnings."
+            ],
+            "acceptance": [
+              "cargo check; cargo test; cargo fmt --check; cargo clippy --all-targets --all-features -- -D warnings.",
+              "No changes outside the approved task scope."
+            ]
+          },
+          "beads_issue": "miso-l4p.14"
+        }
+      ]
+    }
+  ],
+  "beads_issue": "miso-l4p"
+}

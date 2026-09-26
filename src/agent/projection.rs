@@ -1,3 +1,4 @@
+use crate::config::ToolLimits;
 use std::collections::HashMap;
 
 use crate::agent::file_reference::normalize_path;
@@ -8,7 +9,9 @@ use crate::instructions::InstructionSet;
 use crate::prompt::{PromptMode, SystemContext};
 use crate::tool::{ReadArguments, ToolDefinition, ToolRegistry};
 
+#[cfg(test)]
 const MAX_TOOL_INPUT_CHARS: usize = 8_000;
+#[cfg(test)]
 const MAX_TOOL_OUTPUT_CHARS: usize = 24_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,9 +102,25 @@ pub fn prompt_projection_for_pending_call_with_instructions(
     session: &Session,
     registry: &ToolRegistry,
 ) -> PromptProjection {
+    prompt_projection_with_limits(
+        mode,
+        instructions,
+        session,
+        registry,
+        &ToolLimits::default(),
+    )
+}
+
+pub fn prompt_projection_with_limits(
+    mode: &PromptMode,
+    instructions: &InstructionSet,
+    session: &Session,
+    registry: &ToolRegistry,
+    limits: &ToolLimits,
+) -> PromptProjection {
     let system_context =
         SystemContext::from_prompt_body_and_instructions(mode.prompt(), instructions);
-    PromptProjection::new(system_context, prompt_turns_for_pending_call(session))
+    PromptProjection::new(system_context, prompt_turns_with_limits(session, limits))
         .with_runtime_context(RuntimeContext {
             todos: session.todos().to_vec(),
         })
@@ -109,8 +128,13 @@ pub fn prompt_projection_for_pending_call_with_instructions(
 }
 
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
+    prompt_turns_with_limits(session, &ToolLimits::default())
+}
+
+pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<PromptTurn> {
     let mut prompt = Vec::new();
     let mut snapshots = HashMap::new();
+    let mut skill_bodies = HashMap::new();
 
     for turn in &session.turns {
         match turn {
@@ -128,6 +152,7 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
                 }
                 for tool in user.tool_items() {
                     if let (Some(call_id), Some(output)) = (&tool.call_id, tool.model_output()) {
+                        let output = projected_skill_output(tool, output, &mut skill_bodies);
                         if tool.name == "read"
                             && let Ok(arguments) =
                                 serde_json::from_str::<ReadArguments>(&tool.input)
@@ -156,7 +181,7 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
                 }
             }
             Turn::Assistant(assistant) if assistant.status != TurnStatus::Streaming => {
-                prompt.extend(prompt_assistant_turns(assistant));
+                prompt.extend(prompt_assistant_turns(assistant, limits, &mut skill_bodies));
                 for item in &assistant.items {
                     let Item::Tool(tool) = item else { continue };
                     if !matches!(tool.name.as_str(), "write" | "edit")
@@ -191,7 +216,11 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     prompt
 }
 
-fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
+fn prompt_assistant_turns(
+    assistant: &AssistantTurn,
+    limits: &ToolLimits,
+    skill_bodies: &mut HashMap<(String, String), String>,
+) -> Vec<PromptTurn> {
     let mut turns = Vec::new();
     let mut blocks = Vec::new();
     let mut response = String::new();
@@ -223,7 +252,7 @@ fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
                 }
             }
             Item::Tool(tool) => {
-                if let Some((call, result)) = prompt_tool_item_call_and_result(tool) {
+                if let Some((call, result)) = prompt_tool_item_call_and_result(tool, skill_bodies) {
                     flush_text(&mut turns, &mut blocks, &mut response);
                     turns.push(call);
                     turns.push(result);
@@ -231,7 +260,7 @@ fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
                     if !response.is_empty() {
                         blocks.push(std::mem::take(&mut response));
                     }
-                    if let Some(block) = prompt_tool_item_text(tool) {
+                    if let Some(block) = prompt_tool_item_text(tool, limits) {
                         blocks.push(block);
                     }
                 }
@@ -243,7 +272,10 @@ fn prompt_assistant_turns(assistant: &AssistantTurn) -> Vec<PromptTurn> {
     turns
 }
 
-fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, PromptTurn)> {
+fn prompt_tool_item_call_and_result(
+    tool: &ToolItem,
+    skill_bodies: &mut HashMap<(String, String), String>,
+) -> Option<(PromptTurn, PromptTurn)> {
     let call_id = tool.call_id.as_ref()?;
     let output = tool.model_output()?;
     match tool.status {
@@ -255,7 +287,7 @@ fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, Prom
             },
             PromptTurn::ToolOutput {
                 call_id: call_id.clone(),
-                output: output.clone(),
+                output: projected_skill_output(tool, output, skill_bodies),
             },
         )),
         ToolItemStatus::Pending
@@ -267,7 +299,49 @@ fn prompt_tool_item_call_and_result(tool: &ToolItem) -> Option<(PromptTurn, Prom
     }
 }
 
-fn prompt_tool_item_text(tool: &ToolItem) -> Option<String> {
+// This state is local to the projected history, shared by both invocation origins.
+fn projected_skill_output(
+    tool: &ToolItem,
+    original: String,
+    bodies: &mut HashMap<(String, String), String>,
+) -> String {
+    if tool.name != "skill" || tool.status != ToolItemStatus::Completed {
+        return original;
+    }
+    let Some(result) = tool.result() else {
+        return original;
+    };
+    let Some(output) = result.output.as_ref() else {
+        return original;
+    };
+    let Some(data) = output.data.as_ref() else {
+        return original;
+    };
+    let (Some(name), Some(directory)) = (
+        data.get("name").and_then(|v| v.as_str()),
+        data.get("base_directory").and_then(|v| v.as_str()),
+    ) else {
+        return original;
+    };
+    let identity = (name.to_string(), directory.to_string());
+    let Some(hash) = output
+        .source_sha256
+        .as_ref()
+        .or(tool.source_sha256.as_ref())
+    else {
+        bodies.remove(&identity);
+        return original;
+    };
+    if bodies.insert(identity, hash.clone()).as_ref() != Some(hash) {
+        return original;
+    }
+    let mut reference = result.clone();
+    reference.output.as_mut().unwrap().text =
+        "Use the previously loaded instructions for this skill; the body is unchanged.".into();
+    reference.model_content()
+}
+
+fn prompt_tool_item_text(tool: &ToolItem, limits: &ToolLimits) -> Option<String> {
     if tool.call_id.is_some() {
         return None;
     }
@@ -276,30 +350,30 @@ fn prompt_tool_item_text(tool: &ToolItem) -> Option<String> {
         ToolItemStatus::Completed => Some(format!(
             "[tool: {}]\ninput: {}\noutput: {}",
             tool.name,
-            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS),
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars),
             bounded_tool_text(
                 tool.model_output().as_deref().unwrap_or(""),
-                MAX_TOOL_OUTPUT_CHARS
+                limits.projection_tool_output_chars
             )
         )),
         ToolItemStatus::Failed => Some(format!(
             "[tool: {}]\ninput: {}\nerror: {}",
             tool.name,
-            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS),
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars),
             bounded_tool_text(
                 tool.model_output().as_deref().unwrap_or("failed"),
-                MAX_TOOL_OUTPUT_CHARS
+                limits.projection_tool_output_chars
             )
         )),
         ToolItemStatus::Cancelled => Some(format!(
             "[tool: {}]\ninput: {}\nstatus: cancelled",
             tool.name,
-            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS)
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars)
         )),
         ToolItemStatus::Denied => Some(format!(
             "[tool: {}]\ninput: {}\nstatus: denied",
             tool.name,
-            bounded_tool_text(&tool.input, MAX_TOOL_INPUT_CHARS)
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars)
         )),
         ToolItemStatus::Pending
         | ToolItemStatus::AwaitingApproval
@@ -358,6 +432,109 @@ mod tests {
     use crate::prompt::PromptMode;
     use chrono::{DateTime, Utc};
     use uuid::Uuid;
+
+    fn skill_snapshot(
+        name: &str,
+        directory: &str,
+        body: &str,
+        args: &str,
+        assistant: bool,
+    ) -> Turn {
+        use sha2::Digest;
+        let mut turn = snapshot_turn("unused", None, body, UserTurnStatus::Done);
+        let Turn::User(user) = &mut turn else {
+            unreachable!()
+        };
+        let tool = &mut user.tool_items[0];
+        tool.name = "skill".into();
+        tool.input = serde_json::json!({"name":name,"arguments":args}).to_string();
+        tool.source_sha256 = Some(format!("{:x}", sha2::Sha256::digest(body)));
+        tool.output = Some(crate::tool::ToolResult::from_execution(
+            Ok(crate::tool::ToolOutput {
+                text: body.into(),
+                data: Some(Box::new(
+                    serde_json::json!({"name":name,"base_directory":directory,"arguments":args}),
+                )),
+                source_sha256: tool.source_sha256.clone(),
+                ui: None,
+            }),
+            true,
+        ));
+        if assistant {
+            assistant_turn(TurnStatus::Finalized, vec![Item::Tool(tool.clone())])
+        } else {
+            turn
+        }
+    }
+
+    #[test]
+    fn skill_projection_references_unchanged_bodies_across_origins_with_current_arguments() {
+        let turns = vec![
+            skill_snapshot("review", "/deleted/review", "UNIQUE BODY A", "first", false),
+            skill_snapshot("review", "/deleted/review", "UNIQUE BODY A", "second", true),
+            skill_snapshot("review", "/deleted/review", "UNIQUE BODY B", "third", false),
+            skill_snapshot("review", "/deleted/review", "UNIQUE BODY A", "fourth", true),
+            skill_snapshot("review", "/other/review", "UNIQUE BODY A", "fifth", false),
+            skill_snapshot("other", "/deleted/review", "UNIQUE BODY A", "sixth", true),
+        ];
+        let session = Session {
+            turns,
+            ..Session::default()
+        };
+        let original = serde_json::to_string(&session).unwrap();
+        let projection = prompt_turns_for_pending_call(&session);
+        let outputs: Vec<_> = projection
+            .iter()
+            .filter_map(|p| match p {
+                PromptTurn::ToolOutput { output, .. } => Some(output),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs.len(), 6);
+        assert!(outputs[0].contains("UNIQUE BODY A"));
+        assert!(!outputs[1].contains("UNIQUE BODY A"));
+        assert!(outputs[1].contains("previously loaded"));
+        assert!(outputs[1].contains("second"));
+        assert!(outputs[2].contains("UNIQUE BODY B"));
+        assert!(
+            outputs[3..]
+                .iter()
+                .all(|output| output.contains("UNIQUE BODY A"))
+        );
+        assert_eq!(
+            projection
+                .iter()
+                .filter(|p| matches!(p, PromptTurn::ToolCall { .. }))
+                .count(),
+            6
+        );
+        assert_eq!(serde_json::to_string(&session).unwrap(), original);
+        // A projection with no predecessor must include its first body in full.
+        assert!(projected_outputs(vec![session.turns[1].clone()])[0].contains("UNIQUE BODY A"));
+        let replay: Session = serde_json::from_str(&original).unwrap();
+        assert_eq!(prompt_turns_for_pending_call(&replay), projection);
+    }
+
+    #[test]
+    fn unprojected_skill_predecessors_do_not_suppress_body() {
+        for status in [
+            UserTurnStatus::Pending,
+            UserTurnStatus::Ready,
+            UserTurnStatus::Materializing,
+        ] {
+            let mut first = skill_snapshot("review", "/review", "body", "", false);
+            let Turn::User(user) = &mut first else {
+                unreachable!()
+            };
+            user.status = status;
+            let outputs = projected_outputs(vec![
+                first,
+                skill_snapshot("review", "/review", "body", "", true),
+            ]);
+            assert_eq!(outputs.len(), 1);
+            assert!(outputs[0].starts_with("body"));
+        }
+    }
 
     #[test]
     fn todo_runtime_context_uses_current_state_even_when_history_differs() {
@@ -494,6 +671,7 @@ mod tests {
             started_at: timestamp(),
             ended_at: timestamp(),
             items: vec![UserItem {
+                skill_request: None,
                 text: text.to_string(),
             }],
             tool_items: Vec::new(),
@@ -509,6 +687,7 @@ mod tests {
             items: items
                 .iter()
                 .map(|text| UserItem {
+                    skill_request: None,
                     text: (*text).to_string(),
                 })
                 .collect(),
@@ -1023,7 +1202,7 @@ mod tests {
         };
 
         assert_eq!(
-            prompt_tool_item_text(&tool),
+            prompt_tool_item_text(&tool, &ToolLimits::default()),
             Some("[tool: shell]\ninput: pwd\nstatus: denied".to_string())
         );
     }
@@ -1354,6 +1533,110 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn projection_preserves_skills_limits_and_current_todos_together() {
+        let skill = skill_snapshot(
+            "review",
+            "/deleted/review",
+            "Stored instructions",
+            "args",
+            true,
+        );
+        let mut fallback = skill.clone();
+        let Turn::Assistant(assistant) = &mut fallback else {
+            unreachable!()
+        };
+        let Item::Tool(tool) = &mut assistant.items[0] else {
+            unreachable!()
+        };
+        tool.name = "read".into();
+        tool.call_id = None;
+        tool.input = "abcdef".into();
+        tool.output = Some(crate::agent::types::fixture_tool_result(
+            ToolItemStatus::Completed,
+            "output".into(),
+        ));
+        let session = Session {
+            turns: vec![skill, fallback],
+            todos: serde_json::from_value(serde_json::json!([
+                {"content": "Current task", "status": "in_progress"}
+            ]))
+            .unwrap(),
+            ..Default::default()
+        };
+        let before = session.clone();
+        let limits = ToolLimits {
+            projection_tool_input_chars: 2,
+            projection_tool_output_chars: 3,
+            ..Default::default()
+        };
+        let projection = prompt_projection_with_limits(
+            &PromptMode::new("code", "Code", "instructions").unwrap(),
+            &InstructionSet::default(),
+            &session,
+            &test_registry(),
+            &limits,
+        );
+        assert_eq!(projection.runtime_context().todos, session.todos());
+        assert!(projection.turns().iter().any(|turn| matches!(
+            turn, PromptTurn::ToolOutput { output, .. }
+                if output.contains("Stored instructions") && output.contains("args")
+        )));
+        assert!(projection.turns().iter().any(|turn| matches!(
+            turn, PromptTurn::Assistant { content }
+                if content.contains("input: ab\n... [truncated, 4 chars omitted]")
+                    && content.contains("output: out\n... [truncated,")
+        )));
+        assert_eq!(session, before);
+    }
+
+    #[test]
+    fn configured_projection_limits_only_bound_text_fallback() {
+        let limits = crate::config::ToolLimits {
+            projection_tool_input_chars: 2,
+            projection_tool_output_chars: 3,
+            ..Default::default()
+        };
+        for call_id in [None, Some("call".to_string())] {
+            let tool = ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
+                id: Uuid::new_v4(),
+                provider_item_id: None,
+                source_sha256: None,
+                call_id: call_id.clone(),
+                name: "read".into(),
+                status: ToolItemStatus::Completed,
+                input: "éééé".into(),
+                output: Some(crate::agent::types::fixture_tool_result(
+                    ToolItemStatus::Completed,
+                    "output".into(),
+                )),
+            };
+            let session = Session {
+                turns: vec![assistant_turn(
+                    TurnStatus::Finalized,
+                    vec![Item::Tool(tool)],
+                )],
+                ..Default::default()
+            };
+            let turns = prompt_turns_with_limits(&session, &limits);
+            if call_id.is_some() {
+                assert!(
+                    matches!(&turns[0], PromptTurn::ToolCall {arguments, ..} if arguments == "éééé")
+                );
+                assert!(
+                    matches!(&turns[1], PromptTurn::ToolOutput {output, ..} if output.contains("output") && !output.contains("truncated"))
+                );
+            } else {
+                assert!(
+                    matches!(&turns[0], PromptTurn::Assistant {content} if content.contains("input: éé\n... [truncated, 2 chars omitted]") && content.contains("output: out\n... [truncated,"))
+                );
+            }
+        }
     }
 
     #[test]

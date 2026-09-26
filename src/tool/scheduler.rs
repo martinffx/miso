@@ -1,6 +1,7 @@
-use super::context::{GateMessage, GateRequest, ToolContext, ToolProgress};
+use super::context::{GateMessage, GateRequest, ToolContext, ToolOrigin, ToolProgress};
 use super::protocol::ToolResult;
 use crate::agent::types::ItemId;
+use crate::config::ToolLimits;
 use crate::tool::{Tool, ToolError, ToolStatus};
 use futures::FutureExt;
 use serde_json::Value;
@@ -136,6 +137,7 @@ pub(crate) struct Scheduler {
     signals: mpsc::Receiver<Signal>,
     cancelled: bool,
     max_concurrency: usize,
+    limits: ToolLimits,
 }
 
 impl Scheduler {
@@ -144,8 +146,13 @@ impl Scheduler {
         Self::with_max_concurrency(NonZeroUsize::MAX)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_max_concurrency(max_concurrency: NonZeroUsize) -> Self {
-        let (signal_tx, signals) = mpsc::channel(32);
+        Self::with_limits(max_concurrency, &ToolLimits::default())
+    }
+
+    pub(crate) fn with_limits(max_concurrency: NonZeroUsize, limits: &ToolLimits) -> Self {
+        let (signal_tx, signals) = mpsc::channel(limits.scheduler_signal_capacity);
         Self {
             invocations: HashMap::new(),
             ready: VecDeque::new(),
@@ -155,6 +162,7 @@ impl Scheduler {
             signals,
             cancelled: false,
             max_concurrency: max_concurrency.get(),
+            limits: limits.clone(),
         }
     }
 
@@ -183,6 +191,8 @@ impl Scheduler {
                 invocation,
                 self.signal_tx.clone(),
                 Arc::clone(&admitted),
+                self.limits.clone(),
+                work,
             ))
             .id();
         self.invocations.insert(
@@ -446,9 +456,15 @@ async fn run_invocation(
     invocation: ToolInvocation,
     signals: mpsc::Sender<Signal>,
     admitted: Arc<AtomicBool>,
+    limits: ToolLimits,
+    work: SchedulerWork,
 ) -> Completion {
     let item_id = invocation.item_id;
-    let (mut context, mut runtime) = ToolContext::channel(item_id);
+    let (mut context, mut runtime) = ToolContext::channel_with_limits(item_id, &limits);
+    context.origin = match work {
+        SchedulerWork::ProviderTool => ToolOrigin::Model,
+        SchedulerWork::UserMaterialization => ToolOrigin::User,
+    };
     context.cancellation = invocation.cancellation.clone();
     runtime.cancellation = invocation.cancellation.clone();
     let cancellation = invocation.cancellation.token();
@@ -549,6 +565,35 @@ mod registered_tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn configured_single_slot_signals_settle_every_invocation() {
+        let limits = crate::config::ToolLimits {
+            scheduler_signal_capacity: 1,
+            progress_queue_capacity: 1,
+            ..Default::default()
+        };
+        let mut scheduler = Scheduler::with_limits(NonZeroUsize::new(2).unwrap(), &limits);
+        for n in 0..8 {
+            scheduler.admit(invocation(n, json!({})));
+        }
+        let mut finished = std::collections::HashSet::new();
+        while finished.len() < 8 {
+            match event(&mut scheduler).await {
+                SchedulerEvent::Started { item_id, .. } => {
+                    assert!(scheduler.acknowledge_started(item_id));
+                }
+                SchedulerEvent::Finished {
+                    item_id, result, ..
+                } => {
+                    assert_eq!(result.status, ToolStatus::Completed);
+                    assert!(finished.insert(item_id));
+                }
+                _ => {}
+            }
+        }
+        assert!(scheduler.is_idle());
     }
 
     #[tokio::test]

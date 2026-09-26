@@ -1,5 +1,5 @@
 use crate::agent::file_reference::{ParsedFileReference, parse_file_references};
-use crate::agent::protocol::{FileReferenceFailure as ProtocolFailure, FileReferenceFailureReason};
+use crate::agent::protocol::{PreparationFailure as ProtocolFailure, PreparationFailureReason};
 use crate::agent::types::{ItemId, ToolItem, ToolItemStatus, TurnId, UserTurn};
 use crate::config::ToolLimits;
 use crate::tool::{
@@ -7,8 +7,6 @@ use crate::tool::{
 };
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
-
-const MAX_AGGREGATE_OUTPUT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MaterializationOutcome {
@@ -27,11 +25,13 @@ pub(crate) struct MaterializationCoordinator {
     processed_items: usize,
     next_sequence: usize,
     observed_paths: HashSet<String>,
+    observed_calls: usize,
     stored_paths: HashSet<String>,
-    in_flight: HashMap<ItemId, PendingRead>,
-    settled: Vec<SettledRead>,
+    in_flight: HashMap<ItemId, PendingLoad>,
+    settled: Vec<SettledLoad>,
     failures: Vec<OrderedFailure>,
     stored_output_bytes: usize,
+    max_output_bytes: usize,
     cancelled: bool,
 }
 
@@ -42,11 +42,13 @@ impl MaterializationCoordinator {
             processed_items: 0,
             next_sequence: 0,
             observed_paths: HashSet::new(),
+            observed_calls: 0,
             stored_paths: HashSet::new(),
             in_flight: HashMap::new(),
             settled: Vec::new(),
             failures: Vec::new(),
             stored_output_bytes: 0,
+            max_output_bytes: ToolLimits::default().materialization_output_bytes,
             cancelled: false,
         }
     }
@@ -62,8 +64,51 @@ impl MaterializationCoordinator {
         limits: &ToolLimits,
     ) -> MaterializationUpdate {
         debug_assert_eq!(turn.id, self.turn_id);
+        self.max_output_bytes = limits.materialization_output_bytes;
         let mut invocations = Vec::new();
         for item in turn.items.iter().skip(self.processed_items) {
+            if let Some(request) = &item.skill_request {
+                let sequence = self.next_sequence;
+                self.next_sequence = self.next_sequence.saturating_add(1);
+                self.observed_calls = self.observed_calls.saturating_add(1);
+                let token = format!("/{}", request.name);
+                if self.observed_calls > limits.calls_per_turn {
+                    self.failures.push(OrderedFailure {
+                        sequence,
+                        failure: ProtocolFailure {
+                            token,
+                            reason: PreparationFailureReason::CallLimitExceeded,
+                        },
+                    });
+                } else {
+                    let value = serde_json::json!(request);
+                    let item_id = Uuid::new_v4();
+                    match registry.lookup("skill", &value, "plan") {
+                        Ok(tool) => {
+                            self.in_flight.insert(
+                                item_id,
+                                PendingLoad {
+                                    sequence,
+                                    item_id,
+                                    token,
+                                    name: "skill",
+                                    normalized_path: None,
+                                    input: value.to_string(),
+                                },
+                            );
+                            invocations
+                                .push(ToolInvocation::registered(sequence, item_id, tool, value));
+                        }
+                        Err(_) => self.failures.push(OrderedFailure {
+                            sequence,
+                            failure: ProtocolFailure {
+                                token,
+                                reason: PreparationFailureReason::SkillLoadFailed,
+                            },
+                        }),
+                    }
+                }
+            }
             for parsed in parse_file_references(&item.text) {
                 let sequence = self.next_sequence;
                 self.next_sequence = self.next_sequence.saturating_add(1);
@@ -72,7 +117,7 @@ impl MaterializationCoordinator {
                         sequence,
                         failure: ProtocolFailure {
                             token: failure.token,
-                            reason: FileReferenceFailureReason::InvalidPath,
+                            reason: PreparationFailureReason::InvalidPath,
                         },
                     }),
                     ParsedFileReference::Reference(reference) => {
@@ -83,17 +128,19 @@ impl MaterializationCoordinator {
                         {
                             continue;
                         }
-                        if self.observed_paths.len() > limits.calls_per_turn {
+                        self.observed_calls = self.observed_calls.saturating_add(1);
+                        if self.observed_calls > limits.calls_per_turn {
                             self.failures.push(OrderedFailure {
                                 sequence,
                                 failure: ProtocolFailure {
                                     token: reference.token,
-                                    reason: FileReferenceFailureReason::CallLimitExceeded,
+                                    reason: PreparationFailureReason::CallLimitExceeded,
                                 },
                             });
                             continue;
                         }
-                        let arguments = ReadArguments::new(reference.path.clone());
+                        let mut arguments = ReadArguments::new(reference.path.clone());
+                        arguments.limit = limits.read_lines as u64;
                         let input = match serde_json::to_string(&arguments) {
                             Ok(input) => input,
                             Err(_) => {
@@ -101,7 +148,7 @@ impl MaterializationCoordinator {
                                     sequence,
                                     failure: ProtocolFailure {
                                         token: reference.token,
-                                        reason: FileReferenceFailureReason::ReadFailed,
+                                        reason: PreparationFailureReason::ReadFailed,
                                     },
                                 });
                                 continue;
@@ -110,11 +157,12 @@ impl MaterializationCoordinator {
                         let item_id = Uuid::new_v4();
                         self.in_flight.insert(
                             item_id,
-                            PendingRead {
+                            PendingLoad {
                                 sequence,
                                 item_id,
                                 token: reference.token,
-                                normalized_path: reference.normalized_path,
+                                name: "read",
+                                normalized_path: Some(reference.normalized_path),
                                 input,
                             },
                         );
@@ -128,7 +176,7 @@ impl MaterializationCoordinator {
                                     sequence,
                                     failure: ProtocolFailure {
                                         token: pending.token,
-                                        reason: FileReferenceFailureReason::ReadFailed,
+                                        reason: PreparationFailureReason::ReadFailed,
                                     },
                                 });
                             }
@@ -154,13 +202,13 @@ impl MaterializationCoordinator {
         match result.status {
             ToolStatus::Completed => {
                 if let Some(output) = result.output {
-                    self.settled.push(SettledRead { pending, output });
+                    self.settled.push(SettledLoad { pending, output });
                 } else {
                     self.failures.push(OrderedFailure {
                         sequence: pending.sequence,
                         failure: ProtocolFailure {
                             token: pending.token,
-                            reason: FileReferenceFailureReason::ReadFailed,
+                            reason: failure_reason(pending.name, ""),
                         },
                     });
                 }
@@ -170,7 +218,7 @@ impl MaterializationCoordinator {
                 sequence: pending.sequence,
                 failure: ProtocolFailure {
                     token: pending.token,
-                    reason: failure_reason(result.code.as_deref().unwrap_or("")),
+                    reason: failure_reason(pending.name, result.code.as_deref().unwrap_or("")),
                 },
             }),
         }
@@ -189,12 +237,12 @@ impl MaterializationCoordinator {
         let mut aggregate_failure_recorded = false;
         for read in &self.settled {
             total_output_bytes = total_output_bytes.saturating_add(read.output.text.len());
-            if total_output_bytes > MAX_AGGREGATE_OUTPUT_BYTES && !aggregate_failure_recorded {
+            if total_output_bytes > self.max_output_bytes && !aggregate_failure_recorded {
                 self.failures.push(OrderedFailure {
                     sequence: read.pending.sequence,
                     failure: ProtocolFailure {
                         token: read.pending.token.clone(),
-                        reason: FileReferenceFailureReason::AggregateLimitExceeded,
+                        reason: PreparationFailureReason::AggregateLimitExceeded,
                     },
                 });
                 aggregate_failure_recorded = true;
@@ -216,8 +264,9 @@ impl MaterializationCoordinator {
         let snapshots = std::mem::take(&mut self.settled)
             .into_iter()
             .map(|read| {
-                self.stored_paths
-                    .insert(read.pending.normalized_path.clone());
+                if let Some(path) = read.pending.normalized_path {
+                    self.stored_paths.insert(path);
+                }
                 ToolItem {
                     format: crate::agent::types::ToolRecordFormat::V1,
                     canonical_arguments: None,
@@ -225,8 +274,12 @@ impl MaterializationCoordinator {
                     id: read.pending.item_id,
                     source_sha256: read.output.source_sha256.clone(),
                     provider_item_id: None,
-                    call_id: Some(format!("call_miso_read_{}", read.pending.item_id.simple())),
-                    name: "read".to_string(),
+                    call_id: Some(format!(
+                        "call_miso_{}_{}",
+                        read.pending.name,
+                        read.pending.item_id.simple()
+                    )),
+                    name: read.pending.name.to_string(),
                     status: ToolItemStatus::Completed,
                     input: read.pending.input,
                     output: Some(crate::tool::ToolResult::from_execution(
@@ -240,16 +293,17 @@ impl MaterializationCoordinator {
     }
 }
 
-struct PendingRead {
+struct PendingLoad {
     sequence: usize,
     item_id: ItemId,
     token: String,
-    normalized_path: String,
+    name: &'static str,
+    normalized_path: Option<String>,
     input: String,
 }
 
-struct SettledRead {
-    pending: PendingRead,
+struct SettledLoad {
+    pending: PendingLoad,
     output: ToolOutput,
 }
 
@@ -258,21 +312,25 @@ struct OrderedFailure {
     failure: ProtocolFailure,
 }
 
-fn failure_reason(code: &str) -> FileReferenceFailureReason {
+fn failure_reason(name: &str, code: &str) -> PreparationFailureReason {
     match code {
-        "outside_workspace" => FileReferenceFailureReason::OutsideWorkspace,
-        "not_found" => FileReferenceFailureReason::MissingFile,
-        "not_a_file" => FileReferenceFailureReason::NotAFile,
-        "invalid_utf8" => FileReferenceFailureReason::InvalidUtf8,
-        "too_large" => FileReferenceFailureReason::TooLarge,
-        _ => FileReferenceFailureReason::ReadFailed,
+        "unknown_skill" => PreparationFailureReason::UnknownSkill,
+        "invalid_skill" => PreparationFailureReason::InvalidSkill,
+        "skill_invocation_disabled" => PreparationFailureReason::SkillInvocationDisabled,
+        "outside_workspace" => PreparationFailureReason::OutsideWorkspace,
+        "not_found" => PreparationFailureReason::MissingFile,
+        "not_a_file" => PreparationFailureReason::NotAFile,
+        "invalid_utf8" => PreparationFailureReason::InvalidUtf8,
+        "too_large" => PreparationFailureReason::TooLarge,
+        _ if name == "skill" => PreparationFailureReason::SkillLoadFailed,
+        _ => PreparationFailureReason::ReadFailed,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::protocol::FileReferenceFailureReason;
+    use crate::agent::protocol::PreparationFailureReason;
     use crate::agent::types::{ToolItemStatus, UserItem, UserTurn, UserTurnStatus};
     use crate::config::ToolLimits;
     use crate::tool::{Scheduler, SchedulerEvent, ToolFailure};
@@ -296,6 +354,7 @@ mod tests {
             items: texts
                 .iter()
                 .map(|text| UserItem {
+                    skill_request: None,
                     text: (*text).to_string(),
                 })
                 .collect(),
@@ -345,6 +404,174 @@ mod tests {
         let started = started_items(invocations);
         assert_eq!(started.len(), 1);
         *started.values().next().unwrap()
+    }
+
+    fn skill_turn(texts: &[&str]) -> UserTurn {
+        let mut turn = user_turn(texts);
+        for item in &mut turn.items {
+            item.skill_request = Some(crate::agent::types::SkillRequest {
+                name: "review".into(),
+                arguments: "@file".into(),
+            });
+        }
+        turn
+    }
+
+    fn skill_registry(root: &std::path::Path) -> ToolRegistry {
+        let package = root.join(".agents/skills/review");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("SKILL.md"),
+            "---\nname: review\ndescription: Review\n---\nInstructions",
+        )
+        .unwrap();
+        let mut registry = crate::agent::projection::test_registry_at(root);
+        registry
+            .register(std::sync::Arc::new(crate::tool::SkillTool::new(
+                std::sync::Arc::new(crate::skills::SkillCatalog::discover(
+                    None,
+                    root,
+                    None,
+                    &ToolLimits::default(),
+                )),
+                &ToolLimits::default(),
+            )))
+            .unwrap();
+        registry
+    }
+
+    #[test]
+    fn mixed_skill_preparation_preserves_order_and_repeated_invocations() {
+        let workspace = tempdir().unwrap();
+        let registry = skill_registry(workspace.path());
+        let mut turn = skill_turn(&["/review @file"]);
+        let mut coordinator = MaterializationCoordinator::new(turn.id);
+        let first = coordinator.prepare(&turn, &registry, &limits(3));
+        assert_eq!(first.invocations.len(), 2);
+        let started = started_items(first.invocations);
+        turn.items.push(turn.items[0].clone());
+        let second = coordinator.prepare(&turn, &registry, &limits(3));
+        assert_eq!(second.invocations.len(), 1, "only file reads deduplicate");
+        let later = one_started_item(second.invocations);
+        assert!(
+            coordinator
+                .settle(later, test_result(Ok("second skill".into())))
+                .is_none()
+        );
+        assert!(
+            coordinator
+                .settle(started[&1], test_result(Ok("file".into())))
+                .is_none()
+        );
+        let Some(MaterializationOutcome::Ready(items)) =
+            coordinator.settle(started[&0], test_result(Ok("first skill".into())))
+        else {
+            panic!("expected prepared items")
+        };
+        assert_eq!(
+            items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            ["skill", "read", "skill"]
+        );
+        assert_eq!(items[0].input, r#"{"arguments":"@file","name":"review"}"#);
+        assert!(items[0].call_id().unwrap().starts_with("call_miso_skill_"));
+    }
+
+    #[test]
+    fn skills_share_call_and_output_limits_and_failure_order_with_reads() {
+        let workspace = tempdir().unwrap();
+        let registry = skill_registry(workspace.path());
+        let turn = skill_turn(&["/review @file"]);
+        let mut coordinator = MaterializationCoordinator::new(turn.id);
+        let update = coordinator.prepare(&turn, &registry, &limits(1));
+        let item = one_started_item(update.invocations);
+        let Some(MaterializationOutcome::Rejected(failures)) =
+            coordinator.settle(item, test_result(Ok("skill".into())))
+        else {
+            panic!("call budget must include skill")
+        };
+        assert_eq!(failures[0].token, "@file");
+        assert_eq!(
+            failures[0].reason,
+            PreparationFailureReason::CallLimitExceeded
+        );
+
+        let mut coordinator = MaterializationCoordinator::new(turn.id);
+        let small = ToolLimits {
+            materialization_output_bytes: 5,
+            ..limits(2)
+        };
+        let started = started_items(coordinator.prepare(&turn, &registry, &small).invocations);
+        coordinator.settle(started[&1], test_result(Ok("abc".into())));
+        let Some(MaterializationOutcome::Rejected(failures)) =
+            coordinator.settle(started[&0], test_result(Ok("def".into())))
+        else {
+            panic!("shared output budget")
+        };
+        assert_eq!(failures[0].token, "@file");
+        assert_eq!(
+            failures[0].reason,
+            PreparationFailureReason::AggregateLimitExceeded
+        );
+
+        let mut coordinator = MaterializationCoordinator::new(turn.id);
+        let started = started_items(
+            coordinator
+                .prepare(&turn, &registry, &limits(2))
+                .invocations,
+        );
+        coordinator.settle(started[&1], test_result(Err(ToolFailure::NotFound)));
+        let result = ToolResult::from_execution(
+            Err(crate::tool::ToolError::failure("unknown_skill", "unknown")),
+            false,
+        );
+        let Some(MaterializationOutcome::Rejected(failures)) =
+            coordinator.settle(started[&0], result)
+        else {
+            panic!("mixed rejection")
+        };
+        assert_eq!(
+            failures
+                .iter()
+                .map(|f| f.token.as_str())
+                .collect::<Vec<_>>(),
+            ["/review", "@file"]
+        );
+        assert_eq!(failures[0].reason, PreparationFailureReason::UnknownSkill);
+    }
+
+    #[test]
+    fn configured_preparation_uses_read_defaults_and_shared_output_budget() {
+        let workspace = tempdir().unwrap();
+        let limits = ToolLimits {
+            read_lines: 1,
+            materialization_output_bytes: 5,
+            ..Default::default()
+        };
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(crate::tool::file_tools(workspace.path(), &limits).unwrap())
+            .unwrap();
+        let turn = user_turn(&["@first @second"]);
+        let mut coordinator = MaterializationCoordinator::new(turn.id);
+        let update = coordinator.prepare(&turn, &registry, &limits);
+        assert_eq!(update.invocations.len(), 2);
+        let started = started_items(update.invocations);
+        assert!(
+            coordinator
+                .in_flight
+                .values()
+                .all(|read| read.input.contains("\"limit\":1"))
+        );
+        assert!(
+            coordinator
+                .settle(started[&0], test_result(Ok("abc".into())))
+                .is_none()
+        );
+        let outcome = coordinator
+            .settle(started[&1], test_result(Ok("def".into())))
+            .unwrap();
+        assert!(matches!(outcome, MaterializationOutcome::Rejected(failures)
+            if failures.len() == 1 && failures[0].reason == PreparationFailureReason::AggregateLimitExceeded));
     }
 
     #[test]
@@ -469,6 +696,7 @@ mod tests {
         let first = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
         let first_id = one_started_item(first.invocations);
         turn.items.push(UserItem {
+            skill_request: None,
             text: "@./a.txt @b.txt".to_string(),
         });
         let second = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -494,6 +722,7 @@ mod tests {
         );
 
         turn.items.push(UserItem {
+            skill_request: None,
             text: "@a.txt".to_string(),
         });
         let duplicate = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -552,19 +781,19 @@ mod tests {
             MaterializationOutcome::Rejected(vec![
                 crate::agent::protocol::FileReferenceFailure {
                     token: "@../bad".to_string(),
-                    reason: FileReferenceFailureReason::InvalidPath,
+                    reason: PreparationFailureReason::InvalidPath,
                 },
                 crate::agent::protocol::FileReferenceFailure {
                     token: "@missing.txt".to_string(),
-                    reason: FileReferenceFailureReason::MissingFile,
+                    reason: PreparationFailureReason::MissingFile,
                 },
                 crate::agent::protocol::FileReferenceFailure {
                     token: "@directory".to_string(),
-                    reason: FileReferenceFailureReason::NotAFile,
+                    reason: PreparationFailureReason::NotAFile,
                 },
                 crate::agent::protocol::FileReferenceFailure {
                     token: "@bytes.bin".to_string(),
-                    reason: FileReferenceFailureReason::InvalidUtf8,
+                    reason: PreparationFailureReason::InvalidUtf8,
                 },
             ])
         );
@@ -598,7 +827,7 @@ mod tests {
             Some(MaterializationOutcome::Rejected(vec![
                 crate::agent::protocol::FileReferenceFailure {
                     token: "@escape/secret.txt".to_string(),
-                    reason: FileReferenceFailureReason::OutsideWorkspace,
+                    reason: PreparationFailureReason::OutsideWorkspace,
                 }
             ]))
         );
@@ -625,7 +854,7 @@ mod tests {
             outcome,
             MaterializationOutcome::Rejected(vec![crate::agent::protocol::FileReferenceFailure {
                 token: "@b.txt".to_string(),
-                reason: FileReferenceFailureReason::CallLimitExceeded,
+                reason: PreparationFailureReason::CallLimitExceeded,
             }])
         );
     }
@@ -647,6 +876,7 @@ mod tests {
         assert!(matches!(first_outcome, MaterializationOutcome::Ready(_)));
 
         turn.items.push(UserItem {
+            skill_request: None,
             text: "@b.txt".to_string(),
         });
         let second = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -659,7 +889,7 @@ mod tests {
             outcome,
             MaterializationOutcome::Rejected(vec![crate::agent::protocol::FileReferenceFailure {
                 token: "@b.txt".to_string(),
-                reason: FileReferenceFailureReason::AggregateLimitExceeded,
+                reason: PreparationFailureReason::AggregateLimitExceeded,
             }])
         );
     }

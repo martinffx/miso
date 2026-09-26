@@ -36,8 +36,8 @@ use crate::ui::realm::projection::{
     render_session_lines_with_style_and_tick,
 };
 use crate::ui::realm::slash::{
-    ModeCatalogEntry, PickerItem, PickerKind, PickerState, SlashOutcome, commands, dispatch,
-    mode_catalog, model_catalog, render_picker_inline, theme_catalog,
+    ModeCatalogEntry, PickerItem, PickerKind, PickerState, SlashOutcome, dispatch, mode_catalog,
+    model_catalog, render_picker_inline, theme_catalog,
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
@@ -127,8 +127,9 @@ impl Drop for FileReferenceSearchWorker {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct StartupSelectionMetadata {
+    pub skills: Arc<crate::skills::SkillCatalog>,
     pub provider_profile: String,
     pub current_model: String,
     pub current_theme: String,
@@ -141,6 +142,7 @@ pub struct StartupSelectionMetadata {
 impl Default for StartupSelectionMetadata {
     fn default() -> Self {
         Self {
+            skills: Arc::default(),
             provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
             current_model: "openai/gpt-5.5".to_string(),
             current_theme: "default".to_string(),
@@ -979,6 +981,13 @@ impl<T: MisoTerminal> Model<T> {
                                     "{}: {}",
                                     failure.token,
                                     match failure.reason {
+                                        FileReferenceFailureReason::UnknownSkill => "unknown skill",
+                                        FileReferenceFailureReason::InvalidSkill =>
+                                            "invalid skill package",
+                                        FileReferenceFailureReason::SkillInvocationDisabled =>
+                                            "skill invocation disabled",
+                                        FileReferenceFailureReason::SkillLoadFailed =>
+                                            "skill load failed",
                                         FileReferenceFailureReason::InvalidPath => "invalid path",
                                         FileReferenceFailureReason::OutsideWorkspace =>
                                             "outside workspace",
@@ -988,9 +997,9 @@ impl<T: MisoTerminal> Model<T> {
                                         FileReferenceFailureReason::TooLarge => "file too large",
                                         FileReferenceFailureReason::ReadFailed => "read failed",
                                         FileReferenceFailureReason::CallLimitExceeded =>
-                                            "too many file references",
+                                            "too many context requests",
                                         FileReferenceFailureReason::AggregateLimitExceeded =>
-                                            "combined file output too large",
+                                            "combined context output too large",
                                     }
                                 )
                             })
@@ -1203,12 +1212,28 @@ impl<T: MisoTerminal> Model<T> {
             self.redraw = true;
             return;
         }
+        let skill_request = match crate::ui::realm::slash::registry::resolve_skill(
+            &text,
+            &self.selection_metadata.skills,
+        ) {
+            Ok(request) => request,
+            Err(error) => {
+                self.turn = TurnSummary::Error(error);
+                self.refresh_activity();
+                self.refresh_status();
+                self.redraw = true;
+                return;
+            }
+        };
         self.last_interrupt = None;
         let submission_id = uuid::Uuid::new_v4();
         if self.command_sink.is_some()
             && !self.send_agent_command_or_error(Command::Enqueue {
                 submission_id,
-                message: UserMessage::new(text),
+                message: UserMessage {
+                    content: text,
+                    skill_request,
+                },
             })
         {
             return;
@@ -1305,16 +1330,9 @@ impl<T: MisoTerminal> Model<T> {
             "[DEBUG-file-ref] open picker requested"
         );
         let items = match kind {
-            PickerKind::Commands => commands()
-                .iter()
-                .map(|command| {
-                    PickerItem::new(
-                        command.name,
-                        format!("/{}", command.name),
-                        command.description,
-                    )
-                })
-                .collect(),
+            PickerKind::Commands => {
+                crate::ui::realm::slash::catalog::command_catalog(&self.selection_metadata.skills)
+            }
             PickerKind::Help => Vec::new(),
             PickerKind::Files => {
                 self.start_file_reference_search();
@@ -1623,6 +1641,13 @@ impl<T: MisoTerminal> Model<T> {
                 self.close_picker();
                 if let Some(outcome) = dispatch(&format!("/{}", item.value)) {
                     self.apply_slash_outcome(outcome);
+                } else {
+                    let _ = self.app.attr(
+                        &Id::Composer,
+                        Attribute::Custom(COMPOSER_TEXT_ATTR),
+                        AttrValue::String(format!("/{} ", item.value)),
+                    );
+                    self.composer_changed(1);
                 }
             }
             (Some(PickerKind::Commands), None) => {
@@ -1800,6 +1825,20 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn composer_changed(&mut self, line_count: usize) {
+        let hint = crate::ui::realm::slash::registry::resolve_skill(
+            &self.composer_text(),
+            &self.selection_metadata.skills,
+        )
+        .ok()
+        .flatten()
+        .and_then(|request| self.selection_metadata.skills.get(&request.name))
+        .and_then(|skill| skill.metadata().argument_hint.clone())
+        .unwrap_or_default();
+        let _ = self.app.attr(
+            &Id::Composer,
+            Attribute::Custom(crate::ui::realm::components::composer::COMPOSER_ARGUMENT_HINT_ATTR),
+            AttrValue::String(hint),
+        );
         self.last_interrupt = None;
         self.composer_line_count = line_count.max(1);
         self.replan_latest_session();
@@ -1946,6 +1985,17 @@ impl<T: MisoTerminal> Model<T> {
                 ratatui::text::Line::from(text)
             })
             .collect::<Vec<_>>();
+        lines.extend(metadata.skills.diagnostics().iter().map(|diagnostic| {
+            ratatui::text::Line::from(
+                SafeText::from_raw(&format!(
+                    "Skill {}: {}",
+                    diagnostic.path.display(),
+                    diagnostic.message
+                ))
+                .as_str()
+                .to_string(),
+            )
+        }));
         lines.insert(0, ratatui::text::Line::default());
         lines.push(ratatui::text::Line::default());
         lines
@@ -2312,6 +2362,95 @@ mod tests {
         fs::write(path, "content").unwrap();
     }
 
+    fn test_skills(root: &Path) -> Arc<crate::skills::SkillCatalog> {
+        for (name, extra) in [
+            ("review", "argument-hint: <path>\n"),
+            ("help", ""),
+            ("hidden", "user-invocable: false\n"),
+            ("broken", "name: wrong\n"),
+        ] {
+            let package = root.join(".agents/skills").join(name);
+            fs::create_dir_all(&package).unwrap();
+            fs::write(
+                package.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Review code\n{extra}---\nBody"),
+            )
+            .unwrap();
+        }
+        Arc::new(crate::skills::SkillCatalog::discover(
+            None,
+            root,
+            None,
+            &crate::config::ToolLimits::default(),
+        ))
+    }
+
+    #[test]
+    fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
+        let root = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut opts = ModelOpts::test(crate::ui::theme::default_theme());
+        opts.command_sink = Some(tx);
+        opts.selection_metadata.skills = test_skills(root.path());
+        let mut model = Model::<RealmTerminal>::new_test(opts).unwrap();
+        model.open_picker(PickerKind::Commands);
+        let items = model.picker.as_ref().unwrap().visible_items();
+        assert!(items.iter().any(|i| i.value == "skill:help"));
+        assert!(
+            !items
+                .iter()
+                .any(|i| i.value == "hidden" || i.value == "broken")
+        );
+        let review = items
+            .iter()
+            .find(|i| i.value == "review")
+            .expect("skill in picker");
+        assert!(review.description.contains("Review code"));
+        assert!(review.label.contains("<path>"));
+        for ch in "<path>".chars() {
+            model.picker.as_mut().unwrap().append_query(ch);
+        }
+        model.picker_select();
+        assert_eq!(model.composer_text(), "/review ");
+        assert!(model.picker.is_none());
+        assert!(model.pending_submission.is_none());
+        assert!(rx.try_recv().is_err());
+        let banner = line_texts(&Model::<RealmTerminal>::startup_banner_lines(
+            &model.selection_metadata,
+        ));
+        assert!(
+            banner
+                .iter()
+                .any(|line| line.contains("Skill") && line.contains("broken"))
+        );
+    }
+
+    #[test]
+    fn skill_submission_retains_text_and_rejects_disabled_without_enqueue() {
+        let root = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut opts = ModelOpts::test(crate::ui::theme::default_theme());
+        opts.command_sink = Some(tx);
+        opts.selection_metadata.skills = test_skills(root.path());
+        let mut model = Model::<RealmTerminal>::new_test(opts).unwrap();
+        model.submit_composer("/hidden".into());
+        assert!(rx.try_recv().is_err());
+        assert!(model.pending_submission.is_none());
+        assert!(status_text(&model).contains("does not allow"));
+        model.submit_composer("/skill:help @file arguments".into());
+        let Command::Enqueue { message, .. } = rx.try_recv().unwrap() else {
+            panic!("enqueue")
+        };
+        assert_eq!(message.content, "/skill:help @file arguments");
+        assert_eq!(
+            message.skill_request.unwrap(),
+            crate::agent::types::SkillRequest {
+                name: "help".into(),
+                arguments: "@file arguments".into()
+            }
+        );
+    }
+
     fn model_with_cwd(cwd: &Path) -> Model<RealmTerminal> {
         Model::<RealmTerminal>::new_test(ModelOpts {
             command_sink: None,
@@ -2319,6 +2458,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 current_working_directory: cwd.display().to_string(),
                 ..StartupSelectionMetadata::default()
             },
@@ -2471,6 +2611,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::dracula_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 current_theme: "dracula".to_string(),
                 ..StartupSelectionMetadata::default()
             },
@@ -2666,6 +2807,7 @@ mod tests {
             started_at: timestamp(),
             ended_at: timestamp(),
             items: vec![UserItem {
+                skill_request: None,
                 text: text.to_string(),
             }],
             tool_items: Vec::new(),
@@ -4471,6 +4613,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 provider_profile: crate::config::OPENROUTER_PROVIDER.to_string(),
                 current_model: "moonshotai/kimi-k2.6".to_string(),
                 current_theme: "default".to_string(),
@@ -4503,6 +4646,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
@@ -4881,6 +5025,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 current_working_directory: temp.path().display().to_string(),
                 ..StartupSelectionMetadata::default()
             },
@@ -4910,6 +5055,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 current_working_directory: temp.path().display().to_string(),
                 ..StartupSelectionMetadata::default()
             },
@@ -5370,6 +5516,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
@@ -5500,6 +5647,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
@@ -5545,6 +5693,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),
@@ -5594,6 +5743,7 @@ mod tests {
             terminal: None,
             theme: crate::ui::theme::default_theme(),
             selection_metadata: StartupSelectionMetadata {
+                skills: Arc::default(),
                 provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
                 current_model: "custom/model".to_string(),
                 current_theme: "default".to_string(),

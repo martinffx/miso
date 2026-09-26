@@ -204,19 +204,69 @@ pub(crate) fn project_session_blocks(session: &Session) -> RenderedBlocks {
 #[cfg(test)]
 fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
     match turn {
-        Turn::User(user) => {
-            let text = user_turn_text(user);
-            if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![RenderBlock::UserBlock(UserBlock { text })]
-            }
-        }
+        Turn::User(user) => project_user_blocks(user),
         Turn::Assistant(assistant) => project_assistant_blocks(&assistant.items, thinking_tick)
             .into_iter()
             .map(|projected| projected.block)
             .collect(),
         Turn::Summary(_) => Vec::new(),
+    }
+}
+
+fn project_user_blocks(user: &UserTurn) -> Vec<RenderBlock> {
+    let mut blocks = Vec::new();
+    let text = user_turn_text(user);
+    if !text.is_empty() {
+        blocks.push(RenderBlock::UserBlock(UserBlock { text }));
+    }
+    blocks.extend(
+        user.tool_items()
+            .iter()
+            .filter(|tool| tool.name == "skill")
+            .map(|tool| RenderBlock::ItemCard(skill_receipt(tool))),
+    );
+    blocks
+}
+
+fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
+    let input: serde_json::Value = serde_json::from_str(&tool.input).unwrap_or_default();
+    let data = tool
+        .result()
+        .and_then(|r| r.output.as_ref())
+        .and_then(|o| o.data.as_deref());
+    let field = |key| {
+        data.and_then(|v| v.get(key))
+            .or_else(|| input.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+    };
+    let mut lines = Vec::new();
+    let directory = field("base_directory");
+    if !directory.is_empty() {
+        lines.push(format!("source: {directory}"));
+    }
+    if tool.status != ToolItemStatus::Completed {
+        lines.push(format!(
+            "status: {}",
+            BadgeRender::from_status(tool.status).text
+        ));
+        if let Some(result) = tool.result() {
+            lines.push(result.model_content());
+        }
+    }
+    ItemCard {
+        kind: ItemKind::Docs,
+        title: format!("Skill {}", field("name")),
+        summary: Some(field("arguments").to_string()),
+        badge: Some(BadgeRender::from_status(tool.status)),
+        body: if lines.is_empty() {
+            Vec::new()
+        } else {
+            vec![RenderedContentBlock::Pre(pre_block(
+                &lines.join("\n"),
+                false,
+            ))]
+        },
     }
 }
 
@@ -323,6 +373,17 @@ fn project_assistant_item_block(
             })
         }
         Item::Tool(tool) => {
+            if tool.name == "skill" {
+                return Some(ProjectedAssistantBlock {
+                    block: RenderBlock::ItemCard(skill_receipt(tool)),
+                    stable_while_streaming: !state.empty_response_before
+                        && matches!(
+                            tool.status,
+                            ToolItemStatus::Completed | ToolItemStatus::Failed
+                        ),
+                    response_text: None,
+                });
+            }
             let mut kind = ItemKind::from_tool_name(&tool.name);
             let classify_diff_lines = kind == ItemKind::Edit;
             let question = (tool.name == "question")
@@ -1094,18 +1155,11 @@ pub(crate) fn render_session_lines_with_live_shell_output(
                 if user.status != crate::agent::types::UserTurnStatus::Done {
                     stable_prefix_open = false;
                 }
-                let text = user_turn_text(user);
-                if text.is_empty() {
+                let blocks = project_user_blocks(user);
+                if blocks.is_empty() {
                     continue;
                 }
-
-                let lines = render_blocks_to_lines(
-                    &RenderedBlocks {
-                        blocks: vec![RenderBlock::UserBlock(UserBlock { text })],
-                    },
-                    theme,
-                    width,
-                );
+                let lines = render_blocks_to_lines(&RenderedBlocks { blocks }, theme, width);
                 let separator_count = if rendered.lines.is_empty() { 0 } else { 1 };
                 let lines = prepend_blank_lines(lines, separator_count, Style::default(), width);
                 let stable_until = if stable_prefix_open {
@@ -1297,6 +1351,101 @@ mod tests {
     use chrono::{DateTime, Utc};
     use uuid::Uuid;
 
+    #[test]
+    fn failed_skill_receipt_keeps_error_and_sanitizes_untrusted_arguments() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let id = session
+            .append_provider_tool_call(
+                "p",
+                "c",
+                "skill",
+                serde_json::json!({"name":"review", "arguments":"bad\u{1b}[31margs"}).to_string(),
+            )
+            .unwrap();
+        session
+            .settle_provider_tool(
+                id,
+                crate::tool::ToolResult::from_execution(
+                    Err(crate::tool::ToolError::failure(
+                        "unknown_skill",
+                        "skill missing",
+                    )),
+                    false,
+                ),
+            )
+            .unwrap();
+        session.finalize_assistant_turn().unwrap();
+        let text = line_texts(&render_session_lines(&session).lines).join("\n");
+        assert!(text.contains("Skill review"));
+        assert!(text.contains("badargs"));
+        assert!(text.contains("unknown_skill"));
+        assert!(text.contains("failed"));
+        assert!(!text.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn skill_receipts_show_name_arguments_and_source_without_body_for_both_origins() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let id = session
+            .append_provider_tool_call(
+                "provider",
+                "call",
+                "skill",
+                r#"{"name":"review","arguments":"focus"}"#,
+            )
+            .unwrap();
+        session
+            .prepare_provider_tool(
+                id,
+                crate::tool::GateRequest::new(
+                    serde_json::json!({"name":"review", "arguments":"focus"}),
+                ),
+            )
+            .unwrap();
+        session.start_provider_tool_item(id).unwrap();
+        session.settle_provider_tool(id, crate::tool::ToolResult::from_execution(Ok(crate::tool::ToolOutput {
+            text: "SECRET FULL INSTRUCTIONS".into(),
+            data: Some(Box::new(serde_json::json!({"name":"review", "arguments":"focus\u{1b}[31m", "base_directory":"/deleted/review"}))),
+            ui: None, source_sha256: Some("hash".into()),
+        }), true)).unwrap();
+        session.finalize_assistant_turn().unwrap();
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            unreachable!()
+        };
+        let Item::Tool(tool) = &assistant.items[0] else {
+            unreachable!()
+        };
+        let mut user = user_turn(Uuid::new_v4(), "/review focus");
+        let Turn::User(turn) = &mut user else {
+            unreachable!()
+        };
+        let mut user_tool = tool.clone();
+        user_tool.id = Uuid::new_v4();
+        user_tool.provider_item_id = None;
+        user_tool.call_id = Some("user-call".into());
+        turn.tool_items.push(user_tool);
+        session.turns.push(user);
+        let replay: Session =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        let rendered = render_session_lines(&replay);
+        let text = line_texts(&rendered.lines).join("\n");
+        assert!(!text.contains("SECRET FULL"));
+        assert!(!text.contains('\u{1b}'));
+        assert_eq!(text.matches("source: /deleted/review").count(), 2);
+        assert!(text.contains("focus"));
+        let blocks = project_session_blocks(&replay);
+        assert_eq!(
+            blocks
+                .blocks
+                .iter()
+                .filter(|b| matches!(b, RenderBlock::ItemCard(_)))
+                .count(),
+            2
+        );
+    }
+
     fn timestamp() -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000, 0).unwrap()
     }
@@ -1365,6 +1514,7 @@ mod tests {
             started_at: timestamp(),
             ended_at: timestamp(),
             items: vec![UserItem {
+                skill_request: None,
                 text: text.to_string(),
             }],
             tool_items: Vec::new(),
@@ -1380,6 +1530,7 @@ mod tests {
             items: items
                 .iter()
                 .map(|text| UserItem {
+                    skill_request: None,
                     text: (*text).to_string(),
                 })
                 .collect(),

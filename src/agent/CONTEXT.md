@@ -46,6 +46,14 @@ _Avoid_: Session when the stored form matters.
 Runtime-only context loaded before Agent startup and appended to provider-facing System Context for future calls. Instruction Files do not become Turns, Items, or Session Record content.
 _Avoid_: User Turn, System Turn, durable Session history.
 
+**Skill Invocation**:
+A `skill` tool call with a name and plain-text arguments. The scheduler supplies its trusted user or model origin; the tool enforces the startup Catalog invocation flags. Accepted results retain the complete body, canonical base directory, arguments, and body SHA-256 in the requesting Turn.
+_Avoid_: Instruction File, active-skill state.
+
+**User Turn Preparation**:
+Transactional loading of requested skills and File References, including references in skill arguments, before inference. Both share call and aggregate output budgets. A rejected preparation restores the original input; every accepted skill invocation remains durable.
+_Avoid_: Model-requested tool work, projection deduplication.
+
 **Turn**:
 The canonical ordered unit inside a Session.
 _Avoid_: Entry, message.
@@ -104,7 +112,7 @@ _Avoid_: Hidden chain-of-thought, raw reasoning tokens, ordinary assistant respo
 
 **Tool Item**:
 A durable record of one tool interaction, including request, status, and result,
-owned by the Turn that requested it. User-requested File Reference reads belong
+owned by the Turn that requested it. User-requested File Reference reads and Skill Invocations belong
 to their User Turn; provider-requested tools belong to their Assistant Turn.
 _Avoid_: Tool call event, tool result event as separate durable units, Assistant-only item.
 
@@ -187,6 +195,12 @@ _Avoid_: Turn, Item.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and do not join Provider approval batches.
 - Every stored Tool Item requires `miso-tool-v1`, even when unfinished. Incompatible records fail loading without migration or deletion; valid results remain usable without a registered implementation.
 - `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
+
+Skill body deduplication belongs to Prompt Projection: compare the latest successful
+body hash for each name and canonical directory across both invocation origins.
+Unchanged bodies become references with current arguments; changed bodies remain
+complete. Stored results are never shortened, and replay requires no installed
+skill.
 
 ## Diagram
 

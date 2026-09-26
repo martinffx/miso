@@ -1,7 +1,12 @@
 #[cfg(test)]
 use crate::agent::shell::DEFAULT_TIMEOUT_MS;
 use crate::agent::shell::{ShellErrorCode, ShellInput, ShellOutputChunk, ShellResult};
-use crate::agent::shell::{authority_path_display, parse_shell_input, shell_tool_definition};
+use crate::agent::shell::{
+    authority_path_display, parse_shell_input_with_limits, shell_tool_definition_with_limits,
+};
+#[cfg(test)]
+use crate::agent::shell::{parse_shell_input, shell_tool_definition};
+use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
     ToolOutput,
@@ -21,11 +26,16 @@ pub struct ShellTool {
     definition: ToolDefinition,
     workspace_root: PathBuf,
     shell: PathBuf,
+    limits: ToolLimits,
 }
 
 impl ShellTool {
     pub fn new(workspace_root: PathBuf, shell: PathBuf) -> Self {
-        let definition = shell_tool_definition(&authority_path_display(&shell));
+        Self::with_limits(workspace_root, shell, &ToolLimits::default())
+    }
+
+    pub fn with_limits(workspace_root: PathBuf, shell: PathBuf, limits: &ToolLimits) -> Self {
+        let definition = shell_tool_definition_with_limits(&authority_path_display(&shell), limits);
         Self {
             definition: ToolDefinition {
                 name: "shell".into(),
@@ -35,6 +45,7 @@ impl ShellTool {
             },
             workspace_root,
             shell,
+            limits: limits.clone(),
         }
     }
 }
@@ -50,10 +61,14 @@ impl Tool for ShellTool {
         arguments: Value,
         mut context: ToolContext,
     ) -> Result<ToolOutput, ToolError> {
-        let input = parse_shell_input(&arguments.to_string()).map_err(|result| match result {
-            ShellResult::Error { code, message } => ToolError::failure(code.to_string(), message),
-            _ => unreachable!("parser returns only argument errors"),
-        })?;
+        let input = parse_shell_input_with_limits(&arguments.to_string(), &self.limits).map_err(
+            |result| match result {
+                ShellResult::Error { code, message } => {
+                    ToolError::failure(code.to_string(), message)
+                }
+                _ => unreachable!("parser returns only argument errors"),
+            },
+        )?;
         let mut gate = GateRequest::new(json!(input));
         gate.approval = Some(ToolApproval {
             title: "Run shell command".into(),
@@ -66,13 +81,14 @@ impl Tool for ShellTool {
         });
         context.permission(gate).await?;
         let notify = Arc::new(Notify::new());
-        let (output, monitor) = shell_output_state(Arc::clone(&notify));
+        let (output, monitor) = shell_output_state_with_limits(Arc::clone(&notify), &self.limits);
         let run = execute_shell_with_cancellation_and_output(
             &input,
             &self.workspace_root,
             &self.shell,
             context.cancellation.token(),
             Some(output),
+            &self.limits,
         );
         tokio::pin!(run);
         let result = loop {
@@ -103,12 +119,12 @@ pub(crate) fn shell_execution_result(result: ShellResult) -> Result<ToolOutput, 
     }
 }
 
+#[cfg(test)]
 const MAX_OUTPUT_BYTES: usize = 4 * 1024;
+#[cfg(test)]
 const STREAM_RESERVE_BYTES: usize = MAX_OUTPUT_BYTES / 2;
-const STREAM_CAPTURE_BYTES: usize = MAX_OUTPUT_BYTES;
+#[cfg(test)]
 const MAX_LIVE_OUTPUT_BYTES: usize = 2 * 1024;
-const MAX_LIVE_OUTPUT_LINES: usize = 10;
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct ShellOutputState {
@@ -121,18 +137,23 @@ struct ShellOutputState {
 pub(crate) struct ShellOutputSink {
     state: Arc<Mutex<ShellOutputState>>,
     notify: Arc<Notify>,
+    limits: ToolLimits,
 }
 
 pub(crate) struct ShellOutputMonitor {
     state: Arc<Mutex<ShellOutputState>>,
 }
 
-pub(crate) fn shell_output_state(notify: Arc<Notify>) -> (ShellOutputSink, ShellOutputMonitor) {
+fn shell_output_state_with_limits(
+    notify: Arc<Notify>,
+    limits: &ToolLimits,
+) -> (ShellOutputSink, ShellOutputMonitor) {
     let state = Arc::new(Mutex::new(ShellOutputState::default()));
     (
         ShellOutputSink {
             state: Arc::clone(&state),
             notify,
+            limits: limits.clone(),
         },
         ShellOutputMonitor { state },
     )
@@ -144,7 +165,7 @@ impl ShellOutputSink {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        append_live_output(&mut state.chunks, chunk);
+        append_live_output_with_limits(&mut state.chunks, chunk, &self.limits);
         state.version = state.version.wrapping_add(1);
         drop(state);
         self.notify.notify_one();
@@ -165,7 +186,16 @@ impl ShellOutputMonitor {
     }
 }
 
+#[cfg(test)]
 fn append_live_output(chunks: &mut Vec<ShellOutputChunk>, chunk: ShellOutputChunk) {
+    append_live_output_with_limits(chunks, chunk, &ToolLimits::default());
+}
+
+fn append_live_output_with_limits(
+    chunks: &mut Vec<ShellOutputChunk>,
+    chunk: ShellOutputChunk,
+    limits: &ToolLimits,
+) {
     match (chunks.last_mut(), chunk) {
         (Some(ShellOutputChunk::Stdout(previous)), ShellOutputChunk::Stdout(next))
         | (Some(ShellOutputChunk::Stderr(previous)), ShellOutputChunk::Stderr(next)) => {
@@ -179,13 +209,13 @@ fn append_live_output(chunks: &mut Vec<ShellOutputChunk>, chunk: ShellOutputChun
         }
         _ => return,
     }
-    trim_live_output(chunks);
+    trim_live_output(chunks, limits);
 }
 
-fn trim_live_output(chunks: &mut Vec<ShellOutputChunk>) {
+fn trim_live_output(chunks: &mut Vec<ShellOutputChunk>, limits: &ToolLimits) {
     let mut lines = chunks.iter().map(chunk_line_count).sum::<usize>();
-    while lines > MAX_LIVE_OUTPUT_LINES {
-        let excess = lines - MAX_LIVE_OUTPUT_LINES;
+    while lines > limits.shell_live_output_lines {
+        let excess = lines - limits.shell_live_output_lines;
         let removed = trim_oldest_lines(chunks, excess);
         if removed == 0 {
             break;
@@ -194,8 +224,8 @@ fn trim_live_output(chunks: &mut Vec<ShellOutputChunk>) {
     }
 
     let mut bytes = chunks.iter().map(chunk_text).map(str::len).sum::<usize>();
-    while bytes > MAX_LIVE_OUTPUT_BYTES {
-        let removed = trim_oldest_bytes(chunks, bytes - MAX_LIVE_OUTPUT_BYTES);
+    while bytes > limits.shell_live_output_bytes {
+        let removed = trim_oldest_bytes(chunks, bytes - limits.shell_live_output_bytes);
         if removed == 0 {
             break;
         }
@@ -271,8 +301,9 @@ struct BoundedCapture {
     stderr_truncated: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct StreamCapture {
+    max_bytes: usize,
     total_bytes: usize,
     head: Vec<u8>,
     tail: Vec<u8>,
@@ -311,14 +342,28 @@ impl Drop for ShellProcess {
     }
 }
 
+impl Default for StreamCapture {
+    fn default() -> Self {
+        Self::new(ToolLimits::default().shell_output_bytes)
+    }
+}
+
 impl StreamCapture {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            total_bytes: 0,
+            head: Vec::new(),
+            tail: Vec::new(),
+        }
+    }
     fn append(&mut self, bytes: &[u8]) {
         self.total_bytes = self.total_bytes.saturating_add(bytes.len());
-        let head_len = (STREAM_CAPTURE_BYTES - self.head.len()).min(bytes.len());
+        let head_len = (self.max_bytes - self.head.len()).min(bytes.len());
         self.head.extend_from_slice(&bytes[..head_len]);
         self.tail.extend_from_slice(bytes);
-        if self.tail.len() > STREAM_CAPTURE_BYTES {
-            self.tail.drain(..self.tail.len() - STREAM_CAPTURE_BYTES);
+        if self.tail.len() > self.max_bytes {
+            self.tail.drain(..self.tail.len() - self.max_bytes);
         }
     }
 }
@@ -343,8 +388,15 @@ pub async fn execute_shell_with_cancellation(
     shell: &std::path::Path,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> ShellResult {
-    execute_shell_with_cancellation_and_output(input, workspace_root, shell, cancellation, None)
-        .await
+    execute_shell_with_cancellation_and_output(
+        input,
+        workspace_root,
+        shell,
+        cancellation,
+        None,
+        &ToolLimits::default(),
+    )
+    .await
 }
 
 pub(crate) async fn execute_shell_with_cancellation_and_output(
@@ -353,12 +405,13 @@ pub(crate) async fn execute_shell_with_cancellation_and_output(
     shell: &std::path::Path,
     cancellation: tokio_util::sync::CancellationToken,
     output: Option<ShellOutputSink>,
+    limits: &ToolLimits,
 ) -> ShellResult {
     let process = match spawn_shell(shell, workspace_root, &input.command) {
         Ok(process) => process,
         Err(err) => return spawn_error(err),
     };
-    execute_spawned_shell(process, input.timeout_ms, cancellation, output).await
+    execute_spawned_shell(process, input.timeout_ms, cancellation, output, limits).await
 }
 
 async fn execute_spawned_shell(
@@ -366,15 +419,17 @@ async fn execute_spawned_shell(
     timeout_ms: u64,
     cancellation: tokio_util::sync::CancellationToken,
     output: Option<ShellOutputSink>,
+    limits: &ToolLimits,
 ) -> ShellResult {
+    let drain_timeout = Duration::from_millis(limits.shell_drain_timeout_ms as u64);
     let Some(stdout) = process.child.stdout().take() else {
         return ShellResult::error(ShellErrorCode::IoFailed, "shell stdout was not captured");
     };
     let Some(stderr) = process.child.stderr().take() else {
         return ShellResult::error(ShellErrorCode::IoFailed, "shell stderr was not captured");
     };
-    let stdout_capture = Arc::new(Mutex::new(StreamCapture::default()));
-    let stderr_capture = Arc::new(Mutex::new(StreamCapture::default()));
+    let stdout_capture = Arc::new(Mutex::new(StreamCapture::new(limits.shell_output_bytes)));
+    let stderr_capture = Arc::new(Mutex::new(StreamCapture::new(limits.shell_output_bytes)));
     let stdout_task = tokio::spawn(read_stream(
         stdout,
         output.clone(),
@@ -413,6 +468,7 @@ async fn execute_spawned_shell(
                 stderr_task,
                 &stdout_capture,
                 &stderr_capture,
+                drain_timeout,
             )
             .await
             {
@@ -422,14 +478,21 @@ async fn execute_spawned_shell(
             return completed_result(status, stdout, stderr, false);
         }
         WaitOutcome::Exited(Err(err)) => {
-            let _ = wait_for_child_bounded(process.child.as_mut()).await;
-            drain_streams_best_effort(stdout_task, stderr_task, &stdout_capture, &stderr_capture)
-                .await;
+            let _ = wait_for_child_bounded(process.child.as_mut(), drain_timeout).await;
+            drain_streams_best_effort(
+                stdout_task,
+                stderr_task,
+                &stdout_capture,
+                &stderr_capture,
+                drain_timeout,
+            )
+            .await;
             return ShellResult::error(ShellErrorCode::IoFailed, err.to_string());
         }
         WaitOutcome::TimedOut => true,
         WaitOutcome::Cancelled => {
-            if let Err(error) = wait_for_child_bounded(process.child.as_mut()).await {
+            if let Err(error) = wait_for_child_bounded(process.child.as_mut(), drain_timeout).await
+            {
                 tracing::warn!(?error, "interrupted shell did not finish reaping");
             }
             let (stdout, stderr) = drain_streams_best_effort(
@@ -437,6 +500,7 @@ async fn execute_spawned_shell(
                 stderr_task,
                 &stdout_capture,
                 &stderr_capture,
+                drain_timeout,
             )
             .await;
             let capture = bounded_stream_capture(&stdout, &stderr);
@@ -444,26 +508,40 @@ async fn execute_spawned_shell(
         }
     };
 
-    let status = match wait_for_child_bounded(process.child.as_mut()).await {
+    let status = match wait_for_child_bounded(process.child.as_mut(), drain_timeout).await {
         Ok(status) => status,
         Err(result) => {
-            drain_streams_best_effort(stdout_task, stderr_task, &stdout_capture, &stderr_capture)
-                .await;
+            drain_streams_best_effort(
+                stdout_task,
+                stderr_task,
+                &stdout_capture,
+                &stderr_capture,
+                drain_timeout,
+            )
+            .await;
             return result;
         }
     };
-    let (stdout, stderr) =
-        match join_streams(stdout_task, stderr_task, &stdout_capture, &stderr_capture).await {
-            Ok(streams) => streams,
-            Err(result) => return result,
-        };
+    let (stdout, stderr) = match join_streams(
+        stdout_task,
+        stderr_task,
+        &stdout_capture,
+        &stderr_capture,
+        drain_timeout,
+    )
+    .await
+    {
+        Ok(streams) => streams,
+        Err(result) => return result,
+    };
     completed_result(status, stdout, stderr, timed_out)
 }
 
 async fn wait_for_child_bounded(
     child: &mut dyn ChildWrapper,
+    drain_timeout: Duration,
 ) -> Result<std::process::ExitStatus, ShellResult> {
-    match tokio::time::timeout(DRAIN_TIMEOUT, child.wait()).await {
+    match tokio::time::timeout(drain_timeout, child.wait()).await {
         Ok(result) => {
             result.map_err(|err| ShellResult::error(ShellErrorCode::IoFailed, err.to_string()))
         }
@@ -500,7 +578,11 @@ async fn read_stream<R: tokio::io::AsyncRead + Unpin>(
     chunk: fn(String) -> ShellOutputChunk,
     capture: Arc<Mutex<StreamCapture>>,
 ) -> io::Result<()> {
-    let mut buffer = [0; 8 * 1024];
+    let max_bytes = capture
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .max_bytes;
+    let mut buffer = vec![0; max_bytes.saturating_mul(2).clamp(1, 8 * 1024)];
     loop {
         let read = stream.read(&mut buffer).await?;
         if read == 0 {
@@ -521,8 +603,9 @@ async fn join_streams(
     mut stderr_task: tokio::task::JoinHandle<io::Result<()>>,
     stdout_capture: &Arc<Mutex<StreamCapture>>,
     stderr_capture: &Arc<Mutex<StreamCapture>>,
+    drain_timeout: Duration,
 ) -> Result<(StreamCapture, StreamCapture), ShellResult> {
-    let stdout = match tokio::time::timeout(DRAIN_TIMEOUT, &mut stdout_task).await {
+    let stdout = match tokio::time::timeout(drain_timeout, &mut stdout_task).await {
         Ok(result) => result,
         Err(_) => {
             stdout_task.abort();
@@ -533,7 +616,7 @@ async fn join_streams(
             ));
         }
     };
-    let stderr = match tokio::time::timeout(DRAIN_TIMEOUT, &mut stderr_task).await {
+    let stderr = match tokio::time::timeout(drain_timeout, &mut stderr_task).await {
         Ok(result) => result,
         Err(_) => {
             stderr_task.abort();
@@ -577,14 +660,15 @@ async fn drain_streams_best_effort(
     mut stderr_task: tokio::task::JoinHandle<io::Result<()>>,
     stdout_capture: &Arc<Mutex<StreamCapture>>,
     stderr_capture: &Arc<Mutex<StreamCapture>>,
+    drain_timeout: Duration,
 ) -> (StreamCapture, StreamCapture) {
-    if tokio::time::timeout(DRAIN_TIMEOUT, &mut stdout_task)
+    if tokio::time::timeout(drain_timeout, &mut stdout_task)
         .await
         .is_err()
     {
         stdout_task.abort();
     }
-    if tokio::time::timeout(DRAIN_TIMEOUT, &mut stderr_task)
+    if tokio::time::timeout(drain_timeout, &mut stderr_task)
         .await
         .is_err()
     {
@@ -632,9 +716,9 @@ fn completed_result(
 fn bounded_stream_capture(stdout: &StreamCapture, stderr: &StreamCapture) -> BoundedCapture {
     let stdout_len = lossy_stream_len(stdout);
     let stderr_len = lossy_stream_len(stderr);
-    let mut stdout_limit = stdout_len.min(STREAM_RESERVE_BYTES);
-    let mut stderr_limit = stderr_len.min(STREAM_RESERVE_BYTES);
-    let remaining = MAX_OUTPUT_BYTES - stdout_limit - stderr_limit;
+    let mut stdout_limit = stdout_len.min(stdout.max_bytes / 2);
+    let mut stderr_limit = stderr_len.min(stdout.max_bytes / 2);
+    let remaining = stdout.max_bytes - stdout_limit - stderr_limit;
     if stdout_len > stdout_limit {
         stdout_limit += remaining;
     } else if stderr_len > stderr_limit {
@@ -651,8 +735,8 @@ fn bounded_stream_capture(stdout: &StreamCapture, stderr: &StreamCapture) -> Bou
 }
 
 fn lossy_stream_len(capture: &StreamCapture) -> usize {
-    if capture.total_bytes > STREAM_CAPTURE_BYTES {
-        MAX_OUTPUT_BYTES
+    if capture.total_bytes > capture.max_bytes {
+        capture.max_bytes
     } else {
         String::from_utf8_lossy(&capture.head).len()
     }
@@ -664,6 +748,13 @@ fn truncate_stream(capture: &StreamCapture, limit: usize) -> (String, bool) {
         return (complete, false);
     }
 
+    if limit < marker_len(capture.total_bytes) {
+        let mut end = complete.len().min(limit);
+        while !complete.is_char_boundary(end) {
+            end -= 1;
+        }
+        return (complete[..end].to_string(), true);
+    }
     let head = LossySegment::new(&capture.head);
     let tail = LossySegment::new(&capture.tail);
     let kept = capture.total_bytes.min(limit);
@@ -791,6 +882,133 @@ fn spawn_error(error: io::Error) -> ShellResult {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[tokio::test]
+    async fn configured_shell_limits_control_schema_gate_and_output() {
+        let root = tempfile::tempdir().unwrap();
+        let limits = crate::config::ToolLimits {
+            shell_command_bytes: 32,
+            shell_default_timeout_ms: 1000,
+            shell_max_timeout_ms: 2000,
+            shell_output_bytes: 7,
+            shell_live_output_bytes: 3,
+            shell_live_output_lines: 1,
+            shell_drain_timeout_ms: 500,
+            ..Default::default()
+        };
+        let tool = ShellTool::with_limits(root.path().to_path_buf(), "/bin/sh".into(), &limits);
+        assert_eq!(
+            tool.definition().parameters["properties"]["timeout_ms"]["maximum"],
+            2000
+        );
+        for args in [
+            json!({"command":"x".repeat(33)}),
+            json!({"command":"pwd", "timeout_ms":2001}),
+        ] {
+            let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+            let result = tool.execute(args, context).await;
+            assert!(
+                matches!(result, Err(ToolError::Failure { code, .. }) if code == "invalid_arguments")
+            );
+            assert!(runtime.requests.recv().await.is_none());
+        }
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move {
+            tool.execute(json!({"command":"printf abcdefghijklmnop"}), context)
+                .await
+        });
+        let gate = runtime.requests.recv().await.unwrap();
+        assert_eq!(gate.request.arguments["timeout_ms"], 1000);
+        gate.decision.send(Ok(())).unwrap();
+        let output = task.await.unwrap().unwrap();
+        let data = output.data.unwrap();
+        assert!(
+            data["stdout"].as_str().unwrap().len() + data["stderr"].as_str().unwrap().len() <= 7
+        );
+        assert_eq!(data["stdout_truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn configured_shell_default_timeout_terminates_the_command() {
+        let root = tempfile::tempdir().unwrap();
+        let limits = ToolLimits {
+            shell_default_timeout_ms: 10,
+            shell_drain_timeout_ms: 500,
+            ..Default::default()
+        };
+        let tool = ShellTool::with_limits(root.path().to_path_buf(), "/bin/sh".into(), &limits);
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task =
+            tokio::spawn(async move { tool.execute(json!({"command":"sleep 10"}), context).await });
+        runtime
+            .requests
+            .recv()
+            .await
+            .unwrap()
+            .decision
+            .send(Ok(()))
+            .unwrap();
+        let output = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.data.unwrap()["timed_out"], true);
+    }
+
+    #[tokio::test]
+    async fn configured_drain_timeout_bounds_a_stalled_reader() {
+        let stdout = tokio::spawn(std::future::pending::<io::Result<()>>());
+        let stderr = tokio::spawn(std::future::pending::<io::Result<()>>());
+        let capture = Arc::new(Mutex::new(StreamCapture::default()));
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            join_streams(stdout, stderr, &capture, &capture, Duration::from_millis(1)),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            result,
+            Err(ShellResult::Error {
+                code: ShellErrorCode::IoFailed,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn configured_retained_output_supports_tiny_odd_and_lossy_budgets() {
+        for budget in [1, 3, 7, 64, 101] {
+            let mut stdout = StreamCapture::new(budget);
+            let mut stderr = StreamCapture::new(budget);
+            stdout.append(&[0xff; 200]);
+            stderr.append(&[b'b'; 200]);
+            let output = bounded_stream_capture(&stdout, &stderr);
+            assert!(output.stdout.len() + output.stderr.len() <= budget);
+            assert!(output.stdout_truncated && output.stderr_truncated);
+        }
+    }
+
+    #[test]
+    fn configured_live_output_bounds_utf8_and_lines() {
+        let limits = crate::config::ToolLimits {
+            shell_live_output_bytes: 7,
+            shell_live_output_lines: 1,
+            ..Default::default()
+        };
+        let (sink, monitor) = shell_output_state_with_limits(Arc::new(Notify::new()), &limits);
+        sink.append(ShellOutputChunk::Stdout("first\nééétail\n".into()));
+        let chunks = monitor.take_update().unwrap();
+        assert!(chunks.iter().map(chunk_line_count).sum::<usize>() <= 1);
+        assert!(chunks.iter().map(chunk_text).map(str::len).sum::<usize>() <= 7);
+        assert!(
+            chunks
+                .iter()
+                .map(chunk_text)
+                .collect::<String>()
+                .ends_with("tail\n")
+        );
+    }
 
     #[test]
     fn shell_input_requires_a_command_and_constrains_timeout() {
@@ -1011,6 +1229,7 @@ mod tests {
             DEFAULT_TIMEOUT_MS,
             tokio_util::sync::CancellationToken::new(),
             None,
+            &ToolLimits::default(),
         )
         .await;
 
@@ -1247,6 +1466,8 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_stream_drain_keeps_partial_capture_when_a_reader_fails() {
+        let drain_timeout =
+            Duration::from_millis(ToolLimits::default().shell_drain_timeout_ms as u64);
         let stdout_capture = Arc::new(Mutex::new(StreamCapture::default()));
         stdout_capture.lock().unwrap().append(b"partial stdout");
         let stderr_capture = Arc::new(Mutex::new(StreamCapture::default()));
@@ -1254,9 +1475,14 @@ mod tests {
         let stdout_task = tokio::spawn(async { Err(io::Error::other("read failed")) });
         let stderr_task = tokio::spawn(async { Ok(()) });
 
-        let (stdout, stderr) =
-            drain_streams_best_effort(stdout_task, stderr_task, &stdout_capture, &stderr_capture)
-                .await;
+        let (stdout, stderr) = drain_streams_best_effort(
+            stdout_task,
+            stderr_task,
+            &stdout_capture,
+            &stderr_capture,
+            drain_timeout,
+        )
+        .await;
         let capture = bounded_stream_capture(&stdout, &stderr);
 
         assert_eq!(capture.stdout, "partial stdout");

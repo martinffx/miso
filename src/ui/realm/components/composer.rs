@@ -158,6 +158,7 @@ pub struct Composer {
     limit_error: bool,
     plain_text: bool,
     locked: bool,
+    argument_hint: String,
     component: TextArea<'static>,
     theme: UiTheme,
     line_count: usize,
@@ -167,6 +168,7 @@ pub struct Composer {
     cursor_index_hint: Option<usize>,
 }
 
+pub const COMPOSER_ARGUMENT_HINT_ATTR: &str = "miso.composer.argument_hint";
 pub const COMPOSER_LOCKED_ATTR: &str = "miso.composer.locked";
 pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
@@ -278,6 +280,7 @@ impl Composer {
             limit_error: false,
             plain_text: false,
             locked: false,
+            argument_hint: String::new(),
             component: Self::textarea(theme.clone()),
             theme,
             line_count: 1,
@@ -361,6 +364,7 @@ impl Composer {
     }
 
     pub fn clear(&mut self) {
+        self.argument_hint.clear();
         self.limit_error = false;
         self.component = Self::textarea(self.theme.clone());
         self.line_count = 1;
@@ -713,9 +717,11 @@ impl Component for Composer {
         if area.height > 1 {
             frame.render_widget(
                 Paragraph::new(if self.limit_error {
-                    INPUT_LIMIT_ERROR
+                    INPUT_LIMIT_ERROR.to_string()
+                } else if self.argument_hint.is_empty() {
+                    separator
                 } else {
-                    &separator
+                    format!("─ {} ", self.argument_hint)
                 })
                 .style(self.theme.secondary),
                 Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
@@ -754,6 +760,12 @@ impl Component for Composer {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if attr == Attribute::Custom(COMPOSER_ARGUMENT_HINT_ATTR) {
+            if let AttrValue::String(hint) = value {
+                self.argument_hint = sanitize_terminal_text(&hint).replace(['\n', '\r'], " ");
+            }
+            return;
+        }
         if attr == Attribute::Custom(COMPOSER_LOCKED_ATTR) {
             if let AttrValue::Flag(locked) = value {
                 self.locked = locked;
@@ -1437,6 +1449,44 @@ mod tests {
                 .query(Attribute::Custom(tui_realm_textarea::TEXTAREA_STATUS_FMT))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn input_limit_error_takes_priority_over_skill_hint_and_clear_resets_both() {
+        let mut composer = Composer::new();
+        composer.attr(
+            Attribute::Custom(COMPOSER_ARGUMENT_HINT_ATTR),
+            AttrValue::String("<path>".into()),
+        );
+        composer.limit_error = true;
+        let buffer = render_composer_buffer(&mut composer, 60, 3);
+        assert!(buffer_row_string(&buffer, 2).contains(INPUT_LIMIT_ERROR));
+        assert!(!buffer_row_string(&buffer, 2).contains("<path>"));
+        composer.limit_error = false;
+        let buffer = render_composer_buffer(&mut composer, 60, 3);
+        assert!(buffer_row_string(&buffer, 2).contains("<path>"));
+        composer.limit_error = true;
+        composer.clear();
+        assert!(!composer.limit_error);
+        assert!(composer.argument_hint.is_empty());
+    }
+
+    #[test]
+    fn argument_hint_renders_sanitized_without_changing_submission() {
+        let mut composer = Composer::new();
+        composer.attr(
+            Attribute::Custom(COMPOSER_TEXT_ATTR),
+            AttrValue::String("/review ".into()),
+        );
+        composer.attr(
+            Attribute::Custom(COMPOSER_ARGUMENT_HINT_ATTR),
+            AttrValue::String("<path>\u{1b}[31m\nfocus".into()),
+        );
+        let buffer = render_composer_buffer(&mut composer, 30, 3);
+        assert!(buffer_row_string(&buffer, 2).contains("<path> focus"));
+        assert_eq!(composer.current_text(), "/review ");
+        composer.clear();
+        assert!(composer.argument_hint.is_empty());
     }
 
     #[test]

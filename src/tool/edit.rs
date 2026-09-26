@@ -46,7 +46,7 @@ impl EditTool {
         limits: &crate::config::ToolLimits,
     ) -> Result<Self, ToolError> {
         Ok(Self {
-            definition: edit_definition(),
+            definition: edit_definition(limits),
             resolver: WorkspaceResolver::new(root)?,
             source_bytes: limits.edit_source_bytes,
             result_bytes: limits.edit_result_bytes,
@@ -54,10 +54,13 @@ impl EditTool {
     }
 }
 
-pub(crate) fn edit_definition() -> ToolDefinition {
+pub(crate) fn edit_definition(limits: &crate::config::ToolLimits) -> ToolDefinition {
     ToolDefinition {
         name: "edit".into(),
-        description: "Replace exact text in a UTF-8 workspace file.".into(),
+        description: format!(
+            "Replace exact text in a UTF-8 workspace file (source at most {} bytes; result at most {} bytes).",
+            limits.edit_source_bytes, limits.edit_result_bytes
+        ),
         eligibility: ToolEligibility::NonPlanModes,
         parameters: json!({
             "type": "object",

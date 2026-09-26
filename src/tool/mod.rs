@@ -4,6 +4,7 @@ mod edit;
 pub mod protocol;
 mod read;
 mod scheduler;
+mod skill;
 mod workspace;
 mod write;
 
@@ -17,6 +18,7 @@ pub use protocol::{
 pub(crate) use read::ReadArguments;
 pub use read::ReadTool;
 pub(crate) use scheduler::{Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation};
+pub use skill::SkillTool;
 pub(crate) use workspace::{ResolvedPath, WorkspaceResolver};
 pub use write::WriteTool;
 
@@ -27,10 +29,18 @@ pub fn file_tools(
     root: impl AsRef<std::path::Path>,
     limits: &crate::config::ToolLimits,
 ) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
+    file_tools_with_read_roots(root, limits, &[])
+}
+
+pub fn file_tools_with_read_roots(
+    root: impl AsRef<std::path::Path>,
+    limits: &crate::config::ToolLimits,
+    read_roots: &[std::path::PathBuf],
+) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
     let root = root.as_ref();
     Ok(vec![
-        std::sync::Arc::new(ReadTool::new(root)?),
-        std::sync::Arc::new(WriteTool::new(root)?),
+        std::sync::Arc::new(ReadTool::with_read_roots(root, limits, read_roots)?),
+        std::sync::Arc::new(WriteTool::with_limits(root, limits)?),
         std::sync::Arc::new(EditTool::new(root, limits)?),
     ])
 }
@@ -39,6 +49,106 @@ pub fn file_tools(
 mod builtin_tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn configured_read_limits_control_schema_defaults_and_source() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("file"), "one\ntwo\nthree").unwrap();
+        let limits = crate::config::ToolLimits {
+            read_lines: 1,
+            read_source_bytes: 13,
+            ..Default::default()
+        };
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(file_tools(root.path(), &limits).unwrap())
+            .unwrap();
+        assert!(
+            registry
+                .lookup("read", &json!({"path":"file","limit":2}), "plan")
+                .is_err()
+        );
+        let tool = registry
+            .lookup("read", &json!({"path":"file"}), "plan")
+            .unwrap();
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move { tool.execute(json!({"path":"file"}), context).await });
+        let gate = runtime.requests.recv().await.unwrap();
+        assert_eq!(gate.request.arguments["limit"], 1);
+        gate.decision.send(Ok(())).unwrap();
+        assert_eq!(
+            task.await.unwrap().unwrap().text,
+            "1: one\n... [truncated; use offset 2]"
+        );
+        std::fs::write(root.path().join("file"), "x".repeat(14)).unwrap();
+        let tool = registry
+            .lookup("read", &json!({"path":"file"}), "plan")
+            .unwrap();
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move { tool.execute(json!({"path":"file"}), context).await });
+        runtime
+            .requests
+            .recv()
+            .await
+            .unwrap()
+            .decision
+            .send(Ok(()))
+            .unwrap();
+        assert!(
+            matches!(task.await.unwrap(), Err(ToolError::Failure { code, .. }) if code == "too_large")
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_read_output_and_line_limits_preserve_utf8() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("file"), "éééé\nnext").unwrap();
+        for budget in [1, 7, 40, 100] {
+            let limits = crate::config::ToolLimits {
+                read_output_bytes: budget,
+                read_line_chars: 2,
+                ..Default::default()
+            };
+            let tool = file_tools(root.path(), &limits).unwrap().remove(0);
+            let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+            let task =
+                tokio::spawn(async move { tool.execute(json!({"path":"file"}), context).await });
+            runtime
+                .requests
+                .recv()
+                .await
+                .unwrap()
+                .decision
+                .send(Ok(()))
+                .unwrap();
+            let text = task.await.unwrap().unwrap().text;
+            assert!(text.len() <= budget, "{budget}: {text}");
+            if budget == 100 {
+                assert!(text.contains("1: éé... [line truncated]"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn configured_write_limit_rejects_utf8_bytes_before_mutation() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("file"), "old").unwrap();
+        let limits = crate::config::ToolLimits {
+            write_content_bytes: 3,
+            ..Default::default()
+        };
+        let tool = file_tools(root.path(), &limits).unwrap().remove(1);
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        assert!(
+            matches!(tokio::time::timeout(std::time::Duration::from_millis(100), tool.execute(json!({"path":"file", "content":"éé"}), context)).await.expect("oversize writes must reject before gate"),
+            Err(ToolError::Failure { code, .. }) if code == "invalid_arguments")
+        );
+        assert!(runtime.requests.recv().await.is_none());
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("file")).unwrap(),
+            "old"
+        );
+    }
 
     #[tokio::test]
     async fn file_group_preserves_order_and_mutations_wait_for_permission() {

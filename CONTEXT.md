@@ -81,6 +81,18 @@ _Avoid_: User Turn, Session history, Provider request.
 A supported `AGENTS.md` file, discovered once at startup from global or Project locations. Instruction File contents are appended to the active Mode Prompt to form provider-facing System Context.
 _Avoid_: Prompt, Session Turn, durable history.
 
+**Skill**:
+A named instruction package discovered from a `SKILL.md` file and its containing directory. Loaded instructions become ordinary Session history and do not change the active Mode or tool permissions.
+_Avoid_: Instruction File, Mode, plugin.
+
+**Skill Catalog**:
+The immutable startup collection of effective skill metadata, canonical directories, blocked names, and discovery diagnostics, shared by the UI and Agent.
+_Avoid_: Active skills, body cache.
+
+**Skill Invocation**:
+A request to load a Skill through the `skill` tool, owned by the User Turn or Assistant Turn that requested it.
+_Avoid_: Mode switch, prompt replacement.
+
 **Config**:
 The user-controlled startup configuration that selects product behavior such as Provider, Model, Mode, Theme, and log level.
 _Avoid_: Session state, auth state.

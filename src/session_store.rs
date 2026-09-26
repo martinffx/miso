@@ -302,6 +302,28 @@ mod tests {
     }
 
     #[test]
+    fn skill_results_round_trip_without_an_installed_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("store"), project());
+        let mut value = serde_json::to_value(session_record(Utc::now())).unwrap();
+        value["session"]["turns"][0]["User"]["items"][0] = serde_json::json!({
+            "text":"/review @src", "skill_request":{"name":"review", "arguments":"@src"}
+        });
+        value["session"]["turns"][0]["User"]["tool_items"] = serde_json::json!([{
+            "format":"miso-tool-v1", "id":Uuid::new_v4(), "name":"skill", "call_id":"skill_1",
+            "provider_item_id":null, "status":"Completed", "input":"{\"name\":\"review\"}",
+            "output":{"status":"completed", "code":null, "message":null, "output":{
+                "text":"Stored instructions", "data":{"name":"review", "base_directory":"/deleted/skills/review", "arguments":"@src"}
+            }}
+        }]);
+        let record: SessionRecord = serde_json::from_value(value).unwrap();
+        store.write(&record).unwrap();
+        let replay = store.read(record.id).unwrap();
+        assert_eq!(replay.session.turns(), record.session.turns());
+        replay.session.validate().unwrap();
+    }
+
+    #[test]
     fn todo_storage_preserves_content_order_and_accepts_boundaries() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
