@@ -112,4 +112,30 @@ mod tests {
         assert!(drain.events.is_empty());
         assert!(drain.disconnected);
     }
+    #[test]
+    fn questionnaire_completion_and_next_presentation_keep_snapshot_order() {
+        use crate::agent::protocol::{QuestionEvent, QuestionId};
+        let (tx, rx) = mpsc::channel(8);
+        let session = Session::default();
+        let id = QuestionId {
+            session_id: session.id(),
+            tool_item_id: uuid::Uuid::new_v4(),
+        };
+        let next = QuestionId {
+            tool_item_id: uuid::Uuid::new_v4(),
+            ..id
+        };
+        let request = serde_json::from_value(serde_json::json!({"questions":[{"id":"a", "question":"Which?", "options":[{"label":"One"}]}]})).unwrap();
+        let expected = vec![
+            AgentEvent::SessionSnapshot(session.clone()),
+            AgentEvent::Question(QuestionEvent::Completed { id }),
+            AgentEvent::Question(QuestionEvent::Presented { id: next, request }),
+            AgentEvent::SessionSnapshot(session),
+        ];
+        for event in &expected {
+            tx.try_send(event.clone()).unwrap();
+        }
+        let mut source = AgentEventSource::new(rx);
+        assert_eq!(source.drain_ready().events, expected);
+    }
 }

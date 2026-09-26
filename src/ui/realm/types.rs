@@ -10,6 +10,7 @@ pub enum Id {
     Activity,
     Composer,
     Approval,
+    Question,
     Stream,
     Status,
     GlobalEvents,
@@ -18,6 +19,7 @@ pub enum Id {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
     SubmitComposer(String),
+    QuestionReply(crate::agent::protocol::QuestionResponse),
     ApprovalDecide(usize, bool),
     ApprovalConfirm,
     ComposerChanged(usize),

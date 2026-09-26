@@ -168,6 +168,24 @@ impl ToolItem {
 
     fn validate_result(&self) -> Result<(), SessionValidationError> {
         use crate::tool::ToolStatus;
+        let approval_required = matches!(
+            self.status,
+            ToolItemStatus::AwaitingApproval | ToolItemStatus::Approved | ToolItemStatus::Denied
+        );
+        let canonical_required = approval_required
+            || self.approval.is_some()
+            || (self.provider_item_id.is_some()
+                && matches!(
+                    self.status,
+                    ToolItemStatus::Running
+                        | ToolItemStatus::Completed
+                        | ToolItemStatus::Interrupted
+                ));
+        if (approval_required && self.approval.is_none())
+            || (canonical_required && self.canonical_arguments.is_none())
+        {
+            return Err(SessionValidationError::InvalidToolLifecycle);
+        }
         let expected = match self.status {
             ToolItemStatus::Pending
             | ToolItemStatus::AwaitingApproval
@@ -182,11 +200,21 @@ impl ToolItem {
         match (expected, &self.output) {
             (None, None) => {}
             (Some(expected), Some(result)) => {
-                if result.status != expected
-                    || (expected == ToolStatus::Completed && result.output.is_none())
-                    || (expected == ToolStatus::Failed
-                        && (result.code.is_none() || result.message.is_none()))
-                {
+                let valid_fields = match result.status {
+                    ToolStatus::Completed => {
+                        result.output.is_some() && result.code.is_none() && result.message.is_none()
+                    }
+                    ToolStatus::Failed => {
+                        result.output.is_none() && result.code.is_some() && result.message.is_some()
+                    }
+                    ToolStatus::Denied => {
+                        result.output.is_none() && result.code.is_none() && result.message.is_some()
+                    }
+                    ToolStatus::Cancelled | ToolStatus::Interrupted => {
+                        result.code.is_none() && result.message.is_none()
+                    }
+                };
+                if result.status != expected || !valid_fields {
                     return Err(SessionValidationError::InvalidToolLifecycle);
                 }
             }
@@ -2527,10 +2555,18 @@ mod tests {
 
     #[test]
     fn validate_accepts_denial_for_any_tool() {
-        let (_, item) = tool_item(
+        let (_, mut item) = tool_item(
             ToolItemStatus::Denied,
             Some(r#"{"status":"denied","message":"no"}"#),
         );
+        let Item::Tool(tool) = &mut item else {
+            unreachable!()
+        };
+        tool.canonical_arguments = Some(serde_json::json!({}));
+        tool.approval = Some(crate::tool::ToolApproval {
+            title: "approve".into(),
+            details: serde_json::json!({}),
+        });
         let session = Session {
             turns: vec![assistant_turn(TurnStatus::Finalized, vec![item])],
             ..Session::default()
@@ -2627,6 +2663,12 @@ mod tests {
             .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
             .unwrap();
 
+        session
+            .prepare_provider_tool(
+                tool_id,
+                crate::tool::GateRequest::new(serde_json::json!({})),
+            )
+            .unwrap();
         session.start_provider_tool_item(tool_id).unwrap();
         session
             .settle_provider_tool(
@@ -2704,6 +2746,9 @@ mod tests {
         session.start_assistant_turn();
         let first = session
             .append_provider_tool_call("fc_1", "call_1", "read", "first")
+            .unwrap();
+        session
+            .prepare_provider_tool(first, crate::tool::GateRequest::new(serde_json::json!({})))
             .unwrap();
         session.start_provider_tool_item(first).unwrap();
         session
@@ -3377,6 +3422,86 @@ mod common_tool_tests {
                 .is_err()
         );
         assert_eq!(session, before);
+    }
+
+    #[test]
+    fn malformed_approval_facts_are_rejected() {
+        for status in [
+            ToolItemStatus::AwaitingApproval,
+            ToolItemStatus::Approved,
+            ToolItemStatus::Running,
+            ToolItemStatus::Denied,
+        ] {
+            for missing_approval in [false, true] {
+                if status == ToolItemStatus::Running && !missing_approval {
+                    continue;
+                }
+                let mut session = Session::default();
+                session.start_assistant_turn();
+                let id = session
+                    .append_provider_tool_call("p", "c", "runtime", "{}")
+                    .unwrap();
+                let tool = session.provider_tool_item_mut(id).unwrap();
+                tool.status = status;
+                tool.canonical_arguments = (!missing_approval).then(|| json!({}));
+                tool.approval = missing_approval.then(|| ToolApproval {
+                    title: "approve".into(),
+                    details: json!({}),
+                });
+                if status == ToolItemStatus::Denied {
+                    tool.output = Some(ToolResult::from_execution(
+                        Err(ToolError::denied("no")),
+                        false,
+                    ));
+                }
+                assert!(
+                    session.validate().is_err(),
+                    "{status:?}, missing canonical: {missing_approval}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn contradictory_terminal_result_fields_are_rejected_atomically() {
+        for status in [
+            crate::tool::ToolStatus::Completed,
+            crate::tool::ToolStatus::Failed,
+            crate::tool::ToolStatus::Denied,
+            crate::tool::ToolStatus::Cancelled,
+            crate::tool::ToolStatus::Interrupted,
+        ] {
+            let mut session = Session::default();
+            session.start_assistant_turn();
+            let id = session
+                .append_provider_tool_call("p", "c", "runtime", "{}")
+                .unwrap();
+            let mut request = GateRequest::new(json!({}));
+            request.approval = Some(ToolApproval {
+                title: "approve".into(),
+                details: json!({}),
+            });
+            session.prepare_provider_tool(id, request).unwrap();
+            if !matches!(
+                status,
+                crate::tool::ToolStatus::Denied | crate::tool::ToolStatus::Cancelled
+            ) {
+                session.approve_provider_tool(id).unwrap();
+                session.start_provider_tool_item(id).unwrap();
+            }
+            let before = session.clone();
+            let result = ToolResult {
+                status,
+                output: Some("misleading success".into()),
+                code: Some("failure".into()),
+                message: Some("failed".into()),
+            };
+            assert!(
+                session.settle_provider_tool(id, result).is_err(),
+                "{status:?}"
+            );
+            assert_eq!(session, before);
+        }
     }
 
     #[test]

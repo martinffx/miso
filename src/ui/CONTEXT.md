@@ -49,6 +49,10 @@ _Avoid_: Event card, tool output.
 The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
+**Question Draft**:
+The user's local choices and per-choice notes in a Questionnaire. Recording an answer with Enter retains it as a draft until the whole batch is submitted. Dismissal discards every draft in the batch.
+_Avoid_: Tool Answer, User Item, durable history.
+
 **File Reference**:
 A visible `@`-prefixed workspace-relative path in user-authored text, such as `@src/main.rs`. The Composer picker inserts File References, and submitting one requests bounded file context for its User Turn.
 Paths containing whitespace are represented as quoted File References, such as `@"path with space.rs"`.

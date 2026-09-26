@@ -5,6 +5,37 @@ use uuid::Uuid;
 /// Correlates a Composer submission with its durable acceptance.
 pub type SubmissionId = Uuid;
 
+/// Identifies a questionnaire independently of the currently displayed Session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuestionId {
+    pub session_id: Uuid,
+    pub tool_item_id: ItemId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionResponse {
+    pub id: QuestionId,
+    pub reply: crate::agent::question::QuestionReply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionEvent {
+    Presented {
+        id: QuestionId,
+        request: crate::agent::question::QuestionRequest,
+    },
+    Completed {
+        id: QuestionId,
+    },
+    Withdrawn {
+        id: QuestionId,
+    },
+    Failed {
+        id: QuestionId,
+        error: AgentError,
+    },
+}
+
 /// A concise user-context preparation failure safe to send to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparationFailure {
@@ -58,6 +89,7 @@ pub struct ApprovalBatch {
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    QuestionResponse(QuestionResponse),
     /// Append ordinary user input and wake the loop.
     Enqueue {
         submission_id: SubmissionId,
@@ -98,6 +130,7 @@ pub enum Command {
 /// Events sent from the agent to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
+    Question(QuestionEvent),
     /// The full session state, sent on every change.
     SessionSnapshot(Session),
     /// Latest bounded, ephemeral progress from any registered tool.
@@ -110,7 +143,9 @@ pub enum AgentEvent {
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
     /// Submitted text and its preparation state were durably stored.
-    SubmissionAccepted { submission_id: SubmissionId },
+    SubmissionAccepted {
+        submission_id: SubmissionId,
+    },
     /// A submission could not be durably accepted.
     SubmissionFailed {
         submission_id: SubmissionId,
