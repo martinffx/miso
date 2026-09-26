@@ -214,6 +214,14 @@ fn main() -> std::io::Result<()> {
     })?;
     let project_repo_root = project.repo_root().map(std::path::Path::to_path_buf);
     let workspace_root = project.workspace_root(&canonical_launch_cwd).to_path_buf();
+    let catalog = std::sync::Arc::new(miso::agent::definitions::AgentCatalog::load(
+        &config_path,
+        &workspace_root,
+    ));
+    for diagnostic in catalog.diagnostics() {
+        tracing::warn!(agent_file = %diagnostic.path.display(), warning = %diagnostic.message,
+            "skipped agent definition");
+    }
     let shell = miso::agent::shell::resolved_shell();
     let session_store = miso::session_store::SessionStore::from_config_root(
         config_path
@@ -269,6 +277,8 @@ fn main() -> std::io::Result<()> {
             instruction_set,
             workspace_root,
             shell,
+            catalog,
+            auth_path,
         }))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
@@ -315,6 +325,8 @@ struct AppOpts {
     instruction_set: miso::instructions::InstructionSet,
     workspace_root: std::path::PathBuf,
     shell: std::path::PathBuf,
+    catalog: std::sync::Arc<miso::agent::definitions::AgentCatalog>,
+    auth_path: std::path::PathBuf,
 }
 
 async fn run_app(opts: AppOpts) -> std::io::Result<()> {
@@ -328,6 +340,8 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         instruction_set,
         workspace_root,
         shell,
+        catalog,
+        auth_path,
     } = opts;
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
@@ -344,6 +358,8 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         instruction_set,
         workspace_root,
         shell,
+        catalog,
+        auth_path,
     })?;
     tracing::info!("app created, running");
     app.run().await?;

@@ -1,17 +1,20 @@
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use crate::agent::loop_task::agent_task_with_modes_and_shell;
+use crate::agent::definitions::AgentCatalog;
+use crate::agent::loop_task::agent_task_with_subagents;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::types::{CallSettings, Session};
 use crate::config::{Config, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
-use crate::provider::factory::ActiveProvider;
+use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::session_store::{SessionStore, SessionStoreError};
+use crate::tool::ToolRegistry;
 use crate::ui::realm::{
     AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, StartupSelectionMetadata,
 };
@@ -35,6 +38,8 @@ impl MisoApp {
             instruction_set,
             workspace_root,
             shell,
+            catalog,
+            auth_path,
         } = inputs;
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
@@ -50,6 +55,7 @@ impl MisoApp {
         Ok(Self {
             ui: MisoUi {
                 theme,
+                catalog: catalog.clone(),
                 selection_metadata: StartupSelectionMetadata {
                     provider_profile: config.provider.clone(),
                     current_model: config.model.clone(),
@@ -71,6 +77,10 @@ impl MisoApp {
                 workspace_root,
                 shell,
                 config.tools.limits.clone(),
+                catalog,
+                config.provider.clone(),
+                auth_path,
+                config.agents.max_concurrent,
             )?,
         })
     }
@@ -116,10 +126,13 @@ pub struct MisoAppInputs<'a> {
     pub instruction_set: InstructionSet,
     pub workspace_root: PathBuf,
     pub shell: PathBuf,
+    pub catalog: Arc<AgentCatalog>,
+    pub auth_path: PathBuf,
 }
 
 pub struct MisoUi {
     theme: UiTheme,
+    catalog: Arc<AgentCatalog>,
     selection_metadata: StartupSelectionMetadata,
 }
 
@@ -131,9 +144,11 @@ impl MisoUi {
     ) -> io::Result<()> {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
+        let catalog = self.catalog;
         tokio::task::spawn_blocking(move || {
             let mut model =
                 Model::new_with_io(command_sink, agent_events, theme, selection_metadata)?;
+            model.set_agent_catalog(catalog);
             model.run()
         })
         .await
@@ -152,6 +167,10 @@ pub struct MisoAgent {
     workspace_root: PathBuf,
     shell: PathBuf,
     tool_limits: ToolLimits,
+    catalog: Arc<AgentCatalog>,
+    provider_identity: String,
+    auth_path: PathBuf,
+    max_children: usize,
 }
 
 impl MisoAgent {
@@ -170,6 +189,10 @@ impl MisoAgent {
         workspace_root: PathBuf,
         shell: PathBuf,
         tool_limits: ToolLimits,
+        catalog: Arc<AgentCatalog>,
+        provider_identity: String,
+        auth_path: PathBuf,
+        max_children: usize,
     ) -> io::Result<Self> {
         let (session_runtime, mut initial_session) =
             SessionRuntime::start(session_store, startup_mode)
@@ -186,6 +209,10 @@ impl MisoAgent {
             workspace_root,
             shell,
             tool_limits,
+            catalog,
+            provider_identity,
+            auth_path,
+            max_children,
         })
     }
 
@@ -194,20 +221,42 @@ impl MisoAgent {
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
         event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
     ) -> JoinHandle<Result<(), AgentError>> {
-        tokio::spawn(agent_task_with_modes_and_shell(
-            command_rx,
-            event_tx,
-            self.provider,
-            self.initial_settings,
-            self.initial_session,
-            self.session_runtime,
-            self.prompt_modes,
-            self.initial_mode_id,
-            self.instruction_set,
-            self.workspace_root,
-            self.shell,
-            self.tool_limits,
-        ))
+        tokio::spawn(async move {
+            let mut registry = ToolRegistry::default();
+            registry
+                .register_all(
+                    crate::tool::file_tools(&self.workspace_root, &self.tool_limits)
+                        .map_err(|err| AgentError::Config(format!("{err:?}")))?,
+                )
+                .map_err(|err| AgentError::Config(err.to_string()))?;
+            registry
+                .register_all(crate::agent::tools::shell_tools(
+                    self.workspace_root,
+                    self.shell,
+                ))
+                .map_err(|err| AgentError::Config(err.to_string()))?;
+            let provider = Arc::new(self.provider);
+            let providers =
+                ProviderPool::new(&self.provider_identity, provider.clone(), self.auth_path);
+            agent_task_with_subagents(
+                command_rx,
+                event_tx,
+                provider,
+                self.provider_identity,
+                providers,
+                self.initial_settings,
+                self.initial_session,
+                self.session_runtime,
+                self.prompt_modes,
+                self.initial_mode_id,
+                self.instruction_set,
+                Arc::new(registry),
+                self.tool_limits,
+                self.catalog,
+                self.max_children,
+            )
+            .await
+        })
     }
 }
 
@@ -245,6 +294,138 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn app_runtime_advertises_delegation_and_delivers_two_children() {
+        use crate::agent::types::{ResultDeliveryState, Turn, UserMessage};
+        use serde_json::{Value, json};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        let (requests_tx, mut requests_rx) = tokio::sync::mpsc::unbounded_channel();
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                requests_tx.send(body.clone()).unwrap();
+                let root = body["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == "spawn_agent");
+                let continued = body["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["type"] == "function_call_output");
+                let mut events = Vec::new();
+                if root && !continued {
+                    for number in 1..=2 {
+                        let id = format!("child_{number}");
+                        events.push(json!({"type":"response.output_item.added", "item":{
+                            "type":"function_call", "id":id, "call_id":id,
+                            "name":"spawn_agent"
+                        }}));
+                        events.push(json!({"type":"response.output_item.done", "item":{
+                            "type":"function_call", "id":id,
+                            "arguments": json!({"description":format!("Child {number}"),
+                                "prompt":format!("Complete assignment {number}")}).to_string()
+                        }}));
+                    }
+                } else {
+                    events.push(json!({"type":"response.output_text.delta",
+                        "delta":if root { "root continues" } else { "child completed" }}));
+                }
+                events.push(json!({"type":"response.completed"}));
+                let stream = events
+                    .into_iter()
+                    .map(|event| format!("data: {event}\n\n"))
+                    .collect::<String>();
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(stream)
+            })
+            .mount(&server)
+            .await;
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let config = Config {
+            provider: crate::config::OPENAI_API_KEY_PROVIDER.into(),
+            ..Config::default()
+        };
+        let app = MisoApp::new(MisoAppInputs {
+            theme: crate::ui::theme::default_theme(),
+            provider: ActiveProvider::OpenAi(
+                OpenAiProvider::for_api_key_at(SecretValue::from("test"), server.uri()).unwrap(),
+            ),
+            initial_settings: CallSettings::default(),
+            session_store: SessionStore::new(
+                state.path().into(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            ),
+            startup_mode: StartupSessionMode::New,
+            config: &config,
+            prompt_modes: PromptModeRegistry::built_in(),
+            instruction_set: InstructionSet::default(),
+            workspace_root: workspace.path().into(),
+            shell: PathBuf::from("/bin/sh"),
+            catalog: Arc::new(AgentCatalog::default()),
+            auth_path: PathBuf::from("/unused/auth.json"),
+        })
+        .unwrap();
+        let root_id = app.agent.initial_session.id();
+        let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
+        let task = app.agent.spawn(command_rx, event_tx);
+        command_tx
+            .send(Command::Enqueue {
+                submission_id: uuid::Uuid::new_v4(),
+                message: UserMessage::new("Delegate two assignments and continue"),
+            })
+            .unwrap();
+        let first_request =
+            tokio::time::timeout(std::time::Duration::from_secs(5), requests_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(
+            first_request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "spawn_agent"),
+            "app must advertise delegation"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut completed_children = std::collections::HashSet::new();
+            let mut delivered = false;
+            while let Some(event) = event_rx.recv().await {
+                if let AgentEvent::SessionEvent { session_id, event, .. } = event
+                    && let AgentEvent::SessionSnapshot(session) = *event {
+                    if session_id != root_id && session.delegation().is_some_and(|d| d.outcome.is_some()) {
+                        completed_children.insert(session_id);
+                    }
+                    if session_id == root_id {
+                        let results = session.turns().iter().filter(|turn| matches!(turn,
+                            Turn::Assistant(turn) if turn.attribution.as_ref().is_some_and(|result|
+                                result.delivery == ResultDeliveryState::Accepted))).count();
+                        let continued = session.turns().iter().any(|turn| matches!(turn,
+                            Turn::Assistant(turn) if turn.response_text().contains("root continues")));
+                        delivered |= results == 2 && continued;
+                    }
+                }
+                if completed_children.len() == 2 && delivered { break; }
+            }
+            assert_eq!(completed_children.len(), 2);
+            assert!(delivered);
+        }).await.expect("app must finish both delegated assignments");
+        command_tx.send(Command::Shutdown).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while event_rx.recv().await.is_some() {}
+            task.await.unwrap().unwrap();
+        })
+        .await
+        .expect("app shutdown must join the runtime");
+    }
+
     #[test]
     fn nested_git_startup_scopes_tools_and_picker_to_the_whole_worktree() {
         let workspace = tempfile::tempdir().unwrap();
@@ -280,6 +461,8 @@ mod tests {
             instruction_set: InstructionSet::default(),
             workspace_root,
             shell: PathBuf::from("/bin/sh"),
+            catalog: Arc::new(AgentCatalog::default()),
+            auth_path: PathBuf::from("/unused/auth.json"),
         })
         .unwrap();
 
@@ -332,6 +515,8 @@ mod tests {
             instruction_set: InstructionSet::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
             shell: PathBuf::from("/bin/sh"),
+            catalog: Arc::new(AgentCatalog::default()),
+            auth_path: PathBuf::from("/unused/auth.json"),
         })
         .unwrap();
 
@@ -384,6 +569,8 @@ mod tests {
             instruction_set: InstructionSet::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
             shell: PathBuf::from("/bin/sh"),
+            catalog: Arc::new(AgentCatalog::default()),
+            auth_path: PathBuf::from("/unused/auth.json"),
         })
         .unwrap();
 
@@ -425,6 +612,10 @@ mod tests {
             PathBuf::from("/tmp/projects/miso"),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            Arc::new(AgentCatalog::default()),
+            crate::config::OPENAI_API_KEY_PROVIDER.into(),
+            PathBuf::from("/unused/auth.json"),
+            4,
         )
         .unwrap();
 
@@ -456,6 +647,10 @@ mod tests {
             PathBuf::from("/tmp/projects/miso"),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            Arc::new(AgentCatalog::default()),
+            crate::config::OPENAI_API_KEY_PROVIDER.into(),
+            PathBuf::from("/unused/auth.json"),
+            4,
         )
         .unwrap();
 
@@ -485,6 +680,10 @@ mod tests {
             PathBuf::from("/tmp/projects/miso"),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            Arc::new(AgentCatalog::default()),
+            crate::config::OPENAI_API_KEY_PROVIDER.into(),
+            PathBuf::from("/unused/auth.json"),
+            4,
         )
         .unwrap();
 
@@ -509,6 +708,10 @@ mod tests {
             workspace_root.clone(),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            Arc::new(AgentCatalog::default()),
+            crate::config::OPENAI_API_KEY_PROVIDER.into(),
+            PathBuf::from("/unused/auth.json"),
+            4,
         )
         .unwrap();
 

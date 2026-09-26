@@ -127,9 +127,14 @@ impl SessionRuntime {
         &mut self,
         prepared: PreparedSessionRecovery,
     ) -> Result<Session, SessionRuntimeError> {
-        let PreparedSessionRecovery { record, recovery } = prepared;
+        let PreparedSessionRecovery {
+            record,
+            mut recovery,
+        } = prepared;
         ensure_root(&record.session)?;
-        self.recover_children(record.id)?;
+        for child in self.recover_children(record.id)? {
+            recovery.session.import_child_result(&child.session);
+        }
         if recovery.session != record.session {
             self.store
                 .checkpoint_recovery(&record, recovery.session.clone())?;
@@ -209,15 +214,19 @@ fn start_from_record(
     record: SessionRecord,
 ) -> Result<(SessionRuntime, Session), SessionRuntimeError> {
     ensure_root(&record.session)?;
-    let recovery = recover_startup_session(record.session.clone());
-    if recovery.session != record.session {
-        store.checkpoint_recovery(&record, recovery.session.clone())?;
-    }
+    let mut recovery = recover_startup_session(record.session.clone());
     let runtime = SessionRuntime {
         store,
         active_record: Some(ActiveRecord::from_record(&record)),
     };
-    runtime.recover_children(record.id)?;
+    for child in runtime.recover_children(record.id)? {
+        recovery.session.import_child_result(&child.session);
+    }
+    if recovery.session != record.session {
+        runtime
+            .store
+            .checkpoint_recovery(&record, recovery.session.clone())?;
+    }
     Ok((runtime, recovery.session))
 }
 
@@ -259,6 +268,7 @@ fn durable_session(session: &Session) -> Session {
 }
 
 fn recover_startup_session(mut session: Session) -> SessionRecovery {
+    session.revert_child_results();
     session.recover_submitting_user_turns();
     let _ = session.recover_open_tool_response_turns();
     session.recover_materializing_user_turns();
@@ -439,7 +449,11 @@ mod tests {
             Some(ToolItemStatus::Cancelled)
         );
         assert_eq!(store.read(terminal.id).unwrap(), terminal);
-        assert_eq!(resumed, root.session);
+        assert_eq!(
+            &resumed.turns()[..root.session.turns().len()],
+            root.session.turns()
+        );
+        assert_eq!(resumed.turns().len(), root.session.turns().len() + 2);
         let bytes = std::fs::read(store.session_path(unfinished.id)).unwrap();
         SessionRuntime::start(store.clone(), StartupSessionMode::Resume(root.id)).unwrap();
         assert_eq!(
@@ -502,6 +516,53 @@ mod tests {
         runtime.persist(&child).unwrap();
         assert_eq!(store.read(child.id()).unwrap().session, child);
         assert_eq!(runtime.recover_children(parent).unwrap()[0].session, child);
+    }
+
+    #[test]
+    fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(temp.path().to_path_buf(), project());
+        let parent = record_for(finalized_session("launch"), Utc::now());
+        let mut child = record_for(delegated(Session::new(), parent.id), Utc::now());
+        child.session.delegation_mut().unwrap().outcome = Some(RunOutcome::Completed {
+            response: "child answer".into(),
+        });
+        store.write(&parent).unwrap();
+        store.write(&child).unwrap();
+        for _ in 0..2 {
+            let (_, recovered) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::Resume(parent.id))
+                    .unwrap();
+            let imported: Vec<_> = recovered
+                .turns()
+                .iter()
+                .filter_map(|t| match t {
+                    Turn::Assistant(t) => t.attribution(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(imported.len(), 1);
+            assert_eq!(imported[0].child_session_id, child.id);
+            assert_eq!(
+                imported[0].delivery,
+                crate::agent::types::ResultDeliveryState::Pending
+            );
+        }
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(parent.id)).unwrap();
+        session.select_child_results(true);
+        runtime.persist(&session).unwrap();
+        let (mut runtime, mut recovered) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(parent.id)).unwrap();
+        assert!(recovered.has_pending_child_results());
+        assert!(!recovered.has_submitting_child_results());
+        recovered.select_child_results(true);
+        recovered.accept_child_results();
+        runtime.persist(&recovered).unwrap();
+        let (_, accepted) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(parent.id)).unwrap();
+        assert!(!accepted.has_pending_child_results());
+        assert_eq!(accepted.turns(), recovered.turns());
     }
 
     #[test]

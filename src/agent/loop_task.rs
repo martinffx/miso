@@ -294,6 +294,7 @@ struct RootSubagents {
     binding: SharedSpawnBinding,
     provider: String,
     cancel_pending: bool,
+    wake_pending: bool,
 }
 impl RootSubagents {
     fn new(id: uuid::Uuid, provider: String, factory: CoordinatorFactory) -> Self {
@@ -305,6 +306,7 @@ impl RootSubagents {
             binding: Arc::new(RwLock::new(None)),
             provider,
             cancel_pending: false,
+            wake_pending: false,
         }
     }
     async fn refresh(
@@ -327,9 +329,6 @@ impl RootSubagents {
             let (owner, events) = (self.factory)(session.id());
             self.owner = Some(owner);
             self.events = events;
-        }
-        if self.cancel_pending {
-            self.drain().await?;
         }
         *self.binding.write().expect("spawn binding poisoned") = Some(SpawnBinding {
             handle: self.owner.as_ref().expect("coordinator owner").handle(),
@@ -369,6 +368,7 @@ impl RootSubagents {
 fn signal_child_cancellation(subagents: &mut Option<RootSubagents>) -> Result<(), AgentError> {
     if let Some(children) = subagents {
         children.cancel_pending = true;
+        children.wake_pending = false;
         children
             .owner
             .as_ref()
@@ -378,9 +378,18 @@ fn signal_child_cancellation(subagents: &mut Option<RootSubagents>) -> Result<()
     Ok(())
 }
 
-async fn drain_children(subagents: &mut Option<RootSubagents>) -> Result<(), AgentError> {
+async fn drain_children(
+    subagents: &mut Option<RootSubagents>,
+    session: &mut Session,
+    runtime: &mut SessionRuntime,
+    events: &mpsc::Sender<AgentEvent>,
+) -> Result<(), AgentError> {
     if let Some(children) = subagents {
         children.drain().await?;
+        children.wake_pending = false;
+        while let Ok(event) = children.events.try_recv() {
+            forward_child_event(event, events, session, runtime).await?;
+        }
     }
     Ok(())
 }
@@ -430,6 +439,7 @@ async fn route_command(
         && let Some(children) = subagents
     {
         children.cancel_pending = true;
+        children.wake_pending = false;
         if let Err(error) = children
             .owner
             .as_ref()
@@ -442,7 +452,34 @@ async fn route_command(
     Some(command)
 }
 
-async fn forward_child_event(event: ChildEvent, events: &mpsc::Sender<AgentEvent>) {
+async fn forward_child_event(
+    event: ChildEvent,
+    events: &mpsc::Sender<AgentEvent>,
+    parent: &mut Session,
+    runtime: &mut SessionRuntime,
+) -> Result<bool, AgentError> {
+    let mut wake = false;
+    if let ChildEvent::Finished {
+        delegating_session_id,
+        result: Ok(child),
+        ..
+    } = &event
+        && *delegating_session_id == parent.id()
+        && parent.import_child_result(child)
+    {
+        persist_required(runtime, parent, events).await?;
+        let _ = send_snapshot(events, parent).await;
+        wake = child.delegation().is_some_and(|metadata| {
+            matches!(
+                metadata.outcome,
+                Some(
+                    crate::agent::types::RunOutcome::Completed { .. }
+                        | crate::agent::types::RunOutcome::Failed { .. }
+                )
+            )
+        });
+    }
+
     let (root_session_id, session_id, event) = match event {
         ChildEvent::Event {
             delegating_session_id,
@@ -469,6 +506,21 @@ async fn forward_child_event(event: ChildEvent, events: &mpsc::Sender<AgentEvent
             event: Box::new(event),
         })
         .await;
+    Ok(wake)
+}
+
+async fn events_send_child_snapshot(
+    events: &mpsc::Sender<AgentEvent>,
+    root: uuid::Uuid,
+    child: Session,
+) -> Result<(), mpsc::error::SendError<AgentEvent>> {
+    events
+        .send(AgentEvent::SessionEvent {
+            root_session_id: root,
+            session_id: child.id(),
+            event: Box::new(AgentEvent::SessionSnapshot(child)),
+        })
+        .await
 }
 
 /// Run one fresh delegated assignment, returning only after its terminal outcome is durable.
@@ -600,6 +652,12 @@ async fn run_agent_loop<P: Provider>(
 
     let mut displayed_batch = None;
     loop {
+        if subagents.as_ref().is_some_and(|children| children.cancel_pending) {
+            drain_children(&mut subagents, &mut session, &mut session_runtime, &event_tx).await?;
+        }
+        if subagents.as_ref().is_some_and(|children| children.wake_pending) {
+            allow_startup_call = true;
+        }
         if let Some(children) = subagents.as_mut() {
             let mode = prompt_modes.get(&active_mode_id).expect("validated prompt mode").clone();
             let context = LaunchContext {
@@ -752,7 +810,10 @@ async fn run_agent_loop<P: Provider>(
                         }
                     }
             child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
-                if let Some(event) = child_event { forward_child_event(event, &event_tx).await; }
+                if let Some(event) = child_event {
+                    let wake = forward_child_event(event, &event_tx, &mut session, &mut session_runtime).await?;
+                    subagents.as_mut().expect("child coordinator").wake_pending |= wake;
+                }
                 continue;
             }
                     scheduler_event = scheduler.next_event() => {
@@ -808,7 +869,10 @@ async fn run_agent_loop<P: Provider>(
                     return Ok(());
                 }
             child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
-                if let Some(event) = child_event { forward_child_event(event, &event_tx).await; }
+                if let Some(event) = child_event {
+                    let wake = forward_child_event(event, &event_tx, &mut session, &mut session_runtime).await?;
+                    subagents.as_mut().expect("child coordinator").wake_pending |= wake;
+                }
                 continue;
             }
                 cmd = command_rx.recv() => cmd,
@@ -961,7 +1025,10 @@ async fn run_agent_loop<P: Provider>(
                 }
             }
             child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
-                if let Some(event) = child_event { forward_child_event(event, &event_tx).await; }
+                if let Some(event) = child_event {
+                    let wake = forward_child_event(event, &event_tx, &mut session, &mut session_runtime).await?;
+                    subagents.as_mut().expect("child coordinator").wake_pending |= wake;
+                }
                 continue;
             }
             scheduler_event = scheduler.next_event(), if !scheduler.is_idle() => {
@@ -1001,6 +1068,13 @@ async fn run_agent_loop<P: Provider>(
     Ok(())
     }.await;
 
+    drain_children(
+        &mut subagents,
+        &mut session,
+        &mut session_runtime,
+        &event_tx,
+    )
+    .await?;
     if let Some(children) = subagents.take() {
         children.shutdown().await?;
     }
@@ -1115,6 +1189,20 @@ async fn prepare_activated_session(
     tool_limits: &ToolLimits,
     allow_startup_call: &mut bool,
 ) -> Result<bool, AgentError> {
+    if session.delegation().is_none() && !session.turns().is_empty() {
+        for record in session_runtime
+            .store()
+            .children(session.id())
+            .map_err(|error| AgentError::Other(error.to_string()))?
+        {
+            if events_send_child_snapshot(event_tx, session.id(), record.session)
+                .await
+                .is_err()
+            {
+                return Ok(false);
+            }
+        }
+    }
     *allow_startup_call = has_user_turn_provider_start(session);
     let Some(turn_id) = session.pending_user_turn_id() else {
         return Ok(true);
@@ -1384,6 +1472,14 @@ async fn wait_for_stream_start<P: Provider>(
             return Ok(StartupAction::Shutdown);
         }
     }
+    session.select_child_results(session.has_submitting_user_turn());
+    if let Some(children) = subagents {
+        children.wake_pending = false;
+    }
+    persist_required(session_runtime, session, event_tx).await?;
+    if !send_snapshot(event_tx, session).await {
+        return Ok(StartupAction::Shutdown);
+    }
     let startup_mode = prompt_modes
         .get(active_mode_id)
         .ok_or_else(|| AgentError::Config(format!("unsupported mode '{active_mode_id}'")))?;
@@ -1449,6 +1545,7 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::Cancel) => {
+                        session.revert_child_results();
                         drop(startup);
                         restore_cancelled_materialization(session, session_runtime, event_tx, materialization).await?;
                         cancel_and_drain_scheduler(
@@ -1477,6 +1574,7 @@ async fn wait_for_stream_start<P: Provider>(
                     }
                     Some(Command::Shutdown) => return Ok(StartupAction::Shutdown),
                     Some(Command::NewSession) => {
+                        session.revert_child_results();
                         drop(startup);
                         signal_child_cancellation(subagents)?;
                         cancel_and_drain_scheduler(
@@ -1496,7 +1594,7 @@ async fn wait_for_stream_start<P: Provider>(
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
-                        drain_children(subagents).await?;
+                        drain_children(subagents, session, session_runtime, event_tx).await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
                         *allow_startup_call = false;
                         if !send_snapshot(event_tx, session).await {
@@ -1542,6 +1640,7 @@ async fn wait_for_stream_start<P: Provider>(
                                 continue;
                             }
                         };
+                        session.revert_child_results();
                         drop(startup);
                         signal_child_cancellation(subagents)?;
                         cancel_and_drain_scheduler(
@@ -1561,7 +1660,7 @@ async fn wait_for_stream_start<P: Provider>(
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
-                        drain_children(subagents).await?;
+                        drain_children(subagents, session, session_runtime, event_tx).await?;
             let mut next_session = prepared_runtime
                             .activate_switch(prepared_recovery)
                             .map_err(|err| AgentError::Other(err.to_string()))?;
@@ -1587,7 +1686,10 @@ async fn wait_for_stream_start<P: Provider>(
                 }
             }
             child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
-                if let Some(event) = child_event { forward_child_event(event, event_tx).await; }
+                if let Some(event) = child_event {
+                    let wake = forward_child_event(event, event_tx, session, session_runtime).await?;
+                    subagents.as_mut().expect("child coordinator").wake_pending |= wake;
+                }
             }
             stream = &mut startup => {
                 if continuation_start {
@@ -1778,6 +1880,7 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::Cancel => {
+            session.revert_child_results();
             let had_materialization = restore_cancelled_materialization(
                 session,
                 session_runtime,
@@ -1809,6 +1912,7 @@ async fn process_idle_command(
         }
         Command::Shutdown => Ok(IdleAction::Shutdown),
         Command::NewSession => {
+            session.revert_child_results();
             signal_child_cancellation(subagents)?;
             cancel_and_drain_scheduler(
                 session,
@@ -1823,7 +1927,7 @@ async fn process_idle_command(
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
             }
-            drain_children(subagents).await?;
+            drain_children(subagents, session, session_runtime, event_tx).await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
             if !send_approval_batch(event_tx, None).await {
@@ -1874,6 +1978,7 @@ async fn process_idle_command(
                     return Ok(IdleAction::Continue);
                 }
             };
+            session.revert_child_results();
             signal_child_cancellation(subagents)?;
             cancel_and_drain_scheduler(
                 session,
@@ -1888,7 +1993,7 @@ async fn process_idle_command(
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
             }
-            drain_children(subagents).await?;
+            drain_children(subagents, session, session_runtime, event_tx).await?;
             let mut next_session = prepared_runtime
                 .activate_switch(prepared_recovery)
                 .map_err(|err| AgentError::Other(err.to_string()))?;
@@ -2012,6 +2117,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::Cancel) => {
+            session.revert_child_results();
             restore_cancelled_materialization(session, session_runtime, event_tx, materialization)
                 .await?;
             cancel_and_drain_scheduler(
@@ -2042,6 +2148,7 @@ async fn process_stream_command(
             emit_snapshot: true,
         }),
         Some(Command::NewSession) => {
+            session.revert_child_results();
             signal_child_cancellation(subagents)?;
             cancel_and_drain_scheduler(
                 session,
@@ -2058,7 +2165,7 @@ async fn process_stream_command(
                 session.interrupt_assistant_turn();
             }
             persist_required(session_runtime, session, event_tx).await?;
-            drain_children(subagents).await?;
+            drain_children(subagents, session, session_runtime, event_tx).await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
             if !send_snapshot(event_tx, session).await {
@@ -2120,6 +2227,7 @@ async fn process_stream_command(
                     return Ok(StreamCommandAction::Continue);
                 }
             };
+            session.revert_child_results();
             signal_child_cancellation(subagents)?;
             cancel_and_drain_scheduler(
                 session,
@@ -2136,7 +2244,7 @@ async fn process_stream_command(
                 session.interrupt_assistant_turn();
             }
             persist_required(session_runtime, session, event_tx).await?;
-            drain_children(subagents).await?;
+            drain_children(subagents, session, session_runtime, event_tx).await?;
             let mut next_session = prepared_runtime
                 .activate_switch(prepared_recovery)
                 .map_err(|err| AgentError::Other(err.to_string()))?;
@@ -2487,6 +2595,17 @@ async fn handle_stream_event(
     materialization: &mut Option<MaterializationCoordinator>,
     interrupt_after_tools_settle: &mut bool,
 ) -> Result<StreamEventAction, AgentError> {
+    if session.has_submitting_child_results()
+        && matches!(&maybe_event, Some(event) if !matches!(event, ProviderEvent::Error(_)))
+    {
+        accept_submitting_turn_on_first_provider_event(session)?;
+        persist_required(session_runtime, session, event_tx).await?;
+    }
+    let rejected_children = session.has_submitting_child_results()
+        && matches!(&maybe_event, None | Some(ProviderEvent::Error(_)));
+    if rejected_children {
+        session.revert_child_results();
+    }
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
             accept_submitting_turn_on_first_provider_event(session)?;
@@ -2628,8 +2747,11 @@ async fn handle_stream_event(
         }
         Some(ProviderEvent::Error(err)) => {
             tool_calls.fail_incomplete(session);
-            if session.has_submitting_user_turn() && !session.is_in_flight() {
-                revert_submitting_user_turns(session)?;
+            if (session.has_submitting_user_turn() || rejected_children) && !session.is_in_flight()
+            {
+                if session.has_submitting_user_turn() {
+                    revert_submitting_user_turns(session)?;
+                }
                 *allow_startup_call = false;
                 persist_required(session_runtime, session, event_tx).await?;
                 if !send_snapshot(event_tx, session).await {
@@ -2662,8 +2784,11 @@ async fn handle_stream_event(
         }
         None => {
             tool_calls.fail_incomplete(session);
-            if session.has_submitting_user_turn() && !session.is_in_flight() {
-                revert_submitting_user_turns(session)?;
+            if (session.has_submitting_user_turn() || rejected_children) && !session.is_in_flight()
+            {
+                if session.has_submitting_user_turn() {
+                    revert_submitting_user_turns(session)?;
+                }
                 *allow_startup_call = false;
                 persist_required(session_runtime, session, event_tx).await?;
                 if !send_snapshot(event_tx, session).await {
@@ -2970,21 +3095,30 @@ impl ToolCallAssembly {
 }
 
 fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Result<(), AgentError> {
-    if fresh_child_assignment(session) {
+    let accepted_child_results = session.accept_child_results();
+    if fresh_child_assignment(session)
+        || (accepted_child_results && !session.has_active_assistant_turn())
+    {
         session.start_assistant_turn();
     }
-    if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
+    if session.has_submitting_user_turn()
+        && (!session.has_active_assistant_turn() || accepted_child_results)
+    {
         session
             .mark_submitting_user_turns_done(&session.submitting_user_turn_ids())
             .map_err(map_user_turn_update_error)?;
-        session.start_assistant_turn();
+        if !session.has_active_assistant_turn() {
+            session.start_assistant_turn();
+        }
     }
     Ok(())
 }
 
 fn can_start_provider_call(session: &Session) -> bool {
     fresh_child_assignment(session)
-        || ((session.has_ready_user_turn() || session.has_submitting_user_turn())
+        || ((session.has_ready_user_turn()
+            || session.has_submitting_user_turn()
+            || session.has_pending_child_results())
             && !session.has_active_assistant_turn())
         || session.has_assistant_continuation_ready()
 }
@@ -3003,6 +3137,7 @@ fn fresh_child_assignment(session: &Session) -> bool {
 }
 
 fn recover_startup_gap_user_turn(session: &mut Session) -> Result<(), AgentError> {
+    session.revert_child_results();
     if session.has_submitting_user_turn() {
         revert_submitting_user_turns(session)?;
     }
@@ -3017,6 +3152,7 @@ async fn shutdown_active_work(
     materialization: &mut Option<MaterializationCoordinator>,
     allow_startup_call: &mut bool,
 ) -> Result<(), AgentError> {
+    session.revert_child_results();
     cancel_and_drain_scheduler(
         session,
         session_runtime,
@@ -4708,6 +4844,361 @@ mod root_subagent_tests {
                 futures::stream::iter(vec![ProviderEvent::TextDelta("child partial".into())])
                     .chain(futures::stream::pending()),
             )
+        }
+    }
+
+    struct DeliveryProvider(
+        mpsc::UnboundedSender<(PromptProjection, mpsc::UnboundedSender<ProviderEvent>)>,
+    );
+    impl Provider for DeliveryProvider {
+        async fn stream(
+            &self,
+            _: uuid::Uuid,
+            prompt: &PromptProjection,
+            _: &CallSettings,
+        ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+            let (tx, rx) = mpsc::unbounded_channel();
+            self.0.send((prompt.clone(), tx)).unwrap();
+            Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|event| (event, rx))
+            }))
+        }
+    }
+
+    fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session {
+        use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+        let mut child = Session::new();
+        child.delegation = Some(Box::new(DelegationMetadata {
+            delegating_session_id: parent,
+            spawn_tool_call_id: "receipt-unchanged".into(),
+            definition: "general".into(),
+            label: "Inspector".into(),
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "inspect".into(),
+            },
+            outcome: Some(outcome),
+        }));
+        child
+    }
+
+    async fn next_delivery_event(
+        events: &mut mpsc::UnboundedReceiver<AgentEvent>,
+        matches: impl Fn(&AgentEvent) -> bool,
+    ) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while let Some(event) = events.recv().await {
+                if matches(&event) {
+                    return;
+                }
+            }
+            panic!("event stream closed before expected boundary");
+        })
+        .await
+        .expect("runtime reached expected event boundary");
+    }
+
+    #[tokio::test]
+    async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_prompt() {
+        for (outcome, scenario) in [
+            (
+                RunOutcome::Completed {
+                    response: "answer".into(),
+                },
+                "idle",
+            ),
+            (
+                RunOutcome::Failed {
+                    error: "failure".into(),
+                    incomplete_response: "partial".into(),
+                },
+                "idle",
+            ),
+            (
+                RunOutcome::Cancelled {
+                    incomplete_response: "cancelled".into(),
+                },
+                "idle",
+            ),
+            (
+                RunOutcome::Completed {
+                    response: "busy answer".into(),
+                },
+                "busy",
+            ),
+            (
+                RunOutcome::Cancelled {
+                    incomplete_response: "busy cancelled".into(),
+                },
+                "busy_cancel",
+            ),
+            (
+                RunOutcome::Completed {
+                    response: "cancel race".into(),
+                },
+                "cancel",
+            ),
+            (
+                RunOutcome::Completed {
+                    response: "switch race".into(),
+                },
+                "switch",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store =
+                SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+            let (mut runtime, session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let root = session.id();
+            runtime.persist(&session).unwrap();
+            let catalog = Arc::new(AgentCatalog::default());
+            let factory_store = store.clone();
+            let factory_catalog = catalog.clone();
+            let mut children = RootSubagents::new(
+                root,
+                "test".into(),
+                Box::new(move |id| {
+                    SubagentCoordinator::start_with(
+                        CoordinatorConfig {
+                            delegating_session_id: id,
+                            store: factory_store.clone(),
+                            catalog: factory_catalog.clone(),
+                            limits: ToolLimits::default(),
+                            admission: crate::tool::SharedAdmission::new(
+                                NonZeroUsize::new(1).unwrap(),
+                            ),
+                            max_concurrent: 4,
+                        },
+                        |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
+                    )
+                }),
+            );
+            let (child_tx, child_rx) = mpsc::unbounded_channel();
+            children.events = child_rx;
+            let (calls, mut prompts) = mpsc::unbounded_channel();
+            let (commands, input) = mpsc::unbounded_channel();
+            let (output, mut events) = mpsc::channel(128);
+            let (observed_tx, mut observed) = mpsc::unbounded_channel();
+            let drain = tokio::spawn(async move {
+                while let Some(event) = events.recv().await {
+                    observed_tx.send(event).unwrap();
+                }
+            });
+            let run = tokio::spawn(run_agent_loop(
+                input,
+                output,
+                DeliveryProvider(calls),
+                CallSettings::default(),
+                session,
+                runtime,
+                PromptModeRegistry::built_in(),
+                "code".into(),
+                InstructionSet::default(),
+                Arc::new(ToolRegistry::default()),
+                ToolLimits::default(),
+                None,
+                Some(catalog),
+                Some(children),
+            ));
+            let busy_stream = if scenario.starts_with("busy") {
+                commands
+                    .send(Command::Enqueue {
+                        submission_id: uuid::Uuid::new_v4(),
+                        message: UserMessage::new("working"),
+                    })
+                    .unwrap();
+                let (_, stream) =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                stream
+                    .send(ProviderEvent::TextDelta("still working".into()))
+                    .unwrap();
+                Some(stream)
+            } else {
+                None
+            };
+            let child = terminal_child(root, outcome.clone());
+            let child_id = child.id();
+            let (mut child_runtime, _) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            child_runtime.persist(&child).unwrap();
+            if scenario == "cancel" {
+                commands.send(Command::Cancel).unwrap();
+            }
+            if scenario == "switch" {
+                commands.send(Command::NewSession).unwrap();
+            }
+            child_tx
+                .send(ChildEvent::Finished {
+                    delegating_session_id: root,
+                    child_session_id: child_id,
+                    result: Ok(child.clone()),
+                })
+                .unwrap();
+            next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionEvent { session_id, event, .. } if *session_id == child_id && matches!(**event, AgentEvent::SessionSnapshot(_)))).await;
+            if scenario == "switch" {
+                next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.id() != root)).await;
+                assert!(prompts.try_recv().is_err());
+                assert!(
+                    store
+                        .read(root)
+                        .unwrap()
+                        .session
+                        .has_pending_child_results()
+                );
+                commands
+                    .send(Command::Enqueue {
+                        submission_id: uuid::Uuid::new_v4(),
+                        message: UserMessage::new("new root"),
+                    })
+                    .unwrap();
+                let (prompt, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert!(!prompt.turns().iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::User { content } if content.contains("Inspector"))));
+                commands.send(Command::Shutdown).unwrap();
+                run.await.unwrap().unwrap();
+                drain.await.unwrap();
+                continue;
+            }
+            if let Some(stream) = busy_stream {
+                if scenario == "busy" {
+                    let second = terminal_child(
+                        root,
+                        RunOutcome::Completed {
+                            response: "second answer".into(),
+                        },
+                    );
+                    child_runtime.persist(&second).unwrap();
+                    let second_id = second.id();
+                    child_tx
+                        .send(ChildEvent::Finished {
+                            delegating_session_id: root,
+                            child_session_id: second_id,
+                            result: Ok(second),
+                        })
+                        .unwrap();
+                    commands
+                        .send(Command::Enqueue {
+                            submission_id: uuid::Uuid::new_v4(),
+                            message: UserMessage::new("human steering"),
+                        })
+                        .unwrap();
+                    next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionEvent { session_id, event, .. } if *session_id == second_id && matches!(**event, AgentEvent::SessionSnapshot(_)))).await;
+                }
+                assert!(prompts.try_recv().is_err());
+                stream
+                    .send(ProviderEvent::TextDelta(" finished naturally".into()))
+                    .unwrap();
+                stream
+                    .send(ProviderEvent::Done {
+                        stop_reason: StopReason::EndTurn,
+                    })
+                    .unwrap();
+            }
+            if scenario == "cancel" || matches!(outcome, RunOutcome::Cancelled { .. }) {
+                if scenario == "busy_cancel" {
+                    next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.has_pending_child_results() && !session.has_active_assistant_turn())).await;
+                }
+                assert!(prompts.try_recv().is_err());
+                commands
+                    .send(Command::Enqueue {
+                        submission_id: uuid::Uuid::new_v4(),
+                        message: UserMessage::new("continue"),
+                    })
+                    .unwrap();
+            }
+            let (prompt, stream) =
+                tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(prompt.turns().iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::User { content } if content.contains("Inspector"))));
+            if scenario == "busy" {
+                let inputs: Vec<_> = prompt
+                    .turns()
+                    .iter()
+                    .filter_map(|turn| match turn {
+                        crate::agent::projection::PromptTurn::User { content } => {
+                            Some(content.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let first = inputs
+                    .iter()
+                    .position(|text| text.contains("busy answer"))
+                    .unwrap();
+                let second = inputs
+                    .iter()
+                    .position(|text| text.contains("second answer"))
+                    .unwrap();
+                assert!(first < second);
+                assert!(inputs.iter().any(|text| text.contains("human steering")));
+            }
+
+            assert!(
+                store
+                    .read(root)
+                    .unwrap()
+                    .session
+                    .has_submitting_child_results()
+            );
+            commands
+                .send(Command::SetModel("delivery-barrier".into()))
+                .unwrap();
+            next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.settings().model == "delivery-barrier" && session.has_submitting_child_results())).await;
+            drop(stream); // No first provider event: retain delivery without retrying.
+            next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.has_pending_child_results() && !session.has_submitting_child_results())).await;
+            assert!(prompts.try_recv().is_err());
+            assert!(
+                store
+                    .read(root)
+                    .unwrap()
+                    .session
+                    .has_pending_child_results()
+            );
+            child_tx
+                .send(ChildEvent::Finished {
+                    delegating_session_id: root,
+                    child_session_id: child_id,
+                    result: Ok(child),
+                })
+                .unwrap();
+            next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionEvent { session_id, event, .. } if *session_id == child_id && matches!(**event, AgentEvent::SessionSnapshot(_)))).await;
+            assert!(prompts.try_recv().is_err());
+            commands
+                .send(Command::Enqueue {
+                    submission_id: uuid::Uuid::new_v4(),
+                    message: UserMessage::new("retry"),
+                })
+                .unwrap();
+            let (_, stream) =
+                tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            stream
+                .send(ProviderEvent::TextDelta("received".into()))
+                .unwrap();
+            stream
+                .send(ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                })
+                .unwrap();
+            next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if !session.has_pending_child_results() && !session.has_submitting_child_results() && session.turns().iter().any(|turn| matches!(turn, Turn::Assistant(turn) if turn.attribution().is_some())))).await;
+            let durable = store.read(root).unwrap().session;
+            assert!(
+                !durable.has_pending_child_results() && !durable.has_submitting_child_results()
+            );
+            commands.send(Command::Shutdown).unwrap();
+            run.await.unwrap().unwrap();
+            drain.await.unwrap();
         }
     }
 

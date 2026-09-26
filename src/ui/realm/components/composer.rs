@@ -756,6 +756,13 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         }
 
         let key = ev.as_keyboard()?;
+        if !self.picker_active
+            && self.current_text().is_empty()
+            && key.code == Key::Down
+            && key.modifiers.is_empty()
+        {
+            return Some(UiMsg::OpenPicker(PickerKind::Agents));
+        }
         if self.picker_active {
             let is_modified_enter = matches!(key.code, Key::Enter)
                 && key

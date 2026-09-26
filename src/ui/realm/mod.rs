@@ -1,4 +1,5 @@
 mod agent_events;
+mod agents;
 mod components;
 mod file_reference;
 mod model;

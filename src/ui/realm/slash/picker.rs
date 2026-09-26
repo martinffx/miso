@@ -1,5 +1,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
+    Agents,
     Commands,
     Help,
     Files,
@@ -60,7 +61,7 @@ impl PickerState {
             PickerKind::Models | PickerKind::Modes | PickerKind::Themes => {
                 items.iter().position(|item| item.current).unwrap_or(0)
             }
-            PickerKind::Commands | PickerKind::Help | PickerKind::Files => 0,
+            PickerKind::Agents | PickerKind::Commands | PickerKind::Help | PickerKind::Files => 0,
         }
     }
 

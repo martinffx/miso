@@ -563,6 +563,69 @@ impl Session {
         true
     }
 
+    pub(crate) fn has_pending_child_results(&self) -> bool {
+        self.has_child_delivery(ResultDeliveryState::Pending)
+    }
+
+    pub(crate) fn has_submitting_child_results(&self) -> bool {
+        self.has_child_delivery(ResultDeliveryState::Submitting)
+    }
+
+    fn has_child_delivery(&self, state: ResultDeliveryState) -> bool {
+        self.turns.iter().any(|turn| {
+            matches!(turn, Turn::Assistant(turn)
+            if turn.attribution.as_ref().is_some_and(|a| a.delivery == state))
+        })
+    }
+
+    pub(crate) fn select_child_results(&mut self, explicit_prompt: bool) {
+        for turn in &mut self.turns {
+            if let Turn::Assistant(turn) = turn
+                && let Some(attribution) = &mut turn.attribution
+                && attribution.delivery == ResultDeliveryState::Pending
+                && (explicit_prompt
+                    || matches!(
+                        attribution.outcome,
+                        RunOutcome::Completed { .. } | RunOutcome::Failed { .. }
+                    ))
+            {
+                attribution.delivery = ResultDeliveryState::Submitting;
+            }
+        }
+    }
+
+    pub(crate) fn accept_child_results(&mut self) -> bool {
+        self.update_child_delivery(
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Accepted,
+        )
+    }
+
+    pub(crate) fn revert_child_results(&mut self) {
+        self.update_child_delivery(
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Pending,
+        );
+    }
+
+    fn update_child_delivery(
+        &mut self,
+        from: ResultDeliveryState,
+        to: ResultDeliveryState,
+    ) -> bool {
+        let mut changed = false;
+        for turn in &mut self.turns {
+            if let Turn::Assistant(turn) = turn
+                && let Some(attribution) = &mut turn.attribution
+                && attribution.delivery == from
+            {
+                attribution.delivery = to;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -3470,6 +3533,44 @@ mod delegation_tests {
             outcome: Some(outcome),
         }));
         child
+    }
+
+    #[test]
+    fn child_delivery_selects_only_pending_and_accepts_only_selected() {
+        let mut parent = Session::new();
+        let first = child(
+            &parent,
+            RunOutcome::Completed {
+                response: "first".into(),
+            },
+        );
+        parent.import_child_result(&first);
+        assert!(parent.has_pending_child_results());
+        parent.select_child_results(true);
+        let second = child(
+            &parent,
+            RunOutcome::Completed {
+                response: "second".into(),
+            },
+        );
+        parent.import_child_result(&second);
+        assert!(parent.accept_child_results());
+        let deliveries: Vec<_> = parent
+            .turns()
+            .iter()
+            .filter_map(|t| match t {
+                Turn::Assistant(t) => t.attribution().map(|a| a.delivery),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            deliveries,
+            [ResultDeliveryState::Accepted, ResultDeliveryState::Pending]
+        );
+        parent.select_child_results(true);
+        parent.revert_child_results();
+        assert!(parent.has_pending_child_results());
+        assert!(!parent.has_submitting_child_results());
     }
 
     #[test]

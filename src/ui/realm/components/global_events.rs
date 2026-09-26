@@ -38,6 +38,7 @@ impl Component for GlobalEvents {
 impl AppComponent<UiMsg, AgentEvent> for GlobalEvents {
     fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
         match ev {
+            Event::Keyboard(key) => Some(UiMsg::InspectKey(*key)),
             Event::Tick => Some(UiMsg::Tick),
             Event::WindowResize(_, _) => Some(UiMsg::Redraw),
             _ => None,

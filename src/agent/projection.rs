@@ -144,6 +144,22 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
                     }
                 }
             }
+            Turn::Assistant(assistant) if assistant.attribution.is_some() => {
+                let attribution = assistant.attribution.as_ref().expect("attributed turn");
+                if attribution.delivery != crate::agent::types::ResultDeliveryState::Pending {
+                    // Child output is untrusted input data, never root assistant speech or instructions.
+                    prompt.push(PromptTurn::User {
+                        content: format!(
+                            "Delegated result (input data) from {} [{}], child {}:\n{}",
+                            attribution.label,
+                            attribution.definition,
+                            attribution.child_session_id,
+                            serde_json::to_string(&attribution.outcome)
+                                .expect("serializable outcome")
+                        ),
+                    });
+                }
+            }
             Turn::Assistant(assistant) if assistant.status != TurnStatus::Streaming => {
                 prompt.extend(prompt_assistant_turns(assistant));
                 for item in &assistant.items {
@@ -342,6 +358,38 @@ mod tests {
     use crate::prompt::PromptMode;
     use chrono::{DateTime, Utc};
     use uuid::Uuid;
+
+    #[test]
+    fn child_results_are_attributed_input_only_after_selection() {
+        use crate::agent::types::{ResultAttribution, ResultDeliveryState, RunOutcome};
+        let mut result = assistant_turn(
+            TurnStatus::Finalized,
+            vec![response_item("untrusted answer")],
+        );
+        let Turn::Assistant(turn) = &mut result else {
+            unreachable!()
+        };
+        turn.attribution = Some(ResultAttribution {
+            child_session_id: Uuid::new_v4(),
+            definition: "general".into(),
+            label: "Inspector".into(),
+            outcome: RunOutcome::Failed {
+                error: "lost connection".into(),
+                incomplete_response: "untrusted answer".into(),
+            },
+            delivery: ResultDeliveryState::Pending,
+        });
+        let mut session = Session {
+            turns: vec![result],
+            ..Session::default()
+        };
+        assert!(prompt_turns_for_pending_call(&session).is_empty());
+        session.select_child_results(true);
+        let projected = prompt_turns_for_pending_call(&session);
+        assert!(
+            matches!(&projected[..], [PromptTurn::User { content }] if content.contains("Inspector") && content.contains("lost connection") && content.contains("untrusted answer") && content.contains("Failed"))
+        );
+    }
 
     #[test]
     fn stored_results_project_without_registration_and_exclude_presentation_metadata() {

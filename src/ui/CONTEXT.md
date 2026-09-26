@@ -12,6 +12,14 @@ _Avoid_: Agent, session owner.
 The rendered view the UI derives from the Agent-owned Session.
 _Avoid_: Session itself.
 
+**Viewed Agent**:
+The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing runtime ownership or execution.
+_Avoid_: Active Session, resumed child.
+
+**Agent Reference**:
+An exact known `@name` in user-authored text naming an Agent Definition. It does not request a file read or launch a child; `@./name` forces a colliding File Reference.
+_Avoid_: Assignment, UI launch command.
+
 **Viewport**:
 The live terminal region Miso redraws while it is running.
 _Avoid_: Scrollback, transcript.
@@ -111,6 +119,10 @@ The transient Status Area replacement that lets the user choose the live UI Them
 _Avoid_: Persistent settings screen, Agent control.
 
 ## Operational Rules
+
+- Child inspection reuses transcript rendering without a Composer. `/agents` or Down from an empty unlocked Composer opens the picker; Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
+- Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
+- Approval overlays retain immutable Session ownership and restore the previous view. Queue simultaneous batches; decisions do not bypass explicit execution.
 
 - Retain submitted Composer text and block edits, paste, picker replacement, and duplicate submission until its matching acceptance. Send failure or correlated submission failure preserves text and unlocks editing.
 - Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.

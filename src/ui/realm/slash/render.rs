@@ -21,6 +21,7 @@ pub fn picker_title(kind: PickerKind) -> &'static str {
         PickerKind::Commands => "Commands",
         PickerKind::Help => "Help",
         PickerKind::Files => "File References",
+        PickerKind::Agents => "Agents",
         PickerKind::Models => "Models",
         PickerKind::Modes => "Modes",
         PickerKind::Themes => "Themes",
@@ -117,6 +118,7 @@ mod tests {
         assert_eq!(picker_title(PickerKind::Modes), "Modes");
         assert_eq!(picker_title(PickerKind::Themes), "Themes");
         assert_eq!(picker_title(PickerKind::Files), "File References");
+        assert_eq!(picker_title(PickerKind::Agents), "Agents");
     }
 
     #[test]

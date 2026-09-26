@@ -154,6 +154,18 @@ impl OpenAiProvider {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_api_key_at(
+        api_key: SecretValue,
+        endpoint: String,
+    ) -> Result<Self, ProviderError> {
+        let mut provider = Self::for_api_key(api_key)?;
+        let mut policy = responses_policy(OpenAiBackend::PublicApi);
+        policy.responses_url = Box::leak(endpoint.into_boxed_str());
+        provider.responses_client = ResponsesClient::new(policy);
+        Ok(provider)
+    }
+
     pub fn for_oauth(
         access_token: SecretValue,
         refresh_token: SecretValue,

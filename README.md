@@ -46,9 +46,12 @@ file_reference_git_timeout_ms = 2000
 [tools.limits]
 arguments_bytes = 1048576
 calls_per_turn = 32
-concurrent_tools = 4
+concurrent_tools = 128
 edit_source_bytes = 10485760
 edit_result_bytes = 10485760
+
+[agents]
+max_concurrent = 4
 ```
 
 Environment variables can override supported scalar settings:
@@ -63,8 +66,83 @@ Environment variables can override supported scalar settings:
 
 `tools.limits` bounds tool workloads. All values must be greater than zero;
 omitted values use the defaults shown above. `concurrent_tools` is the shared
-execution limit for file tools, shell, and user-requested `@path` reads. Approval
+execution limit across the root and children for file tools, shell, delegation,
+and user-requested `@path` reads. Approval
 and admission waits consume no execution slots.
+
+## Subagents
+
+Ask the assistant to delegate independent work, or mention a definition with
+`@general` or `@reviewer`. The assistant formulates each assignment and launches
+it with `spawn_agent`; mentioning a name does not launch work directly. Children
+share the workspace and can change files, so assign independent work. Same-file
+mutations are serialized, but this does not prevent logically conflicting edits.
+
+`agents.max_concurrent` defaults to `4` children, excluding the root. The limit
+must be positive; further launches fail instead of queueing. The shared tool
+limit defaults to `128`, separately from the `32` calls allowed per turn.
+
+The built-in `general` inherits the current provider, model, reasoning effort,
+Mode, allowed tools, and loaded AGENTS instructions. Each child starts with fresh
+context and one assignment, without the root's conversation history. Children
+cannot launch other children or receive follow-up assignments.
+
+Custom definitions are Markdown files loaded once at startup from `agents/`
+beside the resolved `miso.toml`, then `.miso/agents/` in the workspace root.
+Workspace definitions take precedence; either location can override `general`.
+Invalid files are diagnosed and skipped without hiding a valid earlier definition.
+The filename supplies the name. For example, `reviewer.md` can contain TOML:
+
+```markdown
++++
+description = "Review code for correctness"
+tools = ["read"]
++++
+Review the assignment for concrete correctness problems. Explain each finding.
+```
+
+Or equivalent YAML:
+
+```markdown
+---
+description: Review code for correctness
+tools: [read]
+---
+Review the assignment for concrete correctness problems. Explain each finding.
+```
+
+`description` and a nonempty prompt body are required. Optional `provider`,
+`model`, `reasoning_effort`, and `tools` fields override inherited settings;
+overriding `provider` also requires `model`. Provider values use the same names
+as `miso.toml`. A custom prompt replaces the Mode prompt while retaining loaded
+AGENTS instructions and Plan Mode restrictions. Tool allowlists only narrow the
+root's permissions. Later root setting changes do not affect a running child.
+
+Known agent names appear before files in the `@` picker. Exact `@reviewer`
+references the agent; use `@./reviewer` to read a file with the same name. This
+also applies to typed and pasted references.
+
+Open `/agents`, or press Down with an empty unlocked Composer, to choose a child.
+Use Up/Down and Enter to open its transcript, Left/Right to switch siblings, and
+Esc to return to the root. Child inspection has no Composer and does not switch
+the active Session. Ctrl+C in a child view stops that child. Root output continues
+while inspecting and appears once on return. Approval requests identify their
+owner, queue when necessary, and still require decisions plus explicit execution.
+
+Natural completion and failure deliver an attributed result to the root. An idle
+root continues automatically; a busy root receives the result at its next safe
+model-call boundary. Completion means the run ended normally, not that its
+assignment succeeded. Failed, cancelled, and interrupted runs retain any
+incomplete response with that outcome. `stop_agent` requests cancellation and
+returns immediately; cleanup can still be in progress. Cancellation does not undo
+file changes. Root cancellation stops all its children and suppresses automatic
+continuation; recorded results remain available for the next explicit prompt.
+Starting or switching Sessions and exiting also stop outgoing children.
+
+Child transcripts remain inspectable after completion or restart. Recovery marks
+unfinished children interrupted and reconciles terminal results without duplicate
+delivery. It never restarts a child. Children are excluded from root Session
+listing, `--continue`, and `--resume`; further work needs a new assignment.
 
 ## Prompt Modes
 
@@ -143,9 +221,11 @@ unsandboxed and can access paths outside this root.
 `read` supports bounded UTF-8 text, while `write` creates or atomically replaces
 text files and `edit` replaces one exact match (or all matches when requested).
 
-Plan Mode advertises `read` only. Code Mode and custom Modes advertise all three
-file tools plus `shell`. Tool calls and outputs are retained in the Session and Miso automatically
-continues the Assistant Turn after requested tools settle.
+For workspace tools, Plan Mode advertises only `read`; Code Mode and custom
+Modes advertise all three file tools plus `shell`. The root also advertises
+`spawn_agent` and `stop_agent` in both modes. Children retain Plan Mode restrictions
+and cannot delegate. Tool calls and outputs are retained in the Session, and Miso
+automatically continues the Assistant Turn after requested tools settle.
 
 One registry supplies both Provider definitions and executable implementations.
 File tools register in `read`, `write`, `edit` order; shell registers independently.

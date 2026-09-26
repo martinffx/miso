@@ -135,6 +135,10 @@ pub trait MisoTerminal {
 
     fn size(&self) -> io::Result<(u16, u16)>;
 
+    fn set_inspection(&mut self, _active: bool) -> io::Result<()> {
+        Ok(())
+    }
+
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()>;
 
     fn restore(&mut self) -> io::Result<()>;
@@ -147,6 +151,7 @@ pub struct RealmTerminal {
     restored: bool,
     last_height: u16,
     viewport_area: Rect,
+    root_viewport: Option<Rect>,
 }
 
 impl RealmTerminal {
@@ -179,6 +184,7 @@ impl RealmTerminal {
             restored: false,
             last_height: MIN_INLINE_VIEWPORT_HEIGHT,
             viewport_area,
+            root_viewport: None,
         })
     }
 
@@ -283,6 +289,16 @@ impl MisoTerminal for RealmTerminal {
     {
         let screen_size =
             terminal::size().unwrap_or((self.viewport_area.width, self.viewport_area.bottom()));
+        if self.root_viewport.is_some() {
+            let area = Rect::new(0, 0, screen_size.0, screen_size.1);
+            if area != self.viewport_area {
+                self.viewport_area = area;
+                self.terminal.resize(area)?;
+                self.terminal.clear()?;
+            }
+            self.terminal.draw(render)?;
+            return Ok(());
+        }
         let next_area = next_viewport_area(self.viewport_area, screen_size, height);
         if self.viewport_area != next_area {
             let previous_area = self.viewport_area;
@@ -304,6 +320,46 @@ impl MisoTerminal for RealmTerminal {
         Ok(())
     }
 
+    fn set_inspection(&mut self, active: bool) -> io::Result<()> {
+        if active == self.root_viewport.is_some() {
+            return Ok(());
+        }
+        if active {
+            ratatui::crossterm::execute!(
+                self.terminal.backend_mut(),
+                terminal::EnterAlternateScreen
+            )?;
+            self.root_viewport = Some(self.viewport_area);
+            let (width, height) = terminal::size()?;
+            self.viewport_area = Rect::new(0, 0, width, height);
+        } else if let Some(root) = self.root_viewport {
+            ratatui::crossterm::execute!(
+                self.terminal.backend_mut(),
+                terminal::LeaveAlternateScreen
+            )?;
+            self.root_viewport = None;
+            let screen_size = terminal::size()?;
+            self.viewport_area = next_viewport_area(root, screen_size, root.height);
+            self.preserve_rows_before_viewport_growth(
+                scroll_rows_for_viewport_growth(root, self.viewport_area),
+                screen_size.1,
+            )?;
+            // Ratatui resize clears the entire screen on horizontal shrink.
+            // A fresh fixed viewport preserves native root history on return.
+            self.terminal = Terminal::with_options(
+                CrosstermBackend::new(io::stdout()),
+                TerminalOptions {
+                    viewport: Viewport::Fixed(self.viewport_area),
+                },
+            )?;
+            self.terminal.clear()?;
+            return Ok(());
+        }
+        self.terminal.resize(self.viewport_area)?;
+        self.terminal.clear()?;
+        Ok(())
+    }
+
     fn size(&self) -> io::Result<(u16, u16)> {
         let size = self
             .terminal
@@ -313,6 +369,11 @@ impl MisoTerminal for RealmTerminal {
     }
 
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
+        if self.root_viewport.is_some() {
+            return Err(io::Error::other(
+                "cannot insert root history during inspection",
+            ));
+        }
         if lines.is_empty() {
             return Ok(());
         }
@@ -372,12 +433,14 @@ impl MisoTerminal for RealmTerminal {
         if self.restored {
             return Ok(());
         }
+        let inspection_result = self.set_inspection(false);
         let viewport_result = self.finish_viewport();
         let keyboard_result = self.pop_keyboard_enhancement_flags();
         let cursor_result = self.terminal.show_cursor();
         let raw_mode_result = terminal::disable_raw_mode();
         self.restored = true;
-        viewport_result
+        inspection_result
+            .and(viewport_result)
             .and(keyboard_result)
             .and(cursor_result)
             .and(raw_mode_result)

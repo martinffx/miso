@@ -8,6 +8,18 @@ This context defines the language for the Agent-owned session model: durable ses
 The runtime boundary that owns the active Session and advances it in response to user input and provider output.
 _Avoid_: UI, product.
 
+**Agent Definition**:
+A startup-loaded name, description, prompt, and optional settings overrides used to launch a child. Built-in `general` inherits the delegating agent's settings.
+_Avoid_: Session, live configuration.
+
+**Subagent Run**:
+One child Session executing one assignment, with a durable outcome and inspectable history. It cannot delegate or resume execution after recovery.
+_Avoid_: Parent Session, background shell task.
+
+**Delegating Session**:
+The root Session that launched a Subagent Run. This relationship is distinct from compaction's Parent Session.
+_Avoid_: Parent Session when referring to delegation ownership.
+
 **Session**:
 A durable conversation context owned by the Agent.
 _Avoid_: Transcript, in-memory state only.
@@ -139,6 +151,12 @@ An event emitted by the Agent boundary toward the UI.
 _Avoid_: Turn, Item.
 
 ## Operational Rules
+
+- Subagent Runs inherit a launch-time settings snapshot and constrained tools, with fresh context and a non-human assignment. They share tool admission with the root but cannot delegate.
+- Persist terminal child outcomes before importing an attributed Assistant Turn into the Delegating Session. Child identity deduplicates delivery; attribution remains distinct from human Steering and System Context.
+- Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
+- Completed and failed runs wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
+- Recovery reconciles child results, marks unfinished children interrupted, and never resumes their execution. Root switching and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
 
 - The UI retains and locks submitted Composer text until the Agent acknowledges its durable enqueue. A correlated submission failure preserves the text and unlocks editing. Appending a recognized reference to an open Ready turn atomically checkpoints the new text and Materializing status before acknowledgment.
 - Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.
