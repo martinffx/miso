@@ -92,6 +92,9 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
             shell.clone(),
         ))
         .map_err(|e| AgentError::Config(e.to_string()))?;
+    registry
+        .register(Arc::new(crate::agent::tools::todo::TodoTool::default()))
+        .map_err(|e| AgentError::Config(e.to_string()))?;
     let (question_client, question_requests) = QuestionClient::channel();
     registry
         .register(Arc::new(crate::agent::tools::question::QuestionTool::new(
@@ -1848,7 +1851,9 @@ async fn handle_scheduler_event(
             Ok(true)
         }
         Some(SchedulerEvent::Finished {
-            item_id, result, ..
+            item_id,
+            mut result,
+            ..
         }) => {
             if matches!(
                 session.tool_item_status(item_id),
@@ -1859,16 +1864,38 @@ async fn handle_scheduler_event(
                         | ToolItemStatus::Running
                 )
             ) {
-                session
+                let is_todo = session
+                    .provider_tool_item(item_id)
+                    .is_some_and(|tool| tool.name() == "todo");
+                // A checklist and its terminal result must become live together, after saving.
+                let mut candidate = is_todo.then(|| session.clone());
+                let settling = candidate.as_mut().unwrap_or(session);
+                if is_todo && result.status == crate::tool::ToolStatus::Completed {
+                    match crate::agent::todo::TodoUpdate::from_result(&result) {
+                        Ok(update) => settling.todos = update.todos,
+                        Err(message) => {
+                            result = crate::tool::ToolResult::from_execution(
+                                Err(crate::tool::ToolError::failure("protocol_error", message)),
+                                true,
+                            );
+                        }
+                    }
+                }
+                settling
                     .settle_provider_tool(item_id, result)
                     .map_err(map_tool_item_update_error)?;
-                if session.has_ready_user_turn() && !session.has_open_tool_item() {
-                    session.interrupt_assistant_turn();
-                    *allow_startup_call = true;
-                } else if session.has_assistant_continuation_ready() {
-                    *allow_startup_call = true;
+                let allow_continuation =
+                    if settling.has_ready_user_turn() && !settling.has_open_tool_item() {
+                        settling.interrupt_assistant_turn();
+                        true
+                    } else {
+                        settling.has_assistant_continuation_ready()
+                    };
+                persist_completed_outcome(session_runtime, settling, event_tx).await?;
+                if let Some(candidate) = candidate {
+                    *session = candidate;
                 }
-                persist_completed_outcome(session_runtime, session, event_tx).await?;
+                *allow_startup_call |= allow_continuation;
                 return Ok(!emit_snapshot || send_snapshot(event_tx, session).await);
             }
             Ok(true)
@@ -2680,6 +2707,445 @@ mod tests {
     use crate::agent::session_runtime::StartupSessionMode;
     use crate::project::Project;
     use crate::session_store::SessionStore;
+
+    fn todo_snapshot(content: &str, status: &str) -> serde_json::Value {
+        serde_json::json!({"todos": [{"content": content, "status": status}]})
+    }
+
+    fn todo_success(data: serde_json::Value) -> crate::tool::ToolResult {
+        crate::tool::ToolResult::from_execution(
+            Ok(crate::tool::ToolOutput {
+                text: "Checklist updated.".into(),
+                data: Some(Box::new(data)),
+                ..crate::tool::ToolOutput::default()
+            }),
+            true,
+        )
+    }
+
+    fn running_todo(session: &mut Session, call: &str) -> ItemId {
+        if !session.resume_assistant_continuation() && !session.has_active_assistant_turn() {
+            session.start_assistant_turn();
+        }
+        let id = session
+            .append_provider_tool_call(call, call, "todo", r#"{"todos":[]}"#)
+            .unwrap();
+        session
+            .prepare_provider_tool(
+                id,
+                crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+            )
+            .unwrap();
+        session.start_provider_tool_item(id).unwrap();
+        session.await_tool_response();
+        id
+    }
+
+    async fn finish_todo(
+        session: &mut Session,
+        runtime: &mut SessionRuntime,
+        tx: &mpsc::Sender<AgentEvent>,
+        allow: &mut bool,
+        id: ItemId,
+        result: crate::tool::ToolResult,
+    ) -> Result<bool, AgentError> {
+        handle_scheduler_event(
+            session,
+            runtime,
+            tx,
+            &mut Scheduler::new(),
+            &mut None,
+            allow,
+            Some(SchedulerEvent::Finished {
+                sequence: 0,
+                item_id: id,
+                result,
+                work: crate::tool::SchedulerWork::ProviderTool,
+            }),
+            true,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completion() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (tx, mut rx) = mpsc::channel(16);
+        let id = running_todo(&mut session, "first");
+        let expected = todo_snapshot("Keep the complete text", "in_progress");
+        let mut allow = false;
+        finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut allow,
+            id,
+            todo_success(expected.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
+        let stored = store.read(session.id()).unwrap().session;
+        assert_eq!(stored.todos(), session.todos());
+        assert_eq!(
+            stored.provider_tool_item(id).unwrap().result(),
+            session.provider_tool_item(id).unwrap().result()
+        );
+        let AgentEvent::SessionSnapshot(published) = rx.try_recv().unwrap() else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(published.todos(), stored.todos());
+        assert!(allow);
+        let before = session.clone();
+        finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut allow,
+            id,
+            todo_success(todo_snapshot("duplicate", "done")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session, before);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn todo_settlement_retries_save_before_updating_live_state_and_continuation() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        session.todos =
+            serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap();
+        let id = running_todo(&mut session, "failure");
+        runtime.persist(&session).unwrap();
+        let path = store.session_path(session.id());
+        let directory = path.parent().unwrap();
+        std::fs::rename(directory, directory.with_extension("backup")).unwrap();
+        std::fs::write(directory, "block persistence").unwrap();
+        let before = session.clone();
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut allow = false;
+        {
+            let completion = finish_todo(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut allow,
+                id,
+                todo_success(todo_snapshot("new", "done")),
+            );
+            tokio::pin!(completion);
+            tokio::select! {
+                result = &mut completion => panic!("save failure must stay pending: {result:?}"),
+                event = rx.recv() => assert!(matches!(event, Some(AgentEvent::Error(_)))),
+            }
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), &mut completion)
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(session, before);
+        assert!(!allow);
+        assert!(rx.try_recv().is_err());
+
+        let completion = finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut allow,
+            id,
+            todo_success(todo_snapshot("new", "done")),
+        );
+        let repair = async {
+            assert!(matches!(rx.recv().await, Some(AgentEvent::Error(_))));
+            assert!(rx.try_recv().is_err(), "no snapshot before persistence");
+            std::fs::remove_file(directory).unwrap();
+            std::fs::rename(directory.with_extension("backup"), directory).unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(completion, repair)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert!(allow);
+        assert_eq!(
+            serde_json::json!(session.todos()),
+            todo_snapshot("new", "done")["todos"]
+        );
+        assert_eq!(store.read(session.id()).unwrap().session, session);
+        assert!(
+            matches!(rx.try_recv(), Ok(AgentEvent::SessionSnapshot(saved)) if saved == session)
+        );
+    }
+
+    #[tokio::test]
+    async fn todo_settlement_validates_success_and_preserves_state_for_other_outcomes() {
+        use crate::tool::{ToolError, ToolResult};
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+        session.todos =
+            serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap();
+        let before = session.todos.clone();
+        let (tx, _rx) = mpsc::channel(32);
+        let cases = [
+            todo_success(serde_json::json!({"todos": [{"content": " ", "status": "todo"}]})),
+            todo_success(serde_json::json!({"todos": [], "extra": true})),
+            ToolResult::from_execution(Ok("missing snapshot".into()), true),
+            ToolResult::from_execution(Err(ToolError::failure("test_failure", "failed")), true),
+            ToolResult::from_execution(Err(ToolError::cancelled()), false),
+            ToolResult::from_execution(
+                Err(ToolError::interrupted(crate::tool::ToolOutput {
+                    data: Some(Box::new(todo_snapshot("partial", "done"))),
+                    ..Default::default()
+                })),
+                true,
+            ),
+        ];
+        for (index, result) in cases.into_iter().enumerate() {
+            let id = running_todo(&mut session, &format!("call_{index}"));
+            if result.status == crate::tool::ToolStatus::Cancelled {
+                // Cancellation before admission has a pending Tool Item.
+                for turn in &mut session.turns {
+                    if let Turn::Assistant(assistant) = turn {
+                        for item in &mut assistant.items {
+                            if let crate::agent::types::Item::Tool(tool) = item
+                                && tool.id == id
+                            {
+                                tool.status = ToolItemStatus::Pending;
+                            }
+                        }
+                    }
+                }
+            }
+            finish_todo(&mut session, &mut runtime, &tx, &mut false, id, result)
+                .await
+                .unwrap();
+            assert_eq!(session.todos, before);
+            if index < 3 {
+                assert_eq!(
+                    session
+                        .provider_tool_item(id)
+                        .unwrap()
+                        .result()
+                        .unwrap()
+                        .code
+                        .as_deref(),
+                    Some("protocol_error")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder_or_clear() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let first = running_todo(&mut session, "first");
+        let second = running_todo(&mut session, "second");
+        let (tx, _rx) = mpsc::channel(32);
+        let newer_call = todo_snapshot("second call settled first", "done");
+        finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut false,
+            second,
+            todo_success(newer_call.clone()),
+        )
+        .await
+        .unwrap();
+        let older_call = serde_json::json!({"todos": [
+            {"content": "B", "status": "done"}, {"content": "A", "status": "done"}
+        ]});
+        finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut false,
+            first,
+            todo_success(older_call.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(serde_json::json!(session.todos()), older_call["todos"]);
+        assert_eq!(
+            session
+                .provider_tool_item(second)
+                .unwrap()
+                .result()
+                .unwrap()
+                .output
+                .as_ref()
+                .unwrap()
+                .data
+                .as_deref(),
+            Some(&newer_call)
+        );
+        for (index, snapshot) in [
+            serde_json::json!({"todos": [{"content": "A", "status": "in_progress"}, {"content": "B", "status": "todo"}]}),
+            serde_json::json!({"todos": []}),
+        ].into_iter().enumerate() {
+            let id = running_todo(&mut session, &format!("replace_{index}"));
+            finish_todo(&mut session, &mut runtime, &tx, &mut false, id, todo_success(snapshot.clone())).await.unwrap();
+            assert_eq!(serde_json::json!(session.todos()), snapshot["todos"]);
+            assert_eq!(store.read(session.id()).unwrap().session.todos(), session.todos());
+        }
+    }
+
+    #[tokio::test]
+    async fn todo_completed_result_survives_cancellation_and_switch_draining() {
+        use crate::tool::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput};
+        struct NotifyingTodo {
+            tool: crate::agent::tools::todo::TodoTool,
+            completed: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        }
+        #[async_trait::async_trait]
+        impl Tool for NotifyingTodo {
+            fn definition(&self) -> &ToolDefinition {
+                self.tool.definition()
+            }
+            async fn execute(
+                &self,
+                arguments: serde_json::Value,
+                context: ToolContext,
+            ) -> Result<ToolOutput, ToolError> {
+                let result = self.tool.execute(arguments, context).await;
+                self.completed
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .send(())
+                    .unwrap();
+                result
+            }
+        }
+        for switch in [false, true] {
+            let state = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(
+                state.path().into(),
+                Project::from_cwd(state.path()).unwrap(),
+            );
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let original_id = session.id();
+            let target = Session::default();
+            let (mut target_runtime, _) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            target_runtime.persist(&target).unwrap();
+            let id = running_todo(&mut session, "drained");
+            // The scheduler must perform the pending -> running transition itself.
+            let Turn::Assistant(assistant) = &mut session.turns[0] else {
+                unreachable!()
+            };
+            let crate::agent::types::Item::Tool(item) = &mut assistant.items[0] else {
+                unreachable!()
+            };
+            item.status = ToolItemStatus::Pending;
+            item.canonical_arguments = None;
+            let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
+            let expected = todo_snapshot("completed before interruption", "done");
+            let mut scheduler = Scheduler::new();
+            scheduler.admit(ToolInvocation::registered(
+                0,
+                id,
+                Arc::new(NotifyingTodo {
+                    tool: Default::default(),
+                    completed: std::sync::Mutex::new(Some(completed_tx)),
+                }),
+                expected.clone(),
+            ));
+            let (tx, _rx) = mpsc::channel(32);
+            let mut allow = false;
+            for _ in 0..2 {
+                let event = scheduler.next_event().await;
+                assert!(matches!(
+                    event,
+                    Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
+                ));
+                handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut None,
+                    &mut allow,
+                    event,
+                    true,
+                )
+                .await
+                .unwrap();
+            }
+            // Completion is ready, but the Agent has not consumed its terminal event.
+            completed_rx.await.unwrap();
+            cancel_and_drain_scheduler(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut None,
+                &mut allow,
+            )
+            .await
+            .unwrap();
+            if switch {
+                let prepared = runtime.prepare_switch(target.id()).unwrap();
+                session = runtime.activate_switch(prepared).unwrap();
+                assert!(session.todos().is_empty());
+            } else {
+                assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
+            }
+            let stored = store.read(original_id).unwrap().session;
+            assert_eq!(serde_json::json!(stored.todos()), expected["todos"]);
+            assert_eq!(stored.tool_item_status(id), Some(ToolItemStatus::Completed));
+        }
+    }
+
+    #[test]
+    fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        session.todos =
+            serde_json::from_value(todo_snapshot("saved", "in_progress")["todos"].clone()).unwrap();
+        let id = running_todo(&mut session, "unfinished");
+        runtime.persist(&session).unwrap();
+        let (_, recovered) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        assert_eq!(recovered.todos(), session.todos());
+        assert_eq!(
+            recovered.tool_item_status(id),
+            Some(ToolItemStatus::Interrupted)
+        );
+    }
 
     #[test]
     fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {

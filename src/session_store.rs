@@ -302,6 +302,74 @@ mod tests {
     }
 
     #[test]
+    fn todo_storage_preserves_content_order_and_accepts_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        for todos in [
+            serde_json::json!([]),
+            serde_json::json!([
+                {"content": "  Keep full text\n界  ", "status": "done"},
+                {"content": "Active", "status": "in_progress"},
+                {"content": "Pending", "status": "todo"}
+            ]),
+            serde_json::json!(
+                (0..20)
+                    .map(|_| serde_json::json!({
+                        "content": "界".repeat(1000), "status": "done"
+                    }))
+                    .collect::<Vec<_>>()
+            ),
+        ] {
+            let mut value = serde_json::to_value(session_record(Utc::now())).unwrap();
+            value["session"]["todos"] = todos.clone();
+            let record: SessionRecord = serde_json::from_value(value).unwrap();
+            store.write(&record).unwrap();
+            let restored = store.read(record.id).unwrap();
+            assert_eq!(
+                serde_json::to_value(restored).unwrap()["session"]["todos"],
+                todos
+            );
+        }
+    }
+
+    #[test]
+    fn todo_storage_rejects_malformed_present_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let record = session_record(Utc::now());
+        store.write(&record).unwrap();
+        for todos in [
+            serde_json::json!(null),
+            serde_json::json!({}),
+            serde_json::json!([{"content": "x"}]),
+            serde_json::json!([{"status": "todo"}]),
+            serde_json::json!([{"content": "x", "status": "pending"}]),
+            serde_json::json!([{"content": "x", "status": "todo", "id": "extra"}]),
+            serde_json::json!([{"content": " \n\t\u{2003}", "status": "todo"}]),
+            serde_json::json!([{"content": "界".repeat(1001), "status": "todo"}]),
+            serde_json::json!(
+                (0..21)
+                    .map(|_| serde_json::json!({"content": "x", "status": "done"}))
+                    .collect::<Vec<_>>()
+            ),
+            serde_json::json!(
+                (0..2)
+                    .map(|_| serde_json::json!({"content": "x", "status": "in_progress"}))
+                    .collect::<Vec<_>>()
+            ),
+        ] {
+            let mut value = serde_json::to_value(&record).unwrap();
+            value["session"]["todos"] = todos.clone();
+            fs::write(
+                store.session_path(record.id),
+                serde_json::to_vec(&value).unwrap(),
+            )
+            .unwrap();
+            assert!(store.read(record.id).is_err(), "accepted {todos}");
+        }
+    }
+
+    #[test]
     fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
         use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
         use crate::tool::{GateRequest, ToolApproval};
@@ -370,6 +438,17 @@ mod tests {
             );
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn todo_storage_defaults_missing_field_to_empty() {
+        let mut value = serde_json::to_value(session_record(Utc::now())).unwrap();
+        value["session"].as_object_mut().unwrap().remove("todos");
+        let record: SessionRecord = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            serde_json::to_value(record).unwrap()["session"]["todos"],
+            serde_json::json!([])
+        );
     }
 
     #[test]

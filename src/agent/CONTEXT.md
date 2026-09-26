@@ -12,6 +12,15 @@ _Avoid_: UI, product.
 A durable conversation context owned by the Agent.
 _Avoid_: Transcript, in-memory state only.
 
+**Todo**:
+An Agent-maintained work description with status `todo`, `in_progress`, or `done`.
+_Avoid_: Beads issue, durable Item.
+
+**Checklist**:
+The Session's current ordered Todos, replaced as a whole by a successful `todo`
+call. Historical Tool results retain their own snapshots.
+_Avoid_: Replayed tool history, cross-Session task list.
+
 **Pending Restoration**:
 A durable Session record retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections.
 _Avoid_: User Turn, persisted Composer draft.
@@ -152,6 +161,13 @@ An event emitted by the Agent boundary toward the UI.
 _Avoid_: Turn, Item.
 
 ## Operational Rules
+
+- A Session owns its current Checklist. The `todo` tool replaces the whole list;
+  the Agent saves the accepted replacement with the successful Tool result before
+  publishing it. Failed, cancelled, and interrupted outcomes preserve the list.
+- A completed todo result awaiting settlement survives interruption and commits
+  to its originating Session. Provider context carries the authoritative current
+  Checklist separately from durable Turn history.
 
 - The UI retains and locks submitted Composer text until the Agent acknowledges its durable enqueue. A correlated submission failure preserves the text and unlocks editing. Appending a recognized reference to an open Ready turn atomically checkpoints the new text and Materializing status before acknowledgment.
 - Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.

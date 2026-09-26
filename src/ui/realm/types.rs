@@ -18,6 +18,8 @@ pub enum Id {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
+    ToggleTodos,
+    PageTodos(bool),
     SubmitComposer(String),
     QuestionReply(crate::agent::protocol::QuestionResponse),
     ApprovalDecide(usize, bool),

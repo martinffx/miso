@@ -58,6 +58,17 @@ A visible `@`-prefixed workspace-relative path in user-authored text, such as `@
 Paths containing whitespace are represented as quoted File References, such as `@"path with space.rs"`.
 _Avoid_: User Item, attachment, Provider file part.
 
+**Checklist Focus View**:
+The read-only view above the Composer showing progress and up to five Todos,
+prioritizing active work, then pending work, then completed work.
+_Avoid_: Editor, task tracker.
+
+**Checklist Full View**:
+The read-only view showing all Todos in saved order with wrapped descriptions.
+Ctrl+T switches between Focus and Full Views; Page Up/Page Down page through the
+Full View while the Composer keeps focus.
+_Avoid_: Checklist navigation focus.
+
 **Activity Row**:
 The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`.
 _Avoid_: Thought content, status metadata.
@@ -120,7 +131,11 @@ _Avoid_: Persistent settings screen, Agent control.
 - Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.
 - Pending submission and File Reference preparation count as active work for Ctrl-C. Show `Reading files...` during materialization, including preparation continuing after a Provider error.
 - Only Done User Blocks may enter Native Scrollback. An unaccepted User Block closes the stable prefix, so later lines cannot commit ahead of it. User-owned read Tool Items remain hidden.
-- The Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Activity Row, and Status Row. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
+- The Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, and Status Row. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
+- Checklist view and paging are local UI state. Resume, Session switching,
+  clearing, and approval start the Focus View. Replacements reset paging;
+  unrelated snapshots preserve it. Neither view edits Todos or changes Composer
+  typing, paste, arrow-key, or Esc behavior.
 
 ## Diagram
 
