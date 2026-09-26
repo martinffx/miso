@@ -24,6 +24,11 @@ _Avoid_: Bot, model, LLM when referring to the whole workflow.
 A durable conversation context that the Agent works on and the user can later continue or resume.
 _Avoid_: Transcript, chat log when the resumable scope matters.
 
+**Checklist**:
+The ordered, Agent-maintained list of Todos belonging to one Session. It records
+current progress and survives continue and resume.
+_Avoid_: Project task tracker, shared task list.
+
 **Project**:
 The session-storage scope for one workspace, resolved from the repository identity shared by linked worktrees, or from the current working directory when no repository exists.
 _Avoid_: Worktree, clone when the storage scope matters.

@@ -6,5 +6,6 @@ pub mod protocol;
 pub mod question;
 pub mod session_runtime;
 pub mod shell;
+pub mod todo;
 pub mod tools;
 pub mod types;

@@ -949,6 +949,20 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         }
 
         if !self.plain_text
+            && matches!(key.code, Key::Char('t' | 'T'))
+            && key.modifiers == KeyModifiers::CONTROL
+        {
+            return Some(UiMsg::ToggleTodos);
+        }
+        if !self.plain_text && key.modifiers.is_empty() {
+            match key.code {
+                Key::PageUp => return Some(UiMsg::PageTodos(false)),
+                Key::PageDown => return Some(UiMsg::PageTodos(true)),
+                _ => {}
+            }
+        }
+
+        if !self.plain_text
             && matches!(key.code, Key::Char('/'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && (self.current_text().is_empty() || self.is_at_start_position())

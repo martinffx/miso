@@ -3,6 +3,7 @@ pub mod composer;
 pub mod global_events;
 pub mod status;
 pub mod stream;
+pub mod todos;
 
 pub use approval::{APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalSurface};
 pub use composer::{

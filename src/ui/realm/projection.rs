@@ -398,7 +398,7 @@ fn project_assistant_item_block(
                 body = question;
             } else if tool.name == "shell" {
                 body = shell_body(tool, live_shell_output.get(&tool.id()));
-            } else if !tool.input.is_empty() {
+            } else if tool.name != "todo" && !tool.input.is_empty() {
                 body.push(RenderedContentBlock::Pre(pre_block(
                     &tool.input,
                     classify_diff_lines,
@@ -406,6 +406,7 @@ fn project_assistant_item_block(
             }
             if !specialized_question
                 && tool.name != "shell"
+                && tool.name != "todo"
                 && tool.status == ToolItemStatus::Running
                 && let Some(chunks) = live_shell_output.get(&tool.id())
             {
@@ -422,6 +423,7 @@ fn project_assistant_item_block(
             }
             if !specialized_question
                 && tool.name != "shell"
+                && tool.name != "todo"
                 && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
             {
                 body.push(RenderedContentBlock::Pre(pre_block(
@@ -436,6 +438,23 @@ fn project_assistant_item_block(
                     title: tool_title(&tool.name, kind),
                     summary: if specialized_question {
                         None
+                    } else if tool.name == "todo" {
+                        tool.result().map(|result| match result.status {
+                            crate::tool::ToolStatus::Completed => result
+                                .output
+                                .as_ref()
+                                .map(|output| output.text.clone())
+                                .unwrap_or_default(),
+                            crate::tool::ToolStatus::Failed | crate::tool::ToolStatus::Denied => {
+                                result.model_content()
+                            }
+                            crate::tool::ToolStatus::Cancelled => {
+                                "Checklist update cancelled.".into()
+                            }
+                            crate::tool::ToolStatus::Interrupted => {
+                                "Checklist update interrupted.".into()
+                            }
+                        })
                     } else if tool.name == "shell" {
                         parse_shell_input(&tool.input)
                             .ok()
@@ -995,7 +1014,7 @@ fn render_hanging_pre_block(
     (lines, used_logical_lines, total_logical_lines)
 }
 
-fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let sanitized = sanitize_terminal_text(text);
     let mut lines = Vec::new();
@@ -1429,6 +1448,64 @@ mod tests {
 
     fn timestamp() -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+    }
+
+    #[test]
+    fn todo_history_shows_acknowledgements_and_errors_without_checklist_bodies() {
+        use crate::tool::{ToolError, ToolOutput, ToolResult};
+        for result in [
+            ToolResult::from_execution(
+                Ok(ToolOutput {
+                    text: "Checklist updated: 1 items.".into(),
+                    data: Some(Box::new(
+                        serde_json::json!({"todos": [{"content": "private task description", "status": "todo"}]}),
+                    )),
+                    ..Default::default()
+                }),
+                true,
+            ),
+            ToolResult::from_execution(
+                Err(ToolError::failure(
+                    "invalid_arguments",
+                    "only one active item",
+                )),
+                true,
+            ),
+        ] {
+            let mut session = Session::default();
+            session.start_assistant_turn();
+            let id = session
+                .append_provider_tool_call(
+                    "p",
+                    "c",
+                    "todo",
+                    r#"{"todos":[{"content":"private task description","status":"todo"}]}"#,
+                )
+                .unwrap();
+            session
+                .prepare_provider_tool(
+                    id,
+                    crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+                )
+                .unwrap();
+            session.start_provider_tool_item(id).unwrap();
+            let expected = if result.status == crate::tool::ToolStatus::Completed {
+                "Checklist updated"
+            } else {
+                "invalid_arguments"
+            };
+            session.settle_provider_tool(id, result).unwrap();
+            session.finalize_assistant_turn().unwrap();
+            let rendered = render_session_lines(&session)
+                .lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(rendered.contains(expected), "{rendered}");
+            assert!(!rendered.contains("private task description"), "{rendered}");
+            assert!(!rendered.contains("\"todos\""), "{rendered}");
+        }
     }
 
     fn user_turn(id: TurnId, text: &str) -> Turn {

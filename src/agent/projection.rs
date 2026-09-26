@@ -42,14 +42,21 @@ pub enum PromptTurn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptProjection {
     system_context: SystemContext,
+    runtime_context: RuntimeContext,
     turns: Vec<PromptTurn>,
     tool_definitions: Vec<ToolDefinition>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct RuntimeContext {
+    pub todos: Vec<crate::agent::todo::TodoItem>,
 }
 
 impl PromptProjection {
     pub fn new(system_context: SystemContext, turns: Vec<PromptTurn>) -> Self {
         Self {
             system_context,
+            runtime_context: RuntimeContext::default(),
             turns,
             tool_definitions: Vec::new(),
         }
@@ -58,6 +65,15 @@ impl PromptProjection {
     pub fn with_tool_definitions(mut self, definitions: Vec<ToolDefinition>) -> Self {
         self.tool_definitions = definitions;
         self
+    }
+
+    pub fn with_runtime_context(mut self, context: RuntimeContext) -> Self {
+        self.runtime_context = context;
+        self
+    }
+
+    pub fn runtime_context(&self) -> &RuntimeContext {
+        &self.runtime_context
     }
 
     pub fn tool_definitions(&self) -> &[ToolDefinition] {
@@ -105,6 +121,9 @@ pub fn prompt_projection_with_limits(
     let system_context =
         SystemContext::from_prompt_body_and_instructions(mode.prompt(), instructions);
     PromptProjection::new(system_context, prompt_turns_with_limits(session, limits))
+        .with_runtime_context(RuntimeContext {
+            todos: session.todos().to_vec(),
+        })
         .with_tool_definitions(registry.eligible_definitions(mode.id()).cloned().collect())
 }
 
@@ -395,6 +414,11 @@ pub(crate) fn test_registry_at(root: &std::path::Path) -> ToolRegistry {
         ))
         .unwrap();
     registry
+        .register(std::sync::Arc::new(
+            crate::agent::tools::todo::TodoTool::default(),
+        ))
+        .unwrap();
+    registry
 }
 
 #[cfg(test)]
@@ -509,6 +533,79 @@ mod tests {
             ]);
             assert_eq!(outputs.len(), 1);
             assert!(outputs[0].starts_with("body"));
+        }
+    }
+
+    #[test]
+    fn todo_runtime_context_uses_current_state_even_when_history_differs() {
+        use crate::agent::todo::TodoUpdate;
+        use crate::tool::{ToolOutput, ToolResult};
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let snapshots = [
+            serde_json::json!({"todos": [{"content": "settled last", "status": "in_progress"}]}),
+            serde_json::json!({"todos": [{"content": "settled first", "status": "done"}]}),
+        ];
+        for (index, snapshot) in snapshots.iter().enumerate() {
+            let id = session
+                .append_provider_tool_call(
+                    format!("p{index}"),
+                    format!("c{index}"),
+                    "todo",
+                    snapshot.to_string(),
+                )
+                .unwrap();
+            session
+                .prepare_provider_tool(
+                    id,
+                    crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+                )
+                .unwrap();
+            session.start_provider_tool_item(id).unwrap();
+            session
+                .settle_provider_tool(
+                    id,
+                    ToolResult::from_execution(
+                        Ok(ToolOutput {
+                            data: Some(Box::new(snapshot.clone())),
+                            ..Default::default()
+                        }),
+                        true,
+                    ),
+                )
+                .unwrap();
+        }
+        session.todos = TodoUpdate::decode(snapshots[0].clone()).unwrap().todos;
+        session.await_tool_response();
+        let mode = PromptMode::new("code", "Code", "stable instructions").unwrap();
+        for cleared in [false, true] {
+            if cleared {
+                session.todos.clear();
+            }
+            // Projection also works on a deserialized Session without replaying its history.
+            let restored: Session =
+                serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+            let before = restored.clone();
+            let prompt = prompt_projection_for_pending_call_with_instructions(
+                &mode,
+                &InstructionSet::default(),
+                &restored,
+                &test_registry(),
+            );
+            assert_eq!(prompt.runtime_context().todos, restored.todos());
+            assert_eq!(prompt.system_context().rendered(), "stable instructions\n");
+            assert_eq!(
+                prompt
+                    .turns()
+                    .iter()
+                    .filter(|turn| matches!(
+                        turn,
+                        PromptTurn::ToolCall { .. } | PromptTurn::ToolOutput { .. }
+                    ))
+                    .count(),
+                4
+            );
+            assert_eq!(restored, before);
         }
     }
 
@@ -1281,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_projection_limits_plan_mode_to_read_and_keeps_custom_modes_full_access() {
+    fn prompt_projection_limits_plan_mode_to_read_and_todo_and_keeps_custom_modes_full_access() {
         let session = Session::default();
         let instructions = InstructionSet::default();
         let plan = PromptMode::new("plan", "Plan", "plan").unwrap();
@@ -1295,7 +1392,7 @@ mod tests {
                 &test_registry()
             )
             .tool_names(),
-            ["read"]
+            ["read", "todo"]
         );
         assert_eq!(
             prompt_projection_for_pending_call_with_instructions(
@@ -1305,7 +1402,7 @@ mod tests {
                 &test_registry()
             )
             .tool_names(),
-            ["read", "write", "edit", "shell"]
+            ["read", "write", "edit", "shell", "todo"]
         );
     }
 
@@ -1436,6 +1533,63 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn projection_preserves_skills_limits_and_current_todos_together() {
+        let skill = skill_snapshot(
+            "review",
+            "/deleted/review",
+            "Stored instructions",
+            "args",
+            true,
+        );
+        let mut fallback = skill.clone();
+        let Turn::Assistant(assistant) = &mut fallback else {
+            unreachable!()
+        };
+        let Item::Tool(tool) = &mut assistant.items[0] else {
+            unreachable!()
+        };
+        tool.name = "read".into();
+        tool.call_id = None;
+        tool.input = "abcdef".into();
+        tool.output = Some(crate::agent::types::fixture_tool_result(
+            ToolItemStatus::Completed,
+            "output".into(),
+        ));
+        let session = Session {
+            turns: vec![skill, fallback],
+            todos: serde_json::from_value(serde_json::json!([
+                {"content": "Current task", "status": "in_progress"}
+            ]))
+            .unwrap(),
+            ..Default::default()
+        };
+        let before = session.clone();
+        let limits = ToolLimits {
+            projection_tool_input_chars: 2,
+            projection_tool_output_chars: 3,
+            ..Default::default()
+        };
+        let projection = prompt_projection_with_limits(
+            &PromptMode::new("code", "Code", "instructions").unwrap(),
+            &InstructionSet::default(),
+            &session,
+            &test_registry(),
+            &limits,
+        );
+        assert_eq!(projection.runtime_context().todos, session.todos());
+        assert!(projection.turns().iter().any(|turn| matches!(
+            turn, PromptTurn::ToolOutput { output, .. }
+                if output.contains("Stored instructions") && output.contains("args")
+        )));
+        assert!(projection.turns().iter().any(|turn| matches!(
+            turn, PromptTurn::Assistant { content }
+                if content.contains("input: ab\n... [truncated, 4 chars omitted]")
+                    && content.contains("output: out\n... [truncated,")
+        )));
+        assert_eq!(session, before);
     }
 
     #[test]

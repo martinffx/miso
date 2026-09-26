@@ -297,6 +297,48 @@ mod tests {
     }
 
     #[test]
+    fn todos_restore_on_continue_resume_and_switch_without_history_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let mut records = Vec::new();
+        for (index, label) in ["first", "second"].into_iter().enumerate() {
+            let mut value = serde_json::to_value(finalized_session(label)).unwrap();
+            value["todos"] = serde_json::json!([{"content": label, "status": "todo"}]);
+            let session = serde_json::from_value(value).unwrap();
+            let record = record_for(session, Utc::now() + Duration::seconds(index as i64));
+            store.write(&record).unwrap();
+            records.push(record);
+        }
+        let (mut runtime, continued) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::Continue).unwrap();
+        assert_eq!(
+            serde_json::to_value(&continued).unwrap()["todos"][0]["content"],
+            "second"
+        );
+        let (_, resumed) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(records[0].id)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&resumed).unwrap()["todos"][0]["content"],
+            "first"
+        );
+        let prepared = runtime.prepare_switch(records[0].id).unwrap();
+        let switched = runtime.activate_switch(prepared).unwrap();
+        assert_eq!(
+            serde_json::to_value(&switched).unwrap()["todos"][0]["content"],
+            "first"
+        );
+        let new_session = runtime.begin_new_session(CallSettings::default());
+        assert_eq!(
+            serde_json::to_value(new_session).unwrap()["todos"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            runtime.store().read(records[1].id).unwrap().session,
+            continued
+        );
+    }
+
+    #[test]
     fn start_new_does_not_create_session_file() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().to_path_buf(), project());
