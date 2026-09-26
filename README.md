@@ -31,7 +31,7 @@ make test   # Run all tests
 make lint   # Check formatting and run strict Clippy
 make fmt    # Fix formatting
 make run    # Start Miso
-make build  # Build Miso
+make build  # Build Miso for production
 ```
 
 ## Configuration

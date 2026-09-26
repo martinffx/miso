@@ -16,5 +16,5 @@ fmt: ## Fix formatting
 run: ## Start Miso
 	cargo run --locked
 
-build: ## Build Miso
-	cargo build --locked
+build: ## Build Miso for production
+	cargo build --release --locked
