@@ -40,6 +40,11 @@ _Avoid_: Active Session, resumed child.
 A durable conversation context that the Agent works on and the user can later continue or resume.
 _Avoid_: Transcript, chat log when the resumable scope matters.
 
+**Checklist**:
+The ordered, Agent-maintained list of Todos belonging to one Session. It records
+current progress and survives continue and resume.
+_Avoid_: Project task tracker, shared task list.
+
 **Project**:
 The session-storage scope for one workspace, resolved from the repository identity shared by linked worktrees, or from the current working directory when no repository exists.
 _Avoid_: Worktree, clone when the storage scope matters.
@@ -91,6 +96,18 @@ _Avoid_: User Turn, Session history, Provider request.
 **Instruction File**:
 A supported `AGENTS.md` file, discovered once at startup from global or Project locations. Instruction File contents are appended to the active Mode Prompt to form provider-facing System Context.
 _Avoid_: Prompt, Session Turn, durable history.
+
+**Skill**:
+A named instruction package discovered from a `SKILL.md` file and its containing directory. Loaded instructions become ordinary Session history and do not change the active Mode or tool permissions.
+_Avoid_: Instruction File, Mode, plugin.
+
+**Skill Catalog**:
+The immutable startup collection of effective skill metadata, canonical directories, blocked names, and discovery diagnostics, shared by the UI and Agent.
+_Avoid_: Active skills, body cache.
+
+**Skill Invocation**:
+A request to load a Skill through the `skill` tool, owned by the User Turn or Assistant Turn that requested it.
+_Avoid_: Mode switch, prompt replacement.
 
 **Config**:
 The user-controlled startup configuration that selects product behavior such as Provider, Model, Mode, Theme, and log level.

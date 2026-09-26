@@ -1,4 +1,5 @@
 use crate::agent::protocol::AgentEvent;
+use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::realm::types::UiMsg;
@@ -154,7 +155,10 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
 }
 
 pub struct Composer {
+    limit_error: bool,
+    plain_text: bool,
     locked: bool,
+    argument_hint: String,
     component: TextArea<'static>,
     theme: UiTheme,
     line_count: usize,
@@ -164,6 +168,7 @@ pub struct Composer {
     cursor_index_hint: Option<usize>,
 }
 
+pub const COMPOSER_ARGUMENT_HINT_ATTR: &str = "miso.composer.argument_hint";
 pub const COMPOSER_LOCKED_ATTR: &str = "miso.composer.locked";
 pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
@@ -272,7 +277,10 @@ impl Composer {
 
     pub fn with_theme(theme: UiTheme) -> Self {
         Self {
+            limit_error: false,
+            plain_text: false,
             locked: false,
+            argument_hint: String::new(),
             component: Self::textarea(theme.clone()),
             theme,
             line_count: 1,
@@ -280,6 +288,43 @@ impl Composer {
             file_picker_active: false,
             cursor_column_hint: Some(0),
             cursor_index_hint: Some(0),
+        }
+    }
+
+    pub(super) fn note_editor(theme: UiTheme) -> Self {
+        let mut editor = Self::with_theme(theme);
+        editor.plain_text = true;
+        editor
+    }
+
+    fn allow_insertion(&mut self, added: usize) -> bool {
+        let fits =
+            self.current_text().chars().count().saturating_add(added) <= MAX_USER_INPUT_CHARS;
+        self.limit_error = !fits;
+        fits
+    }
+
+    fn command_added_chars(&self, cmd: &Cmd) -> Option<usize> {
+        match cmd {
+            Cmd::Type('\t') => {
+                let text = self.current_text();
+                let column = text
+                    .chars()
+                    .take(
+                        self.cursor_index_hint
+                            .unwrap_or_else(|| text.chars().count()),
+                    )
+                    .fold(0, |column, ch| {
+                        if ch == '\n' {
+                            0
+                        } else {
+                            column + unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
+                        }
+                    });
+                Some(4 - column % 4)
+            }
+            Cmd::Type(_) | Cmd::Custom(TEXTAREA_CMD_NEWLINE) => Some(1),
+            _ => None,
         }
     }
 
@@ -319,6 +364,8 @@ impl Composer {
     }
 
     pub fn clear(&mut self) {
+        self.argument_hint.clear();
+        self.limit_error = false;
         self.component = Self::textarea(self.theme.clone());
         self.line_count = 1;
         self.cursor_column_hint = Some(0);
@@ -353,6 +400,11 @@ impl Composer {
         let prefix = chars[..token_start].iter().collect::<String>();
         let suffix = chars[cursor..].iter().collect::<String>();
         let next_text = format!("{prefix}{replacement} {suffix}");
+        if !input_fits(&next_text) && next_text.chars().count() >= chars.len() {
+            self.limit_error = true;
+            return;
+        }
+        self.limit_error = !input_fits(&next_text);
 
         self.component = Self::textarea(self.theme.clone());
         self.component.paste(&next_text);
@@ -468,12 +520,31 @@ impl Composer {
         let current_len = current_text.chars().count();
         let previous_cursor = self.cursor_index_hint;
         self.cursor_index_hint = match action {
-            ComposerAction::GoTo(Position::Begin) => Some(0),
-            ComposerAction::GoTo(Position::End) => Some(current_len),
+            ComposerAction::GoTo(Position::Begin) => previous_cursor.map(|cursor| {
+                previous_text
+                    .chars()
+                    .take(cursor)
+                    .enumerate()
+                    .filter_map(|(i, ch)| (ch == '\n').then_some(i + 1))
+                    .last()
+                    .unwrap_or(0)
+            }),
+            ComposerAction::GoTo(Position::End) => previous_cursor.map(|cursor| {
+                cursor
+                    + previous_text
+                        .chars()
+                        .skip(cursor)
+                        .take_while(|ch| *ch != '\n')
+                        .count()
+            }),
             ComposerAction::GoTo(Position::At(_)) => None,
-            ComposerAction::Type(_) | ComposerAction::Newline => self
-                .cursor_index_hint
-                .map(|cursor| cursor.saturating_add(1).min(current_len)),
+            ComposerAction::Type(_) | ComposerAction::Newline => {
+                self.cursor_index_hint.map(|cursor| {
+                    cursor
+                        .saturating_add(current_len.saturating_sub(previous_text.chars().count()))
+                        .min(current_len)
+                })
+            }
             ComposerAction::Move(Direction::Left) => self
                 .cursor_index_hint
                 .map(|cursor| cursor.saturating_sub(1)),
@@ -486,7 +557,9 @@ impl Composer {
             ComposerAction::Cancel | ComposerAction::DelLineByEnd => {
                 self.cursor_index_hint.map(|cursor| cursor.min(current_len))
             }
-            ComposerAction::DelLineByHead => Some(0),
+            ComposerAction::DelLineByHead => previous_cursor.map(|cursor| {
+                cursor.saturating_sub(previous_text.chars().count().saturating_sub(current_len))
+            }),
             ComposerAction::Move(Direction::Up) => previous_cursor.and_then(|cursor| {
                 move_cursor_vertically(previous_text, cursor, -1).or(Some(cursor))
             }),
@@ -556,6 +629,10 @@ impl Composer {
         if text.trim().is_empty() {
             return None;
         }
+        if !input_fits(&text) {
+            self.limit_error = true;
+            return Some(UiMsg::Redraw);
+        }
         // Clearing is owned by the model after accepting the submit.
         Some(UiMsg::SubmitComposer(text))
     }
@@ -616,6 +693,21 @@ impl Component for Composer {
             return;
         }
 
+        if self.plain_text {
+            let mut editor_area = area;
+            if self.limit_error {
+                editor_area.height = editor_area.height.saturating_sub(1);
+                frame.render_widget(
+                    Paragraph::new(INPUT_LIMIT_ERROR).style(self.theme.secondary),
+                    Rect::new(area.x, area.bottom() - 1, area.width, 1),
+                );
+            }
+            if editor_area.height > 0 {
+                self.component.view(frame, editor_area);
+            }
+            return;
+        }
+
         let separator = "─".repeat(usize::from(area.width));
         frame.render_widget(
             Paragraph::new(separator.as_str()).style(self.theme.secondary),
@@ -624,7 +716,14 @@ impl Component for Composer {
 
         if area.height > 1 {
             frame.render_widget(
-                Paragraph::new(separator).style(self.theme.secondary),
+                Paragraph::new(if self.limit_error {
+                    INPUT_LIMIT_ERROR.to_string()
+                } else if self.argument_hint.is_empty() {
+                    separator
+                } else {
+                    format!("─ {} ", self.argument_hint)
+                })
+                .style(self.theme.secondary),
                 Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
             );
         }
@@ -661,6 +760,12 @@ impl Component for Composer {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if attr == Attribute::Custom(COMPOSER_ARGUMENT_HINT_ATTR) {
+            if let AttrValue::String(hint) = value {
+                self.argument_hint = sanitize_terminal_text(&hint).replace(['\n', '\r'], " ");
+            }
+            return;
+        }
         if attr == Attribute::Custom(COMPOSER_LOCKED_ATTR) {
             if let AttrValue::Flag(locked) = value {
                 self.locked = locked;
@@ -675,6 +780,7 @@ impl Component for Composer {
                 self.cursor_index_hint = Some(text.chars().count());
                 self.cursor_column_hint =
                     Some(text.rsplit('\n').next().unwrap_or_default().chars().count());
+                self.limit_error = !input_fits(&text);
             }
             return;
         }
@@ -727,7 +833,16 @@ impl Component for Composer {
             return CmdResult::Changed(self.state());
         }
 
-        self.component.perform(cmd)
+        if let Some(added) = self.command_added_chars(&cmd)
+            && !self.allow_insertion(added)
+        {
+            return CmdResult::NoChange;
+        }
+        let result = self.component.perform(cmd);
+        if matches!(result, CmdResult::Changed(_)) {
+            self.limit_error = !input_fits(&self.current_text());
+        }
+        result
     }
 }
 
@@ -741,6 +856,9 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
 
         if let Event::Paste(text) = ev {
             let sanitized = sanitize_terminal_text(text);
+            if !self.allow_insertion(sanitized.chars().count()) {
+                return Some(UiMsg::Redraw);
+            }
             let previous_text = self.current_text();
             self.component.paste(&sanitized);
             self.update_cursor_hint_after_paste(&previous_text, &sanitized);
@@ -762,6 +880,16 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             && key.modifiers.is_empty()
         {
             return Some(UiMsg::OpenPicker(PickerKind::Agents));
+        }
+        let added = match key_to_action(key) {
+            Some(ComposerAction::Type(ch)) => self.command_added_chars(&Cmd::Type(ch)),
+            Some(ComposerAction::Newline) => Some(1),
+            _ => None,
+        };
+        if let Some(added) = added
+            && !self.allow_insertion(added)
+        {
+            return Some(UiMsg::Redraw);
         }
         if self.picker_active {
             let is_modified_enter = matches!(key.code, Key::Enter)
@@ -827,21 +955,38 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             return self.picker_msg(key);
         }
 
-        if matches!(key.code, Key::Char('/'))
+        if !self.plain_text
+            && matches!(key.code, Key::Char('t' | 'T'))
+            && key.modifiers == KeyModifiers::CONTROL
+        {
+            return Some(UiMsg::ToggleTodos);
+        }
+        if !self.plain_text && key.modifiers.is_empty() {
+            match key.code {
+                Key::PageUp => return Some(UiMsg::PageTodos(false)),
+                Key::PageDown => return Some(UiMsg::PageTodos(true)),
+                _ => {}
+            }
+        }
+
+        if !self.plain_text
+            && matches!(key.code, Key::Char('/'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && (self.current_text().is_empty() || self.is_at_start_position())
         {
             return Some(UiMsg::OpenPicker(PickerKind::Commands));
         }
 
-        if matches!(key.code, Key::Char('?'))
+        if !self.plain_text
+            && matches!(key.code, Key::Char('?'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && self.current_text().is_empty()
         {
             return Some(UiMsg::OpenPicker(PickerKind::Help));
         }
 
-        if matches!(key.code, Key::Char('@'))
+        if !self.plain_text
+            && matches!(key.code, Key::Char('@'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && self.is_at_file_reference_trigger_position()
         {
@@ -891,6 +1036,87 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_composer_limit_rejects_edits_atomically() {
+        for mut composer in [Composer::new(), Composer::note_editor(default_theme())] {
+            composer.on(&Event::Paste("é".repeat(32_000)));
+            let before = composer.current_text();
+            let cursor = composer.cursor_index_hint;
+            composer.on(&key(Key::Char('x')));
+            assert_eq!(composer.current_text(), before);
+            assert_eq!(composer.cursor_index_hint, cursor);
+            composer.on(&Event::Paste("overflow".into()));
+            assert_eq!(composer.current_text(), before);
+            composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::ALT));
+            assert_eq!(composer.current_text(), before);
+            composer.on(&key(Key::Backspace));
+            composer.on(&key(Key::Char('x')));
+            assert!(composer.current_text().ends_with('x'));
+            assert_eq!(composer.current_text().chars().count(), 32_000);
+        }
+    }
+
+    #[test]
+    fn oversized_restored_composer_can_shrink_but_not_submit_or_grow() {
+        let mut composer = Composer::new();
+        composer.attr(
+            Attribute::Custom(COMPOSER_TEXT_ATTR),
+            AttrValue::String("x".repeat(32_002)),
+        );
+        assert!(matches!(composer.submit(), Some(UiMsg::Redraw)));
+        composer.on(&key(Key::Char('x')));
+        assert_eq!(composer.current_text().len(), 32_002);
+        composer.on(&key(Key::Backspace));
+        assert_eq!(composer.current_text().len(), 32_001);
+        composer.on(&key(Key::Backspace));
+        assert!(matches!(composer.submit(), Some(UiMsg::SubmitComposer(_))));
+    }
+
+    #[test]
+    fn composer_limit_covers_sanitized_paste_tabs_and_file_replacements() {
+        let mut composer = Composer::new();
+        composer.on(&Event::Paste(format!("\u{1b}[31m{}", "x".repeat(31_999))));
+        composer.on(&key(Key::Tab));
+        assert_eq!(composer.current_text().chars().count(), 32_000);
+        composer.on(&key(Key::Tab));
+        assert_eq!(composer.current_text().chars().count(), 32_000);
+        assert!(composer.limit_error);
+
+        let text = format!("{} @a", "x".repeat(31_997));
+        composer.attr(
+            Attribute::Custom(COMPOSER_TEXT_ATTR),
+            AttrValue::String(text.clone()),
+        );
+        let cursor = composer.cursor_index_hint;
+        composer.attr(
+            Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
+            AttrValue::String("longer.rs".into()),
+        );
+        assert!(composer.current_text() == text);
+        assert_eq!(composer.cursor_index_hint, cursor);
+        assert!(composer.limit_error);
+        composer.on(&key(Key::Backspace));
+        assert!(!composer.limit_error);
+        let wide_text = format!("{}界", "x".repeat(31_998));
+        composer.attr(
+            Attribute::Custom(COMPOSER_TEXT_ATTR),
+            AttrValue::String(wide_text.clone()),
+        );
+        composer.on(&key(Key::Tab));
+        assert!(composer.current_text() == wide_text);
+        assert!(composer.limit_error);
+        composer.attr(
+            Attribute::Custom(COMPOSER_TEXT_ATTR),
+            AttrValue::String(format!("{}\n界x", "a".repeat(31_995))),
+        );
+        composer.on(&ctrl_key(Key::Char('a')));
+        composer.on(&key(Key::Right));
+        composer.on(&key(Key::Tab));
+        assert_eq!(composer.current_text().chars().count(), 32_000);
+        assert!(composer.current_text().ends_with("界  x"));
+        assert_eq!(composer.cursor_index_hint, Some(31_999));
+    }
     use tuirealm::component::AppComponent;
     use tuirealm::event::{Key, KeyEvent, KeyModifiers};
     use tuirealm::props::Attribute;
@@ -1230,6 +1456,44 @@ mod tests {
                 .query(Attribute::Custom(tui_realm_textarea::TEXTAREA_STATUS_FMT))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn input_limit_error_takes_priority_over_skill_hint_and_clear_resets_both() {
+        let mut composer = Composer::new();
+        composer.attr(
+            Attribute::Custom(COMPOSER_ARGUMENT_HINT_ATTR),
+            AttrValue::String("<path>".into()),
+        );
+        composer.limit_error = true;
+        let buffer = render_composer_buffer(&mut composer, 60, 3);
+        assert!(buffer_row_string(&buffer, 2).contains(INPUT_LIMIT_ERROR));
+        assert!(!buffer_row_string(&buffer, 2).contains("<path>"));
+        composer.limit_error = false;
+        let buffer = render_composer_buffer(&mut composer, 60, 3);
+        assert!(buffer_row_string(&buffer, 2).contains("<path>"));
+        composer.limit_error = true;
+        composer.clear();
+        assert!(!composer.limit_error);
+        assert!(composer.argument_hint.is_empty());
+    }
+
+    #[test]
+    fn argument_hint_renders_sanitized_without_changing_submission() {
+        let mut composer = Composer::new();
+        composer.attr(
+            Attribute::Custom(COMPOSER_TEXT_ATTR),
+            AttrValue::String("/review ".into()),
+        );
+        composer.attr(
+            Attribute::Custom(COMPOSER_ARGUMENT_HINT_ATTR),
+            AttrValue::String("<path>\u{1b}[31m\nfocus".into()),
+        );
+        let buffer = render_composer_buffer(&mut composer, 30, 3);
+        assert!(buffer_row_string(&buffer, 2).contains("<path> focus"));
+        assert_eq!(composer.current_text(), "/review ");
+        composer.clear();
+        assert!(composer.argument_hint.is_empty());
     }
 
     #[test]

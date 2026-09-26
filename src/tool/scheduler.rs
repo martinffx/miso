@@ -1,6 +1,7 @@
-use super::context::{GateMessage, GateRequest, ToolContext, ToolProgress};
+use super::context::{GateMessage, GateRequest, ToolContext, ToolOrigin, ToolProgress};
 use super::protocol::ToolResult;
 use crate::agent::types::ItemId;
+use crate::config::ToolLimits;
 use crate::tool::{Tool, ToolError, ToolStatus};
 use futures::FutureExt;
 use serde_json::Value;
@@ -227,6 +228,7 @@ pub(crate) struct Scheduler {
     signal_tx: mpsc::Sender<Signal>,
     signals: mpsc::Receiver<Signal>,
     cancelled: bool,
+    limits: ToolLimits,
     admission: SharedAdmission,
     admission_changed: watch::Receiver<()>,
 }
@@ -246,12 +248,25 @@ impl Scheduler {
         Self::with_max_concurrency(NonZeroUsize::MAX)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_max_concurrency(max_concurrency: NonZeroUsize) -> Self {
-        Self::with_shared_admission(SharedAdmission::new(max_concurrency))
+        Self::with_limits(max_concurrency, &ToolLimits::default())
     }
 
+    pub(crate) fn with_limits(max_concurrency: NonZeroUsize, limits: &ToolLimits) -> Self {
+        Self::with_shared_admission_and_limits(SharedAdmission::new(max_concurrency), limits)
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_shared_admission(admission: SharedAdmission) -> Self {
-        let (signal_tx, signals) = mpsc::channel(32);
+        Self::with_shared_admission_and_limits(admission, &ToolLimits::default())
+    }
+
+    pub(crate) fn with_shared_admission_and_limits(
+        admission: SharedAdmission,
+        limits: &ToolLimits,
+    ) -> Self {
+        let (signal_tx, signals) = mpsc::channel(limits.scheduler_signal_capacity);
         let admission_changed = admission.changed.subscribe();
         Self {
             invocations: HashMap::new(),
@@ -263,6 +278,7 @@ impl Scheduler {
             cancelled: false,
             admission,
             admission_changed,
+            limits: limits.clone(),
         }
     }
 
@@ -296,6 +312,8 @@ impl Scheduler {
                 self.signal_tx.clone(),
                 Arc::clone(&admitted),
                 Arc::clone(&registration),
+                self.limits.clone(),
+                work,
             ))
             .id();
         self.invocations.insert(
@@ -555,9 +573,15 @@ async fn run_invocation(
     signals: mpsc::Sender<Signal>,
     admitted: Arc<AtomicBool>,
     _registration: Arc<AdmissionRegistration>,
+    limits: ToolLimits,
+    work: SchedulerWork,
 ) -> Completion {
     let item_id = invocation.item_id;
-    let (mut context, mut runtime) = ToolContext::channel(item_id);
+    let (mut context, mut runtime) = ToolContext::channel_with_limits(item_id, &limits);
+    context.origin = match work {
+        SchedulerWork::ProviderTool => ToolOrigin::Model,
+        SchedulerWork::UserMaterialization => ToolOrigin::User,
+    };
     context.cancellation = invocation.cancellation.clone();
     runtime.cancellation = invocation.cancellation.clone();
     let cancellation = invocation.cancellation.token();
@@ -963,6 +987,88 @@ mod registered_tests {
         );
         let state = admission.state.lock().unwrap();
         assert!(state.active.is_empty() && state.waiting.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shared_schedulers_apply_configured_progress_and_signal_limits() {
+        let admission = SharedAdmission::new(NonZeroUsize::new(1).unwrap());
+        let limits = ToolLimits {
+            scheduler_signal_capacity: 1,
+            progress_queue_capacity: 1,
+            progress_text_bytes: 3,
+            ..Default::default()
+        };
+        let mut root = Scheduler::with_shared_admission_and_limits(admission.clone(), &limits);
+        let mut child = Scheduler::with_shared_admission_and_limits(admission, &limits);
+        root.admit(invocation(0, json!({"hold": true})));
+        child.admit(invocation(1, json!({"hold": true})));
+        // The child is queued only after the root has acquired the shared slot.
+        loop {
+            match event(&mut root).await {
+                SchedulerEvent::Started { item_id, .. } => {
+                    assert!(root.acknowledge_started(item_id));
+                }
+                SchedulerEvent::Progress { progress, .. } => {
+                    assert_eq!(progress.text, "run");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(matches!(
+            event(&mut child).await,
+            SchedulerEvent::Prepared { .. }
+        ));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), child.next_event())
+                .await
+                .is_err()
+        );
+        root.cancel();
+        while root.next_event().await.is_some() {}
+        loop {
+            match event(&mut child).await {
+                SchedulerEvent::Started { item_id, .. } => {
+                    assert!(child.acknowledge_started(item_id));
+                }
+                SchedulerEvent::Progress { progress, .. } => {
+                    assert_eq!(progress.text, "run");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        child.cancel();
+        while child.next_event().await.is_some() {}
+    }
+
+    #[tokio::test]
+    async fn configured_single_slot_signals_settle_every_invocation() {
+        let limits = crate::config::ToolLimits {
+            scheduler_signal_capacity: 1,
+            progress_queue_capacity: 1,
+            ..Default::default()
+        };
+        let mut scheduler = Scheduler::with_limits(NonZeroUsize::new(2).unwrap(), &limits);
+        for n in 0..8 {
+            scheduler.admit(invocation(n, json!({})));
+        }
+        let mut finished = std::collections::HashSet::new();
+        while finished.len() < 8 {
+            match event(&mut scheduler).await {
+                SchedulerEvent::Started { item_id, .. } => {
+                    assert!(scheduler.acknowledge_started(item_id));
+                }
+                SchedulerEvent::Finished {
+                    item_id, result, ..
+                } => {
+                    assert_eq!(result.status, ToolStatus::Completed);
+                    assert!(finished.insert(item_id));
+                }
+                _ => {}
+            }
+        }
+        assert!(scheduler.is_idle());
     }
 
     #[tokio::test]

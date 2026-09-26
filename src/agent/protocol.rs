@@ -5,16 +5,51 @@ use uuid::Uuid;
 /// Correlates a Composer submission with its durable acceptance.
 pub type SubmissionId = Uuid;
 
-/// A concise File Reference materialization failure safe to send to the UI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileReferenceFailure {
-    pub token: String,
-    pub reason: FileReferenceFailureReason,
+/// Identifies a questionnaire independently of the currently displayed Session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuestionId {
+    pub session_id: Uuid,
+    pub tool_item_id: ItemId,
 }
 
-/// The bounded set of File Reference failures that may cross into the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionResponse {
+    pub id: QuestionId,
+    pub reply: crate::agent::question::QuestionReply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionEvent {
+    Presented {
+        id: QuestionId,
+        request: crate::agent::question::QuestionRequest,
+    },
+    Completed {
+        id: QuestionId,
+    },
+    Withdrawn {
+        id: QuestionId,
+    },
+    Failed {
+        id: QuestionId,
+        error: AgentError,
+    },
+}
+
+/// A concise user-context preparation failure safe to send to the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparationFailure {
+    pub token: String,
+    pub reason: PreparationFailureReason,
+}
+
+/// The bounded set of preparation failures that may cross into the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileReferenceFailureReason {
+pub enum PreparationFailureReason {
+    UnknownSkill,
+    InvalidSkill,
+    SkillInvocationDisabled,
+    SkillLoadFailed,
     InvalidPath,
     OutsideWorkspace,
     MissingFile,
@@ -25,6 +60,10 @@ pub enum FileReferenceFailureReason {
     CallLimitExceeded,
     AggregateLimitExceeded,
 }
+
+// Existing file-reference callers share the generalized preparation contract.
+pub type FileReferenceFailure = PreparationFailure;
+pub type FileReferenceFailureReason = PreparationFailureReason;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +94,7 @@ pub enum Command {
         session_id: Uuid,
         command: Box<Command>,
     },
+    QuestionResponse(QuestionResponse),
     /// Append ordinary user input and wake the loop.
     Enqueue {
         submission_id: SubmissionId,
@@ -101,6 +141,7 @@ pub enum AgentEvent {
         session_id: Uuid,
         event: Box<AgentEvent>,
     },
+    Question(QuestionEvent),
     /// The full session state, sent on every change.
     SessionSnapshot(Session),
     /// Latest bounded, ephemeral progress from any registered tool.
@@ -113,7 +154,9 @@ pub enum AgentEvent {
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
     /// Submitted text and its preparation state were durably stored.
-    SubmissionAccepted { submission_id: SubmissionId },
+    SubmissionAccepted {
+        submission_id: SubmissionId,
+    },
     /// A submission could not be durably accepted.
     SubmissionFailed {
         submission_id: SubmissionId,
@@ -123,7 +166,7 @@ pub enum AgentEvent {
     UserTurnsRestored {
         session_id: Uuid,
         turns: Vec<RestoredUserTurn>,
-        failures: Vec<FileReferenceFailure>,
+        failures: Vec<PreparationFailure>,
     },
     // ApprovalRequest is stubbed for v2
     /// Something went wrong.

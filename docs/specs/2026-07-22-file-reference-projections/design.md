@@ -622,9 +622,11 @@ contents into user prose when this contract is unavailable.
 - UI tests verify uncommitted User Blocks, hidden user-owned reads, activity
   state, Submission ID acknowledgment, Turn ID rejection/restoration, and
   lossless draft restoration.
-- Live smoke tests against both OpenAI and OpenRouter are required before the
-  feature is complete. Either backend rejecting synthetic native tool history
-  returns the design for review; there is no prose fallback.
+- Live smoke tests against OpenAI and OpenRouter were waived by the user on
+  2026-09-25 for completion of this feature. T18 is closed as skipped, not passed;
+  live provider acceptance remains unverified. Automated tests verify the shared
+  native request shape. Any later backend rejection returns the design for
+  review; there is no prose fallback.
 
 ## Open Questions
 

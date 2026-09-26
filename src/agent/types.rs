@@ -16,6 +16,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) delegation: Option<Box<DelegationMetadata>>,
     pub(crate) id: Uuid,
+    #[serde(default)]
+    pub(crate) todos: Vec<super::todo::TodoItem>,
     pub(crate) turns: Vec<Turn>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) pending_restorations: Vec<RestoredUserTurn>,
@@ -154,6 +156,8 @@ pub enum Item {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserItem {
     pub(crate) text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skill_request: Option<SkillRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +254,24 @@ impl ToolItem {
 
     fn validate_result(&self) -> Result<(), SessionValidationError> {
         use crate::tool::ToolStatus;
+        let approval_required = matches!(
+            self.status,
+            ToolItemStatus::AwaitingApproval | ToolItemStatus::Approved | ToolItemStatus::Denied
+        );
+        let canonical_required = approval_required
+            || self.approval.is_some()
+            || (self.provider_item_id.is_some()
+                && matches!(
+                    self.status,
+                    ToolItemStatus::Running
+                        | ToolItemStatus::Completed
+                        | ToolItemStatus::Interrupted
+                ));
+        if (approval_required && self.approval.is_none())
+            || (canonical_required && self.canonical_arguments.is_none())
+        {
+            return Err(SessionValidationError::InvalidToolLifecycle);
+        }
         let expected = match self.status {
             ToolItemStatus::Pending
             | ToolItemStatus::AwaitingApproval
@@ -264,11 +286,21 @@ impl ToolItem {
         match (expected, &self.output) {
             (None, None) => {}
             (Some(expected), Some(result)) => {
-                if result.status != expected
-                    || (expected == ToolStatus::Completed && result.output.is_none())
-                    || (expected == ToolStatus::Failed
-                        && (result.code.is_none() || result.message.is_none()))
-                {
+                let valid_fields = match result.status {
+                    ToolStatus::Completed => {
+                        result.output.is_some() && result.code.is_none() && result.message.is_none()
+                    }
+                    ToolStatus::Failed => {
+                        result.output.is_none() && result.code.is_some() && result.message.is_some()
+                    }
+                    ToolStatus::Denied => {
+                        result.output.is_none() && result.code.is_none() && result.message.is_some()
+                    }
+                    ToolStatus::Cancelled | ToolStatus::Interrupted => {
+                        result.code.is_none() && result.message.is_none()
+                    }
+                };
+                if result.status != expected || !valid_fields {
                     return Err(SessionValidationError::InvalidToolLifecycle);
                 }
             }
@@ -457,16 +489,32 @@ pub enum AssistantTurnUpdateError {
     InvalidToolCall,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillRequest {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: String,
+}
+
 /// A user message arriving at the agent command boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserMessage {
     pub content: String,
+    pub skill_request: Option<SkillRequest>,
 }
 
 impl UserMessage {
+    pub fn with_skill(content: impl Into<String>, skill_request: SkillRequest) -> Self {
+        Self {
+            content: content.into(),
+            skill_request: Some(skill_request),
+        }
+    }
+
     pub fn new(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
+            skill_request: None,
         }
     }
 }
@@ -512,6 +560,7 @@ impl Default for Session {
             delegation: None,
             id: Uuid::new_v4(),
             turns: Vec::new(),
+            todos: Vec::new(),
             settings: CallSettings::default(),
             open_accumulation_turn_id: None,
             submitting_batch: Vec::new(),
@@ -657,6 +706,10 @@ impl Session {
         &self.turns
     }
 
+    pub fn todos(&self) -> &[super::todo::TodoItem] {
+        &self.todos
+    }
+
     pub fn pending_restorations(&self) -> &[RestoredUserTurn] {
         &self.pending_restorations
     }
@@ -761,6 +814,7 @@ impl Session {
             started_at: now,
             ended_at: now,
             items: vec![UserItem {
+                skill_request: message.skill_request,
                 text: message.content,
             }],
             tool_items: Vec::new(),
@@ -786,6 +840,7 @@ impl Session {
             return Err(UserTurnUpdateError::InvalidUserTurnStatus);
         }
         user.items.push(UserItem {
+            skill_request: message.skill_request,
             text: message.content,
         });
         user.ended_at = Utc::now();
@@ -812,7 +867,7 @@ impl Session {
         if snapshots.is_empty() {
             return Err(UserTurnUpdateError::EmptySnapshotBatch);
         }
-        if snapshots.iter().any(|tool| !is_user_read_snapshot(tool)) {
+        if snapshots.iter().any(|tool| !is_user_context_result(tool)) {
             return Err(UserTurnUpdateError::InvalidUserSnapshot);
         }
         let mut call_ids = HashSet::new();
@@ -1635,6 +1690,7 @@ impl Session {
     }
 
     pub fn validate(&self) -> Result<(), SessionValidationError> {
+        super::todo::validate_todos(&self.todos).map_err(SessionValidationError::InvalidTodos)?;
         let mut pending_user_turns = 0;
         let mut active_assistant_turns = 0;
         let mut tool_call_ids = HashSet::new();
@@ -1654,7 +1710,7 @@ impl Session {
                     let mut call_ids = HashSet::new();
                     for tool in &user.tool_items {
                         tool.validate_result()?;
-                        if tool.name != "read"
+                        if !matches!(tool.name.as_str(), "read" | "skill")
                             || tool.status != ToolItemStatus::Completed
                             || tool.output.is_none()
                             || tool.call_id.as_deref().is_none_or(str::is_empty)
@@ -1755,8 +1811,9 @@ impl Session {
     }
 }
 
-fn is_user_read_snapshot(tool: &ToolItem) -> bool {
-    tool.name == "read"
+fn is_user_context_result(tool: &ToolItem) -> bool {
+    matches!(tool.name.as_str(), "read" | "skill")
+        && tool.validate_result().is_ok()
         && tool.status == ToolItemStatus::Completed
         && tool.output.is_some()
         && tool
@@ -1784,6 +1841,8 @@ pub enum UserTurnUpdateError {
 
 #[derive(Debug, Error)]
 pub enum SessionValidationError {
+    #[error("invalid checklist: {0}")]
+    InvalidTodos(&'static str),
     #[error("assistant turn status and ended_at do not agree")]
     InvalidAssistantLifecycle,
     #[error("turn timestamps are invalid")]
@@ -1798,7 +1857,7 @@ pub enum SessionValidationError {
     DuplicateToolCorrelation,
     #[error("tool status and output do not agree")]
     InvalidToolLifecycle,
-    #[error("user-owned tool items must be completed read snapshots with a call ID")]
+    #[error("user-owned tool items must be completed read or skill results with a call ID")]
     InvalidUserToolItem,
 }
 
@@ -1814,6 +1873,7 @@ mod tests {
             started_at: now,
             ended_at: now,
             items: vec![UserItem {
+                skill_request: None,
                 text: "hello".to_string(),
             }],
             tool_items: Vec::new(),
@@ -1930,6 +1990,82 @@ mod tests {
     }
 
     #[test]
+    fn skill_request_round_trips_and_legacy_items_remain_unchanged() {
+        let legacy = serde_json::json!({"text":"hello"});
+        let item: UserItem = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(item).unwrap(), legacy);
+        let requested = serde_json::json!({"text":"/review @src", "skill_request":{"name":"review", "arguments":"@src"}});
+        let item: UserItem = serde_json::from_value(requested.clone()).unwrap();
+        assert_eq!(serde_json::to_value(item).unwrap(), requested);
+    }
+
+    #[test]
+    fn user_skill_results_attach_and_replay_without_catalog() {
+        let mut session = Session::default();
+        let turn = session.create_pending_user_turn(UserMessage::new("/review @src"));
+        session.start_user_turn_materialization(turn).unwrap();
+        let mut skill = user_read_tool_item("skill_1");
+        skill.name = "skill".into();
+        skill.input = r#"{"name":"review","arguments":"@src"}"#.into();
+        session
+            .attach_user_turn_snapshots(turn, vec![skill])
+            .unwrap();
+        session.validate().unwrap();
+        let replay: Session =
+            serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        replay.validate().unwrap();
+        assert_eq!(session.turns(), replay.turns());
+    }
+
+    #[test]
+    fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
+        for variant in 0..4 {
+            let mut session = Session::default();
+            let turn = session.create_pending_user_turn(UserMessage::new("/review"));
+            session.start_user_turn_materialization(turn).unwrap();
+            let mut tool = user_read_tool_item("skill_1");
+            tool.name = "skill".into();
+            match variant {
+                0 => tool.provider_item_id = Some("provider".into()),
+                1 => tool.call_id = None,
+                2 => tool.status = ToolItemStatus::Failed,
+                _ => tool.output = None,
+            }
+            assert_eq!(
+                session.attach_user_turn_snapshots(turn, vec![tool]),
+                Err(UserTurnUpdateError::InvalidUserSnapshot)
+            );
+        }
+    }
+
+    #[test]
+    fn skill_messages_preserve_requests_on_initial_and_steering_items() {
+        let request = SkillRequest {
+            name: "review".into(),
+            arguments: "@src".into(),
+        };
+        let mut session = Session::default();
+        let turn = session
+            .create_pending_user_turn(UserMessage::with_skill("/review @src", request.clone()));
+        session
+            .append_to_user_turn(
+                turn,
+                UserMessage::with_skill("/skill:review @src", request.clone()),
+            )
+            .unwrap();
+        let Turn::User(user) = &session.turns[0] else {
+            panic!("expected user turn");
+        };
+        assert_eq!(user.items[0].text, "/review @src");
+        assert_eq!(user.items[1].text, "/skill:review @src");
+        assert!(
+            user.items
+                .iter()
+                .all(|item| item.skill_request.as_ref() == Some(&request))
+        );
+    }
+
+    #[test]
     fn user_message_new() {
         let msg = UserMessage::new("hello");
 
@@ -1981,6 +2117,7 @@ mod tests {
         let base = Utc::now();
         let session = Session {
             delegation: None,
+            todos: Vec::new(),
             id: Uuid::new_v4(),
             turns: vec![
                 Turn::User(UserTurn {
@@ -1988,6 +2125,7 @@ mod tests {
                     started_at: base,
                     ended_at: base,
                     items: vec![UserItem {
+                        skill_request: None,
                         text: "hello".to_string(),
                     }],
                     tool_items: Vec::new(),
@@ -2390,6 +2528,7 @@ mod tests {
                 started_at: now,
                 ended_at: now,
                 items: vec![UserItem {
+                    skill_request: None,
                     text: "hello".to_string(),
                 }],
                 tool_items: vec![
@@ -2642,10 +2781,18 @@ mod tests {
 
     #[test]
     fn validate_accepts_denial_for_any_tool() {
-        let (_, item) = tool_item(
+        let (_, mut item) = tool_item(
             ToolItemStatus::Denied,
             Some(r#"{"status":"denied","message":"no"}"#),
         );
+        let Item::Tool(tool) = &mut item else {
+            unreachable!()
+        };
+        tool.canonical_arguments = Some(serde_json::json!({}));
+        tool.approval = Some(crate::tool::ToolApproval {
+            title: "approve".into(),
+            details: serde_json::json!({}),
+        });
         let session = Session {
             turns: vec![assistant_turn(TurnStatus::Finalized, vec![item])],
             ..Session::default()
@@ -2743,6 +2890,12 @@ mod tests {
             .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
             .unwrap();
 
+        session
+            .prepare_provider_tool(
+                tool_id,
+                crate::tool::GateRequest::new(serde_json::json!({})),
+            )
+            .unwrap();
         session.start_provider_tool_item(tool_id).unwrap();
         session
             .settle_provider_tool(
@@ -2820,6 +2973,9 @@ mod tests {
         session.start_assistant_turn();
         let first = session
             .append_provider_tool_call("fc_1", "call_1", "read", "first")
+            .unwrap();
+        session
+            .prepare_provider_tool(first, crate::tool::GateRequest::new(serde_json::json!({})))
             .unwrap();
         session.start_provider_tool_item(first).unwrap();
         session
@@ -2994,9 +3150,11 @@ mod tests {
             ended_at: Utc::now(),
             items: vec![
                 UserItem {
+                    skill_request: None,
                     text: "hello".to_string(),
                 },
                 UserItem {
+                    skill_request: None,
                     text: " world".to_string(),
                 },
             ],
@@ -3491,6 +3649,86 @@ mod common_tool_tests {
                 .is_err()
         );
         assert_eq!(session, before);
+    }
+
+    #[test]
+    fn malformed_approval_facts_are_rejected() {
+        for status in [
+            ToolItemStatus::AwaitingApproval,
+            ToolItemStatus::Approved,
+            ToolItemStatus::Running,
+            ToolItemStatus::Denied,
+        ] {
+            for missing_approval in [false, true] {
+                if status == ToolItemStatus::Running && !missing_approval {
+                    continue;
+                }
+                let mut session = Session::default();
+                session.start_assistant_turn();
+                let id = session
+                    .append_provider_tool_call("p", "c", "runtime", "{}")
+                    .unwrap();
+                let tool = session.provider_tool_item_mut(id).unwrap();
+                tool.status = status;
+                tool.canonical_arguments = (!missing_approval).then(|| json!({}));
+                tool.approval = missing_approval.then(|| ToolApproval {
+                    title: "approve".into(),
+                    details: json!({}),
+                });
+                if status == ToolItemStatus::Denied {
+                    tool.output = Some(ToolResult::from_execution(
+                        Err(ToolError::denied("no")),
+                        false,
+                    ));
+                }
+                assert!(
+                    session.validate().is_err(),
+                    "{status:?}, missing canonical: {missing_approval}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn contradictory_terminal_result_fields_are_rejected_atomically() {
+        for status in [
+            crate::tool::ToolStatus::Completed,
+            crate::tool::ToolStatus::Failed,
+            crate::tool::ToolStatus::Denied,
+            crate::tool::ToolStatus::Cancelled,
+            crate::tool::ToolStatus::Interrupted,
+        ] {
+            let mut session = Session::default();
+            session.start_assistant_turn();
+            let id = session
+                .append_provider_tool_call("p", "c", "runtime", "{}")
+                .unwrap();
+            let mut request = GateRequest::new(json!({}));
+            request.approval = Some(ToolApproval {
+                title: "approve".into(),
+                details: json!({}),
+            });
+            session.prepare_provider_tool(id, request).unwrap();
+            if !matches!(
+                status,
+                crate::tool::ToolStatus::Denied | crate::tool::ToolStatus::Cancelled
+            ) {
+                session.approve_provider_tool(id).unwrap();
+                session.start_provider_tool_item(id).unwrap();
+            }
+            let before = session.clone();
+            let result = ToolResult {
+                status,
+                output: Some("misleading success".into()),
+                code: Some("failure".into()),
+                message: Some("failed".into()),
+            };
+            assert!(
+                session.settle_provider_tool(id, result).is_err(),
+                "{status:?}"
+            );
+            assert_eq!(session, before);
+        }
     }
 
     #[test]

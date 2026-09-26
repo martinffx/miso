@@ -235,6 +235,15 @@ fn main() -> std::io::Result<()> {
         &current_working_directory,
         project_repo_root.as_deref(),
     );
+    let skills = std::sync::Arc::new(miso::skills::SkillCatalog::discover(
+        std::env::home_dir().as_deref(),
+        &canonical_launch_cwd,
+        project_repo_root.as_deref(),
+        &config.tools.limits,
+    ));
+    for diagnostic in skills.diagnostics() {
+        tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "skill discovery failed");
+    }
     let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
     miso::agent::session_runtime::SessionRuntime::validate_startup(&session_store, startup_mode)
         .map_err(|e| {
@@ -275,6 +284,7 @@ fn main() -> std::io::Result<()> {
             startup_mode,
             prompt_modes,
             instruction_set,
+            skills,
             workspace_root,
             shell,
             catalog,
@@ -323,6 +333,7 @@ struct AppOpts {
     startup_mode: miso::agent::session_runtime::StartupSessionMode,
     prompt_modes: miso::prompt::PromptModeRegistry,
     instruction_set: miso::instructions::InstructionSet,
+    skills: std::sync::Arc<miso::skills::SkillCatalog>,
     workspace_root: std::path::PathBuf,
     shell: std::path::PathBuf,
     catalog: std::sync::Arc<miso::agent::definitions::AgentCatalog>,
@@ -338,6 +349,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         startup_mode,
         prompt_modes,
         instruction_set,
+        skills,
         workspace_root,
         shell,
         catalog,
@@ -356,6 +368,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         config: &config,
         prompt_modes,
         instruction_set,
+        skills,
         workspace_root,
         shell,
         catalog,

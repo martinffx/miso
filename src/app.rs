@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::loop_task::agent_task_with_subagents;
+use crate::agent::loop_task::agent_task_with_subagents_and_questions;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::types::{CallSettings, Session};
@@ -14,7 +14,6 @@ use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::session_store::{SessionStore, SessionStoreError};
-use crate::tool::ToolRegistry;
 use crate::ui::realm::{
     AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, StartupSelectionMetadata,
 };
@@ -36,6 +35,7 @@ impl MisoApp {
             config,
             prompt_modes,
             instruction_set,
+            skills,
             workspace_root,
             shell,
             catalog,
@@ -57,6 +57,7 @@ impl MisoApp {
                 theme,
                 catalog: catalog.clone(),
                 selection_metadata: StartupSelectionMetadata {
+                    skills: skills.clone(),
                     provider_profile: config.provider.clone(),
                     current_model: config.model.clone(),
                     current_theme,
@@ -81,7 +82,8 @@ impl MisoApp {
                 config.provider.clone(),
                 auth_path,
                 config.agents.max_concurrent,
-            )?,
+            )?
+            .with_skills(skills),
         })
     }
 
@@ -124,6 +126,7 @@ pub struct MisoAppInputs<'a> {
     pub config: &'a Config,
     pub prompt_modes: PromptModeRegistry,
     pub instruction_set: InstructionSet,
+    pub skills: std::sync::Arc<crate::skills::SkillCatalog>,
     pub workspace_root: PathBuf,
     pub shell: PathBuf,
     pub catalog: Arc<AgentCatalog>,
@@ -164,6 +167,7 @@ pub struct MisoAgent {
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     instruction_set: InstructionSet,
+    skills: std::sync::Arc<crate::skills::SkillCatalog>,
     workspace_root: PathBuf,
     shell: PathBuf,
     tool_limits: ToolLimits,
@@ -206,6 +210,7 @@ impl MisoAgent {
             prompt_modes,
             initial_mode_id,
             instruction_set,
+            skills: Default::default(),
             workspace_root,
             shell,
             tool_limits,
@@ -216,29 +221,27 @@ impl MisoAgent {
         })
     }
 
+    fn with_skills(mut self, skills: std::sync::Arc<crate::skills::SkillCatalog>) -> Self {
+        self.skills = skills;
+        self
+    }
+
     fn spawn(
         self,
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
         event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
     ) -> JoinHandle<Result<(), AgentError>> {
         tokio::spawn(async move {
-            let mut registry = ToolRegistry::default();
-            registry
-                .register_all(
-                    crate::tool::file_tools(&self.workspace_root, &self.tool_limits)
-                        .map_err(|err| AgentError::Config(format!("{err:?}")))?,
-                )
-                .map_err(|err| AgentError::Config(err.to_string()))?;
-            registry
-                .register_all(crate::agent::tools::shell_tools(
-                    self.workspace_root,
-                    self.shell,
-                ))
-                .map_err(|err| AgentError::Config(err.to_string()))?;
+            let (registry, question_requests) = crate::agent::loop_task::runtime_tools(
+                self.workspace_root,
+                self.shell,
+                &self.tool_limits,
+                self.skills,
+            )?;
             let provider = Arc::new(self.provider);
             let providers =
                 ProviderPool::new(&self.provider_identity, provider.clone(), self.auth_path);
-            agent_task_with_subagents(
+            agent_task_with_subagents_and_questions(
                 command_rx,
                 event_tx,
                 provider,
@@ -254,6 +257,7 @@ impl MisoAgent {
                 self.tool_limits,
                 self.catalog,
                 self.max_children,
+                Some(question_requests),
             )
             .await
         })
@@ -295,7 +299,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn app_runtime_advertises_delegation_and_delivers_two_children() {
+    async fn app_runtime_handles_root_question_and_delivers_two_children() {
         use crate::agent::types::{ResultDeliveryState, Turn, UserMessage};
         use serde_json::{Value, json};
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
@@ -318,6 +322,14 @@ mod tests {
                     .any(|item| item["type"] == "function_call_output");
                 let mut events = Vec::new();
                 if root && !continued {
+                    events.push(json!({"type":"response.output_item.added", "item":{
+                        "type":"function_call", "id":"question", "call_id":"question",
+                        "name":"question"
+                    }}));
+                    events.push(json!({"type":"response.output_item.done", "item":{
+                        "type":"function_call", "id":"question",
+                        "arguments": json!({"questions":[{"id":"scope", "question":"Continue?", "options":[{"label":"Yes"}]}]}).to_string()
+                    }}));
                     for number in 1..=2 {
                         let id = format!("child_{number}");
                         events.push(json!({"type":"response.output_item.added", "item":{
@@ -369,6 +381,7 @@ mod tests {
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),
             auth_path: PathBuf::from("/unused/auth.json"),
+            skills: Default::default(),
         })
         .unwrap();
         let root_id = app.agent.initial_session.id();
@@ -386,18 +399,35 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-        assert!(
-            first_request["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| tool["name"] == "spawn_agent"),
-            "app must advertise delegation"
-        );
+        for name in ["spawn_agent", "stop_agent", "skill", "todo", "question"] {
+            assert!(
+                first_request["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == name),
+                "app must advertise {name}"
+            );
+        }
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let mut completed_children = std::collections::HashSet::new();
             let mut delivered = false;
+            let mut question_completed = false;
             while let Some(event) = event_rx.recv().await {
+                if let AgentEvent::SessionEvent { session_id, event, .. } = &event
+                    && let AgentEvent::Question(question) = event.as_ref() {
+                        assert_eq!(*session_id, root_id);
+                        match question {
+                            crate::agent::protocol::QuestionEvent::Presented { id, .. } => {
+                                command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
+                                    id: *id,
+                                    reply: crate::agent::question::QuestionReply::Declined {},
+                                })).unwrap();
+                            }
+                            crate::agent::protocol::QuestionEvent::Completed { .. } => question_completed = true,
+                            other => panic!("unexpected question event: {other:?}"),
+                        }
+                }
                 if let AgentEvent::SessionEvent { session_id, event, .. } = event
                     && let AgentEvent::SessionSnapshot(session) = *event {
                     if session_id != root_id && session.delegation().is_some_and(|d| d.outcome.is_some()) {
@@ -412,11 +442,30 @@ mod tests {
                         delivered |= results == 2 && continued;
                     }
                 }
-                if completed_children.len() == 2 && delivered { break; }
+                if completed_children.len() == 2 && delivered && question_completed { break; }
             }
             assert_eq!(completed_children.len(), 2);
             assert!(delivered);
+            assert!(question_completed);
         }).await.expect("app must finish both delegated assignments");
+        let mut child_requests = 0;
+        while let Ok(request) = requests_rx.try_recv() {
+            let names = request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|tool| tool["name"].as_str())
+                .collect::<Vec<_>>();
+            if !names.contains(&"spawn_agent") {
+                child_requests += 1;
+                assert!(
+                    !names.contains(&"question"),
+                    "children cannot ask questions"
+                );
+                assert!(names.contains(&"todo") && names.contains(&"skill"));
+            }
+        }
+        assert_eq!(child_requests, 2);
         command_tx.send(Command::Shutdown).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while event_rx.recv().await.is_some() {}
@@ -459,6 +508,7 @@ mod tests {
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
+            skills: Default::default(),
             workspace_root,
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),
@@ -513,6 +563,7 @@ mod tests {
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
+            skills: Default::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),
@@ -567,6 +618,7 @@ mod tests {
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             instruction_set: InstructionSet::default(),
+            skills: Default::default(),
             workspace_root: PathBuf::from("/tmp/projects/miso"),
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),

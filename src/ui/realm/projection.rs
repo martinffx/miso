@@ -60,6 +60,7 @@ pub(crate) struct AnswerBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ItemKind {
     Thinking,
+    Question,
     Shell,
     Search,
     Read,
@@ -203,19 +204,69 @@ pub(crate) fn project_session_blocks(session: &Session) -> RenderedBlocks {
 #[cfg(test)]
 fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
     match turn {
-        Turn::User(user) => {
-            let text = user_turn_text(user);
-            if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![RenderBlock::UserBlock(UserBlock { text })]
-            }
-        }
+        Turn::User(user) => project_user_blocks(user),
         Turn::Assistant(assistant) => project_assistant_blocks(&assistant.items, thinking_tick)
             .into_iter()
             .map(|projected| projected.block)
             .collect(),
         Turn::Summary(_) => Vec::new(),
+    }
+}
+
+fn project_user_blocks(user: &UserTurn) -> Vec<RenderBlock> {
+    let mut blocks = Vec::new();
+    let text = user_turn_text(user);
+    if !text.is_empty() {
+        blocks.push(RenderBlock::UserBlock(UserBlock { text }));
+    }
+    blocks.extend(
+        user.tool_items()
+            .iter()
+            .filter(|tool| tool.name == "skill")
+            .map(|tool| RenderBlock::ItemCard(skill_receipt(tool))),
+    );
+    blocks
+}
+
+fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
+    let input: serde_json::Value = serde_json::from_str(&tool.input).unwrap_or_default();
+    let data = tool
+        .result()
+        .and_then(|r| r.output.as_ref())
+        .and_then(|o| o.data.as_deref());
+    let field = |key| {
+        data.and_then(|v| v.get(key))
+            .or_else(|| input.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+    };
+    let mut lines = Vec::new();
+    let directory = field("base_directory");
+    if !directory.is_empty() {
+        lines.push(format!("source: {directory}"));
+    }
+    if tool.status != ToolItemStatus::Completed {
+        lines.push(format!(
+            "status: {}",
+            BadgeRender::from_status(tool.status).text
+        ));
+        if let Some(result) = tool.result() {
+            lines.push(result.model_content());
+        }
+    }
+    ItemCard {
+        kind: ItemKind::Docs,
+        title: format!("Skill {}", field("name")),
+        summary: Some(field("arguments").to_string()),
+        badge: Some(BadgeRender::from_status(tool.status)),
+        body: if lines.is_empty() {
+            Vec::new()
+        } else {
+            vec![RenderedContentBlock::Pre(pre_block(
+                &lines.join("\n"),
+                false,
+            ))]
+        },
     }
 }
 
@@ -322,18 +373,40 @@ fn project_assistant_item_block(
             })
         }
         Item::Tool(tool) => {
-            let kind = ItemKind::from_tool_name(&tool.name);
+            if tool.name == "skill" {
+                return Some(ProjectedAssistantBlock {
+                    block: RenderBlock::ItemCard(skill_receipt(tool)),
+                    stable_while_streaming: !state.empty_response_before
+                        && matches!(
+                            tool.status,
+                            ToolItemStatus::Completed | ToolItemStatus::Failed
+                        ),
+                    response_text: None,
+                });
+            }
+            let mut kind = ItemKind::from_tool_name(&tool.name);
             let classify_diff_lines = kind == ItemKind::Edit;
+            let question = (tool.name == "question")
+                .then(|| question_body(tool))
+                .flatten();
+            let specialized_question = question.is_some();
+            if specialized_question {
+                kind = ItemKind::Question;
+            }
             let mut body = Vec::new();
-            if tool.name == "shell" {
+            if let Some(question) = question {
+                body = question;
+            } else if tool.name == "shell" {
                 body = shell_body(tool, live_shell_output.get(&tool.id()));
-            } else if !tool.input.is_empty() {
+            } else if tool.name != "todo" && !tool.input.is_empty() {
                 body.push(RenderedContentBlock::Pre(pre_block(
                     &tool.input,
                     classify_diff_lines,
                 )));
             }
-            if tool.name != "shell"
+            if !specialized_question
+                && tool.name != "shell"
+                && tool.name != "todo"
                 && tool.status == ToolItemStatus::Running
                 && let Some(chunks) = live_shell_output.get(&tool.id())
             {
@@ -348,7 +421,9 @@ fn project_assistant_item_block(
                     .join("\n");
                 body.push(RenderedContentBlock::Pre(pre_block(&text, false)));
             }
-            if tool.name != "shell"
+            if !specialized_question
+                && tool.name != "shell"
+                && tool.name != "todo"
                 && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
             {
                 body.push(RenderedContentBlock::Pre(pre_block(
@@ -361,7 +436,26 @@ fn project_assistant_item_block(
                 block: RenderBlock::ItemCard(ItemCard {
                     kind,
                     title: tool_title(&tool.name, kind),
-                    summary: if tool.name == "shell" {
+                    summary: if specialized_question {
+                        None
+                    } else if tool.name == "todo" {
+                        tool.result().map(|result| match result.status {
+                            crate::tool::ToolStatus::Completed => result
+                                .output
+                                .as_ref()
+                                .map(|output| output.text.clone())
+                                .unwrap_or_default(),
+                            crate::tool::ToolStatus::Failed | crate::tool::ToolStatus::Denied => {
+                                result.model_content()
+                            }
+                            crate::tool::ToolStatus::Cancelled => {
+                                "Checklist update cancelled.".into()
+                            }
+                            crate::tool::ToolStatus::Interrupted => {
+                                "Checklist update interrupted.".into()
+                            }
+                        })
+                    } else if tool.name == "shell" {
                         parse_shell_input(&tool.input)
                             .ok()
                             .map(|input| input.command)
@@ -380,6 +474,45 @@ fn project_assistant_item_block(
             })
         }
     }
+}
+
+fn question_body(tool: &crate::agent::types::ToolItem) -> Option<Vec<RenderedContentBlock>> {
+    use crate::agent::question::{QuestionAnswer, QuestionRequest, QuestionResult};
+    let request: QuestionRequest = serde_json::from_str(&tool.input).ok()?;
+    request.validate_structure().ok()?;
+    let result = tool.result();
+    let batch = if tool.status == ToolItemStatus::Completed {
+        let data = result?.output.as_ref()?.data.as_deref()?;
+        Some(serde_json::from_value::<QuestionResult>(data.clone()).ok()?)
+    } else {
+        None
+    };
+    let mut lines = Vec::new();
+    for question in &request.questions {
+        lines.push(question.question.clone());
+        if let Some(QuestionResult::Answered { answers }) = &batch {
+            let (answer, note) = match answers.get(&question.id)? {
+                QuestionAnswer::Option { label, note, .. } => (label.as_str(), note.as_deref()),
+                QuestionAnswer::None { note } => ("None of the above", note.as_deref()),
+                QuestionAnswer::Skipped {} => ("Skipped", None),
+            };
+            lines.push(format!("Answer: {answer}"));
+            if let Some(note) = note {
+                lines.push(format!("Note: {note}"));
+            }
+        }
+    }
+    if matches!(batch, Some(QuestionResult::Declined {})) {
+        lines.push("Questionnaire dismissed".into());
+    } else if batch.is_none()
+        && let Some(result) = result
+    {
+        lines.push(result.model_content());
+    }
+    Some(vec![RenderedContentBlock::Pre(pre_block(
+        &lines.join("\n"),
+        false,
+    ))])
 }
 
 fn shell_body(
@@ -455,6 +588,7 @@ fn shell_body(
 fn tool_title(name: &str, kind: ItemKind) -> String {
     match kind {
         ItemKind::Thinking => "thinking".to_string(),
+        ItemKind::Question => "question".to_string(),
         ItemKind::Shell => "shell".to_string(),
         ItemKind::Search => "search".to_string(),
         ItemKind::Read => "read".to_string(),
@@ -684,6 +818,9 @@ fn render_item_card_body(
     )
     .then_some(10)
     .unwrap_or(5);
+    if card.kind == ItemKind::Question {
+        remaining_logical_lines = usize::MAX;
+    }
     let mut hidden_logical_lines = 0;
 
     for block in &card.body {
@@ -877,7 +1014,7 @@ fn render_hanging_pre_block(
     (lines, used_logical_lines, total_logical_lines)
 }
 
-fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let sanitized = sanitize_terminal_text(text);
     let mut lines = Vec::new();
@@ -889,7 +1026,7 @@ fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     if logical_line.is_empty() {
         return vec![String::new()];
@@ -947,6 +1084,7 @@ fn content_width(width: usize, indent_width: usize) -> usize {
 fn item_kind_style(kind: ItemKind, theme: &UiTheme) -> Style {
     match kind {
         ItemKind::Thinking => theme.thinking_accent,
+        ItemKind::Question => theme.accent_bold,
         ItemKind::Shell => theme.shell_accent,
         ItemKind::Search => theme.search_accent,
         ItemKind::Read => theme.read_accent,
@@ -1035,18 +1173,11 @@ pub(crate) fn render_session_lines_with_live_shell_output(
                 if user.status != crate::agent::types::UserTurnStatus::Done {
                     stable_prefix_open = false;
                 }
-                let text = user_turn_text(user);
-                if text.is_empty() {
+                let blocks = project_user_blocks(user);
+                if blocks.is_empty() {
                     continue;
                 }
-
-                let lines = render_blocks_to_lines(
-                    &RenderedBlocks {
-                        blocks: vec![RenderBlock::UserBlock(UserBlock { text })],
-                    },
-                    theme,
-                    width,
-                );
+                let lines = render_blocks_to_lines(&RenderedBlocks { blocks }, theme, width);
                 let separator_count = if rendered.lines.is_empty() { 0 } else { 1 };
                 let lines = prepend_blank_lines(lines, separator_count, Style::default(), width);
                 let stable_until = if stable_prefix_open {
@@ -1278,8 +1409,161 @@ mod tests {
     use chrono::{DateTime, Utc};
     use uuid::Uuid;
 
+    #[test]
+    fn failed_skill_receipt_keeps_error_and_sanitizes_untrusted_arguments() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let id = session
+            .append_provider_tool_call(
+                "p",
+                "c",
+                "skill",
+                serde_json::json!({"name":"review", "arguments":"bad\u{1b}[31margs"}).to_string(),
+            )
+            .unwrap();
+        session
+            .settle_provider_tool(
+                id,
+                crate::tool::ToolResult::from_execution(
+                    Err(crate::tool::ToolError::failure(
+                        "unknown_skill",
+                        "skill missing",
+                    )),
+                    false,
+                ),
+            )
+            .unwrap();
+        session.finalize_assistant_turn().unwrap();
+        let text = line_texts(&render_session_lines(&session).lines).join("\n");
+        assert!(text.contains("Skill review"));
+        assert!(text.contains("badargs"));
+        assert!(text.contains("unknown_skill"));
+        assert!(text.contains("failed"));
+        assert!(!text.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn skill_receipts_show_name_arguments_and_source_without_body_for_both_origins() {
+        let mut session = Session::default();
+        session.start_assistant_turn();
+        let id = session
+            .append_provider_tool_call(
+                "provider",
+                "call",
+                "skill",
+                r#"{"name":"review","arguments":"focus"}"#,
+            )
+            .unwrap();
+        session
+            .prepare_provider_tool(
+                id,
+                crate::tool::GateRequest::new(
+                    serde_json::json!({"name":"review", "arguments":"focus"}),
+                ),
+            )
+            .unwrap();
+        session.start_provider_tool_item(id).unwrap();
+        session.settle_provider_tool(id, crate::tool::ToolResult::from_execution(Ok(crate::tool::ToolOutput {
+            text: "SECRET FULL INSTRUCTIONS".into(),
+            data: Some(Box::new(serde_json::json!({"name":"review", "arguments":"focus\u{1b}[31m", "base_directory":"/deleted/review"}))),
+            ui: None, source_sha256: Some("hash".into()),
+        }), true)).unwrap();
+        session.finalize_assistant_turn().unwrap();
+        let Turn::Assistant(assistant) = &session.turns[0] else {
+            unreachable!()
+        };
+        let Item::Tool(tool) = &assistant.items[0] else {
+            unreachable!()
+        };
+        let mut user = user_turn(Uuid::new_v4(), "/review focus");
+        let Turn::User(turn) = &mut user else {
+            unreachable!()
+        };
+        let mut user_tool = tool.clone();
+        user_tool.id = Uuid::new_v4();
+        user_tool.provider_item_id = None;
+        user_tool.call_id = Some("user-call".into());
+        turn.tool_items.push(user_tool);
+        session.turns.push(user);
+        let replay: Session =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        let rendered = render_session_lines(&replay);
+        let text = line_texts(&rendered.lines).join("\n");
+        assert!(!text.contains("SECRET FULL"));
+        assert!(!text.contains('\u{1b}'));
+        assert_eq!(text.matches("source: /deleted/review").count(), 2);
+        assert!(text.contains("focus"));
+        let blocks = project_session_blocks(&replay);
+        assert_eq!(
+            blocks
+                .blocks
+                .iter()
+                .filter(|b| matches!(b, RenderBlock::ItemCard(_)))
+                .count(),
+            2
+        );
+    }
+
     fn timestamp() -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+    }
+
+    #[test]
+    fn todo_history_shows_acknowledgements_and_errors_without_checklist_bodies() {
+        use crate::tool::{ToolError, ToolOutput, ToolResult};
+        for result in [
+            ToolResult::from_execution(
+                Ok(ToolOutput {
+                    text: "Checklist updated: 1 items.".into(),
+                    data: Some(Box::new(
+                        serde_json::json!({"todos": [{"content": "private task description", "status": "todo"}]}),
+                    )),
+                    ..Default::default()
+                }),
+                true,
+            ),
+            ToolResult::from_execution(
+                Err(ToolError::failure(
+                    "invalid_arguments",
+                    "only one active item",
+                )),
+                true,
+            ),
+        ] {
+            let mut session = Session::default();
+            session.start_assistant_turn();
+            let id = session
+                .append_provider_tool_call(
+                    "p",
+                    "c",
+                    "todo",
+                    r#"{"todos":[{"content":"private task description","status":"todo"}]}"#,
+                )
+                .unwrap();
+            session
+                .prepare_provider_tool(
+                    id,
+                    crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+                )
+                .unwrap();
+            session.start_provider_tool_item(id).unwrap();
+            let expected = if result.status == crate::tool::ToolStatus::Completed {
+                "Checklist updated"
+            } else {
+                "invalid_arguments"
+            };
+            session.settle_provider_tool(id, result).unwrap();
+            session.finalize_assistant_turn().unwrap();
+            let rendered = render_session_lines(&session)
+                .lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(rendered.contains(expected), "{rendered}");
+            assert!(!rendered.contains("private task description"), "{rendered}");
+            assert!(!rendered.contains("\"todos\""), "{rendered}");
+        }
     }
 
     fn user_turn(id: TurnId, text: &str) -> Turn {
@@ -1288,6 +1572,7 @@ mod tests {
             started_at: timestamp(),
             ended_at: timestamp(),
             items: vec![UserItem {
+                skill_request: None,
                 text: text.to_string(),
             }],
             tool_items: Vec::new(),
@@ -1303,6 +1588,7 @@ mod tests {
             items: items
                 .iter()
                 .map(|text| UserItem {
+                    skill_request: None,
                     text: (*text).to_string(),
                 })
                 .collect(),
@@ -2956,5 +3242,114 @@ mod tests {
         assert_eq!(line_background(&rendered.lines[20]), None);
         assert_eq!(first_span_style(&rendered.lines[20]), theme.diff_delete);
         assert_eq!(first_span_style(&rendered.lines[21]), theme.diff_add);
+    }
+    fn question_history(result: Result<serde_json::Value, crate::tool::ToolError>) -> Session {
+        let common = crate::tool::ToolResult::from_execution(
+            result.map(|data| crate::tool::ToolOutput {
+                data: Some(Box::new(data)),
+                ..Default::default()
+            }),
+            true,
+        );
+        let status = match common.status {
+            crate::tool::ToolStatus::Completed => ToolItemStatus::Completed,
+            crate::tool::ToolStatus::Interrupted => ToolItemStatus::Interrupted,
+            _ => ToolItemStatus::Failed,
+        };
+        let input = serde_json::json!({"questions": [
+            {"id":"a", "question":"Which language?", "options":[{"label":"Rust"}]},
+            {"id":"b", "question":"Which café?", "options":[{"label":"Near"}]},
+            {"id":"c", "question":"When?", "options":[{"label":"Now"}]}
+        ]})
+        .to_string();
+        let mut session = Session::default();
+        session.turns.push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
+                id: Uuid::new_v4(),
+                source_sha256: None,
+                provider_item_id: None,
+                call_id: None,
+                name: "question".into(),
+                input,
+                status,
+                output: Some(common),
+            })],
+        ));
+        session
+    }
+
+    #[test]
+    fn question_history_replays_structured_answers_without_registration() {
+        let session = question_history(Ok(serde_json::json!({"outcome":"answered", "answers": {
+            "a":{"kind":"option", "option_index":0, "label":"Rust", "note":"Use existing code"},
+            "b":{"kind":"none", "note":"café\u{1b}[31m outside"}, "c":{"kind":"skipped"}
+        }})));
+        let restored: Session =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        let text = line_texts(&render_session_lines(&restored).lines).join("\n");
+        for expected in [
+            "Which language?",
+            "Rust",
+            "Use existing code",
+            "None of the above",
+            "café outside",
+            "Skipped",
+        ] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+        assert!(!text.contains("option_index"));
+        assert!(!text.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn legacy_question_history_keeps_text_above_new_limits() {
+        let mut session = question_history(Ok(serde_json::json!({"outcome":"declined"})));
+        let Turn::Assistant(turn) = &mut session.turns[0] else {
+            panic!()
+        };
+        let Item::Tool(tool) = &mut turn.items[0] else {
+            panic!()
+        };
+        let mut input: serde_json::Value = serde_json::from_str(&tool.input).unwrap();
+        input["questions"][0]["question"] =
+            serde_json::json!(format!("{} legacy tail", "x".repeat(2_001)));
+        tool.input = input.to_string();
+        let body = question_body(tool).unwrap();
+        let RenderedContentBlock::Pre(block) = &body[0] else {
+            panic!()
+        };
+        assert!(block.lines[0].text.ends_with("legacy tail"));
+    }
+
+    #[test]
+    fn question_history_distinguishes_dismissal_interruption_and_failure() {
+        for (result, expected) in [
+            (
+                Ok(serde_json::json!({"outcome":"declined"})),
+                "Questionnaire dismissed",
+            ),
+            (Err(crate::tool::ToolError::cancelled()), "interrupted"),
+            (
+                Err(crate::tool::ToolError::failure("closed", "UI unavailable")),
+                "UI unavailable",
+            ),
+        ] {
+            let session = question_history(result);
+            let text = line_texts(&render_session_lines(&session).lines).join("\n");
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains("Which language?"));
+            assert!(!text.contains("Use existing code"));
+        }
+    }
+
+    #[test]
+    fn question_history_preserves_generic_fallback_for_unknown_results() {
+        let session = question_history(Ok(serde_json::json!({"future":"unknown result"})));
+        let text = line_texts(&render_session_lines(&session).lines).join("\n");
+        assert!(text.contains("unknown result"));
     }
 }

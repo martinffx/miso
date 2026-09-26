@@ -72,7 +72,7 @@ impl ToolRegistry {
     }
 
     /// Snapshot the parent's eligible entries, optionally narrowing to an allowlist.
-    /// Delegation is never available to children, even if explicitly allowlisted.
+    /// Delegation and interactive questions are unavailable to children, even if allowlisted.
     pub fn for_child(&self, mode: &str, allowlist: Option<&[String]>) -> Self {
         Self {
             entries: self
@@ -81,7 +81,10 @@ impl ToolRegistry {
                 .filter(|entry| {
                     let definition = entry.implementation.definition();
                     definition.eligibility.allows(mode)
-                        && !matches!(definition.name.as_str(), "spawn_agent" | "stop_agent")
+                        && !matches!(
+                            definition.name.as_str(),
+                            "spawn_agent" | "stop_agent" | "question"
+                        )
                         && allowlist.is_none_or(|names| names.contains(&definition.name))
                 })
                 .cloned()
@@ -186,7 +189,7 @@ mod tests {
     #[test]
     fn child_registry_intersects_eligibility_and_allowlist_and_removes_delegation() {
         let mut parent = ToolRegistry::default();
-        for name in ["read", "spawn_agent", "stop_agent"] {
+        for name in ["read", "spawn_agent", "stop_agent", "question"] {
             parent
                 .register(Arc::new(DynamicTool(RegisteredDefinition {
                     name: name.into(),
@@ -209,6 +212,7 @@ mod tests {
             "write",
             "spawn_agent",
             "stop_agent",
+            "question",
             "not_in_parent",
         ]
         .map(String::from);
@@ -219,7 +223,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["read"]
         );
-        for name in ["write", "spawn_agent", "stop_agent", "not_in_parent"] {
+        for name in [
+            "write",
+            "spawn_agent",
+            "stop_agent",
+            "question",
+            "not_in_parent",
+        ] {
             assert!(plan.lookup(name, &json!({}), "code").is_err());
         }
         assert!(plan.lookup("read", &json!({}), "plan").is_ok());

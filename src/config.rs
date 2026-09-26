@@ -18,6 +18,26 @@ pub struct ToolLimits {
     pub concurrent_tools: usize,
     pub edit_source_bytes: usize,
     pub edit_result_bytes: usize,
+    pub skill_source_bytes: usize,
+    pub materialization_output_bytes: usize,
+    pub read_source_bytes: usize,
+    pub read_output_bytes: usize,
+    pub read_lines: usize,
+    pub read_line_chars: usize,
+    pub write_content_bytes: usize,
+    pub shell_command_bytes: usize,
+    pub shell_default_timeout_ms: usize,
+    pub shell_max_timeout_ms: usize,
+    pub shell_drain_timeout_ms: usize,
+    pub shell_output_bytes: usize,
+    pub shell_live_output_bytes: usize,
+    pub shell_live_output_lines: usize,
+    pub progress_queue_capacity: usize,
+    pub progress_text_bytes: usize,
+    pub progress_data_bytes: usize,
+    pub scheduler_signal_capacity: usize,
+    pub projection_tool_input_chars: usize,
+    pub projection_tool_output_chars: usize,
 }
 
 impl Default for ToolLimits {
@@ -28,6 +48,26 @@ impl Default for ToolLimits {
             concurrent_tools: 128,
             edit_source_bytes: 10 * 1024 * 1024,
             edit_result_bytes: 10 * 1024 * 1024,
+            skill_source_bytes: 51200,
+            materialization_output_bytes: 262144,
+            read_source_bytes: 10485760,
+            read_output_bytes: 51200,
+            read_lines: 2000,
+            read_line_chars: 2000,
+            write_content_bytes: 1048576,
+            shell_command_bytes: 4096,
+            shell_default_timeout_ms: 120000,
+            shell_max_timeout_ms: 600000,
+            shell_drain_timeout_ms: 2000,
+            shell_output_bytes: 4096,
+            shell_live_output_bytes: 2048,
+            shell_live_output_lines: 10,
+            progress_queue_capacity: 16,
+            progress_text_bytes: 2048,
+            progress_data_bytes: 16384,
+            scheduler_signal_capacity: 32,
+            projection_tool_input_chars: 8000,
+            projection_tool_output_chars: 24000,
         }
     }
 }
@@ -236,6 +276,56 @@ impl Config {
             ("concurrent_tools", self.tools.limits.concurrent_tools),
             ("edit_source_bytes", self.tools.limits.edit_source_bytes),
             ("edit_result_bytes", self.tools.limits.edit_result_bytes),
+            ("skill_source_bytes", self.tools.limits.skill_source_bytes),
+            (
+                "materialization_output_bytes",
+                self.tools.limits.materialization_output_bytes,
+            ),
+            ("read_source_bytes", self.tools.limits.read_source_bytes),
+            ("read_output_bytes", self.tools.limits.read_output_bytes),
+            ("read_lines", self.tools.limits.read_lines),
+            ("read_line_chars", self.tools.limits.read_line_chars),
+            ("write_content_bytes", self.tools.limits.write_content_bytes),
+            ("shell_command_bytes", self.tools.limits.shell_command_bytes),
+            (
+                "shell_default_timeout_ms",
+                self.tools.limits.shell_default_timeout_ms,
+            ),
+            (
+                "shell_max_timeout_ms",
+                self.tools.limits.shell_max_timeout_ms,
+            ),
+            (
+                "shell_drain_timeout_ms",
+                self.tools.limits.shell_drain_timeout_ms,
+            ),
+            ("shell_output_bytes", self.tools.limits.shell_output_bytes),
+            (
+                "shell_live_output_bytes",
+                self.tools.limits.shell_live_output_bytes,
+            ),
+            (
+                "shell_live_output_lines",
+                self.tools.limits.shell_live_output_lines,
+            ),
+            (
+                "progress_queue_capacity",
+                self.tools.limits.progress_queue_capacity,
+            ),
+            ("progress_text_bytes", self.tools.limits.progress_text_bytes),
+            ("progress_data_bytes", self.tools.limits.progress_data_bytes),
+            (
+                "scheduler_signal_capacity",
+                self.tools.limits.scheduler_signal_capacity,
+            ),
+            (
+                "projection_tool_input_chars",
+                self.tools.limits.projection_tool_input_chars,
+            ),
+            (
+                "projection_tool_output_chars",
+                self.tools.limits.projection_tool_output_chars,
+            ),
         ] {
             if value == 0 {
                 return Err(ConfigError::Validation(format!(
@@ -244,6 +334,11 @@ impl Config {
             }
         }
 
+        if self.tools.limits.shell_default_timeout_ms > self.tools.limits.shell_max_timeout_ms {
+            return Err(ConfigError::Validation(
+                "tools.limits.shell_default_timeout_ms must not exceed tools.limits.shell_max_timeout_ms".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -404,7 +499,27 @@ fn default_config_toml() -> &'static str {
         "calls_per_turn = 32\n",
         "concurrent_tools = 128\n",
         "edit_source_bytes = 10485760\n",
-        "edit_result_bytes = 10485760\n"
+        "edit_result_bytes = 10485760\n",
+        "skill_source_bytes = 51200\n",
+        "materialization_output_bytes = 262144\n",
+        "read_source_bytes = 10485760\n",
+        "read_output_bytes = 51200\n",
+        "read_lines = 2000\n",
+        "read_line_chars = 2000\n",
+        "write_content_bytes = 1048576\n",
+        "shell_command_bytes = 4096\n",
+        "shell_default_timeout_ms = 120000\n",
+        "shell_max_timeout_ms = 600000\n",
+        "shell_drain_timeout_ms = 2000\n",
+        "shell_output_bytes = 4096\n",
+        "shell_live_output_bytes = 2048\n",
+        "shell_live_output_lines = 10\n",
+        "progress_queue_capacity = 16\n",
+        "progress_text_bytes = 2048\n",
+        "progress_data_bytes = 16384\n",
+        "scheduler_signal_capacity = 32\n",
+        "projection_tool_input_chars = 8000\n",
+        "projection_tool_output_chars = 24000\n"
     )
 }
 
@@ -454,6 +569,76 @@ impl std::error::Error for ConfigError {}
 mod tests {
     use super::*;
     use std::io::Write;
+
+    const OPERATIONAL_DEFAULTS: &[(&str, usize)] = &[
+        ("skill_source_bytes", 51200),
+        ("materialization_output_bytes", 262144),
+        ("read_source_bytes", 10485760),
+        ("read_output_bytes", 51200),
+        ("read_lines", 2000),
+        ("read_line_chars", 2000),
+        ("write_content_bytes", 1048576),
+        ("shell_command_bytes", 4096),
+        ("shell_default_timeout_ms", 120000),
+        ("shell_max_timeout_ms", 600000),
+        ("shell_drain_timeout_ms", 2000),
+        ("shell_output_bytes", 4096),
+        ("shell_live_output_bytes", 2048),
+        ("shell_live_output_lines", 10),
+        ("progress_queue_capacity", 16),
+        ("progress_text_bytes", 2048),
+        ("progress_data_bytes", 16384),
+        ("scheduler_signal_capacity", 32),
+        ("projection_tool_input_chars", 8000),
+        ("projection_tool_output_chars", 24000),
+    ];
+
+    #[test]
+    fn operational_limit_overrides_are_loaded() {
+        for (name, value) in OPERATIONAL_DEFAULTS {
+            let config: Config =
+                toml::from_str(&format!("[tools.limits]\n{name} = {}", value + 1)).unwrap();
+            assert_ne!(config.tools.limits, ToolLimits::default(), "{name}");
+            config.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn operational_limits_reject_zero_with_setting_name() {
+        for (name, _) in OPERATIONAL_DEFAULTS {
+            let config: Config = toml::from_str(&format!("[tools.limits]\n{name} = 0")).unwrap();
+            assert_eq!(
+                config.validate().unwrap_err().to_string(),
+                format!("tools.limits.{name} must be greater than zero")
+            );
+        }
+    }
+
+    #[test]
+    fn operational_defaults_are_emitted_and_round_trip() {
+        let contents = default_config_toml();
+        for (name, value) in OPERATIONAL_DEFAULTS {
+            assert!(contents.contains(&format!("{name} = {value}\n")), "{name}");
+        }
+        let config: Config = toml::from_str(contents).unwrap();
+        assert_eq!(config.tools.limits, ToolLimits::default());
+    }
+
+    #[test]
+    fn operational_shell_default_cannot_exceed_maximum() {
+        let config: Config = toml::from_str(
+            "[tools.limits]\nshell_default_timeout_ms = 11\nshell_max_timeout_ms = 10",
+        )
+        .unwrap();
+        let message = config.validate().unwrap_err().to_string();
+        assert!(message.contains("tools.limits.shell_default_timeout_ms"));
+        assert!(message.contains("tools.limits.shell_max_timeout_ms"));
+        let equal: Config = toml::from_str(
+            "[tools.limits]\nshell_default_timeout_ms = 10\nshell_max_timeout_ms = 10",
+        )
+        .unwrap();
+        equal.validate().unwrap();
+    }
 
     #[test]
     fn default_config_has_all_sensible_defaults() {

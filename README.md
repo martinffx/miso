@@ -22,6 +22,18 @@ recently updated session in the current project.
 `cargo run -- --resume <session-id>` opens one exact full-UUID session in the
 current project.
 
+## Development
+
+Run `make` or `make help` to see commands generated from the Makefile's `##` comments:
+
+```sh
+make test   # Run all tests
+make lint   # Check formatting and run strict Clippy
+make fmt    # Fix formatting
+make run    # Start Miso
+make build  # Build Miso
+```
+
 ## Configuration
 
 Miso reads configuration from `$XDG_CONFIG_HOME/miso/miso.toml` when `XDG_CONFIG_HOME` is set. Otherwise it falls back to `~/.config/miso/miso.toml`.
@@ -49,6 +61,26 @@ calls_per_turn = 32
 concurrent_tools = 128
 edit_source_bytes = 10485760
 edit_result_bytes = 10485760
+skill_source_bytes = 51200
+materialization_output_bytes = 262144
+read_source_bytes = 10485760
+read_output_bytes = 51200
+read_lines = 2000
+read_line_chars = 2000
+write_content_bytes = 1048576
+shell_command_bytes = 4096
+shell_default_timeout_ms = 120000
+shell_max_timeout_ms = 600000
+shell_drain_timeout_ms = 2000
+shell_output_bytes = 4096
+shell_live_output_bytes = 2048
+shell_live_output_lines = 10
+progress_queue_capacity = 16
+progress_text_bytes = 2048
+progress_data_bytes = 16384
+scheduler_signal_capacity = 32
+projection_tool_input_chars = 8000
+projection_tool_output_chars = 24000
 
 [agents]
 max_concurrent = 4
@@ -64,11 +96,17 @@ Environment variables can override supported scalar settings:
 
 `file_reference_git_timeout_ms` limits the background `git status` used to rank File References. It defaults to `2000`; if Git does not finish in time, File References remain available without Git-change ranking.
 
-`tools.limits` bounds tool workloads. All values must be greater than zero;
-omitted values use the defaults shown above. `concurrent_tools` is the shared
-execution limit across the root and children for file tools, shell, delegation,
-and user-requested `@path` reads. Approval
-and admission waits consume no execution slots.
+`tools.limits` bounds tool workloads. All values must be positive; omitted values
+use the defaults shown above. The default shell timeout must not exceed its
+maximum. Byte limits count bytes; `read_line_chars` and projection character
+limits count Unicode characters. Projection limits apply to text fallback only;
+native tool results retain their full accepted output.
+
+`concurrent_tools` is the shared execution limit across the root and children
+for delegation, file tools, shell, skill loads, and user-requested `@path` reads.
+Approval and admission waits consume no execution slots. Explicit skill loads and `@path` reads share the `calls_per_turn` and
+`materialization_output_bytes` preparation budgets. A preparation failure rejects
+the whole submission before inference and restores its text.
 
 ## Subagents
 
@@ -85,7 +123,8 @@ limit defaults to `128`, separately from the `32` calls allowed per turn.
 The built-in `general` inherits the current provider, model, reasoning effort,
 Mode, allowed tools, and loaded AGENTS instructions. Each child starts with fresh
 context and one assignment, without the root's conversation history. Children
-cannot launch other children or receive follow-up assignments.
+cannot launch other children, use the interactive `question` tool, or receive
+follow-up assignments.
 
 Custom definitions are Markdown files loaded once at startup from `agents/`
 beside the resolved `miso.toml`, then `.miso/agents/` in the workspace root.
@@ -196,6 +235,73 @@ System Context order is deterministic:
 3. Git repository-root Instruction Files
 4. Nearest local Instruction Files
 
+## Agent Skills
+
+Skills are instruction packages with a `SKILL.md` file. Miso discovers direct
+packages in `~/.agents/skills/` and in project `.agents/skills/` directories from
+the Git worktree root down to the launch directory. Outside Git, it searches the
+launch directory for project skills. Symlinked package directories are supported;
+nested packages are not searched recursively.
+
+For example, create `.agents/skills/review/SKILL.md`:
+
+```markdown
+---
+name: review
+description: Review code for correctness and missing tests.
+user-invocable: true
+disable-model-invocation: false
+argument-hint: <path or review focus>
+---
+Read the relevant code and tests. Report concrete defects with file references.
+```
+
+The required `name` must match the package directory: 1–64 lowercase letters,
+digits, or hyphens, without leading, trailing, or consecutive hyphens. The required
+`description` must be nonblank and at most 1,024 characters. The invocation flags
+shown above are their defaults; `argument-hint` is optional display text. Other
+frontmatter fields have no runtime effect.
+
+Nearest project definitions override ancestor and global definitions of the same
+name. An invalid winning package blocks that name instead of falling back to
+another definition. Startup diagnostics appear in the UI and logs.
+
+Invoke `/review arguments` or `/skill:review arguments`. Slash completion shows
+eligible skills, their descriptions, and argument hints; selecting one fills the
+Composer for editing before submission. Built-in commands keep their meaning, so
+use the qualified `/skill:name` form for collisions. The model can also request
+eligible skills through the `skill` tool.
+
+- `user-invocable: false` disables slash invocation.
+- `disable-model-invocation: true` hides the skill from the model catalog and
+  rejects model-requested loads.
+- Setting both flags this way disables both invocation paths.
+
+Arguments remain plain text; Miso does not interpolate them into instructions or
+execute them as shell commands. File references in an explicit submission, such
+as `/review @src/lib.rs`, are prepared along with the skill before inference.
+Failed explicit preparation restores the whole input. A failed model-requested
+load returns an ordinary tool error so the Agent can continue.
+
+The loader returns the Markdown body without frontmatter, along with the name,
+arguments, and canonical package directory. Supporting resources can be read
+through ordinary bounded `read` calls using paths resolved against that directory,
+including global resources and reads in Plan Mode. Relative `read` paths remain
+workspace-relative. Skills do not change the current Mode or grant write, edit,
+or shell permissions. Invocation flags do not make package files confidential.
+
+Each accepted invocation stores its full result in the Session. Repeated unchanged
+bodies are replaced with references in model context while calls and arguments
+remain visible. Resuming a Session replays stored instructions even if the package
+has changed or disappeared. Compact receipts show the skill, arguments, and source.
+
+The catalog is fixed at startup: restart Miso after adding or renaming a package,
+changing metadata or invocation flags, or repairing a blocked package. Each new
+invocation reads the current body, so body-only edits need no restart. The
+`tools.limits.skill_source_bytes` setting bounds the complete source file (50 KiB
+by default); oversized instructions are rejected rather than truncated. The
+configuration example above lists the shared tool and preparation limits.
+
 ## Providers
 
 Current provider profiles:
@@ -213,22 +319,32 @@ Credential setup:
 
 ## Workspace Tools
 
-Miso advertises native `read`, `write`, exact-text `edit`, and `shell` tools to supported
-Providers. File tools and the file picker use the Workspace Root: the Git worktree
+Miso advertises these native tools to supported Providers:
+
+| Group | Tool | Purpose | Modes |
+| --- | --- | --- | --- |
+| Workspace | `read` | Read bounded UTF-8 text from a file. | All |
+| Workspace | `write` | Create or atomically replace a text file. | Code and custom |
+| Workspace | `edit` | Replace one exact text match, or all matches when requested. | Code and custom |
+| Workspace | `shell` | Run a shell command after approval. | Code and custom |
+| Session | `skill` | Load a skill's instructions with arguments. | All |
+| Session | `todo` | Replace or clear the Session's checklist. | All |
+| Session | `question` | Ask the user a structured question. | All |
+
+“All” includes Plan, Code, and custom Modes.
+
+File tools and the file picker use the Workspace Root: the Git worktree
 root, or the canonical launch directory outside Git. File tool paths that escape
 it, including traversal and symlink escapes, are rejected. Shell commands are
 unsandboxed and can access paths outside this root.
-`read` supports bounded UTF-8 text, while `write` creates or atomically replaces
-text files and `edit` replaces one exact match (or all matches when requested).
 
-For workspace tools, Plan Mode advertises only `read`; Code Mode and custom
-Modes advertise all three file tools plus `shell`. The root also advertises
-`spawn_agent` and `stop_agent` in both modes. Children retain Plan Mode restrictions
-and cannot delegate. Tool calls and outputs are retained in the Session, and Miso
-automatically continues the Assistant Turn after requested tools settle.
+Tool calls and outputs are retained in the Session and Miso automatically
+continues the Assistant Turn after requested tools settle.
 
 One registry supplies both Provider definitions and executable implementations.
-File tools register in `read`, `write`, `edit` order; shell registers independently.
+File tools register in `read`, `write`, `edit` order, followed by `shell`, `skill`,
+`todo`, and `question`. The root also registers `spawn_agent` and `stop_agent`;
+children cannot delegate or use `question`.
 Ready calls can run while other calls await approval. Calls do not execute in
 Provider order: a later ready mutation can pass an earlier approval-blocked one.
 Mutations to the same resolved target never run simultaneously. User-requested
@@ -281,6 +397,94 @@ A crash after a mutation commits but before its result is persisted can leave th
 Session showing a cancelled tool even though the file changed. A write cancelled
 before commit does not create or replace its target, but parent directories created
 while preparing the write may remain.
+
+## Session Checklist
+
+The Agent uses `todo` to replace or clear a Session's checklist without approval,
+including in Plan Mode. Ask the Agent to revise it through conversation. Each
+item has a description and one status: `todo`, `in_progress`, or `done`. A list
+holds at most 20 items, including completed items; each description holds at most
+1,000 Unicode characters. Only one item can be `in_progress`.
+
+The checklist above the Composer shows completed/total progress and up to five
+items: active work first, then pending work, then completed work if room remains.
+Long descriptions are shortened for display, and the header counts hidden items.
+Press **Ctrl+T** to show the full list in saved order, with wrapped descriptions.
+**Page Up/Page Down** page through it. The Composer keeps focus, draft, and cursor;
+typing, paste, arrow keys, and Esc keep their usual behavior. Ctrl+T returns to
+the focus view. Checklist shortcuts are inactive while a question, approval, or
+picker has focus. Both views shrink to fit the terminal.
+
+Continue and resume restore the checklist; new Sessions start empty. Session
+changes, clearing, and approval reset the display to the focus view. Replacements
+reset paging, while unrelated streaming updates preserve it. Completed items
+remain until the Agent replaces or clears the list. The UI is read-only.
+
+Successful updates are saved with their Tool results before becoming visible.
+Failed, cancelled, and interrupted calls preserve the previous list. A completed
+result awaiting settlement still commits to its original Session during
+interruption or Session switching. Every Provider request includes the current
+checklist, including empty state after clearing.
+
+## Input limits
+
+Main prompts and question notes share a 32,000-character limit, including spaces
+and newlines. An edit or paste that would exceed the limit is rejected in full;
+the existing draft and cursor stay unchanged and an error appears in the editor.
+Referenced file contents are separate from this limit. Oversized drafts restored
+from older sessions remain editable, but must be shortened before submission.
+
+## Questions
+
+The assistant can use the `question` tool in every Mode, including Plan Mode, to
+ask several single-choice questions within the current Assistant Turn. The panel
+shows one question at a time, preserves your Composer draft, and takes focus ahead
+of shell approval. Session history stays visible. Concurrent question calls appear
+one after another; other tools can continue when execution capacity is available.
+
+Choose a suggested option or **None of the above**. Press Tab to attach a note,
+including an alternative answer. Each option keeps its own note. Notes are plain
+text: slash commands and `@path` references are not interpreted.
+
+Enter records the current choice and advances. On the last question, Enter submits
+all recorded answers. Highlighting an option alone does not record it. You can
+revisit questions without losing drafts; changing a recorded choice or note
+requires Enter to confirm it again. If any questions remain unconfirmed, Miso asks
+before submitting them as skipped, without their draft contents.
+
+| Action | Keys |
+|--------|------|
+| Previous/next choice | Up/Down, `k`/`j`, Ctrl-P/Ctrl-N |
+| Previous/next question | Left/Right, `h`/`l`, Ctrl-B/Ctrl-F |
+| Previous/next question from either choices or notes | PageUp/PageDown |
+| Open/leave the current option's note | Tab |
+| Record answer and advance, or submit on the last question | Enter |
+| Insert a newline in a note | Shift-Enter, Ctrl-Enter, or Alt-Enter |
+| Scroll question text and options | Ctrl-Up/Ctrl-Down; Home/End for top/bottom |
+| Leave notes, then dismiss the questionnaire from choices | Escape or Ctrl-C |
+
+Inside notes, letters type normally. The editor supports the Composer's Emacs
+bindings: Ctrl-A/E, Ctrl-B/F, Ctrl-P/N, Ctrl-W, Ctrl-K/U, and Alt-B/F/D, plus paste.
+Choice navigation and scrolling shortcuts apply outside the note editor.
+
+Escape and Ctrl-C preserve the note when returning to choices. From choices or the
+skipped-answer confirmation, either dismisses the entire questionnaire without
+sending partial answers or cancelling the Assistant Turn or other tools. The
+assistant receives a declined result and can continue.
+
+Submission stays locked until the answers are saved. Errors retain your drafts
+while the UI remains open. Saved history shows each question, answer, and note,
+and distinguishes skipped answers, dismissal, and interruption. Restarting does
+not restore drafts or reopen unfinished questionnaires; those calls are
+interrupted. Questions have no timeout or automatic answer. If the agent
+disconnects, your draft remains visible; Escape or Ctrl-C leaves note editing,
+then dismisses the panel locally so you can return to the Composer and exit.
+
+Each call accepts up to 10 questions, with up to 10 suggested options each, plus
+**None of the above**. Question text is limited to 2,000 characters, option labels
+to 120, option descriptions to 500, and IDs and headers to 64. Oversized requests
+return a validation error so the assistant can shorten or split them. These
+limits do not truncate existing saved history.
 
 ## Themes
 

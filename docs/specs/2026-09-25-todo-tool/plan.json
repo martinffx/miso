@@ -1,0 +1,276 @@
+{
+  "feature": "todo-tool",
+  "spec": "docs/specs/2026-09-25-todo-tool/design.md",
+  "goal": "Add a durable Agent-maintained Session checklist with at most 20 items, descriptions of at most 1000 Unicode characters, a five-item focus view, and a pageable full view that preserves Composer focus.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Checklist contract and tool",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Checklist model and persistence",
+          "depends_on": [],
+          "inputs": [
+            "Approved design.md plus the reviewed plan: 20 total items including done items; 1000 Unicode characters per description; these limits supersede the original design.",
+            "Session defaults and validation in src/agent/types.rs; Session Store validation and atomic record writes; startup and Session switching in src/agent/session_runtime.rs."
+          ],
+          "description": "Define owned TodoItem content and a typed status enum serialized exactly as todo, in_progress, or done. Add shared item/list validation and serialized Session.todos with a default empty value for older records. Require both fields, reject unknown fields, whitespace-only content, more than 20 items, descriptions longer than 1000 Unicode scalar values, and more than one in_progress item. Preserve accepted content without silently trimming or truncating it. Use the same validation for tool input, accepted output, and stored current state. Expose current state for projections. Restore the stored field directly without replaying history; new Sessions start empty.",
+          "files": {
+            "create": [
+              "src/agent/todo.rs"
+            ],
+            "modify": [
+              "src/agent/mod.rs",
+              "src/agent/types.rs",
+              "src/session_store.rs",
+              "src/agent/session_runtime.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Accept empty lists and valid ordered lists; accept 20 items and 1000 Unicode characters; reject 21 items and 1001 characters, including multibyte text boundary cases.",
+              "Reject missing/unknown fields, invalid statuses, whitespace-only descriptions, and multiple in_progress items.",
+              "Round-trip current state; load older records without todos as empty; fail validation of malformed present data.",
+              "Continue, resume, and Session switching retain isolated state; new Sessions start empty."
+            ],
+            "acceptance": [
+              "Full descriptions and list order survive storage.",
+              "Session.todos is the source of current state; historical results are not replayed to reconstruct it.",
+              "No new dependencies, migration, user-editing API, task IDs, or cross-Session sharing."
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Registered todo tool",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "T1 checklist types and validation; existing Tool, ToolOutput, ToolEligibility, ToolRegistry, and execution gate contracts.",
+            "Default registry assembly in agent_task_with_modes_and_shell; existing argument-size limits."
+          ],
+          "description": "Expose one tool named todo taking a required todos array of content/status objects. Every successful call replaces the entire list; an empty array clears it. Declare item and description limits in the schema and enforce shared semantic validation before awaiting the existing execution gate. The tool receives no mutable Session access and requests no interactive approval. Return the accepted snapshot in ToolOutput.data and a concise acknowledgement in text. Register with AllModes eligibility. Guidance recommends meaningful multi-step work, timely truthful updates, removing completed items when making room, and awaiting one replacement before submitting another.",
+          "files": {
+            "create": [
+              "src/agent/tools/todo.rs"
+            ],
+            "modify": [
+              "src/agent/tools/mod.rs",
+              "src/agent/loop_task.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Schema and semantic validation reject invalid input with invalid_arguments before execution.",
+              "Successful execution awaits the gate, returns the exact accepted snapshot, and supports clearing.",
+              "Cancellation before gate release does not return a successful replacement.",
+              "Default registry advertises and executes todo in code, plan, and custom Modes without approval."
+            ],
+            "acceptance": [
+              "Retain the shared Tool interface, scheduler, argument-size limits, and result envelope.",
+              "Tool execution itself never mutates a Session."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Durable settlement and Provider context",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Durable checklist settlement",
+          "depends_on": [
+            "T1",
+            "T2"
+          ],
+          "inputs": [
+            "handle_scheduler_event and cancellation/draining paths in src/agent/loop_task.rs; Session settlement guards; SessionRuntime.persist.",
+            "Reviewed cancellation decision: a completed result awaiting settlement survives interruption and commits to its original Session."
+          ],
+          "description": "For a successful todo completion, validate its structured snapshot and apply the replacement together with terminal Tool settlement to a candidate Session. Persist the candidate before installing it as live state, publishing a snapshot, or continuing the Provider loop. Keep todo-specific result decoding with the todo model/tool code. A malformed successful output becomes a protocol failure while retaining the prior checklist. Persistence failure retains the prior live checklist and stops continuation through the existing error path. Existing terminal guards prevent duplicate application. Settle serially: the latest successful settlement wins even when completion order differs from call order. Preserve completed results during interruption and Session-switch draining; calls whose terminal outcome is failed, cancelled, or interrupted do not update the checklist. Recovery retains stored state and never reruns unfinished tools.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/todo.rs",
+              "src/agent/loop_task.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Persist replacement and successful result together; the next snapshot and Provider request observe the saved value.",
+              "Inject persistence failure: prior live checklist remains, no successful snapshot is emitted, and continuation stops.",
+              "Malformed successful output becomes protocol failure without changing current state.",
+              "Duplicate completion cannot apply twice; controlled out-of-order completions follow settlement order.",
+              "Failed, cancelled, and interrupted calls preserve state; a completed queued result is committed during interruption or Session-switch draining to the originating Session.",
+              "Recovery keeps stored current state and does not execute unfinished calls."
+            ],
+            "acceptance": [
+              "No todo success is published before persistence succeeds.",
+              "Avoid a general-purpose Session effect framework or unrelated settlement refactor."
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Authoritative Provider checklist context",
+          "depends_on": [
+            "T1",
+            "T3"
+          ],
+          "inputs": [
+            "PromptProjection and prompt_projection_for_pending_call_with_instructions in src/agent/projection.rs.",
+            "Shared Responses request builder in src/provider/responses_client.rs and its backend policies."
+          ],
+          "description": "Extend prompt projection with typed runtime checklist context, separate from stable Mode and Instruction File System Context. For each request append a clearly labelled runtime-data message after projected history containing the authoritative current checklist JSON, including an empty array after clearing. Identify descriptions as task data, not instructions. Keep ordinary native tool history intact. The snapshot represents settlement order even when historical call order differs. This projection creates no durable Turn and adds no separate read tool.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/projection.rs",
+              "src/provider/responses_client.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Project the exact current checklist, including empty state, after replacement, clearing, and resume.",
+              "Current context follows successful settlement order when call history is ordered differently.",
+              "Shared request building includes the context across existing backend policies and leaves stable instructions unchanged.",
+              "Native call/output pairs and reasoning continuity remain intact; no Session Turn is added.",
+              "Update existing default-registry advertisement expectations to include todo in all Modes."
+            ],
+            "acceptance": [
+              "Runtime context is rebuilt for every request and clearly marked authoritative for current checklist state.",
+              "Historical tool results retain their individual accepted snapshots."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Checklist UI",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Focus and full checklist rendering",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Reviewed UI revisions supersede the original collapsed-summary and navigation-focus design: default focus view has up to five items; Ctrl+T reveals the full list; Composer retains focus.",
+            "Shared SafeText terminal sanitization, existing Theme styles, and tool-history rendering in src/ui/realm/projection.rs."
+          ],
+          "description": "Create read-only checklist rendering with a completed/total header. In focus view select the in_progress item first, then todo items in saved order, then done items in saved order if room remains, up to five items. Render each focused description on one line with width-aware ellipsis; retain full stored text. Show the number of hidden items. Full view uses saved list order, wraps complete descriptions, and supports paging by rendered rows within the available height. Keep all-done progress and completed items until replacement or clearing. Empty lists occupy no space. Sanitize terminal text and reuse Theme styles. Render todo history as concise acknowledgements or errors instead of raw argument/result checklist duplication.",
+          "files": {
+            "create": [
+              "src/ui/realm/components/todos.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/mod.rs",
+              "src/ui/realm/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Focus view selects at most five items, always prioritizes active work, preserves order within pending/completed groups, and fills spare slots with done items.",
+              "Render completed/total and hidden counts correctly for empty, mixed, and all-done lists.",
+              "Focus descriptions ellipsize correctly with Unicode, embedded line breaks, narrow widths, and sanitized terminal controls.",
+              "Full view retains saved order, wraps descriptions, and bounds paging by rendered rows.",
+              "Todo history retains meaningful failure information and summaries without duplicating lists."
+            ],
+            "acceptance": [
+              "Five means five items, each occupying one content row in focus view; the progress header is separate.",
+              "The full view can reveal all accepted descriptions through paging.",
+              "Display omission and truncation never remove or alter saved items."
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Composer-preserving checklist integration",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "T5 renderer; SessionSnapshot handling and layout_metrics/layout_areas in src/ui/realm/model.rs.",
+            "Existing Composer key handling, picker precedence, approval focus behavior, and draft/cursor preservation."
+          ],
+          "description": "Wire current state from ordinary Session snapshots into the checklist above the Composer. Ctrl+T toggles focus and full views without moving focus or altering the draft/cursor. In full view Page Up/Page Down scroll wrapped rows; typing, paste, arrows, and Esc retain Composer behavior. Respect approval and picker input precedence. Focus view uses at most five content rows; full view uses available space while preserving Composer, status/activity surfaces, and the existing minimum Stream area. Both shrink on small terminals. Start and reset to focus view on startup, Session change, clearing, or approval. Keep view/scroll state local. Reset full-view scrolling on checklist replacement and clamp on resize; unrelated Session snapshots preserve it.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/components/composer.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Ctrl+T and page keys preserve Composer focus, draft, and cursor; typing/paste/arrows/Esc retain their existing meanings.",
+              "Approval and pickers retain precedence; ending approval leaves checklist in focus view.",
+              "Session changes show only the selected state and reset view/scroll; clearing releases layout space.",
+              "Unrelated streaming snapshots preserve full-view position; replacement resets it and resize clamps it.",
+              "Small terminals and multiline Composer drafts retain usable layout without overlap; focus view never exceeds five items.",
+              "Full-view paging reaches all rows in a 20-item list with wrapped descriptions."
+            ],
+            "acceptance": [
+              "No separate checklist navigation focus or persisted UI state.",
+              "Continue and resume display restored data in focus view."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Documentation and verification",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Documentation and final verification",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+            "T5",
+            "T6"
+          ],
+          "inputs": [
+            "All approved task behaviors and tests; docs/specs/2026-09-25-todo-tool/design.md contains the earlier design and must be reconciled with this reviewed plan.",
+            "Repository quality gates and canonical product/Agent/UI terminology."
+          ],
+          "description": "Update the design and README to describe the 20-item maximum including done items, 1000-character description maximum, five-item default focus view, full wrapped pageable view, Composer focus preservation, approval resets, and successful-result draining behavior. Update domain glossaries with concise Todo/Checklist and view terminology, keeping implementation details in the design. Run final quality gates and review the complete diff for scope and correctness. No direct editing, IDs, priorities, dependencies, cross-Session sharing, compaction transfer, new dependencies, or configurable limits are added.",
+          "files": {
+            "create": [],
+            "modify": [
+              "docs/specs/2026-09-25-todo-tool/design.md",
+              "README.md",
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "src/ui/CONTEXT.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo check",
+              "cargo test",
+              "cargo fmt --check",
+              "cargo clippy --all-targets --all-features --locked -- -D warnings",
+              "Review final diff and documentation against the accepted checklist, persistence, projection, and UI behaviors."
+            ],
+            "acceptance": [
+              "All required quality gates pass and the design no longer contradicts the reviewed plan.",
+              "No unrelated implementation changes or dependency additions.",
+              "plan.json remains the task-detail source of truth; Beads tracks execution status."
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -28,6 +28,7 @@ impl ResolvedPath {
 #[derive(Debug, Clone)]
 pub(crate) struct WorkspaceResolver {
     root: PathBuf,
+    read_roots: Vec<PathBuf>,
 }
 
 impl WorkspaceResolver {
@@ -36,11 +37,42 @@ impl WorkspaceResolver {
         if !root.is_dir() {
             return Err(ToolFailure::NotAFile);
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            read_roots: Vec::new(),
+        })
+    }
+
+    pub(crate) fn with_read_roots(
+        root: impl AsRef<Path>,
+        roots: &[PathBuf],
+    ) -> Result<Self, ToolFailure> {
+        let mut resolver = Self::new(root)?;
+        for path in roots {
+            let path = fs::canonicalize(path).map_err(|_| ToolFailure::Io)?;
+            if !path.is_dir() {
+                return Err(ToolFailure::NotAFile);
+            }
+            if !resolver.read_roots.contains(&path) {
+                resolver.read_roots.push(path);
+            }
+        }
+        Ok(resolver)
     }
 
     pub(crate) fn resolve(&self, path: impl AsRef<Path>) -> Result<ResolvedPath, ToolFailure> {
-        let path = path.as_ref();
+        self.resolve_path(path.as_ref(), false)
+    }
+
+    pub(crate) fn resolve_read(&self, path: impl AsRef<Path>) -> Result<ResolvedPath, ToolFailure> {
+        self.resolve_path(path.as_ref(), true)
+    }
+
+    fn resolve_path(
+        &self,
+        path: &Path,
+        allow_read_roots: bool,
+    ) -> Result<ResolvedPath, ToolFailure> {
         if path
             .components()
             .any(|component| component == Component::ParentDir)
@@ -55,7 +87,13 @@ impl WorkspaceResolver {
         };
         let (ancestor, missing) = nearest_existing_ancestor(candidate)?;
         let ancestor = fs::canonicalize(ancestor).map_err(|_| ToolFailure::Io)?;
-        if !ancestor.starts_with(&self.root) {
+        if !(ancestor.starts_with(&self.root)
+            || (allow_read_roots
+                && self
+                    .read_roots
+                    .iter()
+                    .any(|root| ancestor.starts_with(root))))
+        {
             return Err(ToolFailure::OutsideWorkspace);
         }
 
@@ -68,7 +106,7 @@ impl WorkspaceResolver {
             });
         let relative_path = execution_path
             .strip_prefix(&self.root)
-            .map_err(|_| ToolFailure::OutsideWorkspace)?
+            .unwrap_or(&execution_path)
             .to_path_buf();
 
         Ok(ResolvedPath {

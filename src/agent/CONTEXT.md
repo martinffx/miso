@@ -24,6 +24,15 @@ _Avoid_: Parent Session when referring to delegation ownership.
 A durable conversation context owned by the Agent.
 _Avoid_: Transcript, in-memory state only.
 
+**Todo**:
+An Agent-maintained work description with status `todo`, `in_progress`, or `done`.
+_Avoid_: Beads issue, durable Item.
+
+**Checklist**:
+The Session's current ordered Todos, replaced as a whole by a successful `todo`
+call. Historical Tool results retain their own snapshots.
+_Avoid_: Replayed tool history, cross-Session task list.
+
 **Pending Restoration**:
 A durable Session record retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections.
 _Avoid_: User Turn, persisted Composer draft.
@@ -36,6 +45,11 @@ _Avoid_: Hash of truncated output, shared file cache.
 The durable storage boundary for Sessions.
 _Avoid_: Auth store, config file.
 
+Completed Tool outcomes remain in memory while a failed Session Store I/O
+checkpoint retries. Provider continuation and new execution gates wait for that
+checkpoint. Graceful shutdown also waits; forced termination can lose outcomes
+that have not been saved. There is no separate crash-recovery journal.
+
 **Session Record**:
 The serialized durable representation of one Session in the Session Store.
 _Avoid_: Session when the stored form matters.
@@ -43,6 +57,14 @@ _Avoid_: Session when the stored form matters.
 **Instruction File**:
 Runtime-only context loaded before Agent startup and appended to provider-facing System Context for future calls. Instruction Files do not become Turns, Items, or Session Record content.
 _Avoid_: User Turn, System Turn, durable Session history.
+
+**Skill Invocation**:
+A `skill` tool call with a name and plain-text arguments. The scheduler supplies its trusted user or model origin; the tool enforces the startup Catalog invocation flags. Accepted results retain the complete body, canonical base directory, arguments, and body SHA-256 in the requesting Turn.
+_Avoid_: Instruction File, active-skill state.
+
+**User Turn Preparation**:
+Transactional loading of requested skills and File References, including references in skill arguments, before inference. Both share call and aggregate output budgets. A rejected preparation restores the original input; every accepted skill invocation remains durable.
+_Avoid_: Model-requested tool work, projection deduplication.
 
 **Turn**:
 The canonical ordered unit inside a Session.
@@ -102,7 +124,7 @@ _Avoid_: Hidden chain-of-thought, raw reasoning tokens, ordinary assistant respo
 
 **Tool Item**:
 A durable record of one tool interaction, including request, status, and result,
-owned by the Turn that requested it. User-requested File Reference reads belong
+owned by the Turn that requested it. User-requested File Reference reads and Skill Invocations belong
 to their User Turn; provider-requested tools belong to their Assistant Turn.
 _Avoid_: Tool call event, tool result event as separate durable units, Assistant-only item.
 
@@ -117,6 +139,14 @@ _Avoid_: Provider stream, permission policy.
 **Tool Answer**:
 A user-authored or tool-produced response recorded on the matching Tool Item inside the current Assistant Turn.
 _Avoid_: Pending User Turn, steering input, standalone item.
+
+**Questionnaire**:
+A batch of single-choice questions requested by one Tool Item. Submitted answers and optional notes become its Tool Answer in the same Assistant Turn.
+_Avoid_: Approval Batch, User Turn.
+
+**Questionnaire Dismissal**:
+Declining an entire Questionnaire without submitting any of its drafts. It completes that Tool Item normally and does not interrupt other work.
+_Avoid_: Turn cancellation, permission denial, skipped answer.
 
 **Response Item**:
 The final user-facing assistant content inside an Assistant Turn.
@@ -152,11 +182,17 @@ _Avoid_: Turn, Item.
 
 ## Operational Rules
 
-- Subagent Runs inherit a launch-time settings snapshot and constrained tools, with fresh context and a non-human assignment. They share tool admission with the root but cannot delegate.
+- Subagent Runs inherit a launch-time settings snapshot and constrained tools, with fresh context and a non-human assignment. They share tool admission with the root but cannot delegate or use the interactive `question` tool.
 - Persist terminal child outcomes before importing an attributed Assistant Turn into the Delegating Session. Child identity deduplicates delivery; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
 - Completed and failed runs wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
 - Recovery reconciles child results, marks unfinished children interrupted, and never resumes their execution. Root switching and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
+- A Session owns its current Checklist. The `todo` tool replaces the whole list;
+  the Agent saves the accepted replacement with the successful Tool result before
+  publishing it. Failed, cancelled, and interrupted outcomes preserve the list.
+- A completed todo result awaiting settlement survives interruption and commits
+  to its originating Session. Provider context carries the authoritative current
+  Checklist separately from durable Turn history.
 
 - The UI retains and locks submitted Composer text until the Agent acknowledges its durable enqueue. A correlated submission failure preserves the text and unlocks editing. Appending a recognized reference to an open Ready turn atomically checkpoints the new text and Materializing status before acknowledgment.
 - Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.
@@ -176,6 +212,12 @@ _Avoid_: Turn, Item.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and do not join Provider approval batches.
 - Every stored Tool Item requires `miso-tool-v1`, even when unfinished. Incompatible records fail loading without migration or deletion; valid results remain usable without a registered implementation.
 - `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
+
+Skill body deduplication belongs to Prompt Projection: compare the latest successful
+body hash for each name and canonical directory across both invocation origins.
+Unchanged bodies become references with current arguments; changed bodies remain
+complete. Stored results are never shortened, and replay requires no installed
+skill.
 
 ## Diagram
 

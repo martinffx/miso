@@ -1,10 +1,11 @@
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
-use crate::agent::projection::prompt_projection_for_pending_call_with_instructions;
+use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
     AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, SubmissionId,
 };
+use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
 use crate::agent::session_runtime::SessionRuntime;
 #[cfg(test)]
 use crate::agent::shell::ShellResult;
@@ -84,20 +85,42 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
     shell: PathBuf,
     tool_limits: ToolLimits,
 ) -> Result<(), AgentError> {
-    let mut registry = ToolRegistry::default();
-    registry
-        .register_all(
-            crate::tool::file_tools(&workspace_root, &tool_limits)
-                .map_err(|e| AgentError::Config(format!("{e:?}")))?,
-        )
-        .map_err(|e| AgentError::Config(e.to_string()))?;
-    registry
-        .register_all(crate::agent::tools::shell_tools(
-            workspace_root.clone(),
-            shell.clone(),
-        ))
-        .map_err(|e| AgentError::Config(e.to_string()))?;
-    agent_task_with_modes_and_tools(
+    agent_task_with_skills(
+        command_rx,
+        event_tx,
+        provider,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        workspace_root,
+        shell,
+        tool_limits,
+        Arc::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_task_with_skills<P: Provider>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    workspace_root: PathBuf,
+    shell: PathBuf,
+    tool_limits: ToolLimits,
+    skills: Arc<crate::skills::SkillCatalog>,
+) -> Result<(), AgentError> {
+    let (registry, question_requests) = runtime_tools(workspace_root, shell, &tool_limits, skills)?;
+    agent_task_with_modes_and_question_tools(
         command_rx,
         event_tx,
         provider,
@@ -109,8 +132,53 @@ pub async fn agent_task_with_modes_and_shell<P: Provider>(
         instruction_set,
         Arc::new(registry),
         tool_limits,
+        Some(question_requests),
     )
     .await
+}
+
+pub(crate) fn runtime_tools(
+    workspace_root: PathBuf,
+    shell: PathBuf,
+    tool_limits: &ToolLimits,
+    skills: Arc<crate::skills::SkillCatalog>,
+) -> Result<(ToolRegistry, mpsc::Receiver<QuestionMessage>), AgentError> {
+    let mut registry = ToolRegistry::default();
+    registry
+        .register_all(
+            crate::tool::file_tools_with_read_roots(
+                &workspace_root,
+                tool_limits,
+                &skills
+                    .read_roots()
+                    .map(std::path::Path::to_path_buf)
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|e| AgentError::Config(format!("{e:?}")))?,
+        )
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    registry
+        .register(Arc::new(
+            crate::agent::tools::shell::ShellTool::with_limits(
+                workspace_root.clone(),
+                shell.clone(),
+                tool_limits,
+            ),
+        ))
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    registry
+        .register(Arc::new(crate::tool::SkillTool::new(skills, tool_limits)))
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    registry
+        .register(Arc::new(crate::agent::tools::todo::TodoTool::default()))
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    let (question_client, question_requests) = QuestionClient::channel();
+    registry
+        .register(Arc::new(crate::agent::tools::question::QuestionTool::new(
+            question_client,
+        )))
+        .map_err(|error| AgentError::Config(error.to_string()))?;
+    Ok((registry, question_requests))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -139,6 +207,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         instruction_set,
         registry,
         tool_limits,
+        None,
         None,
         None,
         None,
@@ -177,6 +246,43 @@ pub async fn agent_task_with_modes_and_tools_and_catalog<P: Provider>(
         None,
         Some(catalog),
         None,
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    registry: Arc<ToolRegistry>,
+    tool_limits: ToolLimits,
+    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
+) -> Result<(), AgentError> {
+    run_agent_loop(
+        command_rx,
+        event_tx,
+        provider,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        registry,
+        tool_limits,
+        None,
+        None,
+        None,
+        question_requests,
     )
     .await
     .map(|_| ())
@@ -200,6 +306,47 @@ pub async fn agent_task_with_subagents<P: Provider>(
     tool_limits: ToolLimits,
     catalog: Arc<AgentCatalog>,
     max_children: usize,
+) -> Result<(), AgentError> {
+    agent_task_with_subagents_and_questions(
+        command_rx,
+        event_tx,
+        provider,
+        provider_identity,
+        providers,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        registry,
+        tool_limits,
+        catalog,
+        max_children,
+        None,
+    )
+    .await
+}
+
+/// Production root runtime; legacy entry points retain their unscoped event contract.
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_task_with_subagents_and_questions<P: Provider>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    provider_identity: String,
+    providers: ProviderPool,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    registry: Arc<ToolRegistry>,
+    tool_limits: ToolLimits,
+    catalog: Arc<AgentCatalog>,
+    max_children: usize,
+    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
 ) -> Result<(), AgentError> {
     let capacity = NonZeroUsize::new(tool_limits.concurrent_tools)
         .ok_or_else(|| AgentError::Config("tool concurrency must be positive".into()))?;
@@ -246,6 +393,7 @@ pub async fn agent_task_with_subagents<P: Provider>(
         Some(admission),
         Some(catalog),
         Some(subagents),
+        question_requests,
     );
     let (result, ()) = tokio::join!(run, forward_root_events(root_rx, event_tx));
     result.map(|_| ())
@@ -560,6 +708,7 @@ pub(crate) async fn child_task<P: Provider>(
         Some(admission),
         None,
         None,
+        None,
     )
     .await
 }
@@ -580,21 +729,26 @@ async fn run_agent_loop<P: Provider>(
     shared_admission: Option<crate::tool::SharedAdmission>,
     agent_catalog: Option<Arc<AgentCatalog>>,
     mut subagents: Option<RootSubagents>,
+    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
 ) -> Result<Session, AgentError> {
     let catalog = agent_catalog.as_deref();
+    let mut owned_session = initial_session;
+    let session = &mut owned_session;
+    let mut owned_questions = QuestionService::new(question_requests);
+    let questions = &mut owned_questions;
+    let finished = async {
     if prompt_modes.get(&initial_mode_id).is_none() {
         return Err(AgentError::Config(format!(
             "unsupported mode '{initial_mode_id}'"
         )));
     }
-    let mut session = initial_session;
     let mut tool_calls = None;
     let max_concurrency = NonZeroUsize::new(tool_limits.concurrent_tools).ok_or_else(|| {
         AgentError::Config("tools.limits.concurrent_tools must be greater than zero".to_string())
     })?;
     let mut scheduler = shared_admission.map_or_else(
-        || Scheduler::with_max_concurrency(max_concurrency),
-        Scheduler::with_shared_admission,
+        || Scheduler::with_limits(max_concurrency, &tool_limits),
+        |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
     let mut materialization = None;
     let mut calls_this_turn = 0;
@@ -602,17 +756,17 @@ async fn run_agent_loop<P: Provider>(
     let mut runtime_settings = initial_settings;
     let mut active_mode_id = initial_mode_id;
     session.replace_settings(runtime_settings.clone());
-    let mut allow_startup_call = has_user_turn_provider_start(&session);
+    let mut allow_startup_call = has_user_turn_provider_start(session);
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
 
     let mut provider_failure = None;
     let result: Result<(), AgentError> = async {
     if (!session.turns().is_empty() || !session.pending_restorations().is_empty())
-        && !send_snapshot(&event_tx, &session).await
+        && !send_snapshot(&event_tx, session).await
     {
         shutdown_active_work(
-            &mut session,
+            session,
             &mut session_runtime,
             &event_tx,
             &mut scheduler,
@@ -622,12 +776,12 @@ async fn run_agent_loop<P: Provider>(
         .await?;
         return Ok(());
     }
-    if !send_restored_user_turns(&event_tx, &session).await {
+    if !send_restored_user_turns(&event_tx, session).await {
         return Ok(());
     }
     if !prepare_activated_session(
         catalog,
-        &mut session,
+        session,
         &mut session_runtime,
         &event_tx,
         &mut scheduler,
@@ -639,7 +793,7 @@ async fn run_agent_loop<P: Provider>(
     .await?
     {
         shutdown_active_work(
-            &mut session,
+            session,
             &mut session_runtime,
             &event_tx,
             &mut scheduler,
@@ -653,7 +807,7 @@ async fn run_agent_loop<P: Provider>(
     let mut displayed_batch = None;
     loop {
         if subagents.as_ref().is_some_and(|children| children.cancel_pending) {
-            drain_children(&mut subagents, &mut session, &mut session_runtime, &event_tx).await?;
+            drain_children(&mut subagents, session, &mut session_runtime, &event_tx).await?;
         }
         if subagents.as_ref().is_some_and(|children| children.wake_pending) {
             allow_startup_call = true;
@@ -665,19 +819,26 @@ async fn run_agent_loop<P: Provider>(
                 tools: Arc::new(registry.for_child(mode.id(), None)), mode,
                 instructions: instruction_set.clone(),
             };
-            children.refresh(&session, context, tool_calls.as_ref()).await?;
+            children.refresh(session, context, tool_calls.as_ref()).await?;
         }
         if session.delegation().is_some() && active_stream.is_none() && scheduler.is_idle()
             && !session.has_active_assistant_turn() && !allow_startup_call {
             break;
         }
+        questions.reconcile(session);
+        while questions.has_events() {
+            let Ok(permit) = event_tx.try_reserve() else {
+                break;
+            };
+            questions.deliver(permit);
+        }
         let batch = tool_calls
             .as_ref()
-            .and_then(|calls: &ToolCallAssembly| calls.approval_batch(&session));
+            .and_then(|calls: &ToolCallAssembly| calls.approval_batch(session));
         if batch != displayed_batch {
             if !send_approval_batch(&event_tx, batch.clone()).await {
                 shutdown_active_work(
-                    &mut session,
+                    session,
                     &mut session_runtime,
                     &event_tx,
                     &mut scheduler,
@@ -690,16 +851,17 @@ async fn run_agent_loop<P: Provider>(
             displayed_batch = batch;
         }
         if allow_startup_call
+            && !questions.has_events()
             && displayed_batch.is_none()
             && active_stream.is_none()
             && !session.is_in_flight()
-            && can_start_provider_call(&session)
+            && can_start_provider_call(session)
         {
             match wait_for_stream_start(
                 &mut subagents,
                 catalog,
                 &provider,
-                &mut session,
+                session,
                 &mut session_runtime,
                 &mut command_rx,
                 &event_tx,
@@ -712,6 +874,7 @@ async fn run_agent_loop<P: Provider>(
                 &mut materialization,
                 &registry,
                 &tool_limits,
+                questions,
             )
             .await?
             {
@@ -734,7 +897,7 @@ async fn run_agent_loop<P: Provider>(
                 StartupAction::Aborted => {}
                 StartupAction::Shutdown => {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -754,7 +917,7 @@ async fn run_agent_loop<P: Provider>(
                     biased;
                     _ = event_tx.closed() => {
                         shutdown_active_work(
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
@@ -766,7 +929,7 @@ async fn run_agent_loop<P: Provider>(
                     cmd = command_rx.recv() => {
                         let Some(cmd) = cmd else {
                             shutdown_active_work(
-                                &mut session,
+                                session,
                                 &mut session_runtime,
                                 &event_tx,
                                 &mut scheduler,
@@ -775,10 +938,14 @@ async fn run_agent_loop<P: Provider>(
                             ).await?;
                             return Ok(());
                         };
+                        if let Command::QuestionResponse(response) = cmd {
+                            questions.respond(response);
+                            continue;
+                        }
                         match process_idle_command(
                             &mut subagents,
                             catalog,
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             cmd,
                             &event_tx,
@@ -795,7 +962,7 @@ async fn run_agent_loop<P: Provider>(
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => {
                                 shutdown_active_work(
-                                    &mut session,
+                                    session,
                                     &mut session_runtime,
                                     &event_tx,
                                     &mut scheduler,
@@ -811,14 +978,22 @@ async fn run_agent_loop<P: Provider>(
                     }
             child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
                 if let Some(event) = child_event {
-                    let wake = forward_child_event(event, &event_tx, &mut session, &mut session_runtime).await?;
+                    let wake = forward_child_event(event, &event_tx, session, &mut session_runtime).await?;
                     subagents.as_mut().expect("child coordinator").wake_pending |= wake;
                 }
                 continue;
             }
+
+                    message = questions.receive() => {
+                        if let Some(message) = message { questions.register(session, message); }
+                        else { questions.requests = None; }
+                    }
+                    permit = event_tx.reserve(), if questions.has_events() => {
+                        if let Ok(permit) = permit { questions.deliver(permit); }
+                    }
                     scheduler_event = scheduler.next_event() => {
                         if !handle_scheduler_event(
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
@@ -828,7 +1003,7 @@ async fn run_agent_loop<P: Provider>(
                             true,
                         ).await? {
                             cancel_and_drain_scheduler(
-                                &mut session,
+                                session,
                                 &mut session_runtime,
                                 &event_tx,
                                 &mut scheduler,
@@ -836,7 +1011,7 @@ async fn run_agent_loop<P: Provider>(
                                 &mut allow_startup_call,
                             ).await?;
                             shutdown_without_stream(
-                                &mut session,
+                                session,
                                 &mut session_runtime,
                                 &event_tx,
                             ).await?;
@@ -846,8 +1021,8 @@ async fn run_agent_loop<P: Provider>(
                             session.interrupt_assistant_turn();
                             allow_startup_call = session.has_ready_user_turn();
                             interrupt_after_tools_settle = false;
-                            persist_required(&mut session_runtime, &session, &event_tx).await?;
-                            if !send_snapshot(&event_tx, &session).await {
+                            persist_required(&mut session_runtime, session, &event_tx).await?;
+                            if !send_snapshot(&event_tx, session).await {
                                 return Ok(());
                             }
                         }
@@ -859,7 +1034,7 @@ async fn run_agent_loop<P: Provider>(
                 biased;
                 _ = event_tx.closed() => {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -870,18 +1045,27 @@ async fn run_agent_loop<P: Provider>(
                 }
             child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
                 if let Some(event) = child_event {
-                    let wake = forward_child_event(event, &event_tx, &mut session, &mut session_runtime).await?;
+                    let wake = forward_child_event(event, &event_tx, session, &mut session_runtime).await?;
                     subagents.as_mut().expect("child coordinator").wake_pending |= wake;
                 }
                 continue;
             }
+                message = questions.receive() => {
+                    if let Some(message) = message { questions.register(session, message); }
+                    else { questions.requests = None; }
+                    continue;
+                }
+                permit = event_tx.reserve(), if questions.has_events() => {
+                    if let Ok(permit) = permit { questions.deliver(permit); }
+                    continue;
+                }
                 cmd = command_rx.recv() => cmd,
             };
             let cmd = match cmd {
                 Some(cmd) => cmd,
                 None => {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -892,10 +1076,14 @@ async fn run_agent_loop<P: Provider>(
                     return Ok(());
                 }
             };
+            if let Command::QuestionResponse(response) = cmd {
+                questions.respond(response);
+                continue;
+            }
             match process_idle_command(
                 &mut subagents,
                 catalog,
-                &mut session,
+                session,
                 &mut session_runtime,
                 cmd,
                 &event_tx,
@@ -914,7 +1102,7 @@ async fn run_agent_loop<P: Provider>(
                 IdleAction::Continue => {}
                 IdleAction::Shutdown => {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -936,7 +1124,7 @@ async fn run_agent_loop<P: Provider>(
             biased;
             _ = event_tx.closed() => {
                 shutdown_active_work(
-                    &mut session,
+                    session,
                     &mut session_runtime,
                     &event_tx,
                     &mut scheduler,
@@ -946,6 +1134,10 @@ async fn run_agent_loop<P: Provider>(
                 return Ok(());
             }
             cmd = command_rx.recv() => {
+                if let Some(Command::QuestionResponse(response)) = cmd {
+                    questions.respond(response);
+                    continue;
+                }
                 if cmd.as_ref().is_some_and(|command| matches!(command, Command::Cancel)
                     || matches!(command, Command::SessionCommand { session_id, command } if *session_id == session.id() && matches!(**command, Command::Cancel))) {
                     active_stream = None;
@@ -953,7 +1145,7 @@ async fn run_agent_loop<P: Provider>(
                 match process_stream_command(
                     &mut subagents,
                     catalog,
-                    &mut session,
+                    session,
                     &mut session_runtime,
                     cmd,
                     &event_tx,
@@ -974,7 +1166,7 @@ async fn run_agent_loop<P: Provider>(
                     }
                     StreamCommandAction::Shutdown { emit_snapshot } => {
                         shutdown_active_work(
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
@@ -982,7 +1174,7 @@ async fn run_agent_loop<P: Provider>(
                             &mut allow_startup_call,
                         ).await?;
                         if emit_snapshot {
-                            let _ = send_snapshot(&event_tx, &session).await;
+                            let _ = send_snapshot(&event_tx, session).await;
                         }
                         return Ok(());
                     },
@@ -996,7 +1188,7 @@ async fn run_agent_loop<P: Provider>(
                         _ => {},
                     }
                 }
-                let action = handle_stream_event(&mut session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut materialization, &mut interrupt_after_tools_settle).await?;
+                let action = handle_stream_event(session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut materialization, &mut interrupt_after_tools_settle).await?;
                 if session.delegation().is_some()
                     && tool_calls.as_ref().is_some_and(ToolCallAssembly::overflowed)
                     && provider_failure.is_none()
@@ -1013,7 +1205,7 @@ async fn run_agent_loop<P: Provider>(
                     }
                     StreamEventAction::Shutdown => {
                         shutdown_active_work(
-                            &mut session,
+                            session,
                             &mut session_runtime,
                             &event_tx,
                             &mut scheduler,
@@ -1026,14 +1218,22 @@ async fn run_agent_loop<P: Provider>(
             }
             child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
                 if let Some(event) = child_event {
-                    let wake = forward_child_event(event, &event_tx, &mut session, &mut session_runtime).await?;
+                    let wake = forward_child_event(event, &event_tx, session, &mut session_runtime).await?;
                     subagents.as_mut().expect("child coordinator").wake_pending |= wake;
                 }
                 continue;
             }
+
+            message = questions.receive() => {
+                if let Some(message) = message { questions.register(session, message); }
+                else { questions.requests = None; }
+            }
+            permit = event_tx.reserve(), if questions.has_events() => {
+                if let Ok(permit) = permit { questions.deliver(permit); }
+            }
             scheduler_event = scheduler.next_event(), if !scheduler.is_idle() => {
                 if !handle_scheduler_event(
-                    &mut session,
+                    session,
                     &mut session_runtime,
                     &event_tx,
                     &mut scheduler,
@@ -1043,7 +1243,7 @@ async fn run_agent_loop<P: Provider>(
                     true,
                 ).await? {
                     shutdown_active_work(
-                        &mut session,
+                        session,
                         &mut session_runtime,
                         &event_tx,
                         &mut scheduler,
@@ -1056,8 +1256,8 @@ async fn run_agent_loop<P: Provider>(
                     session.interrupt_assistant_turn();
                     allow_startup_call = session.has_ready_user_turn();
                     interrupt_after_tools_settle = false;
-                    persist_required(&mut session_runtime, &session, &event_tx).await?;
-                    if !send_snapshot(&event_tx, &session).await {
+                    persist_required(&mut session_runtime, session, &event_tx).await?;
+                    if !send_snapshot(&event_tx, session).await {
                         return Ok(());
                     }
                 }
@@ -1068,13 +1268,7 @@ async fn run_agent_loop<P: Provider>(
     Ok(())
     }.await;
 
-    drain_children(
-        &mut subagents,
-        &mut session,
-        &mut session_runtime,
-        &event_tx,
-    )
-    .await?;
+    drain_children(&mut subagents, session, &mut session_runtime, &event_tx).await?;
     if let Some(children) = subagents.take() {
         children.shutdown().await?;
     }
@@ -1082,7 +1276,7 @@ async fn run_agent_loop<P: Provider>(
     if session.delegation().is_some() {
         // Even error exits must allow already-committing tools to finish before settlement.
         let drained = cancel_and_drain_scheduler(
-            &mut session,
+            session,
             &mut session_runtime,
             &event_tx,
             &mut scheduler,
@@ -1090,7 +1284,7 @@ async fn run_agent_loop<P: Provider>(
             &mut allow_startup_call,
         )
         .await;
-        let response = child_response(&session);
+        let response = child_response(session);
         let completed = session
             .turns()
             .iter()
@@ -1124,12 +1318,14 @@ async fn run_agent_loop<P: Provider>(
         if let Some(metadata) = session.delegation_mut() {
             metadata.outcome = Some(outcome);
         }
-        persist_required(&mut session_runtime, &session, &event_tx).await?;
-        let _ = send_snapshot(&event_tx, &session).await;
-        return Ok(session);
+        persist_required(&mut session_runtime, session, &event_tx).await?;
+        let _ = send_snapshot(&event_tx, session).await;
+        return Ok(());
     }
-    result?;
-    Ok(session)
+    result
+    }.await;
+    questions.finish(session, &finished, &event_tx).await;
+    finished.map(|_| owned_session)
 }
 
 fn child_response(session: &Session) -> String {
@@ -1208,11 +1404,11 @@ async fn prepare_activated_session(
         return Ok(true);
     };
     session.open_accumulation_turn_id = Some(turn_id);
-    let has_file_references = session.turns().iter().any(|turn| match turn {
-        Turn::User(user) if user.id == turn_id => user
-            .items
-            .iter()
-            .any(|item| !parse_file_references_with_catalog(&item.text, catalog).is_empty()),
+    let needs_preparation = session.turns().iter().any(|turn| match turn {
+        Turn::User(user) if user.id == turn_id => user.items.iter().any(|item| {
+            item.skill_request.is_some()
+                || !parse_file_references_with_catalog(&item.text, catalog).is_empty()
+        }),
         _ => false,
     });
     let rejection = prepare_user_turn(
@@ -1226,7 +1422,7 @@ async fn prepare_activated_session(
         tool_limits,
         allow_startup_call,
         turn_id,
-        has_file_references,
+        needs_preparation,
     )
     .await?;
     if !send_snapshot(event_tx, session).await {
@@ -1244,7 +1440,7 @@ fn append_pending_user_turn(
     message: UserMessage,
 ) -> Result<crate::agent::types::TurnId, AgentError> {
     let turn_id = if let Some(turn_id) = session.open_accumulation_turn_id() {
-        let invalidates_ready = !parse_file_references_with_catalog(&message.content, catalog).is_empty()
+        let invalidates_ready = (message.skill_request.is_some() || !parse_file_references_with_catalog(&message.content, catalog).is_empty())
             && session.turns().iter().any(|turn| {
                 matches!(turn, Turn::User(user) if user.id == turn_id && user.status() == UserTurnStatus::Ready)
             });
@@ -1277,6 +1473,15 @@ async fn enqueue_user_message(
     submission_id: SubmissionId,
     message: UserMessage,
 ) -> Result<bool, AgentError> {
+    if !crate::input_limits::input_fits(&message.content) {
+        return Ok(event_tx
+            .send(AgentEvent::SubmissionFailed {
+                submission_id,
+                error: AgentError::Other(crate::input_limits::INPUT_LIMIT_ERROR.into()),
+            })
+            .await
+            .is_ok());
+    }
     let previous = session.clone();
     let turn_id = append_pending_user_turn(catalog, session, message)?;
     if let Err(error) = session_runtime.persist(session) {
@@ -1298,12 +1503,13 @@ async fn enqueue_user_message(
         return Ok(false);
     }
 
-    let has_file_references = session
+    let needs_preparation = session
         .turns()
         .iter()
         .find_map(|turn| match turn {
             Turn::User(user) if user.id == turn_id => Some(user.items.last().is_some_and(|item| {
-                !parse_file_references_with_catalog(&item.text, catalog).is_empty()
+                item.skill_request.is_some()
+                    || !parse_file_references_with_catalog(&item.text, catalog).is_empty()
             })),
             Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
         })
@@ -1319,7 +1525,7 @@ async fn enqueue_user_message(
         tool_limits,
         allow_startup_call,
         turn_id,
-        has_file_references,
+        needs_preparation,
     )
     .await?;
     if !send_snapshot(event_tx, session).await {
@@ -1345,7 +1551,7 @@ async fn prepare_user_turn(
     tool_limits: &ToolLimits,
     allow_startup_call: &mut bool,
     turn_id: crate::agent::types::TurnId,
-    has_file_references: bool,
+    needs_preparation: bool,
 ) -> Result<Option<AgentEvent>, AgentError> {
     let status = session
         .turns()
@@ -1355,7 +1561,7 @@ async fn prepare_user_turn(
             Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
         })
         .ok_or_else(|| AgentError::Other("preparing user turn is missing".to_string()))?;
-    if !has_file_references {
+    if !needs_preparation {
         if status == UserTurnStatus::Pending {
             session
                 .mark_user_turn_ready(turn_id)
@@ -1462,6 +1668,7 @@ async fn wait_for_stream_start<P: Provider>(
     materialization: &mut Option<MaterializationCoordinator>,
     registry: &ToolRegistry,
     tool_limits: &ToolLimits,
+    questions: &mut QuestionService,
 ) -> Result<StartupAction, AgentError> {
     let continuation_start = session.has_assistant_continuation_ready();
 
@@ -1483,11 +1690,12 @@ async fn wait_for_stream_start<P: Provider>(
     let startup_mode = prompt_modes
         .get(active_mode_id)
         .ok_or_else(|| AgentError::Config(format!("unsupported mode '{active_mode_id}'")))?;
-    let startup_prompt = prompt_projection_for_pending_call_with_instructions(
+    let startup_prompt = prompt_projection_with_limits(
         startup_mode,
         instruction_set,
         session,
         registry,
+        tool_limits,
     );
     let startup_settings = runtime_settings.clone();
     let mut startup = Box::pin(provider.stream(session.id(), &startup_prompt, &startup_settings));
@@ -1496,6 +1704,9 @@ async fn wait_for_stream_start<P: Provider>(
         tokio::select! {
             biased;
             _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
+            permit = event_tx.reserve(), if questions.has_events() => {
+                if let Ok(permit) = permit { questions.deliver(permit); }
+            }
             cmd = command_rx.recv() => {
                 let cmd = match cmd {
                     Some(command) => match route_command(subagents, session.id(), command, event_tx).await {
@@ -1508,6 +1719,7 @@ async fn wait_for_stream_start<P: Provider>(
                 }
                 match cmd {
                     Some(Command::SessionCommand { .. }) => continue,
+                    Some(Command::QuestionResponse(response)) => { questions.respond(response); }
                     Some(Command::Enqueue { submission_id, message }) => {
                         if !enqueue_user_message(
                             catalog,
@@ -1744,6 +1956,8 @@ async fn process_idle_command(
     }
     match cmd {
         Command::SessionCommand { .. } => Ok(IdleAction::Continue),
+        // The main loop routes these to the question service before dispatch.
+        Command::QuestionResponse(_) => Ok(IdleAction::Continue),
         Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -2066,6 +2280,8 @@ async fn process_stream_command(
     }
     match cmd {
         Some(Command::SessionCommand { .. }) => Ok(StreamCommandAction::Continue),
+        // The main loop routes these to the question service before dispatch.
+        Some(Command::QuestionResponse(_)) => Ok(StreamCommandAction::Continue),
         Some(Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -2371,7 +2587,7 @@ async fn handle_scheduler_event(
             Some(SchedulerEvent::Started { item_id, .. }) => {
                 if !scheduler.acknowledge_started(item_id) {
                     return Err(AgentError::Other(
-                        "scheduler could not acknowledge a started user read".to_string(),
+                        "scheduler could not acknowledge a started user context load".to_string(),
                     ));
                 }
                 Ok(true)
@@ -2389,7 +2605,7 @@ async fn handle_scheduler_event(
                 let rejection =
                     apply_materialization_outcome(session, materialization, turn_id, outcome)?;
                 *allow_startup_call = has_user_turn_provider_start(session);
-                persist_required(session_runtime, session, event_tx).await?;
+                persist_completed_outcome(session_runtime, session, event_tx).await?;
                 if !send_snapshot(event_tx, session).await {
                     return Ok(false);
                 }
@@ -2439,7 +2655,9 @@ async fn handle_scheduler_event(
             Ok(true)
         }
         Some(SchedulerEvent::Finished {
-            item_id, result, ..
+            item_id,
+            mut result,
+            ..
         }) => {
             if matches!(
                 session.tool_item_status(item_id),
@@ -2450,16 +2668,38 @@ async fn handle_scheduler_event(
                         | ToolItemStatus::Running
                 )
             ) {
-                session
+                let is_todo = session
+                    .provider_tool_item(item_id)
+                    .is_some_and(|tool| tool.name() == "todo");
+                // A checklist and its terminal result must become live together, after saving.
+                let mut candidate = is_todo.then(|| session.clone());
+                let settling = candidate.as_mut().unwrap_or(session);
+                if is_todo && result.status == crate::tool::ToolStatus::Completed {
+                    match crate::agent::todo::TodoUpdate::from_result(&result) {
+                        Ok(update) => settling.todos = update.todos,
+                        Err(message) => {
+                            result = crate::tool::ToolResult::from_execution(
+                                Err(crate::tool::ToolError::failure("protocol_error", message)),
+                                true,
+                            );
+                        }
+                    }
+                }
+                settling
                     .settle_provider_tool(item_id, result)
                     .map_err(map_tool_item_update_error)?;
-                if session.has_ready_user_turn() && !session.has_open_tool_item() {
-                    session.interrupt_assistant_turn();
-                    *allow_startup_call = true;
-                } else if session.has_assistant_continuation_ready() {
-                    *allow_startup_call = true;
+                let allow_continuation =
+                    if settling.has_ready_user_turn() && !settling.has_open_tool_item() {
+                        settling.interrupt_assistant_turn();
+                        true
+                    } else {
+                        settling.has_assistant_continuation_ready()
+                    };
+                persist_completed_outcome(session_runtime, settling, event_tx).await?;
+                if let Some(candidate) = candidate {
+                    *session = candidate;
                 }
-                persist_required(session_runtime, session, event_tx).await?;
+                *allow_startup_call |= allow_continuation;
                 return Ok(!emit_snapshot || send_snapshot(event_tx, session).await);
             }
             Ok(true)
@@ -3261,6 +3501,38 @@ async fn persist_boundary(
     }
 }
 
+// The completed outcome already lives in `session`. Keep this handler pending so
+// neither provider continuation nor another execution gate can pass a failed save.
+async fn persist_completed_outcome(
+    session_runtime: &mut SessionRuntime,
+    session: &Session,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> Result<(), AgentError> {
+    let mut reported = false;
+    loop {
+        match session_runtime.persist(session) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let retryable = matches!(
+                    &error,
+                    crate::agent::session_runtime::SessionRuntimeError::Store(
+                        crate::session_store::SessionStoreError::Io(_)
+                    )
+                );
+                let error = AgentError::Other(format!("session persistence failed: {error}"));
+                if !reported {
+                    let _ = send_error(event_tx, error.clone()).await;
+                    reported = true;
+                }
+                if !retryable {
+                    return Err(error);
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
 async fn persist_required(
     session_runtime: &mut SessionRuntime,
     session: &Session,
@@ -3280,6 +3552,577 @@ mod tests {
     use crate::agent::session_runtime::StartupSessionMode;
     use crate::project::Project;
     use crate::session_store::SessionStore;
+
+    #[tokio::test]
+    async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
+        for outcome in ["success", "missing", "cancel"] {
+            let workspace = tempfile::tempdir().unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let package = workspace.path().join(".agents/skills/review");
+            std::fs::create_dir_all(&package).unwrap();
+            std::fs::write(
+                package.join("SKILL.md"),
+                "---\nname: review\ndescription: Review\n---\nFull instructions",
+            )
+            .unwrap();
+            let limits = ToolLimits::default();
+            let catalog =
+                crate::skills::SkillCatalog::discover(None, workspace.path(), None, &limits);
+            let mut registry = crate::agent::projection::test_registry_at(workspace.path());
+            registry
+                .register(std::sync::Arc::new(crate::tool::SkillTool::new(
+                    std::sync::Arc::new(catalog),
+                    &limits,
+                )))
+                .unwrap();
+            if outcome == "missing" {
+                std::fs::remove_file(package.join("SKILL.md")).unwrap();
+            }
+            let store = SessionStore::new(
+                state.path().into(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            );
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let text = "/review plain arguments";
+            let message = UserMessage::with_skill(
+                text,
+                crate::agent::types::SkillRequest {
+                    name: "review".into(),
+                    arguments: "plain arguments".into(),
+                },
+            );
+            // Activation of a never-submitted request follows the same preparation path.
+            session.create_pending_user_turn(message);
+            runtime.persist(&session).unwrap();
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::Resume(session.id()))
+                    .unwrap();
+            let (tx, _rx) = mpsc::channel(128);
+            let mut scheduler = Scheduler::new();
+            let mut coordinator = None;
+            let mut allow = false;
+            prepare_activated_session(
+                None,
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut coordinator,
+                &registry,
+                &limits,
+                &mut allow,
+            )
+            .await
+            .unwrap();
+            assert!(!allow);
+            assert!(!session.has_ready_user_turn());
+            if outcome == "cancel" {
+                scheduler.cancel();
+            }
+            while !scheduler.is_idle() {
+                let event = scheduler.next_event().await;
+                handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut coordinator,
+                    &mut allow,
+                    event,
+                    true,
+                )
+                .await
+                .unwrap();
+            }
+            if outcome == "cancel" {
+                restore_cancelled_materialization(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut coordinator,
+                )
+                .await
+                .unwrap();
+            }
+            let persisted = store.read(session.id()).unwrap().session;
+            if outcome == "success" {
+                assert!(allow);
+                assert!(persisted.has_ready_user_turn());
+                let Turn::User(user) = &persisted.turns()[0] else {
+                    panic!("user")
+                };
+                assert_eq!(user.tool_items()[0].name(), "skill");
+                assert_eq!(user.tool_items()[0].output(), Some("Full instructions"));
+            } else {
+                assert!(!persisted.has_ready_user_turn());
+                assert!(persisted.turns().is_empty());
+                assert_eq!(persisted.pending_restorations()[0].items, [text]);
+            }
+        }
+    }
+
+    #[test]
+    fn skill_steering_invalidates_ready_before_checkpoint() {
+        let mut session = Session::new();
+        let id = session.create_pending_user_turn(UserMessage::new("first"));
+        session.mark_user_turn_ready(id).unwrap();
+        append_pending_user_turn(
+            None,
+            &mut session,
+            UserMessage::with_skill(
+                "/review",
+                crate::agent::types::SkillRequest {
+                    name: "review".into(),
+                    arguments: String::new(),
+                },
+            ),
+        )
+        .unwrap();
+        assert!(
+            !session.has_ready_user_turn(),
+            "skill-only steering must prepare before inference"
+        );
+    }
+
+    fn todo_snapshot(content: &str, status: &str) -> serde_json::Value {
+        serde_json::json!({"todos": [{"content": content, "status": status}]})
+    }
+
+    fn todo_success(data: serde_json::Value) -> crate::tool::ToolResult {
+        crate::tool::ToolResult::from_execution(
+            Ok(crate::tool::ToolOutput {
+                text: "Checklist updated.".into(),
+                data: Some(Box::new(data)),
+                ..crate::tool::ToolOutput::default()
+            }),
+            true,
+        )
+    }
+
+    fn running_todo(session: &mut Session, call: &str) -> ItemId {
+        if !session.resume_assistant_continuation() && !session.has_active_assistant_turn() {
+            session.start_assistant_turn();
+        }
+        let id = session
+            .append_provider_tool_call(call, call, "todo", r#"{"todos":[]}"#)
+            .unwrap();
+        session
+            .prepare_provider_tool(
+                id,
+                crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+            )
+            .unwrap();
+        session.start_provider_tool_item(id).unwrap();
+        session.await_tool_response();
+        id
+    }
+
+    async fn finish_todo(
+        session: &mut Session,
+        runtime: &mut SessionRuntime,
+        tx: &mpsc::Sender<AgentEvent>,
+        allow: &mut bool,
+        id: ItemId,
+        result: crate::tool::ToolResult,
+    ) -> Result<bool, AgentError> {
+        handle_scheduler_event(
+            session,
+            runtime,
+            tx,
+            &mut Scheduler::new(),
+            &mut None,
+            allow,
+            Some(SchedulerEvent::Finished {
+                sequence: 0,
+                item_id: id,
+                result,
+                work: crate::tool::SchedulerWork::ProviderTool,
+            }),
+            true,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completion() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (tx, mut rx) = mpsc::channel(16);
+        let id = running_todo(&mut session, "first");
+        let expected = todo_snapshot("Keep the complete text", "in_progress");
+        let mut allow = false;
+        finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut allow,
+            id,
+            todo_success(expected.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
+        let stored = store.read(session.id()).unwrap().session;
+        assert_eq!(stored.todos(), session.todos());
+        assert_eq!(
+            stored.provider_tool_item(id).unwrap().result(),
+            session.provider_tool_item(id).unwrap().result()
+        );
+        let AgentEvent::SessionSnapshot(published) = rx.try_recv().unwrap() else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(published.todos(), stored.todos());
+        assert!(allow);
+        let before = session.clone();
+        finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut allow,
+            id,
+            todo_success(todo_snapshot("duplicate", "done")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session, before);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn todo_settlement_retries_save_before_updating_live_state_and_continuation() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        session.todos =
+            serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap();
+        let id = running_todo(&mut session, "failure");
+        runtime.persist(&session).unwrap();
+        let path = store.session_path(session.id());
+        let directory = path.parent().unwrap();
+        std::fs::rename(directory, directory.with_extension("backup")).unwrap();
+        std::fs::write(directory, "block persistence").unwrap();
+        let before = session.clone();
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut allow = false;
+        {
+            let completion = finish_todo(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut allow,
+                id,
+                todo_success(todo_snapshot("new", "done")),
+            );
+            tokio::pin!(completion);
+            tokio::select! {
+                result = &mut completion => panic!("save failure must stay pending: {result:?}"),
+                event = rx.recv() => assert!(matches!(event, Some(AgentEvent::Error(_)))),
+            }
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), &mut completion)
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(session, before);
+        assert!(!allow);
+        assert!(rx.try_recv().is_err());
+
+        let completion = finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut allow,
+            id,
+            todo_success(todo_snapshot("new", "done")),
+        );
+        let repair = async {
+            assert!(matches!(rx.recv().await, Some(AgentEvent::Error(_))));
+            assert!(rx.try_recv().is_err(), "no snapshot before persistence");
+            std::fs::remove_file(directory).unwrap();
+            std::fs::rename(directory.with_extension("backup"), directory).unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(completion, repair)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert!(allow);
+        assert_eq!(
+            serde_json::json!(session.todos()),
+            todo_snapshot("new", "done")["todos"]
+        );
+        assert_eq!(store.read(session.id()).unwrap().session, session);
+        assert!(
+            matches!(rx.try_recv(), Ok(AgentEvent::SessionSnapshot(saved)) if saved == session)
+        );
+    }
+
+    #[tokio::test]
+    async fn todo_settlement_validates_success_and_preserves_state_for_other_outcomes() {
+        use crate::tool::{ToolError, ToolResult};
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store, StartupSessionMode::New).unwrap();
+        session.todos =
+            serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap();
+        let before = session.todos.clone();
+        let (tx, _rx) = mpsc::channel(32);
+        let cases = [
+            todo_success(serde_json::json!({"todos": [{"content": " ", "status": "todo"}]})),
+            todo_success(serde_json::json!({"todos": [], "extra": true})),
+            ToolResult::from_execution(Ok("missing snapshot".into()), true),
+            ToolResult::from_execution(Err(ToolError::failure("test_failure", "failed")), true),
+            ToolResult::from_execution(Err(ToolError::cancelled()), false),
+            ToolResult::from_execution(
+                Err(ToolError::interrupted(crate::tool::ToolOutput {
+                    data: Some(Box::new(todo_snapshot("partial", "done"))),
+                    ..Default::default()
+                })),
+                true,
+            ),
+        ];
+        for (index, result) in cases.into_iter().enumerate() {
+            let id = running_todo(&mut session, &format!("call_{index}"));
+            if result.status == crate::tool::ToolStatus::Cancelled {
+                // Cancellation before admission has a pending Tool Item.
+                for turn in &mut session.turns {
+                    if let Turn::Assistant(assistant) = turn {
+                        for item in &mut assistant.items {
+                            if let crate::agent::types::Item::Tool(tool) = item
+                                && tool.id == id
+                            {
+                                tool.status = ToolItemStatus::Pending;
+                            }
+                        }
+                    }
+                }
+            }
+            finish_todo(&mut session, &mut runtime, &tx, &mut false, id, result)
+                .await
+                .unwrap();
+            assert_eq!(session.todos, before);
+            if index < 3 {
+                assert_eq!(
+                    session
+                        .provider_tool_item(id)
+                        .unwrap()
+                        .result()
+                        .unwrap()
+                        .code
+                        .as_deref(),
+                    Some("protocol_error")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder_or_clear() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let first = running_todo(&mut session, "first");
+        let second = running_todo(&mut session, "second");
+        let (tx, _rx) = mpsc::channel(32);
+        let newer_call = todo_snapshot("second call settled first", "done");
+        finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut false,
+            second,
+            todo_success(newer_call.clone()),
+        )
+        .await
+        .unwrap();
+        let older_call = serde_json::json!({"todos": [
+            {"content": "B", "status": "done"}, {"content": "A", "status": "done"}
+        ]});
+        finish_todo(
+            &mut session,
+            &mut runtime,
+            &tx,
+            &mut false,
+            first,
+            todo_success(older_call.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(serde_json::json!(session.todos()), older_call["todos"]);
+        assert_eq!(
+            session
+                .provider_tool_item(second)
+                .unwrap()
+                .result()
+                .unwrap()
+                .output
+                .as_ref()
+                .unwrap()
+                .data
+                .as_deref(),
+            Some(&newer_call)
+        );
+        for (index, snapshot) in [
+            serde_json::json!({"todos": [{"content": "A", "status": "in_progress"}, {"content": "B", "status": "todo"}]}),
+            serde_json::json!({"todos": []}),
+        ].into_iter().enumerate() {
+            let id = running_todo(&mut session, &format!("replace_{index}"));
+            finish_todo(&mut session, &mut runtime, &tx, &mut false, id, todo_success(snapshot.clone())).await.unwrap();
+            assert_eq!(serde_json::json!(session.todos()), snapshot["todos"]);
+            assert_eq!(store.read(session.id()).unwrap().session.todos(), session.todos());
+        }
+    }
+
+    #[tokio::test]
+    async fn todo_completed_result_survives_cancellation_and_switch_draining() {
+        use crate::tool::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput};
+        struct NotifyingTodo {
+            tool: crate::agent::tools::todo::TodoTool,
+            completed: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        }
+        #[async_trait::async_trait]
+        impl Tool for NotifyingTodo {
+            fn definition(&self) -> &ToolDefinition {
+                self.tool.definition()
+            }
+            async fn execute(
+                &self,
+                arguments: serde_json::Value,
+                context: ToolContext,
+            ) -> Result<ToolOutput, ToolError> {
+                let result = self.tool.execute(arguments, context).await;
+                self.completed
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .send(())
+                    .unwrap();
+                result
+            }
+        }
+        for switch in [false, true] {
+            let state = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(
+                state.path().into(),
+                Project::from_cwd(state.path()).unwrap(),
+            );
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let original_id = session.id();
+            let target = Session::default();
+            let (mut target_runtime, _) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            target_runtime.persist(&target).unwrap();
+            let id = running_todo(&mut session, "drained");
+            // The scheduler must perform the pending -> running transition itself.
+            let Turn::Assistant(assistant) = &mut session.turns[0] else {
+                unreachable!()
+            };
+            let crate::agent::types::Item::Tool(item) = &mut assistant.items[0] else {
+                unreachable!()
+            };
+            item.status = ToolItemStatus::Pending;
+            item.canonical_arguments = None;
+            let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
+            let expected = todo_snapshot("completed before interruption", "done");
+            let mut scheduler = Scheduler::new();
+            scheduler.admit(ToolInvocation::registered(
+                0,
+                id,
+                Arc::new(NotifyingTodo {
+                    tool: Default::default(),
+                    completed: std::sync::Mutex::new(Some(completed_tx)),
+                }),
+                expected.clone(),
+            ));
+            let (tx, _rx) = mpsc::channel(32);
+            let mut allow = false;
+            for _ in 0..2 {
+                let event = scheduler.next_event().await;
+                assert!(matches!(
+                    event,
+                    Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
+                ));
+                handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut None,
+                    &mut allow,
+                    event,
+                    true,
+                )
+                .await
+                .unwrap();
+            }
+            // Completion is ready, but the Agent has not consumed its terminal event.
+            completed_rx.await.unwrap();
+            cancel_and_drain_scheduler(
+                &mut session,
+                &mut runtime,
+                &tx,
+                &mut scheduler,
+                &mut None,
+                &mut allow,
+            )
+            .await
+            .unwrap();
+            if switch {
+                let prepared = runtime.prepare_switch(target.id()).unwrap();
+                session = runtime.activate_switch(prepared).unwrap();
+                assert!(session.todos().is_empty());
+            } else {
+                assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
+            }
+            let stored = store.read(original_id).unwrap().session;
+            assert_eq!(serde_json::json!(stored.todos()), expected["todos"]);
+            assert_eq!(stored.tool_item_status(id), Some(ToolItemStatus::Completed));
+        }
+    }
+
+    #[test]
+    fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().into(),
+            Project::from_cwd(state.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        session.todos =
+            serde_json::from_value(todo_snapshot("saved", "in_progress")["todos"].clone()).unwrap();
+        let id = running_todo(&mut session, "unfinished");
+        runtime.persist(&session).unwrap();
+        let (_, recovered) =
+            SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+        assert_eq!(recovered.todos(), session.todos());
+        assert_eq!(
+            recovered.tool_item_status(id),
+            Some(ToolItemStatus::Interrupted)
+        );
+    }
 
     #[test]
     fn scoped_commands_cannot_retarget_root_or_nest_envelopes() {
@@ -3327,6 +4170,133 @@ mod tests {
             !recovered.has_ready_user_turn(),
             "unread references must not be provider eligible"
         );
+    }
+
+    #[tokio::test]
+    async fn completed_outcomes_retry_checkpoint_without_losing_results() {
+        for user_owned in [false, true] {
+            let workspace = tempfile::tempdir().unwrap();
+            std::fs::write(workspace.path().join("context.txt"), "original").unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(
+                state.path().into(),
+                Project::from_cwd(workspace.path()).unwrap(),
+            );
+            let (mut runtime, mut session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let registry = crate::agent::projection::test_registry_at(workspace.path());
+            let (tx, mut rx) = mpsc::channel(64);
+            let mut scheduler = Scheduler::new();
+            let mut materialization = None;
+            let mut allow = false;
+            if user_owned {
+                enqueue_user_message(
+                    None,
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut materialization,
+                    &registry,
+                    &ToolLimits::default(),
+                    &mut allow,
+                    uuid::Uuid::new_v4(),
+                    UserMessage::new("read @context.txt"),
+                )
+                .await
+                .unwrap();
+            } else {
+                session.start_assistant_turn();
+                let arguments = serde_json::json!({"path":"context.txt"});
+                let id = session
+                    .append_provider_tool_call("p", "c", "read", arguments.to_string())
+                    .unwrap();
+                scheduler.admit(ToolInvocation::registered(
+                    0,
+                    id,
+                    registry.lookup("read", &arguments, "code").unwrap(),
+                    arguments,
+                ));
+            }
+            let finished = loop {
+                let event = scheduler.next_event().await;
+                if matches!(event, Some(SchedulerEvent::Finished { .. })) {
+                    break event;
+                }
+                handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut materialization,
+                    &mut allow,
+                    event,
+                    true,
+                )
+                .await
+                .unwrap();
+            };
+            let expected = match &finished {
+                Some(SchedulerEvent::Finished { result, .. }) => result.clone(),
+                _ => unreachable!(),
+            };
+            while rx.try_recv().is_ok() {}
+            let session_id = session.id();
+            let directory = store
+                .session_path(session_id)
+                .parent()
+                .unwrap()
+                .to_path_buf();
+            let backup = directory.with_extension("backup");
+            std::fs::rename(&directory, &backup).unwrap();
+            std::fs::write(&directory, "block checkpoint").unwrap();
+            let handle = tokio::spawn(async move {
+                let result = handle_scheduler_event(
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut materialization,
+                    &mut allow,
+                    finished,
+                    true,
+                )
+                .await;
+                (result, session)
+            });
+            assert!(matches!(rx.recv().await, Some(AgentEvent::Error(_))));
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            let retained = !handle.is_finished();
+            assert!(
+                rx.try_recv().is_err(),
+                "no repeated errors or success snapshot before commit"
+            );
+            // A retry must save the captured result, never execute the read again.
+            std::fs::write(workspace.path().join("context.txt"), "changed").unwrap();
+            std::fs::remove_file(&directory).unwrap();
+            std::fs::rename(&backup, &directory).unwrap();
+            let (result, session) = tokio::time::timeout(std::time::Duration::from_secs(3), handle)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(retained, "completion was discarded on checkpoint failure");
+            result.unwrap();
+            let stored = store.read(session_id).unwrap().session;
+            assert_eq!(stored.turns(), session.turns());
+            let actual = match &stored.turns()[0] {
+                Turn::User(user) => user.tool_items()[0].result().unwrap(),
+                Turn::Assistant(assistant) => assistant
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        crate::agent::types::Item::Tool(tool) => tool.result(),
+                        _ => None,
+                    })
+                    .unwrap(),
+                _ => unreachable!(),
+            };
+            assert_eq!(actual, &expected);
+        }
     }
 
     #[tokio::test]
@@ -3691,6 +4661,59 @@ mod tests {
             recovered.pending_restorations()[0].items,
             ["keep @../invalid.txt"]
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            state.path().to_path_buf(),
+            Project::from_cwd(workspace.path()).unwrap(),
+        );
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        runtime.persist(&session).unwrap();
+        let before = serde_json::to_value(&session).unwrap();
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut scheduler = Scheduler::new();
+        let mut coordinator = None;
+        let mut allow = false;
+        let registry = crate::agent::projection::test_registry_at(workspace.path());
+        for count in [32_001, 32_000] {
+            let id = uuid::Uuid::new_v4();
+            assert!(
+                enqueue_user_message(
+                    None,
+                    &mut session,
+                    &mut runtime,
+                    &tx,
+                    &mut scheduler,
+                    &mut coordinator,
+                    &registry,
+                    &ToolLimits::default(),
+                    &mut allow,
+                    id,
+                    UserMessage::new("é".repeat(count))
+                )
+                .await
+                .unwrap()
+            );
+            let event = rx.recv().await.unwrap();
+            if count > 32_000 {
+                assert!(
+                    matches!(event, AgentEvent::SubmissionFailed { submission_id, .. } if submission_id == id)
+                );
+                assert_eq!(serde_json::to_value(&session).unwrap(), before);
+                assert!(rx.try_recv().is_err());
+                assert!(store.read(session.id()).unwrap().session.turns().is_empty());
+            } else {
+                assert!(
+                    matches!(event, AgentEvent::SubmissionAccepted { submission_id } if submission_id == id)
+                );
+                assert_eq!(session.turns().len(), 1);
+            }
+        }
     }
 
     #[tokio::test]
@@ -5000,6 +6023,7 @@ mod root_subagent_tests {
                 None,
                 Some(catalog),
                 Some(children),
+                None,
             ));
             let busy_stream = if scenario.starts_with("busy") {
                 commands
@@ -5305,6 +6329,7 @@ mod root_subagent_tests {
                 Some(admission),
                 Some(catalog),
                 Some(children),
+                None,
             ));
             if action == "cancel" {
                 assert!(
@@ -5566,6 +6591,7 @@ mod root_subagent_tests {
             Some(admission),
             Some(catalog),
             Some(children),
+            None,
         ));
         tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
             .await
