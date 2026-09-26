@@ -10,12 +10,35 @@ use std::path::{Path, PathBuf};
 pub struct SkillMetadata {
     pub name: String,
     pub description: String,
-    #[serde(default = "default_user_invocable", rename = "user-invocable")]
+    #[serde(
+        default = "default_user_invocable",
+        rename = "user-invocable",
+        deserialize_with = "deserialize_bool"
+    )]
     pub user_invocable: bool,
-    #[serde(default, rename = "disable-model-invocation")]
+    #[serde(
+        default,
+        rename = "disable-model-invocation",
+        deserialize_with = "deserialize_bool"
+    )]
     pub disable_model_invocation: bool,
     #[serde(default, rename = "argument-hint")]
     pub argument_hint: Option<String>,
+}
+
+// Typed YAML coercion accepts quoted strings; skill flags require actual booleans.
+fn deserialize_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    struct BoolVisitor;
+    impl serde::de::Visitor<'_> for BoolVisitor {
+        type Value = bool;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a boolean")
+        }
+        fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<bool, E> {
+            Ok(value)
+        }
+    }
+    deserializer.deserialize_any(BoolVisitor)
 }
 
 fn default_user_invocable() -> bool {
@@ -200,7 +223,7 @@ pub(crate) fn valid_skill_name(name: &str) -> bool {
 
 fn parse_metadata(yaml: &str, directory_name: &str) -> Result<SkillMetadata, String> {
     let metadata: SkillMetadata =
-        serde_yaml_ng::from_str(yaml).map_err(|e| format!("invalid skill metadata: {e}"))?;
+        serde_saphyr::from_str(yaml).map_err(|e| format!("invalid skill metadata: {e}"))?;
     if !valid_skill_name(&metadata.name) || metadata.name != directory_name {
         return Err("skill name must match its directory and use 1–64 lowercase letters, digits, or single hyphens".into());
     }
@@ -414,6 +437,31 @@ mod tests {
             "[not: metadata".into(),
         ] {
             assert!(parse_metadata(&yaml, "review").is_err(), "{yaml}");
+        }
+    }
+
+    #[test]
+    fn yaml_frontmatter_keeps_multiline_and_extension_metadata_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".agents/skills/review");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("SKILL.md");
+        let source = "---\nname: review\ndescription: |\n  Review code.\n  Explain findings.\nargument-hint: files\nextension: [one, two]\n---\nBody";
+        fs::write(&path, source).unwrap();
+        let catalog = SkillCatalog::discover(None, dir.path(), None, &ToolLimits::default());
+        assert_eq!(
+            catalog.get("review").unwrap().metadata().description,
+            "Review code.\nExplain findings.\n"
+        );
+        for invalid in [
+            source.replace("name: review", "name: review\nname: review"),
+            source.replace("extension: [one, two]", "extension: ["),
+            source.replace("name: review", "name: Reviewer"),
+        ] {
+            fs::write(&path, invalid).unwrap();
+            let catalog = SkillCatalog::discover(None, dir.path(), None, &ToolLimits::default());
+            assert!(catalog.get("review").is_none());
+            assert_eq!(catalog.diagnostics().len(), 1);
         }
     }
 

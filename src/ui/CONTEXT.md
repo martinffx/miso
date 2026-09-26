@@ -16,6 +16,17 @@ _Avoid_: Session itself.
 The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing runtime ownership or execution.
 _Avoid_: Active Session, resumed child.
 
+**Agent Block**:
+A compact projection of one Subagent Run: status dot, colored name badge,
+assignment, and up to three content lines. A running block is live viewport
+content; an attributed terminal result can enter Native Scrollback once stable.
+_Avoid_: Full transcript, runtime owner.
+
+**Foreground Agent**:
+A Subagent Run whose live Agent Block is visible in the root Viewport. Hiding the
+block changes presentation only; all Subagent Runs execute asynchronously.
+_Avoid_: Blocking execution, Viewed Agent.
+
 **Agent Reference**:
 An exact known `@name` in user-authored text naming an Agent Definition. It does not request a file read or launch a child; `@./name` forces a colliding File Reference.
 _Avoid_: Assignment, UI launch command.
@@ -135,6 +146,7 @@ _Avoid_: Persistent settings screen, Agent control.
 
 ## Operational Rules
 
+- Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
 - Child inspection reuses transcript rendering without a Composer. `/agents` or Down from an empty unlocked Composer opens the picker; Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Approval overlays retain immutable Session ownership and restore the previous view. Queue simultaneous batches; decisions do not bypass explicit execution.

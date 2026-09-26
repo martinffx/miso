@@ -362,6 +362,7 @@ mod tests {
             delegating_session_id: parent,
             spawn_tool_call_id: "spawn-1".into(),
             definition: "general".into(),
+            color: None,
             assignment: DelegatedAssignment {
                 provenance: AssignmentProvenance::DelegatingAssistant,
                 text: "Inspect the code".into(),

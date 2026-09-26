@@ -272,11 +272,13 @@ Workspace definitions override personal definitions; either may override built-i
 `general`. Definitions load once at startup. Invalid files produce diagnostics and
 are skipped, preserving any valid lower-priority definition.
 
-The filename supplies the agent name. Frontmatter accepts TOML between `+++`
-delimiters or YAML between `---` delimiters, with the same schema and validation:
+The optional `name` supplies the case-preserving agent identity, with the filename
+as fallback. Frontmatter accepts YAML between `---` delimiters:
 
 | Field | Requirement | Meaning |
 | --- | --- | --- |
+| `name` | Optional | Case-preserving identity; filename fallback. |
+| `color` | Optional | Named identity color; stable theme selection when absent. |
 | `description` | Required | Advertised purpose of this agent. |
 | `provider` | Optional | Existing Miso Provider identifier. |
 | `model` | Optional; required when overriding Provider | Child model. |
@@ -284,8 +286,8 @@ delimiters or YAML between `---` delimiters, with the same schema and validation
 | `tools` | Optional | Tool allowlist constrained by parent permissions. |
 
 Require a nonempty Markdown prompt body. Omitted settings inherit. Use the
-existing TOML parser and a maintained Serde YAML parser for the two frontmatter
-formats; supporting both does not imply support for another harness's fields.
+same `serde-saphyr` YAML parser for agent and skill frontmatter, keeping their
+schemas separate. Application configuration remains TOML.
 
 ### Runtime events
 
@@ -365,7 +367,7 @@ real application, without a custom terminal or signal-handling harness.
 - Shared capacity at one and 128 slots, cross-agent same-file exclusion, waiting
   cancellation, and approval waits without held execution capacity.
 - Inheritance snapshots, custom prompt and settings overrides, constrained tools,
-  Plan Mode ceilings, definition precedence, both frontmatter formats, diagnostics,
+  Plan Mode ceilings, definition precedence, YAML frontmatter, diagnostics,
   and unavailable credentials.
 - Completion while the parent is idle or busy, new prompts during child execution,
   no child-result steering interruption, result deduplication, and Provider failure
@@ -383,3 +385,43 @@ real application, without a custom terminal or signal-handling harness.
 
 None for the approved design. A separate implementation-planning step will break
 this design into ordered tasks and concrete file-level validation before coding.
+
+## Approved viewport and YAML follow-up (2026-09-26)
+
+This revision supersedes the original dual-frontmatter and full-result UI behavior.
+Agents and skills use `serde-saphyr` for YAML; agent TOML frontmatter is removed.
+Their schemas remain separate; application configuration remains TOML. Agent
+`name` is optional and authoritative, preserving case, with filename fallback.
+Optional `color` accepts red, blue, green, yellow, purple, orange, pink, cyan.
+Persist that color with delegation and attributed results; old records default
+to automatic selection. Automatic colors select a stable pseudo-random theme
+palette slot keyed by definition name, stable across launches and restarts.
+
+Foreground means visible in the viewport; all children still run asynchronously.
+Show every running child by default below root output and above Composer. Each
+block has a pulsing ⏺, padded filled-background name badge, assignment label and
+latest three rendered transcript content lines, including tool activity but
+excluding the inspector assignment banner. Use existing ticks for a 500 ms pulse,
+even while the root is idle. Identity color is consistent in blocks, picker,
+inspector and scrollback. Completed dots are solid green; failed dots solid red;
+canceled/interrupted dots muted. Terminal outcomes also have a text label.
+
+Space in /agents toggles selected running-child visibility; Enter inspects.
+Visibility is local to the active root and changes presentation only. Limit
+blocks to half the area above Composer, shrinking tails evenly before omitting
+headers and showing +N more agents in existing stable order.
+
+When a durable result reaches the parent, replace its live block with a compact
+terminal result: badge, assignment, outcome and up to three final-result lines.
+Replace the old full-result UI, retaining full durable/provider/inspector content.
+Commit terminal blocks once using existing stable-prefix scrollback, deferring
+behind unstable root output. Live tails never commit. Hidden children still
+produce terminal blocks. Cache root updates during inspection and commit on
+return. Resize, duplicate events, theme changes and recovery must not duplicate
+blocks or resurrect terminal children.
+
+Use component tests for definition/catalog loading, parser compatibility, durable
+metadata, model events/input/rendering and scrollback boundaries. Reuse Tokio
+and existing UI ticks; no custom signals, timers, task frameworks or terminal
+test harness. Run formatting, full locked tests, strict Clippy, build and a brief
+actual terminal check.

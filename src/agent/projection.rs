@@ -636,20 +636,20 @@ mod tests {
     #[test]
     fn child_results_are_attributed_input_only_after_selection() {
         use crate::agent::types::{ResultAttribution, ResultDeliveryState, RunOutcome};
-        let mut result = assistant_turn(
-            TurnStatus::Finalized,
-            vec![response_item("untrusted answer")],
-        );
+        let full_answer =
+            "First finding\nSecond finding\nThird finding\nFourth finding\nFinal recommendation";
+        let mut result = assistant_turn(TurnStatus::Finalized, vec![response_item(full_answer)]);
         let Turn::Assistant(turn) = &mut result else {
             unreachable!()
         };
         turn.attribution = Some(ResultAttribution {
             child_session_id: Uuid::new_v4(),
             definition: "general".into(),
+            color: Some(crate::agent::types::AgentColor::Purple),
             label: "Inspector".into(),
             outcome: RunOutcome::Failed {
                 error: "lost connection".into(),
-                incomplete_response: "untrusted answer".into(),
+                incomplete_response: full_answer.into(),
             },
             delivery: ResultDeliveryState::Pending,
         });
@@ -661,7 +661,7 @@ mod tests {
         session.select_child_results(true);
         let projected = prompt_turns_for_pending_call(&session);
         assert!(
-            matches!(&projected[..], [PromptTurn::User { content }] if content.contains("Inspector") && content.contains("lost connection") && content.contains("untrusted answer") && content.contains("Failed"))
+            matches!(&projected[..], [PromptTurn::User { content }] if content.contains("Inspector") && content.contains("lost connection") && content.contains(&serde_json::to_string(full_answer).unwrap()) && content.contains("Failed"))
         );
     }
 

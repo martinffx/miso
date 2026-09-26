@@ -1,4 +1,4 @@
-use crate::agent::types::{CallSettings, Effort};
+use crate::agent::types::{AgentColor, CallSettings, Effort};
 use crate::config::SUPPORTED_PROVIDERS;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptMode;
@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentDefinition {
     pub name: String,
+    pub color: Option<AgentColor>,
     pub description: String,
     /// None only for built-in general, which inherits the parent's Mode prompt.
     pub prompt: Option<String>,
@@ -33,6 +34,8 @@ pub struct ChildSettings {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frontmatter {
+    name: Option<String>,
+    color: Option<AgentColor>,
     description: String,
     provider: Option<String>,
     model: Option<String>,
@@ -63,36 +66,15 @@ impl AgentDefinition {
     }
 
     pub fn parse(name: &str, contents: &str) -> Result<Self, String> {
-        let mut lines = contents.lines();
-        let delimiter = lines.next().unwrap_or_default();
-        if delimiter != "+++" && delimiter != "---" {
-            return Err("expected TOML +++ or YAML --- frontmatter".into());
-        }
-        let mut header = String::new();
-        let mut closed = false;
-        for line in lines.by_ref() {
-            if line == delimiter {
-                closed = true;
-                break;
-            }
-            header.push_str(line);
-            header.push('\n');
-        }
-        if !closed {
-            return Err("missing closing frontmatter delimiter".into());
-        }
-        let fields: Frontmatter = if delimiter == "+++" {
-            toml::from_str(&header).map_err(|err| err.to_string())?
-        } else {
-            serde_saphyr::from_str(&header).map_err(|err| err.to_string())?
-        };
+        let (header, prompt) = crate::skills::split_frontmatter(contents)?;
+        let fields: Frontmatter = serde_saphyr::from_str(header).map_err(|err| err.to_string())?;
+        let name = fields.name.as_deref().unwrap_or(name);
         if name.trim().is_empty() {
             return Err("agent name must not be empty".into());
         }
         if fields.description.trim().is_empty() {
             return Err("description must not be empty".into());
         }
-        let prompt = lines.collect::<Vec<_>>().join("\n");
         if prompt.trim().is_empty() {
             return Err("prompt body must not be empty".into());
         }
@@ -120,8 +102,9 @@ impl AgentDefinition {
         }
         Ok(Self {
             name: name.into(),
+            color: fields.color,
             description: fields.description,
-            prompt: Some(crate::prompt::canonicalize_prompt_body(&prompt)),
+            prompt: Some(crate::prompt::canonicalize_prompt_body(prompt)),
             provider: fields.provider,
             model: fields.model,
             reasoning_effort: fields.reasoning_effort,
@@ -147,6 +130,7 @@ impl Default for AgentCatalog {
     fn default() -> Self {
         let general = AgentDefinition {
             name: "general".into(),
+            color: None,
             description: "General-purpose agent for delegated work".into(),
             prompt: None,
             provider: None,
@@ -323,7 +307,7 @@ mod tests {
         )]);
         let definition = AgentDefinition::parse(
             "review",
-            "+++\ndescription = 'review'\nmodel = 'child-model'\n+++\ncustom prompt",
+            "---\ndescription: review\nmodel: child-model\n---\ncustom prompt",
         )
         .unwrap();
         let child = definition.resolve(
@@ -345,7 +329,7 @@ mod tests {
         assert!(context.rendered().contains("loaded instructions"));
         assert!(context.rendered().contains("planning-only"));
         assert!(!context.rendered().contains("parent mode text"));
-        let definition = AgentDefinition::parse("review", &TOML.replace("high", "low")).unwrap();
+        let definition = AgentDefinition::parse("review", &YAML.replace("high", "low")).unwrap();
         let child = definition.resolve(
             "openai",
             &settings,
@@ -359,44 +343,87 @@ mod tests {
     }
 
     #[test]
-    fn both_formats_produce_identical_definitions() {
-        let toml = AgentDefinition::parse("review", TOML).unwrap();
-        assert_eq!(toml, AgentDefinition::parse("review", YAML).unwrap());
-        assert_eq!(toml.name, "review");
-        assert_eq!(toml.tools, Some(vec!["read_file".into()]));
-        assert_eq!(
-            toml.reasoning_effort,
-            Some(crate::agent::types::Effort::High)
-        );
+    fn yaml_names_colors_and_toml_rejection() {
+        assert!(AgentDefinition::parse("review", TOML).is_err());
+        let definition = AgentDefinition::parse(
+            "filename",
+            "---\nname: Reviewer\ncolor: purple\ndescription: Reviews code\n---\nReview carefully.",
+        )
+        .unwrap();
+        assert_eq!(definition.name, "Reviewer");
+        assert_eq!(definition.color, Some(AgentColor::Purple));
+        let fallback = AgentDefinition::parse("review", YAML).unwrap();
+        assert_eq!(fallback.name, "review");
+        for field in [
+            "name: ' '",
+            "color: mauve",
+            "colour: purple",
+            "name: one\nname: two",
+        ] {
+            assert!(
+                AgentDefinition::parse(
+                    "review",
+                    &format!("---\ndescription: valid\n{field}\n---\nbody")
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]
-    fn invalid_definitions_are_rejected_in_both_formats() {
+    fn invalid_definitions_are_rejected() {
         for contents in [
-            "+++\n+++\nbody",
             "---\n{}\n---\nbody",
-            "+++\ndescription = ' '\n+++\nbody",
             "---\ndescription: ' '\n---\nbody",
-            "+++\ndescription = 'valid'\n+++\n  ",
             "---\ndescription: valid\n---\n  ",
-            "+++\ndescription = 'valid'\nprovider = 'openrouter'\n+++\nbody",
             "---\ndescription: valid\nprovider: openrouter\n---\nbody",
-            "+++\ndescription = 'valid'\nprovider = 'bad'\nmodel = 'model'\n+++\nbody",
             "---\ndescription: valid\nprovider: bad\nmodel: model\n---\nbody",
-            "+++\ndescription = 'valid'\nmodel = ''\n+++\nbody",
             "---\ndescription: valid\nmodel: ''\n---\nbody",
-            "+++\ndescription = 'valid'\nreasoning_effort = 'bad'\n+++\nbody",
             "---\ndescription: valid\nreasoning_effort: bad\n---\nbody",
-            "+++\ndescription = 'valid'\nunknown = true\n+++\nbody",
             "---\ndescription: valid\nunknown: true\n---\nbody",
             "no frontmatter",
-            "+++\ndescription = 'valid'\nbody",
+            "---\ndescription: valid\nbody",
         ] {
             assert!(
                 AgentDefinition::parse("review", contents).is_err(),
                 "{contents}"
             );
         }
+    }
+
+    #[test]
+    fn catalog_overrides_by_explicit_name_and_preserves_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let personal = dir.path().join("agents");
+        let workspace = dir.path().join(".miso/agents");
+        fs::create_dir_all(&personal).unwrap();
+        fs::create_dir_all(&workspace).unwrap();
+        let source = "---\nname: Reviewer\ncolor: purple\ndescription: Personal\n---\nReview.";
+        fs::write(personal.join("personal.md"), source).unwrap();
+        fs::write(
+            workspace.join("workspace.md"),
+            source
+                .replace("Personal", "Workspace")
+                .replace("purple", "blue"),
+        )
+        .unwrap();
+        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let reviewer = catalog.get("Reviewer").unwrap();
+        assert_eq!(reviewer.description, "Workspace");
+        assert_eq!(reviewer.color, Some(AgentColor::Blue));
+        assert!(catalog.get("reviewer").is_none());
+        assert!(catalog.get("workspace").is_none());
+        fs::write(
+            workspace.join("workspace.md"),
+            source.replace("purple", "invalid"),
+        )
+        .unwrap();
+        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        assert_eq!(
+            catalog.get("Reviewer").unwrap().color,
+            Some(AgentColor::Purple)
+        );
+        assert_eq!(catalog.diagnostics().len(), 1);
     }
 
     #[test]
@@ -418,16 +445,16 @@ mod tests {
         let workspace = dir.path().join(".miso/agents");
         fs::create_dir_all(&personal).unwrap();
         fs::create_dir_all(workspace.join("nested")).unwrap();
-        fs::write(personal.join("general.md"), TOML).unwrap();
-        fs::write(personal.join("review.md"), TOML).unwrap();
+        fs::write(personal.join("general.md"), YAML).unwrap();
+        fs::write(personal.join("review.md"), YAML).unwrap();
         fs::write(
             workspace.join("general.md"),
             YAML.replace("Reviews code", "Workspace"),
         )
         .unwrap();
         fs::write(workspace.join("review.md"), "invalid").unwrap();
-        fs::write(workspace.join("other.txt"), TOML).unwrap();
-        fs::write(workspace.join("nested/hidden.md"), TOML).unwrap();
+        fs::write(workspace.join("other.txt"), YAML).unwrap();
+        fs::write(workspace.join("nested/hidden.md"), YAML).unwrap();
         let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
         assert_eq!(catalog.get("general").unwrap().description, "Workspace");
         assert_eq!(catalog.get("review").unwrap().description, "Reviews code");

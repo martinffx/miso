@@ -555,6 +555,105 @@
           }
         }
       ]
+    },
+    {
+      "id": "P5",
+      "name": "Viewport and shared YAML follow-up (miso-4hs)",
+      "tasks": [
+        {
+          "id": "T15",
+          "name": "Shared YAML definitions and durable agent colors",
+          "depends_on": [],
+          "inputs": [
+            "Approved 2026-09-26 follow-up design",
+            "Existing component tests and event/render infrastructure"
+          ],
+          "description": "Use YAML-only agent frontmatter and serde-saphyr for both skills and agents, removing serde_yaml_ng. Add optional authoritative case-preserving name with filename fallback and optional validated color (red, blue, green, yellow, purple, orange, pink, cyan). Persist optional color in delegation and result attribution with legacy defaults. Preserve separate skill validation and complete provider results.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent",
+              "src/skills.rs",
+              "Cargo.toml",
+              "Cargo.lock"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Definition/catalog component coverage for name, color, YAML-only, overrides and invalid input",
+              "Skill parser compatibility including multiline/list/malformed/duplicate fields",
+              "Color survives launch, result import and persistence; legacy data loads"
+            ],
+            "acceptance": [
+              "Approved follow-up behavior; no custom signals, concurrency framework or new dependencies; component-level tests"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Agent viewport and compact durable result blocks",
+          "depends_on": [
+            "T15"
+          ],
+          "inputs": [
+            "Approved 2026-09-26 follow-up design",
+            "Existing component tests and event/render infrastructure"
+          ],
+          "description": "Show running child blocks below root output and above Composer: pulsing identity-color dot, padded filled name badge, assignment, latest three rendered content lines without inspector assignment banner. Use existing ticks at 500ms, including idle root. Same identity color across picker, inspector, viewport and scrollback; deterministic name-keyed theme palette fallback. Space in /agents toggles selected running child visibility, Enter inspects. Cap blocks at half available space above Composer, shrink tails evenly before omitting headers and showing +N more agents. Complete green, failed red, canceled/interrupted muted plus outcome label. Replace full imported result UI with compact terminal block of up to three result lines, through existing stable-prefix commit path, including hidden agents. Live tails never commit; retain full provider/durable/inspector answers.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Model/render component coverage for activity tail, visibility, constrained layout, idle ticks and outcomes",
+              "Exactly-once compact scrollback through duplicate delivery, resize, inspection and recovery",
+              "Stable theme identity and explicit colors, complete provider result preserved",
+              "Rendered long headers retain outcome text at ordinary and narrow widths, including wide Unicode text"
+            ],
+            "acceptance": [
+              "Approved follow-up behavior; no custom signals, concurrency framework or new dependencies; component-level tests"
+            ]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Documentation, review and quality gates",
+          "depends_on": [
+            "T15",
+            "T16"
+          ],
+          "inputs": [
+            "Approved 2026-09-26 follow-up design",
+            "Existing component tests and event/render infrastructure"
+          ],
+          "description": "Document implemented YAML schema and viewport terminology. Review combined patch and fix findings. Run full locked tests, formatting, strict Clippy, build and brief actual terminal check. Commit and push code and tracker updates.",
+          "files": {
+            "create": [],
+            "modify": [
+              "README.md",
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "src/ui/CONTEXT.md",
+              "docs/specs/2026-09-25-tool-subagent"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo test --locked",
+              "cargo clippy --all-targets --all-features --locked -- -D warnings",
+              "cargo build --locked",
+              "Brief terminal check without custom harness"
+            ],
+            "acceptance": [
+              "Approved follow-up behavior; no custom signals, concurrency framework or new dependencies; component-level tests"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

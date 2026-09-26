@@ -41,11 +41,27 @@ pub struct DelegatedAssignment {
     pub text: String,
 }
 
+/// Configured agent identity color; resolved against the active UI theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentColor {
+    Red,
+    Blue,
+    Green,
+    Yellow,
+    Purple,
+    Orange,
+    Pink,
+    Cyan,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelegationMetadata {
     pub delegating_session_id: Uuid,
     pub spawn_tool_call_id: String,
     pub definition: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<AgentColor>,
     pub assignment: DelegatedAssignment,
     pub label: String,
     /// None means the run has not reached a terminal outcome.
@@ -104,6 +120,8 @@ pub enum ResultDeliveryState {
 pub struct ResultAttribution {
     pub child_session_id: Uuid,
     pub definition: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<AgentColor>,
     pub label: String,
     pub outcome: RunOutcome,
     pub delivery: ResultDeliveryState,
@@ -596,6 +614,7 @@ impl Session {
             attribution: Some(ResultAttribution {
                 child_session_id: child.id,
                 definition: delegation.definition.clone(),
+                color: delegation.color,
                 label: delegation.label.clone(),
                 outcome: outcome.clone(),
                 delivery: ResultDeliveryState::Pending,
@@ -3763,6 +3782,7 @@ mod delegation_tests {
             delegating_session_id: parent.id(),
             spawn_tool_call_id: "spawn-1".into(),
             definition: "general".into(),
+            color: None,
             assignment: DelegatedAssignment {
                 provenance: AssignmentProvenance::DelegatingAssistant,
                 text: "Inspect the code".into(),
@@ -3771,6 +3791,42 @@ mod delegation_tests {
             outcome: Some(outcome),
         }));
         child
+    }
+
+    #[test]
+    fn identity_color_survives_import_and_legacy_records_default_to_automatic() {
+        let mut parent = Session::new();
+        let mut child = child(
+            &parent,
+            RunOutcome::Completed {
+                response: "Full answer\nwith all details".into(),
+            },
+        );
+        child.delegation.as_mut().unwrap().color = Some(AgentColor::Purple);
+        let encoded = serde_json::to_value(&child).unwrap();
+        assert_eq!(encoded["delegation"]["color"], "purple");
+        let restored: Session = serde_json::from_value(encoded).unwrap();
+        assert!(parent.import_child_result(&restored));
+        let encoded = serde_json::to_value(&parent).unwrap();
+        let restored: Session = serde_json::from_value(encoded).unwrap();
+        let Turn::Assistant(turn) = &restored.turns[0] else {
+            panic!()
+        };
+        assert_eq!(turn.attribution().unwrap().color, Some(AgentColor::Purple));
+        assert_eq!(
+            turn.attribution().unwrap().outcome.response(),
+            "Full answer\nwith all details"
+        );
+
+        let mut delegation = serde_json::to_value(child.delegation().unwrap()).unwrap();
+        delegation.as_object_mut().unwrap().remove("color");
+        let legacy: DelegationMetadata = serde_json::from_value(delegation).unwrap();
+        assert_eq!(legacy.color, None);
+        let mut attribution = serde_json::to_value(turn.attribution().unwrap()).unwrap();
+        attribution.as_object_mut().unwrap().remove("color");
+        let legacy: ResultAttribution = serde_json::from_value(attribution).unwrap();
+        assert_eq!(legacy.color, None);
+        assert!(serde_json::to_value(legacy).unwrap().get("color").is_none());
     }
 
     #[test]

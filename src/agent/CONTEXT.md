@@ -9,7 +9,7 @@ The runtime boundary that owns the active Session and advances it in response to
 _Avoid_: UI, product.
 
 **Agent Definition**:
-A startup-loaded name, description, prompt, and optional settings overrides used to launch a child. Built-in `general` inherits the delegating agent's settings.
+A startup-loaded name, description, prompt, optional identity color, and settings overrides used to launch a child. YAML frontmatter can supply the name; otherwise the filename supplies it. Built-in `general` inherits the delegating agent's settings.
 _Avoid_: Session, live configuration.
 
 **Subagent Run**:

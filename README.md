@@ -130,25 +130,26 @@ Custom definitions are Markdown files loaded once at startup from `agents/`
 beside the resolved `miso.toml`, then `.miso/agents/` in the workspace root.
 Workspace definitions take precedence; either location can override `general`.
 Invalid files are diagnosed and skipped without hiding a valid earlier definition.
-The filename supplies the name. For example, `reviewer.md` can contain TOML:
-
-```markdown
-+++
-description = "Review code for correctness"
-tools = ["read"]
-+++
-Review the assignment for concrete correctness problems. Explain each finding.
-```
-
-Or equivalent YAML:
+Definitions use YAML frontmatter followed by Markdown instructions. For example,
+`reviewer.md` can contain:
 
 ```markdown
 ---
+name: Reviewer
 description: Review code for correctness
+color: purple
 tools: [read]
 ---
 Review the assignment for concrete correctness problems. Explain each finding.
 ```
+
+Optional `name` supplies the identity used for mentions, spawning, and display;
+otherwise the filename supplies it. Names preserve case (`@Reviewer` above).
+Optional `color` accepts `red`, `blue`, `green`, `yellow`, `purple`, `orange`,
+`pink`, or `cyan`. Without it, Miso selects a stable theme color from the name,
+consistent across runs. Agent definitions and skills share the YAML parser but
+have separate schemas. TOML agent frontmatter (`+++`) is no longer supported;
+application configuration remains TOML.
 
 `description` and a nonempty prompt body are required. Optional `provider`,
 `model`, `reasoning_effort`, and `tools` fields override inherited settings;
@@ -157,21 +158,34 @@ as `miso.toml`. A custom prompt replaces the Mode prompt while retaining loaded
 AGENTS instructions and Plan Mode restrictions. Tool allowlists only narrow the
 root's permissions. Later root setting changes do not affect a running child.
 
-Known agent names appear before files in the `@` picker. Exact `@reviewer`
-references the agent; use `@./reviewer` to read a file with the same name. This
+Known agent names appear before files in the `@` picker. Exact `@Reviewer`
+references the example agent; use `@./Reviewer` to read a file with the same name. This
 also applies to typed and pasted references.
 
+Running children appear in the main viewport above the Composer. Each block shows
+a pulsing dot, the agent name on a colored background, its assignment, and up to
+three recent transcript lines. Blocks use at most half the available area above
+the Composer; tails shrink before additional agents collapse into a count.
+Foreground means visible here; all children run asynchronously.
+
 Open `/agents`, or press Down with an empty unlocked Composer, to choose a child.
-Use Up/Down and Enter to open its transcript, Left/Right to switch siblings, and
+Space toggles the selected running child's viewport visibility without affecting
+execution. Use Up/Down and Enter to open its transcript, Left/Right to switch siblings, and
 Esc to return to the root. Child inspection has no Composer and does not switch
 the active Session. Ctrl+C in a child view stops that child. Root output continues
 while inspecting and appears once on return. Approval requests identify their
 owner, queue when necessary, and still require decisions plus explicit execution.
 
+Terminal results appear once as compact blocks with an outcome and up to three
+final-result lines, including for hidden children. Completed dots are green,
+failed dots red, and canceled or interrupted dots muted; the name keeps its
+identity color. Full results remain available to the assistant and in the child
+inspector. Live activity tails do not enter terminal scrollback.
+
 Natural completion and failure deliver an attributed result to the root. An idle
 root continues automatically; a busy root receives the result at its next safe
 model-call boundary. Completion means the run ended normally, not that its
-assignment succeeded. Failed, cancelled, and interrupted runs retain any
+assignment succeeded. Failed, canceled, and interrupted runs retain any
 incomplete response with that outcome. `stop_agent` requests cancellation and
 returns immediately; cleanup can still be in progress. Cancellation does not undo
 file changes. Root cancellation stops all its children and suppresses automatic

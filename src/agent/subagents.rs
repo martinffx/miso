@@ -288,6 +288,7 @@ async fn coordinate<P, F, Fut>(
                         delegating_session_id: config.delegating_session_id,
                         spawn_tool_call_id: request.spawn_tool_call_id,
                         definition: request.definition,
+                        color: definition.color,
                         assignment: DelegatedAssignment {
                             provenance: AssignmentProvenance::DelegatingAssistant,
                             text: request.assignment,
@@ -809,7 +810,11 @@ mod tests {
                     .store
                     .read(id)
                     .expect("startup must be durable before inference");
-                assert!(record.session.delegation().is_some());
+                assert_eq!(
+                    record.session.delegation().unwrap().color,
+                    Some(crate::agent::types::AgentColor::Purple)
+                );
+                assert_eq!(record.session.delegation().unwrap().definition, "Reviewer");
                 Box::pin(futures::stream::iter([
                     ProviderEvent::TextDelta("done".into()),
                     ProviderEvent::Done {
@@ -819,7 +824,21 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().unwrap();
-        let config = config(&dir);
+        let mut config = config(&dir);
+        std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+        std::fs::write(
+            dir.path().join("agents/review.md"),
+            "---\nname: Reviewer\ncolor: purple\ndescription: Review\n---\nReview.",
+        )
+        .unwrap();
+        config.catalog = Arc::new(AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+        ));
+        let request = || SpawnRequest {
+            definition: "Reviewer".into(),
+            ..request()
+        };
         let store = config.store.clone();
         let provider_store = store.clone();
         let (owner, mut events) = SubagentCoordinator::start_with(config, move |_| {

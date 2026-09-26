@@ -71,6 +71,7 @@ struct LayoutMetrics {
     stream_composer_gap_height: u16,
     activity_height: u16,
     todo_height: u16,
+    agents_height: u16,
     composer_height: u16,
     status_height: u16,
 }
@@ -80,6 +81,7 @@ struct LayoutAreas {
     stream: ratatui::layout::Rect,
     activity: ratatui::layout::Rect,
     todos: ratatui::layout::Rect,
+    agents: ratatui::layout::Rect,
     composer: ratatui::layout::Rect,
     status: ratatui::layout::Rect,
 }
@@ -188,6 +190,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     command_sink: Option<AgentCommandSink>,
     agent_events: Option<AgentEventSource>,
     latest_session: Option<Session>,
+    hidden_agents: HashSet<uuid::Uuid>,
+    // Keep observed completions visible until their durable parent attribution arrives.
+    pending_agent_results: HashSet<uuid::Uuid>,
     pub(crate) child_sessions: std::collections::HashMap<uuid::Uuid, Session>,
     pub(crate) child_progress: std::collections::HashMap<
         uuid::Uuid,
@@ -332,6 +337,8 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            hidden_agents: Default::default(),
+            pending_agent_results: Default::default(),
             child_sessions: Default::default(),
             child_progress: Default::default(),
             child_errors: Default::default(),
@@ -395,6 +402,8 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            hidden_agents: Default::default(),
+            pending_agent_results: Default::default(),
             child_sessions: Default::default(),
             child_progress: Default::default(),
             child_errors: Default::default(),
@@ -667,6 +676,8 @@ impl<T: MisoTerminal> Model<T> {
         if is_new_session {
             let was_inspecting = self.inspector.take().is_some();
             self.child_sessions.clear();
+            self.hidden_agents.clear();
+            self.pending_agent_results.clear();
             self.child_progress.clear();
             self.child_errors.clear();
             self.approval_queue.clear();
@@ -693,7 +704,22 @@ impl<T: MisoTerminal> Model<T> {
         {
             self.pending_model = None;
         }
+        for turn in session.turns() {
+            if let Turn::Assistant(assistant) = turn
+                && let Some(result) = assistant.attribution()
+            {
+                self.pending_agent_results.remove(&result.child_session_id);
+                // The durable result can beat the final scoped snapshot. Retain its
+                // terminal state even if a later root compaction removes the turn.
+                if let Some(child) = self.child_sessions.get_mut(&result.child_session_id)
+                    && let Some(delegation) = child.delegation.as_mut()
+                {
+                    delegation.outcome = Some(result.outcome.clone());
+                }
+            }
+        }
         self.latest_session = Some(session.clone());
+        self.refresh_agent_picker();
         self.shell_output.retain(|tool_item_id, _| {
             session.turns().iter().any(|turn| matches!(turn,
                 Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
@@ -1362,6 +1388,15 @@ impl<T: MisoTerminal> Model<T> {
                 self.update(UiMsg::Agent(event));
             }
             AgentEvent::SessionSnapshot(session) if session.id() == owner => {
+                if self
+                    .child_sessions
+                    .get(&owner)
+                    .and_then(|s| s.delegation())
+                    .is_some_and(|d| d.outcome.is_some())
+                    && session.delegation().is_some_and(|d| d.outcome.is_none())
+                {
+                    return;
+                }
                 if let Some(progress) = self.child_progress.get_mut(&owner) {
                     progress.retain(|item, _| Self::tool_is_running(&session, *item));
                 }
@@ -1371,7 +1406,17 @@ impl<T: MisoTerminal> Model<T> {
                 {
                     self.queue_approval(owner, None);
                 }
+                if self
+                    .child_sessions
+                    .get(&owner)
+                    .and_then(|s| s.delegation())
+                    .is_some_and(|d| d.outcome.is_none())
+                    && session.delegation().is_some_and(|d| d.outcome.is_some())
+                {
+                    self.pending_agent_results.insert(owner);
+                }
                 self.child_sessions.insert(owner, session);
+                self.refresh_agent_picker();
                 self.redraw = true;
             }
             AgentEvent::ToolProgress {
@@ -1558,7 +1603,8 @@ impl<T: MisoTerminal> Model<T> {
             Key::Home => view.scroll = 0,
             Key::End => view.scroll = usize::MAX,
             Key::Left | Key::Right => {
-                let items = super::agents::picker_items(self.child_sessions.values());
+                let items =
+                    super::agents::picker_items(self.child_sessions.values(), &self.hidden_agents);
                 if let Some(index) = items
                     .iter()
                     .position(|i| i.value == view.session_id.to_string())
@@ -1628,18 +1674,19 @@ impl<T: MisoTerminal> Model<T> {
         let title = self
             .child_sessions
             .get(&view.session_id)
-            .and_then(|s| {
-                s.delegation().map(|d| {
-                    format!(
-                        "{} · {} · {}",
-                        d.label,
-                        d.definition,
-                        super::agents::status(s)
-                    )
-                })
+            .and_then(|s| s.delegation())
+            .map(|d| {
+                super::agents::header(
+                    &d.definition,
+                    d.color,
+                    &d.label,
+                    d.outcome.as_ref(),
+                    &self.theme,
+                    self.status_tick,
+                    width,
+                )
             })
-            .unwrap_or_else(|| "Agent".into());
-        let title = crate::ui::realm::text::sanitize_terminal_text(&title);
+            .unwrap_or_else(|| ratatui::text::Line::from("Agent"));
         let app = &mut self.app;
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
@@ -1667,6 +1714,24 @@ impl<T: MisoTerminal> Model<T> {
         Ok(())
     }
 
+    fn refresh_agent_picker(&mut self) {
+        if !self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.kind() == PickerKind::Agents)
+        {
+            return;
+        }
+        let items = super::agents::picker_items(self.child_sessions.values(), &self.hidden_agents);
+        if let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.kind() == PickerKind::Agents)
+        {
+            picker.replace_items(items);
+        }
+    }
+
     fn open_picker(&mut self, kind: PickerKind) {
         if self.pending_submission.is_some() {
             return;
@@ -1682,7 +1747,9 @@ impl<T: MisoTerminal> Model<T> {
                 crate::ui::realm::slash::catalog::command_catalog(&self.selection_metadata.skills)
             }
             PickerKind::Help => Vec::new(),
-            PickerKind::Agents => super::agents::picker_items(self.child_sessions.values()),
+            PickerKind::Agents => {
+                super::agents::picker_items(self.child_sessions.values(), &self.hidden_agents)
+            }
             PickerKind::Files => {
                 self.start_file_reference_search();
                 let mut items = self.file_picker_items("");
@@ -1724,7 +1791,11 @@ impl<T: MisoTerminal> Model<T> {
                 !query.starts_with("./")
                     && agent.name.to_lowercase().contains(&query.to_lowercase())
             })
-            .map(|agent| PickerItem::new(&agent.name, &agent.name, "agent"))
+            .map(|agent| {
+                let mut item = PickerItem::new(&agent.name, &agent.name, "agent");
+                item.agent_badge = Some((agent.name.clone(), agent.color));
+                item
+            })
             .collect::<Vec<_>>();
         ranked.extend(
             rank_file_references(
@@ -1909,6 +1980,32 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_append(&mut self, ch: char) {
+        if ch == ' '
+            && self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.kind() == PickerKind::Agents)
+        {
+            let id = self
+                .picker
+                .as_ref()
+                .and_then(|p| p.selected_item())
+                .and_then(|item| item.value.parse::<uuid::Uuid>().ok());
+            if let Some(id) = id
+                && self
+                    .child_sessions
+                    .get(&id)
+                    .and_then(|s| s.delegation())
+                    .is_some_and(|d| d.outcome.is_none())
+            {
+                if !self.hidden_agents.remove(&id) {
+                    self.hidden_agents.insert(id);
+                }
+                self.refresh_agent_picker();
+            }
+            self.redraw = true;
+            return;
+        }
         if self
             .picker
             .as_ref()
@@ -2196,11 +2293,12 @@ impl<T: MisoTerminal> Model<T> {
             self.cursor_visible = !self.cursor_visible;
             self.refresh_cursor_style();
         }
-        if matches!(self.turn, TurnSummary::Streaming) {
-            self.status_tick = self.status_tick.wrapping_add(1);
-            if self.status_tick.is_multiple_of(2) && self.latest_session_needs_tick_reprojection() {
-                self.replan_latest_session();
-            }
+        self.status_tick = self.status_tick.wrapping_add(1);
+        if matches!(self.turn, TurnSummary::Streaming)
+            && self.status_tick.is_multiple_of(2)
+            && self.latest_session_needs_tick_reprojection()
+        {
+            self.replan_latest_session();
         }
         self.refresh_activity();
         self.refresh_status();
@@ -2468,6 +2566,7 @@ impl<T: MisoTerminal> Model<T> {
             metrics.viewport_height
         };
 
+        let agent_lines = self.agent_viewport_lines(terminal_size.0, metrics.agents_height);
         let app = &mut self.app;
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
@@ -2482,6 +2581,7 @@ impl<T: MisoTerminal> Model<T> {
             app.view(&Id::Stream, frame, areas.stream);
             app.view(&Id::Activity, frame, areas.activity);
             frame.render_widget(ratatui::widgets::Paragraph::new(todo_lines), areas.todos);
+            frame.render_widget(ratatui::widgets::Paragraph::new(agent_lines), areas.agents);
             app.view(
                 if question_active {
                     &Id::Question
@@ -2525,14 +2625,143 @@ impl<T: MisoTerminal> Model<T> {
             .as_ref()
             .map(Session::todos)
             .unwrap_or_default();
-        Self::layout_metrics(
+        let base = Self::layout_metrics(
             self.composer_line_count(),
             stream_line_count,
             height,
             self.activity_visible(),
             self.picker.as_ref(),
             self.todo_view.desired_height(todos, width),
-        )
+        );
+        let available = height.saturating_sub(
+            base.composer_height
+                + base.status_height
+                + base.stream_composer_gap_height
+                + base.activity_height
+                + base.todo_height,
+        );
+        let agents_height =
+            u16::try_from(self.agent_viewport_lines(width, available / 2).len()).unwrap_or(0);
+        let mut metrics = Self::layout_metrics(
+            self.composer_line_count(),
+            stream_line_count,
+            height.saturating_sub(agents_height),
+            self.activity_visible(),
+            self.picker.as_ref(),
+            self.todo_view.desired_height(todos, width),
+        );
+        metrics.agents_height = agents_height;
+        metrics.viewport_height = metrics
+            .viewport_height
+            .saturating_add(agents_height)
+            .min(height);
+        metrics
+    }
+
+    fn agent_viewport_lines(&self, width: u16, height: u16) -> Vec<ratatui::text::Line<'static>> {
+        use ratatui::text::{Line, Span};
+        if height == 0 || width == 0 {
+            return Vec::new();
+        }
+        let mut sessions: Vec<_> = self.child_sessions.values().filter(|session| {
+            let pending = session.delegation().is_some_and(|d| {
+                d.outcome.is_none() || self.pending_agent_results.contains(&session.id())
+            });
+            let delivered = self.latest_session.as_ref().is_some_and(|root| {
+                root.turns().iter().any(|turn| matches!(turn,
+                    Turn::Assistant(a) if a.attribution().is_some_and(|result| result.child_session_id == session.id())
+                ))
+            });
+            pending && !delivered && !self.hidden_agents.contains(&session.id())
+        }).collect();
+        sessions.sort_by_key(|session| session.id());
+        let count = sessions.len();
+        let max_height = usize::from(height);
+        let visible = if count > max_height {
+            max_height.saturating_sub(1)
+        } else {
+            count
+        };
+        let overflow = usize::from(visible < count);
+        let tail_budget = max_height.saturating_sub(visible + overflow);
+        let mut blocks = Vec::new();
+        for session in sessions.into_iter().take(visible) {
+            let d = session.delegation().unwrap();
+            let progress = self
+                .child_progress
+                .get(&session.id())
+                .into_iter()
+                .flatten()
+                .map(|(id, progress)| (*id, super::agents::progress_chunks(progress)))
+                .collect();
+            let content = if let Some(outcome) = &d.outcome {
+                super::projection::split_and_wrap_lines(
+                    outcome.response(),
+                    usize::from(width.saturating_sub(4).max(1)),
+                )
+                .into_iter()
+                .map(Line::from)
+                .collect()
+            } else {
+                super::projection::render_session_content(
+                    session,
+                    &self.theme,
+                    width.saturating_sub(4).max(1),
+                    self.status_tick,
+                    &progress,
+                    false,
+                )
+                .lines
+            };
+            let tail: Vec<_> = content
+                .into_iter()
+                .filter(|line| !line.to_string().trim().is_empty())
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            blocks.push((
+                super::agents::header(
+                    &d.definition,
+                    d.color,
+                    &d.label,
+                    d.outcome.as_ref(),
+                    &self.theme,
+                    self.status_tick,
+                    width,
+                ),
+                tail,
+            ));
+        }
+        // Distribute the scarce tail rows evenly, with stable ordering for the remainder.
+        let mut allocation = vec![0; blocks.len()];
+        let mut remaining = tail_budget;
+        for level in 0..3 {
+            for (index, (_, tail)) in blocks.iter().enumerate() {
+                if remaining > 0 && tail.len() > level {
+                    allocation[index] += 1;
+                    remaining -= 1;
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        for ((header, tail), allocated) in blocks.into_iter().zip(allocation) {
+            lines.push(header);
+            let skip = tail.len().saturating_sub(allocated);
+            lines.extend(tail.into_iter().skip(skip).map(|mut line| {
+                line.spans.insert(0, Span::raw("    "));
+                line
+            }));
+        }
+        if overflow > 0 {
+            lines.push(Line::from(Span::styled(
+                format!("+{} more agents", count - visible),
+                self.theme.muted,
+            )));
+        }
+        lines
     }
 
     fn activity_visible(&self) -> bool {
@@ -2617,6 +2846,7 @@ impl<T: MisoTerminal> Model<T> {
             stream_composer_gap_height: STREAM_COMPOSER_GAP_HEIGHT,
             activity_height,
             todo_height,
+            agents_height: 0,
             composer_height,
             status_height,
         }
@@ -2630,6 +2860,7 @@ impl<T: MisoTerminal> Model<T> {
                 Constraint::Length(metrics.stream_composer_gap_height),
                 Constraint::Length(metrics.activity_height),
                 Constraint::Length(metrics.todo_height),
+                Constraint::Length(metrics.agents_height),
                 Constraint::Length(metrics.composer_height),
                 Constraint::Length(metrics.status_height),
             ])
@@ -2639,8 +2870,9 @@ impl<T: MisoTerminal> Model<T> {
             stream: chunks[0],
             activity: chunks[2],
             todos: chunks[3],
-            composer: chunks[4],
-            status: chunks[5],
+            agents: chunks[4],
+            composer: chunks[5],
+            status: chunks[6],
         }
     }
 }
@@ -3012,6 +3244,7 @@ mod tests {
         ] {
             let mut child = Session::new();
             child.delegation = Some(Box::new(DelegationMetadata {
+                color: None,
                 delegating_session_id: root.id(),
                 spawn_tool_call_id: "spawn".into(),
                 definition: "general".into(),
@@ -3150,7 +3383,7 @@ mod tests {
         .unwrap();
         let root = Session::new();
         model.apply_session_snapshot(root.clone());
-        let mut child = Session::new();
+        let mut child = viewport_child(&root, "Reviewer");
         let item = uuid::Uuid::new_v4();
         child.turns.push(assistant_turn_with_items(
             TurnStatus::Streaming,
@@ -3189,6 +3422,19 @@ mod tests {
                 },
             },
         ));
+        model.inspector = None;
+        model.view().unwrap();
+        let live = model
+            .agent_viewport_lines(80, 10)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(live.contains("child live output"));
+        model.inspector = Some(crate::ui::realm::agents::Inspector {
+            session_id: child_id,
+            scroll: 0,
+        });
         model.view().unwrap();
         let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
         let screen = (0..screen.area.height)
@@ -3229,6 +3475,475 @@ mod tests {
         assert_eq!(model.terminal.as_ref().unwrap().inserted, before);
     }
 
+    fn viewport_child(root: &Session, name: &str) -> Session {
+        let mut child = Session::new();
+        child.delegation = Some(Box::new(crate::agent::types::DelegationMetadata {
+            color: Some(crate::agent::types::AgentColor::Purple),
+            delegating_session_id: root.id(),
+            spawn_tool_call_id: "spawn".into(),
+            definition: name.into(),
+            label: "Reviewing Authentication".into(),
+            assignment: crate::agent::types::DelegatedAssignment {
+                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                text: "Assignment banner must not appear".into(),
+            },
+            outcome: None,
+        }));
+        child
+    }
+
+    #[test]
+    fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands() {
+        use crate::agent::types::RunOutcome;
+        use ratatui::style::{Color, Modifier};
+        use tuirealm::event::Key;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::new_test(
+            ModelOpts::test(UiTheme::default())
+                .with_terminal(FakeTerminal {
+                    screen_height: Some(24),
+                    ..Default::default()
+                })
+                .with_command_sink(tx),
+        )
+        .unwrap();
+        let mut root = Session::new();
+        // A streaming root prevents the compact result from entering scrollback yet.
+        root.turns
+            .push(assistant_turn("Root still working", TurnStatus::Streaming));
+        model.apply_session_snapshot(root.clone());
+        let mut child = viewport_child(&root, "Reviewer");
+        child.turns.push(assistant_turn(
+            "Old line\nFirst finding\nSecond finding\nFinal finding",
+            TurnStatus::Streaming,
+        ));
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        model.view().unwrap();
+        let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+        let dot = screen
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == "⏺" && cell.fg == Color::Magenta)
+            .unwrap();
+        assert_eq!(dot.fg, Color::Magenta);
+        assert!(dot.modifier.contains(Modifier::BOLD));
+        let badge = screen
+            .content()
+            .iter()
+            .find(|cell| cell.bg == Color::Magenta)
+            .unwrap()
+            .style();
+        model.tick();
+        model.tick();
+        model.view().unwrap();
+        assert!(
+            model
+                .terminal
+                .as_ref()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .content()
+                .iter()
+                .find(|cell| cell.symbol() == "⏺" && cell.fg == Color::Magenta)
+                .unwrap()
+                .modifier
+                .contains(Modifier::DIM)
+        );
+        model.open_picker(PickerKind::Agents);
+        model.view().unwrap();
+        assert!(
+            model
+                .terminal
+                .as_ref()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .content()
+                .iter()
+                .filter(|cell| cell.bg == Color::Magenta)
+                .count()
+                >= 2 * " Reviewer ".len()
+        );
+        for ch in "Reviewer".chars() {
+            send_focused_key(&mut model, Key::Char(ch));
+        }
+        assert_eq!(model.picker.as_ref().unwrap().visible_items().len(), 1);
+        send_focused_key(&mut model, Key::Char(' '));
+        assert!(model.hidden_agents.contains(&child.id()));
+        assert!(
+            model
+                .picker
+                .as_ref()
+                .unwrap()
+                .selected_item()
+                .unwrap()
+                .description
+                .contains("hidden")
+        );
+        assert!(model.agent_viewport_lines(80, 10).is_empty());
+        send_focused_key(&mut model, Key::Enter);
+        model.view().unwrap();
+        assert!(
+            model
+                .terminal
+                .as_ref()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .content()
+                .iter()
+                .any(|cell| cell.bg == badge.bg.unwrap())
+        );
+        send_focused_key(&mut model, Key::Esc);
+        assert!(rx.try_recv().is_err());
+        // Hidden children still produce durable compact results.
+        child.delegation.as_mut().unwrap().outcome = Some(RunOutcome::Completed {
+            response: "Old line\nFirst finding\nSecond finding\nFinal finding".into(),
+        });
+        root.import_child_result(&child);
+        // Root attribution wins even before a terminal child snapshot arrives.
+        model.apply_session_snapshot(root.clone());
+        model.hidden_agents.clear();
+        assert!(model.agent_viewport_lines(80, 10).is_empty());
+        model.view().unwrap();
+        assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+        if let Turn::Assistant(turn) = &mut root.turns[0] {
+            turn.status = TurnStatus::Finalized;
+        }
+        model.apply_session_snapshot(root.clone());
+        let history = model.terminal.as_ref().unwrap().inserted.clone();
+        let lines: Vec<_> = history.iter().flatten().collect();
+        let text = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text.matches("Reviewer").count(), 1);
+        assert!(text.contains("completed"));
+        assert!(!text.contains("Old line"));
+        assert!(text.contains("First finding"));
+        let header = lines
+            .iter()
+            .find(|line| line.to_string().contains("Reviewer"))
+            .unwrap();
+        assert_eq!(header.spans[0].style.fg, Some(Color::Green));
+        assert_eq!(header.spans[1].style.bg, badge.bg);
+        assert_eq!(header.spans[1].style.fg, badge.fg);
+        // Repeated delivery, theme changes and resize cannot recommit a compact block.
+        model.apply_session_snapshot(root);
+        model.terminal.as_mut().unwrap().width = 20;
+        model.apply_theme("catppuccin");
+        model.view().unwrap();
+        assert_eq!(model.terminal.as_ref().unwrap().inserted, history);
+    }
+
+    #[test]
+    fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history() {
+        use crate::agent::types::RunOutcome;
+        use ratatui::{
+            buffer::Buffer,
+            layout::Rect,
+            widgets::{Paragraph, Widget},
+        };
+        for width in [80, 24, 17, 9] {
+            let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
+                FakeTerminal {
+                    width,
+                    screen_height: Some(24),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+            let mut root = Session::new();
+            model.apply_session_snapshot(root.clone());
+            let mut child = viewport_child(&root, "検証ReviewerWithALongName");
+            child.delegation.as_mut().unwrap().color = None;
+            child.delegation.as_mut().unwrap().label =
+                "検証 Authentication and session expiry handling ".repeat(5);
+            model.update(scoped(
+                root.id(),
+                child.id(),
+                AgentEvent::SessionSnapshot(child.clone()),
+            ));
+            child.delegation.as_mut().unwrap().outcome = Some(RunOutcome::Completed {
+                response: "done".into(),
+            });
+            model.update(scoped(
+                root.id(),
+                child.id(),
+                AgentEvent::SessionSnapshot(child.clone()),
+            ));
+            let full_badge_background = model.agent_viewport_lines(120, 10)[0].spans[1]
+                .style
+                .bg
+                .unwrap();
+            model.view().unwrap();
+            let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+            assert!(
+                (0..screen.area.height)
+                    .any(|row| buffer_row_string(screen, row).contains("completed")),
+                "viewport width {width}"
+            );
+            if width >= 17 {
+                assert!(
+                    screen
+                        .content()
+                        .iter()
+                        .any(|cell| cell.bg == full_badge_background)
+                );
+            }
+            model.inspector = Some(super::super::agents::Inspector {
+                session_id: child.id(),
+                scroll: 0,
+            });
+            model.view().unwrap();
+            assert!(
+                buffer_row_string(model.terminal.as_ref().unwrap().buffer.as_ref().unwrap(), 0)
+                    .contains("completed"),
+                "inspector width {width}"
+            );
+            model.inspector = None;
+            root.import_child_result(&child);
+            model.apply_session_snapshot(root);
+            let lines: Vec<_> = model
+                .terminal
+                .as_ref()
+                .unwrap()
+                .inserted
+                .iter()
+                .flatten()
+                .cloned()
+                .collect();
+            assert!(lines[0].width() <= usize::from(width));
+            let mut buffer = Buffer::empty(Rect::new(0, 0, width, lines.len() as u16));
+            Paragraph::new(lines).render(buffer.area, &mut buffer);
+            assert!(
+                buffer_row_string(&buffer, 0).contains("completed"),
+                "history width {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_viewport() {
+        use crate::agent::types::RunOutcome;
+        for (outcome, label, color) in [
+            (
+                RunOutcome::Completed {
+                    response: "done".into(),
+                },
+                "completed",
+                UiTheme::default().badge_ok.fg,
+            ),
+            (
+                RunOutcome::Failed {
+                    error: "failed provider".into(),
+                    incomplete_response: "partial".into(),
+                },
+                "failed",
+                UiTheme::default().badge_bad.fg,
+            ),
+            (
+                RunOutcome::Cancelled {
+                    incomplete_response: "partial".into(),
+                },
+                "canceled",
+                UiTheme::default().muted.fg,
+            ),
+            (
+                RunOutcome::Interrupted {
+                    incomplete_response: "partial".into(),
+                },
+                "interrupted",
+                UiTheme::default().muted.fg,
+            ),
+        ] {
+            let mut model = Model::new_test(
+                ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()),
+            )
+            .unwrap();
+            let mut root = Session::new();
+            model.apply_session_snapshot(root.clone());
+            let mut child = viewport_child(&root, "Reviewer");
+            model.update(scoped(
+                root.id(),
+                child.id(),
+                AgentEvent::SessionSnapshot(child.clone()),
+            ));
+            child.delegation.as_mut().unwrap().outcome = Some(outcome);
+            model.update(scoped(
+                root.id(),
+                child.id(),
+                AgentEvent::SessionSnapshot(child.clone()),
+            ));
+            let pending = model.agent_viewport_lines(80, 10);
+            assert!(pending[0].to_string().contains(label));
+            assert_eq!(pending[0].spans[0].style.fg, color);
+            assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+            root.import_child_result(&child);
+            model.apply_session_snapshot(root.clone());
+            assert!(model.agent_viewport_lines(80, 10).is_empty());
+            assert!(!model.pending_agent_results.contains(&child.id()));
+            let mut stale = child.clone();
+            stale.delegation.as_mut().unwrap().outcome = None;
+            model.update(scoped(
+                root.id(),
+                child.id(),
+                AgentEvent::SessionSnapshot(stale),
+            ));
+            model.update(scoped(
+                root.id(),
+                child.id(),
+                AgentEvent::SessionSnapshot(child.clone()),
+            ));
+            let mut compacted = root.clone();
+            compacted.turns.clear();
+            model.apply_session_snapshot(compacted);
+            assert!(model.agent_viewport_lines(80, 10).is_empty());
+            assert!(!model.pending_agent_results.contains(&child.id()));
+            // A fresh UI receives persisted terminal snapshots, without showing them as live.
+            let mut recovered = Model::new_test(
+                ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()),
+            )
+            .unwrap();
+            recovered.apply_session_snapshot(root.clone());
+            recovered.update(scoped(
+                root.id(),
+                child.id(),
+                AgentEvent::SessionSnapshot(child),
+            ));
+            assert!(recovered.agent_viewport_lines(80, 10).is_empty());
+        }
+    }
+
+    #[test]
+    fn viewport_shrinks_tails_before_headers_and_protects_controls_on_small_screens() {
+        let mut model = Model::new_test(
+            ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()),
+        )
+        .unwrap();
+        let root = Session::new();
+        model.apply_session_snapshot(root.clone());
+        for name in ["First", "Second", "Third"] {
+            let mut child = viewport_child(&root, name);
+            child
+                .turns
+                .push(assistant_turn("one\ntwo\nthree", TurnStatus::Streaming));
+            model.update(scoped(
+                root.id(),
+                child.id(),
+                AgentEvent::SessionSnapshot(child),
+            ));
+        }
+        let full = model.agent_viewport_lines(80, 12);
+        assert_eq!(full.len(), 12);
+        let short = model.agent_viewport_lines(80, 6);
+        assert_eq!(short.len(), 6);
+        assert_eq!(
+            short
+                .iter()
+                .filter(|line| line.to_string().contains("⏺"))
+                .count(),
+            3
+        );
+        assert_eq!(
+            short
+                .iter()
+                .filter(|line| line.to_string().trim() == "three")
+                .count(),
+            3
+        );
+        let tiny = model.agent_viewport_lines(80, 2);
+        assert_eq!(tiny.len(), 2);
+        assert_eq!(tiny[0], full[0]);
+        assert!(tiny[1].to_string().contains("+2 more agents"));
+        for height in 1..=24 {
+            model.terminal.as_mut().unwrap().screen_height = Some(height);
+            let metrics = model.todo_layout_metrics(80, height, 0);
+            assert!(
+                metrics.agents_height
+                    <= height.saturating_sub(metrics.composer_height + metrics.status_height) / 2
+            );
+            model.view().unwrap();
+            assert!(model.terminal.as_ref().unwrap().last_height <= height);
+        }
+    }
+
+    #[test]
+    fn running_agent_is_visible_and_pulses_while_root_idle() {
+        let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
+            FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        let root = Session::new();
+        model.apply_session_snapshot(root.clone());
+        let mut child = Session::new();
+        child.delegation = Some(Box::new(crate::agent::types::DelegationMetadata {
+            color: None,
+            delegating_session_id: root.id(),
+            spawn_tool_call_id: "spawn".into(),
+            definition: "Reviewer".into(),
+            label: "Reviewing Authentication".into(),
+            assignment: crate::agent::types::DelegatedAssignment {
+                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                text: "Assignment banner must not appear".into(),
+            },
+            outcome: None,
+        }));
+        child.turns.push(assistant_turn(
+            "Old line\nRead auth.rs\nRead session.rs\nChecking expiry",
+            TurnStatus::Streaming,
+        ));
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        model.view().unwrap();
+        let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+        let text: String = screen.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("Reviewer"));
+        assert!(text.contains("Checking expiry"));
+        assert!(!text.contains("Old line"));
+        assert!(!text.contains("Assignment banner"));
+        let before = model.status_tick;
+        model.tick();
+        model.tick();
+        assert_eq!(model.status_tick, before + 2);
+        assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+        let automatic = model.agent_viewport_lines(80, 10)[0].spans[1].style.bg;
+        model.apply_theme("catppuccin");
+        let themed = model.agent_viewport_lines(80, 10)[0].spans[1].style.bg;
+        assert_ne!(automatic, themed);
+        // A fresh model renders the same definition with the same theme color.
+        let mut restarted = Model::new_test(
+            ModelOpts::test(crate::ui::theme::resolve("catppuccin"))
+                .with_terminal(FakeTerminal::default()),
+        )
+        .unwrap();
+        restarted.apply_session_snapshot(root.clone());
+        restarted.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child),
+        ));
+        assert_eq!(
+            restarted.agent_viewport_lines(80, 10)[0].spans[1].style.bg,
+            themed
+        );
+    }
+
     #[test]
     fn child_inspector_navigation_preserves_root_and_commits_once() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -3245,6 +3960,7 @@ mod tests {
         model.apply_session_snapshot(root.clone());
         let mut child = Session::new();
         child.delegation = Some(Box::new(crate::agent::types::DelegationMetadata {
+            color: None,
             delegating_session_id: root.id(),
             spawn_tool_call_id: "spawn".into(),
             definition: "general".into(),
@@ -6000,6 +6716,8 @@ mod tests {
             FileReference::from_path("general.rs"),
         ];
         let items = model.file_picker_items("gen");
+        assert_eq!(items[0].agent_badge, Some(("general".into(), None)));
+        assert!(items[1..].iter().all(|item| item.agent_badge.is_none()));
         assert_eq!(
             items
                 .iter()

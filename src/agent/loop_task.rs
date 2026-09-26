@@ -5271,6 +5271,7 @@ mod child_tests {
             delegating_session_id: uuid::Uuid::new_v4(),
             spawn_tool_call_id: "spawn-1".into(),
             definition: "general".into(),
+            color: None,
             assignment: DelegatedAssignment {
                 provenance: AssignmentProvenance::DelegatingAssistant,
                 text: "Inspect literal @secret.txt".into(),
@@ -5895,6 +5896,7 @@ mod root_subagent_tests {
             delegating_session_id: parent,
             spawn_tool_call_id: "receipt-unchanged".into(),
             definition: "general".into(),
+            color: None,
             label: "Inspector".into(),
             assignment: DelegatedAssignment {
                 provenance: AssignmentProvenance::DelegatingAssistant,

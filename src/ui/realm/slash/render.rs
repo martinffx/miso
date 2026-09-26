@@ -51,12 +51,22 @@ pub fn render_picker_inline(
 
     let items = rows
         .into_iter()
-        .map(|row| {
-            ListItem::new(Line::from(vec![
+        .zip(picker.visible_items())
+        .map(|(row, item)| {
+            let mut spans = vec![
                 Span::styled(row.primary, theme.primary_bold),
                 Span::styled(" - ", theme.secondary),
                 Span::styled(row.secondary, theme.secondary),
-            ]))
+            ];
+            if let Some((name, color)) = &item.agent_badge {
+                if picker.kind() == PickerKind::Files {
+                    spans[0] = super::super::agents::badge(name, *color, theme);
+                } else {
+                    spans.insert(0, super::super::agents::badge(name, *color, theme));
+                    spans.insert(1, Span::raw(" "));
+                }
+            }
+            ListItem::new(Line::from(spans))
         })
         .collect::<Vec<_>>();
 
@@ -70,7 +80,16 @@ pub fn render_picker_inline(
     state.select(selected);
 
     let list = List::new(items)
-        .highlight_style(theme.accent_bold.reversed())
+        .highlight_style(
+            if picker
+                .selected_item()
+                .is_some_and(|item| item.agent_badge.is_some())
+            {
+                Style::default().bold()
+            } else {
+                theme.accent_bold.reversed()
+            },
+        )
         .highlight_symbol("> ")
         .style(Style::default());
 
