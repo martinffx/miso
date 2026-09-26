@@ -172,7 +172,7 @@ Credential setup:
 
 ## Workspace Tools
 
-Miso advertises native `read`, `write`, exact-text `edit`, `shell`, `skill`, `todo`, and `question` tools to supported
+Miso advertises native `read`, `write`, `edit`, `shell`, `skill`, `todo`, and `question` tools to supported
 Providers. File tools and the file picker use the Workspace Root: the Git worktree
 root, or the canonical launch directory outside Git. File tool paths that escape
 it, including traversal and symlink escapes, are rejected. Shell commands are
