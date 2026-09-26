@@ -666,11 +666,22 @@ impl ShellTestAgent {
         scripts: Vec<StreamScript>,
         limits: ToolLimits,
     ) -> Self {
+        Self::start_with_skills(store, workspace, mode, scripts, limits, Arc::default())
+    }
+
+    fn start_with_skills(
+        store: &SessionStore,
+        workspace: &Path,
+        mode: StartupSessionMode,
+        scripts: Vec<StreamScript>,
+        limits: ToolLimits,
+        skills: Arc<miso::skills::SkillCatalog>,
+    ) -> Self {
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let (event_tx, events) = tokio::sync::mpsc::channel(64);
         let observations = ProviderObservations::default();
         let (runtime, session) = start_runtime(store.clone(), mode);
-        let task = tokio::spawn(agent_task_with_modes_and_shell(
+        let task = tokio::spawn(miso::agent::loop_task::agent_task_with_skills(
             command_rx,
             event_tx,
             ScriptedProvider::new(scripts, observations.clone()),
@@ -683,6 +694,7 @@ impl ShellTestAgent {
             workspace.to_path_buf(),
             PathBuf::from("/bin/sh"),
             limits,
+            skills,
         ));
         Self {
             commands,
@@ -9478,5 +9490,445 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
             content: "ordinary follow-up".into()
         }]
     );
+    agent.shutdown().await;
+}
+
+fn write_review_skill(workspace: &Path, flags: &str, body: &str) -> PathBuf {
+    let package = workspace.join(".agents/skills/review");
+    fs::create_dir_all(&package).unwrap();
+    let path = package.join("SKILL.md");
+    fs::write(
+        &path,
+        format!("---\nname: review\ndescription: Review code\n{flags}---\n{body}"),
+    )
+    .unwrap();
+    path
+}
+
+fn review_message(arguments: &str) -> UserMessage {
+    UserMessage::with_skill(
+        format!("/review {arguments}"),
+        miso::agent::types::SkillRequest {
+            name: "review".into(),
+            arguments: arguments.into(),
+        },
+    )
+}
+
+fn model_skill_call(arguments: &str) -> StreamScript {
+    StreamScript::Finite(vec![
+        ProviderEvent::ToolCallStarted {
+            item_id: "skill_item".into(),
+            call_id: "skill_call".into(),
+            name: "skill".into(),
+        },
+        ProviderEvent::ToolCallArgumentsDone {
+            item_id: "skill_item".into(),
+            arguments: serde_json::json!({"name":"review", "arguments":arguments}).to_string(),
+        },
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ])
+}
+
+#[tokio::test]
+async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletion() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let source = write_review_skill(workspace.path(), "", "UNIQUE BODY A");
+    fs::write(workspace.path().join("context.txt"), "file context").unwrap();
+    let limits = ToolLimits::default();
+    let catalog = Arc::new(miso::skills::SkillCatalog::discover(
+        None,
+        workspace.path(),
+        None,
+        &limits,
+    ));
+    let mut agent = ShellTestAgent::start_with_skills(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![model_skill_call("model arguments")],
+        limits,
+        catalog,
+    );
+    let mut session_id = Uuid::nil();
+    for (index, body) in [
+        "UNIQUE BODY A",
+        "UNIQUE BODY A",
+        "UNIQUE BODY B",
+        "UNIQUE BODY A",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write_review_skill(workspace.path(), "", body);
+        let arguments = format!("request {index} @context.txt");
+        agent
+            .commands
+            .send(Command::Enqueue {
+                submission_id: Uuid::new_v4(),
+                message: review_message(&arguments),
+            })
+            .unwrap();
+        let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
+            s.turns().get(index * 2 + 1).and_then(assistant_turn_status)
+                == Some(TurnStatus::Finalized)
+        })
+        .await;
+        session_id = snapshot.id();
+        let stored = store.read(session_id).unwrap().session;
+        let Turn::User(user) = &stored.turns()[index * 2] else {
+            panic!("expected user turn")
+        };
+        assert_eq!(user.text(), format!("/review {arguments}"));
+        assert_eq!(
+            user.tool_items()
+                .iter()
+                .map(|t| t.name())
+                .collect::<Vec<_>>(),
+            ["skill", "read"]
+        );
+        let result = user.tool_items()[0]
+            .result()
+            .unwrap()
+            .output
+            .as_ref()
+            .unwrap();
+        assert_eq!(result.text, body);
+        assert_eq!(result.data.as_ref().unwrap()["arguments"], arguments);
+        assert_eq!(
+            result.data.as_ref().unwrap()["base_directory"],
+            source
+                .parent()
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        );
+    }
+    let stored = store.read(session_id).unwrap().session;
+    assert_eq!(
+        provider_tool_items(&stored.turns()[1])[0]
+            .result()
+            .unwrap()
+            .output
+            .as_ref()
+            .unwrap()
+            .text,
+        "UNIQUE BODY A"
+    );
+    let previous = agent
+        .observations
+        .prompts
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let outputs: Vec<_> = previous
+        .iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::ToolOutput { output, .. } => Some(output.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outputs
+            .iter()
+            .filter(|o| o.contains("UNIQUE BODY A"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        outputs
+            .iter()
+            .filter(|o| o.contains("UNIQUE BODY B"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        outputs
+            .iter()
+            .filter(|o| o.contains("previously loaded instructions"))
+            .count(),
+        2
+    );
+    assert!(outputs.iter().any(|o| o.contains("model arguments")));
+    let initial = agent.observations.prompts.lock().unwrap()[0].clone();
+    assert!(initial.iter().any(
+        |t| matches!(t, PromptTurn::ToolOutput { output, .. } if output.contains("UNIQUE BODY A"))
+    ));
+    assert!(initial.iter().any(
+        |t| matches!(t, PromptTurn::ToolOutput { output, .. } if output.contains("file context"))
+    ));
+    agent.shutdown().await;
+    fs::remove_file(source).unwrap();
+    fs::remove_file(workspace.path().join("context.txt")).unwrap();
+    let mut resumed = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::Resume(session_id),
+        vec![],
+    );
+    resumed
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("Use stored instructions"),
+        })
+        .unwrap();
+    wait_for_snapshot(&mut resumed.events, 5000, |s| {
+        s.turns().last().and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+    let replay = resumed.observations.prompts.lock().unwrap()[0].clone();
+    assert_eq!(&replay[..previous.len()], previous.as_slice());
+    assert!(
+        matches!(replay.last(), Some(PromptTurn::User { content }) if content == "Use stored instructions")
+    );
+    resumed.shutdown().await;
+}
+
+#[tokio::test]
+async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    write_review_skill(
+        workspace.path(),
+        "disable-model-invocation: true\n",
+        "PRIVATE BODY",
+    );
+    let limits = ToolLimits::default();
+    let catalog = Arc::new(miso::skills::SkillCatalog::discover(
+        None,
+        workspace.path(),
+        None,
+        &limits,
+    ));
+    let mut agent = ShellTestAgent::start_with_skills(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![model_skill_call("attempt")],
+        limits,
+        catalog,
+    );
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("Review"),
+        })
+        .unwrap();
+    let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+    let stored = store.read(finished.id()).unwrap().session;
+    let tool = provider_tool_items(&stored.turns()[1])[0];
+    assert_eq!(tool.status(), ToolItemStatus::Failed);
+    assert_eq!(
+        tool.result().unwrap().code.as_deref(),
+        Some("skill_invocation_disabled")
+    );
+    {
+        let prompts = agent.observations.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].iter().any(|t| matches!(t, PromptTurn::ToolOutput { call_id, output } if call_id == "skill_call" && output.contains("skill_invocation_disabled"))));
+        assert!(!format!("{prompts:?}").contains("PRIVATE BODY"));
+    }
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
+    use miso::agent::protocol::PreparationFailureReason;
+    for scenario in [
+        "missing_file",
+        "missing_skill",
+        "call_limit",
+        "output_limit",
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let store = session_store(state.path());
+        let source = write_review_skill(workspace.path(), "", "12345678");
+        fs::write(workspace.path().join("context.txt"), "abcdefgh").unwrap();
+        let mut limits = ToolLimits::default();
+        if scenario == "call_limit" {
+            limits.calls_per_turn = 1;
+        }
+        // Each output fits alone, but their combined text exceeds this budget.
+        if scenario == "output_limit" {
+            limits.materialization_output_bytes = 12;
+        }
+        let catalog = Arc::new(miso::skills::SkillCatalog::discover(
+            None,
+            workspace.path(),
+            None,
+            &limits,
+        ));
+        if scenario == "missing_skill" {
+            fs::remove_file(source).unwrap();
+        }
+        let arguments = if scenario == "missing_file" {
+            "@context.txt @missing.txt"
+        } else {
+            "@context.txt"
+        };
+        let message = review_message(arguments);
+        let text = message.content.clone();
+        let mut agent = ShellTestAgent::start_with_skills(
+            &store,
+            workspace.path(),
+            StartupSessionMode::New,
+            vec![],
+            limits,
+            catalog,
+        );
+        agent
+            .commands
+            .send(Command::Enqueue {
+                submission_id: Uuid::new_v4(),
+                message,
+            })
+            .unwrap();
+        let session_id =
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let Some(AgentEvent::UserTurnsRestored {
+                        session_id,
+                        turns,
+                        failures,
+                    }) = agent.events.recv().await
+                    {
+                        assert_eq!(turns.len(), 1, "{scenario}");
+                        assert_eq!(
+                            turns[0].items.as_slice(),
+                            std::slice::from_ref(&text),
+                            "{scenario}"
+                        );
+                        assert!(!failures.is_empty(), "{scenario}");
+                        if scenario == "call_limit" {
+                            assert!(
+                                failures.iter().any(
+                                    |f| f.reason == PreparationFailureReason::CallLimitExceeded
+                                )
+                            );
+                        }
+                        if scenario == "output_limit" {
+                            assert!(
+                                failures.iter().any(|f| f.reason
+                                    == PreparationFailureReason::AggregateLimitExceeded)
+                            );
+                        }
+                        break session_id;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        let stored = store.read(session_id).unwrap().session;
+        assert!(stored.turns().is_empty(), "{scenario}");
+        assert_eq!(stored.pending_restorations()[0].items, [text]);
+        assert!(
+            agent.observations.prompts.lock().unwrap().is_empty(),
+            "{scenario}"
+        );
+        agent
+            .commands
+            .send(Command::Enqueue {
+                submission_id: Uuid::new_v4(),
+                message: UserMessage::new("follow-up"),
+            })
+            .unwrap();
+        wait_for_snapshot(&mut agent.events, 5000, |s| {
+            s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        })
+        .await;
+        assert_eq!(
+            agent.observations.prompts.lock().unwrap()[0],
+            [PromptTurn::User {
+                content: "follow-up".into()
+            }]
+        );
+        agent.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    write_review_skill(workspace.path(), "", "STEERING INSTRUCTIONS");
+    let limits = ToolLimits::default();
+    let catalog = Arc::new(miso::skills::SkillCatalog::discover(
+        None,
+        workspace.path(),
+        None,
+        &limits,
+    ));
+    let release = Arc::new(Notify::new());
+    let mut agent = ShellTestAgent::start_with_skills(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![StreamScript::Gated(
+            vec![ProviderEvent::TextDelta("Working".into())],
+            release.clone(),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        )],
+        limits,
+        catalog,
+    );
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("first"),
+        })
+        .unwrap();
+    wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Streaming)
+    })
+    .await;
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: review_message("steering arguments"),
+        })
+        .unwrap();
+    let ready = wait_for_snapshot(&mut agent.events, 5000, |s| s.has_ready_user_turn()).await;
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+    let stored = store.read(ready.id()).unwrap().session;
+    // Streaming text is transient, so its Assistant Turn is absent from storage.
+    let Some(Turn::User(user)) = stored.turns().last() else {
+        panic!("expected steering user turn")
+    };
+    assert_eq!(
+        user.tool_items()[0]
+            .result()
+            .unwrap()
+            .output
+            .as_ref()
+            .unwrap()
+            .text,
+        "STEERING INSTRUCTIONS"
+    );
+    release.notify_one();
+    wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.turns().get(3).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+    })
+    .await;
+    assert!(agent.observations.prompts.lock().unwrap()[1].iter().any(|t| matches!(t, PromptTurn::ToolOutput { output, .. } if output.contains("STEERING INSTRUCTIONS"))));
     agent.shutdown().await;
 }

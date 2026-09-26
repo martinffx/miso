@@ -99,9 +99,11 @@ maximum. Byte limits count bytes; `read_line_chars` and projection character
 limits count Unicode characters. Projection limits apply to text fallback only;
 native tool results retain their full accepted output.
 
-`concurrent_tools` is the shared execution limit for file tools, shell, and
-user-requested `@path` reads. Approval and admission waits consume no execution
-slots. User-requested context shares the `materialization_output_bytes` budget.
+`concurrent_tools` is the shared execution limit for file tools, shell, skill
+loads, and user-requested `@path` reads. Approval and admission waits consume no execution
+slots. Explicit skill loads and `@path` reads share the `calls_per_turn` and
+`materialization_output_bytes` preparation budgets. A preparation failure rejects
+the whole submission before inference and restores its text.
 
 ## Prompt Modes
 
@@ -154,6 +156,73 @@ System Context order is deterministic:
 2. Global Instruction Files
 3. Git repository-root Instruction Files
 4. Nearest local Instruction Files
+
+## Agent Skills
+
+Skills are instruction packages with a `SKILL.md` file. Miso discovers direct
+packages in `~/.agents/skills/` and in project `.agents/skills/` directories from
+the Git worktree root down to the launch directory. Outside Git, it searches the
+launch directory for project skills. Symlinked package directories are supported;
+nested packages are not searched recursively.
+
+For example, create `.agents/skills/review/SKILL.md`:
+
+```markdown
+---
+name: review
+description: Review code for correctness and missing tests.
+user-invocable: true
+disable-model-invocation: false
+argument-hint: <path or review focus>
+---
+Read the relevant code and tests. Report concrete defects with file references.
+```
+
+The required `name` must match the package directory: 1–64 lowercase letters,
+digits, or hyphens, without leading, trailing, or consecutive hyphens. The required
+`description` must be nonblank and at most 1,024 characters. The invocation flags
+shown above are their defaults; `argument-hint` is optional display text. Other
+frontmatter fields have no runtime effect.
+
+Nearest project definitions override ancestor and global definitions of the same
+name. An invalid winning package blocks that name instead of falling back to
+another definition. Startup diagnostics appear in the UI and logs.
+
+Invoke `/review arguments` or `/skill:review arguments`. Slash completion shows
+eligible skills, their descriptions, and argument hints; selecting one fills the
+Composer for editing before submission. Built-in commands keep their meaning, so
+use the qualified `/skill:name` form for collisions. The model can also request
+eligible skills through the `skill` tool.
+
+- `user-invocable: false` disables slash invocation.
+- `disable-model-invocation: true` hides the skill from the model catalog and
+  rejects model-requested loads.
+- Setting both flags this way disables both invocation paths.
+
+Arguments remain plain text; Miso does not interpolate them into instructions or
+execute them as shell commands. File references in an explicit submission, such
+as `/review @src/lib.rs`, are prepared along with the skill before inference.
+Failed explicit preparation restores the whole input. A failed model-requested
+load returns an ordinary tool error so the Agent can continue.
+
+The loader returns the Markdown body without frontmatter, along with the name,
+arguments, and canonical package directory. Supporting resources can be read
+through ordinary bounded `read` calls using paths resolved against that directory,
+including global resources and reads in Plan Mode. Relative `read` paths remain
+workspace-relative. Skills do not change the current Mode or grant write, edit,
+or shell permissions. Invocation flags do not make package files confidential.
+
+Each accepted invocation stores its full result in the Session. Repeated unchanged
+bodies are replaced with references in model context while calls and arguments
+remain visible. Resuming a Session replays stored instructions even if the package
+has changed or disappeared. Compact receipts show the skill, arguments, and source.
+
+The catalog is fixed at startup: restart Miso after adding or renaming a package,
+changing metadata or invocation flags, or repairing a blocked package. Each new
+invocation reads the current body, so body-only edits need no restart. The
+`tools.limits.skill_source_bytes` setting bounds the complete source file (50 KiB
+by default); oversized instructions are rejected rather than truncated. The
+configuration example above lists the shared tool and preparation limits.
 
 ## Providers
 
