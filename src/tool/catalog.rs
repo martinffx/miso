@@ -10,7 +10,7 @@ struct RegisteredTool {
     validator: jsonschema::Validator,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ToolRegistry {
     entries: Vec<Arc<RegisteredTool>>,
 }

@@ -20,6 +20,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use uuid::Uuid;
 
 /// Snapshot at the root tool invocation boundary, never shared mutable settings.
+#[derive(Clone)]
 pub(crate) struct LaunchContext {
     pub provider: String,
     pub settings: CallSettings,
@@ -124,7 +125,7 @@ impl SubagentCoordinator {
             async move { providers.get(&provider).await.map_err(AgentError::from) }
         })
     }
-    fn start_with<P, F, Fut>(
+    pub(crate) fn start_with<P, F, Fut>(
         config: CoordinatorConfig,
         resolve: F,
     ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>)
@@ -167,6 +168,17 @@ impl SubagentCoordinator {
     }
     pub async fn cancel_all(&self) -> Result<(), AgentError> {
         self.drain(false).await
+    }
+
+    /// Signal child cancellation before the root begins its own cleanup.
+    pub fn request_cancel_all(&self) -> Result<(), AgentError> {
+        self.handle
+            .tx
+            .send(Request::Drain {
+                close: false,
+                reply: None,
+            })
+            .map_err(|_| closed())
     }
     async fn drain(&self, close: bool) -> Result<(), AgentError> {
         let (tx, rx) = oneshot::channel();

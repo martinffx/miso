@@ -50,6 +50,11 @@ pub struct ApprovalBatch {
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    /// Route a command to its immutable runtime owner.
+    SessionCommand {
+        session_id: Uuid,
+        command: Box<Command>,
+    },
     /// Append ordinary user input and wake the loop.
     Enqueue {
         submission_id: SubmissionId,
@@ -90,6 +95,12 @@ pub enum Command {
 /// Events sent from the agent to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
+    /// Attribute an event to a runtime and its root ownership scope.
+    SessionEvent {
+        root_session_id: Uuid,
+        session_id: Uuid,
+        event: Box<AgentEvent>,
+    },
     /// The full session state, sent on every change.
     SessionSnapshot(Session),
     /// Latest bounded, ephemeral progress from any registered tool.

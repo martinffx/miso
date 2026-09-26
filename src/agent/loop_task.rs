@@ -9,12 +9,15 @@ use crate::agent::session_runtime::SessionRuntime;
 #[cfg(test)]
 use crate::agent::shell::ShellResult;
 use crate::agent::shell::resolved_shell;
+use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
+use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding, delegation_tools};
 use crate::agent::types::{
     CallSettings, ItemId, Session, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
 };
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
+use crate::provider::factory::ProviderPool;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
@@ -23,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
 const TOOL_CALL_LIMIT_ERROR: &str = "provider protocol error: provider tool call limit exceeded";
@@ -138,6 +141,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         tool_limits,
         None,
         None,
+        None,
     )
     .await
     .map(|_| ())
@@ -172,9 +176,299 @@ pub async fn agent_task_with_modes_and_tools_and_catalog<P: Provider>(
         tool_limits,
         None,
         Some(catalog),
+        None,
     )
     .await
     .map(|_| ())
+}
+
+/// Production root runtime; legacy entry points retain their unscoped event contract.
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_task_with_subagents<P: Provider>(
+    command_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::Sender<AgentEvent>,
+    provider: P,
+    provider_identity: String,
+    providers: ProviderPool,
+    initial_settings: CallSettings,
+    initial_session: Session,
+    session_runtime: SessionRuntime,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
+    instruction_set: InstructionSet,
+    registry: Arc<ToolRegistry>,
+    tool_limits: ToolLimits,
+    catalog: Arc<AgentCatalog>,
+    max_children: usize,
+) -> Result<(), AgentError> {
+    let capacity = NonZeroUsize::new(tool_limits.concurrent_tools)
+        .ok_or_else(|| AgentError::Config("tool concurrency must be positive".into()))?;
+    let admission = crate::tool::SharedAdmission::new(capacity);
+    let store = session_runtime.store().clone();
+    let child_catalog = catalog.clone();
+    let child_limits = tool_limits.clone();
+    let child_admission = admission.clone();
+    let factory = Box::new(move |delegating_session_id| {
+        SubagentCoordinator::new(
+            CoordinatorConfig {
+                delegating_session_id,
+                store: store.clone(),
+                catalog: child_catalog.clone(),
+                limits: child_limits.clone(),
+                admission: child_admission.clone(),
+                max_concurrent: max_children,
+            },
+            providers.clone(),
+        )
+    });
+    let subagents = RootSubagents::new(initial_session.id(), provider_identity, factory);
+    let mut registry = (*registry).clone();
+    registry
+        .register_all(delegation_tools(&catalog, subagents.binding.clone()))
+        .map_err(|error| AgentError::Config(error.to_string()))?;
+    let (root_tx, root_rx) = mpsc::channel(64);
+    root_tx
+        .send(AgentEvent::SessionSnapshot(initial_session.clone()))
+        .await
+        .map_err(|_| AgentError::Other("root event channel closed".into()))?;
+    let run = run_agent_loop(
+        command_rx,
+        root_tx,
+        provider,
+        initial_settings,
+        initial_session,
+        session_runtime,
+        prompt_modes,
+        initial_mode_id,
+        instruction_set,
+        Arc::new(registry),
+        tool_limits,
+        Some(admission),
+        Some(catalog),
+        Some(subagents),
+    );
+    let (result, ()) = tokio::join!(run, forward_root_events(root_rx, event_tx));
+    result.map(|_| ())
+}
+
+async fn forward_root_events(
+    mut input: mpsc::Receiver<AgentEvent>,
+    output: mpsc::Sender<AgentEvent>,
+) {
+    let mut root = None;
+    loop {
+        let event = tokio::select! {
+            _ = output.closed() => break,
+            event = input.recv() => match event { Some(event) => event, None => break },
+        };
+        let event = match event {
+            AgentEvent::SessionEvent { .. } => event,
+            AgentEvent::SessionSnapshot(ref session) if root != Some(session.id()) => {
+                root = Some(session.id());
+                // A raw root snapshot is the UI's explicit activation boundary.
+                event
+            }
+            event => match root {
+                Some(id) => AgentEvent::SessionEvent {
+                    root_session_id: id,
+                    session_id: id,
+                    event: Box::new(event),
+                },
+                None => event,
+            },
+        };
+        if output.send(event).await.is_err() {
+            break;
+        }
+    }
+}
+
+type CoordinatorFactory = Box<
+    dyn Fn(uuid::Uuid) -> (SubagentCoordinator, mpsc::UnboundedReceiver<ChildEvent>) + Send + Sync,
+>;
+
+struct RootSubagents {
+    owner: Option<SubagentCoordinator>,
+    events: mpsc::UnboundedReceiver<ChildEvent>,
+    factory: CoordinatorFactory,
+    binding: SharedSpawnBinding,
+    provider: String,
+    cancel_pending: bool,
+}
+impl RootSubagents {
+    fn new(id: uuid::Uuid, provider: String, factory: CoordinatorFactory) -> Self {
+        let (owner, events) = factory(id);
+        Self {
+            owner: Some(owner),
+            events,
+            factory,
+            binding: Arc::new(RwLock::new(None)),
+            provider,
+            cancel_pending: false,
+        }
+    }
+    async fn refresh(
+        &mut self,
+        session: &Session,
+        context: LaunchContext,
+        calls: Option<&ToolCallAssembly>,
+    ) -> Result<(), AgentError> {
+        if self
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.delegating_session_id != session.id())
+        {
+            *self.binding.write().expect("spawn binding poisoned") = None;
+            self.owner
+                .take()
+                .expect("coordinator owner")
+                .shutdown()
+                .await?;
+            let (owner, events) = (self.factory)(session.id());
+            self.owner = Some(owner);
+            self.events = events;
+        }
+        if self.cancel_pending {
+            self.drain().await?;
+        }
+        *self.binding.write().expect("spawn binding poisoned") = Some(SpawnBinding {
+            handle: self.owner.as_ref().expect("coordinator owner").handle(),
+            context,
+            tool_call_ids: calls
+                .map(|calls| {
+                    calls
+                        .call_ids
+                        .iter()
+                        .map(|(call, item)| (*item, call.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        });
+        Ok(())
+    }
+    async fn drain(&mut self) -> Result<(), AgentError> {
+        *self.binding.write().expect("spawn binding poisoned") = None;
+        self.owner
+            .as_ref()
+            .expect("coordinator owner")
+            .cancel_all()
+            .await?;
+        self.cancel_pending = false;
+        Ok(())
+    }
+    async fn shutdown(mut self) -> Result<(), AgentError> {
+        *self.binding.write().expect("spawn binding poisoned") = None;
+        self.owner
+            .take()
+            .expect("coordinator owner")
+            .shutdown()
+            .await
+    }
+}
+
+fn signal_child_cancellation(subagents: &mut Option<RootSubagents>) -> Result<(), AgentError> {
+    if let Some(children) = subagents {
+        children.cancel_pending = true;
+        children
+            .owner
+            .as_ref()
+            .expect("coordinator owner")
+            .request_cancel_all()?;
+    }
+    Ok(())
+}
+
+async fn drain_children(subagents: &mut Option<RootSubagents>) -> Result<(), AgentError> {
+    if let Some(children) = subagents {
+        children.drain().await?;
+    }
+    Ok(())
+}
+
+async fn route_command(
+    subagents: &mut Option<RootSubagents>,
+    root: uuid::Uuid,
+    command: Command,
+    events: &mpsc::Sender<AgentEvent>,
+) -> Option<Command> {
+    let command = match command {
+        Command::SessionCommand {
+            session_id,
+            command,
+        } if session_id == root => root_scoped_command(root, session_id, *command)?,
+        Command::SessionCommand {
+            session_id,
+            command,
+        } => {
+            let result = if let Some(children) = subagents.as_ref() {
+                let owner = children.owner.as_ref().expect("coordinator owner");
+                if matches!(*command, Command::Cancel) {
+                    owner.handle().stop(session_id).await.map(|_| ())
+                } else {
+                    owner.command(session_id, *command).await
+                }
+            } else {
+                Err(AgentError::Other("unknown child Session".into()))
+            };
+            if let Err(error) = result {
+                let _ = events
+                    .send(AgentEvent::SessionEvent {
+                        root_session_id: root,
+                        session_id,
+                        event: Box::new(AgentEvent::Error(error)),
+                    })
+                    .await;
+            }
+            return None;
+        }
+        command => command,
+    };
+    if matches!(command, Command::SwitchSession(id) if id == root) {
+        return None;
+    }
+    if matches!(command, Command::Cancel | Command::Shutdown)
+        && let Some(children) = subagents
+    {
+        children.cancel_pending = true;
+        if let Err(error) = children
+            .owner
+            .as_ref()
+            .expect("coordinator owner")
+            .request_cancel_all()
+        {
+            let _ = send_error(events, error).await;
+        }
+    }
+    Some(command)
+}
+
+async fn forward_child_event(event: ChildEvent, events: &mpsc::Sender<AgentEvent>) {
+    let (root_session_id, session_id, event) = match event {
+        ChildEvent::Event {
+            delegating_session_id,
+            child_session_id,
+            event,
+        } => (delegating_session_id, child_session_id, event),
+        ChildEvent::Finished {
+            delegating_session_id,
+            child_session_id,
+            result,
+        } => (
+            delegating_session_id,
+            child_session_id,
+            match result {
+                Ok(session) => AgentEvent::SessionSnapshot(session),
+                Err(error) => AgentEvent::Error(error),
+            },
+        ),
+    };
+    let _ = events
+        .send(AgentEvent::SessionEvent {
+            root_session_id,
+            session_id,
+            event: Box::new(event),
+        })
+        .await;
 }
 
 /// Run one fresh delegated assignment, returning only after its terminal outcome is durable.
@@ -213,6 +507,7 @@ pub(crate) async fn child_task<P: Provider>(
         limits,
         Some(admission),
         None,
+        None,
     )
     .await
 }
@@ -232,6 +527,7 @@ async fn run_agent_loop<P: Provider>(
     tool_limits: ToolLimits,
     shared_admission: Option<crate::tool::SharedAdmission>,
     agent_catalog: Option<Arc<AgentCatalog>>,
+    mut subagents: Option<RootSubagents>,
 ) -> Result<Session, AgentError> {
     let catalog = agent_catalog.as_deref();
     if prompt_modes.get(&initial_mode_id).is_none() {
@@ -304,6 +600,15 @@ async fn run_agent_loop<P: Provider>(
 
     let mut displayed_batch = None;
     loop {
+        if let Some(children) = subagents.as_mut() {
+            let mode = prompt_modes.get(&active_mode_id).expect("validated prompt mode").clone();
+            let context = LaunchContext {
+                provider: children.provider.clone(), settings: runtime_settings.clone(),
+                tools: Arc::new(registry.for_child(mode.id(), None)), mode,
+                instructions: instruction_set.clone(),
+            };
+            children.refresh(&session, context, tool_calls.as_ref()).await?;
+        }
         if session.delegation().is_some() && active_stream.is_none() && scheduler.is_idle()
             && !session.has_active_assistant_turn() && !allow_startup_call {
             break;
@@ -333,6 +638,7 @@ async fn run_agent_loop<P: Provider>(
             && can_start_provider_call(&session)
         {
             match wait_for_stream_start(
+                &mut subagents,
                 catalog,
                 &provider,
                 &mut session,
@@ -412,6 +718,7 @@ async fn run_agent_loop<P: Provider>(
                             return Ok(());
                         };
                         match process_idle_command(
+                            &mut subagents,
                             catalog,
                             &mut session,
                             &mut session_runtime,
@@ -444,6 +751,10 @@ async fn run_agent_loop<P: Provider>(
                             interrupt_after_tools_settle = false;
                         }
                     }
+            child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
+                if let Some(event) = child_event { forward_child_event(event, &event_tx).await; }
+                continue;
+            }
                     scheduler_event = scheduler.next_event() => {
                         if !handle_scheduler_event(
                             &mut session,
@@ -496,6 +807,10 @@ async fn run_agent_loop<P: Provider>(
                     ).await?;
                     return Ok(());
                 }
+            child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
+                if let Some(event) = child_event { forward_child_event(event, &event_tx).await; }
+                continue;
+            }
                 cmd = command_rx.recv() => cmd,
             };
             let cmd = match cmd {
@@ -514,6 +829,7 @@ async fn run_agent_loop<P: Provider>(
                 }
             };
             match process_idle_command(
+                &mut subagents,
                 catalog,
                 &mut session,
                 &mut session_runtime,
@@ -566,7 +882,12 @@ async fn run_agent_loop<P: Provider>(
                 return Ok(());
             }
             cmd = command_rx.recv() => {
+                if cmd.as_ref().is_some_and(|command| matches!(command, Command::Cancel)
+                    || matches!(command, Command::SessionCommand { session_id, command } if *session_id == session.id() && matches!(**command, Command::Cancel))) {
+                    active_stream = None;
+                }
                 match process_stream_command(
+                    &mut subagents,
                     catalog,
                     &mut session,
                     &mut session_runtime,
@@ -639,6 +960,10 @@ async fn run_agent_loop<P: Provider>(
                     },
                 }
             }
+            child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
+                if let Some(event) = child_event { forward_child_event(event, &event_tx).await; }
+                continue;
+            }
             scheduler_event = scheduler.next_event(), if !scheduler.is_idle() => {
                 if !handle_scheduler_event(
                     &mut session,
@@ -675,6 +1000,10 @@ async fn run_agent_loop<P: Provider>(
 
     Ok(())
     }.await;
+
+    if let Some(children) = subagents.take() {
+        children.shutdown().await?;
+    }
 
     if session.delegation().is_some() {
         // Even error exits must allow already-committing tools to finish before settlement.
@@ -739,6 +1068,15 @@ fn child_response(session: &Session) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+fn root_scoped_command(root: uuid::Uuid, owner: uuid::Uuid, command: Command) -> Option<Command> {
+    (root == owner
+        && matches!(
+            command,
+            Command::Cancel | Command::ToolApproval { .. } | Command::ExecuteApprovedTools
+        ))
+    .then_some(command)
 }
 
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
@@ -1020,6 +1358,7 @@ fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError>
 
 #[allow(clippy::too_many_arguments)]
 async fn wait_for_stream_start<P: Provider>(
+    subagents: &mut Option<RootSubagents>,
     catalog: Option<&AgentCatalog>,
     provider: &P,
     session: &mut Session,
@@ -1055,18 +1394,24 @@ async fn wait_for_stream_start<P: Provider>(
         registry,
     );
     let startup_settings = runtime_settings.clone();
-    let startup = provider.stream(session.id(), &startup_prompt, &startup_settings);
-    tokio::pin!(startup);
+    let mut startup = Box::pin(provider.stream(session.id(), &startup_prompt, &startup_settings));
 
     loop {
         tokio::select! {
             biased;
             _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
             cmd = command_rx.recv() => {
+                let cmd = match cmd {
+                    Some(command) => match route_command(subagents, session.id(), command, event_tx).await {
+                        Some(command) => Some(command), None => continue,
+                    },
+                    None => None,
+                };
                 if cmd.as_ref().is_some_and(|cmd| !child_command_allowed(session, cmd)) {
                     continue;
                 }
                 match cmd {
+                    Some(Command::SessionCommand { .. }) => continue,
                     Some(Command::Enqueue { submission_id, message }) => {
                         if !enqueue_user_message(
                             catalog,
@@ -1104,6 +1449,7 @@ async fn wait_for_stream_start<P: Provider>(
                         }
                     }
                     Some(Command::Cancel) => {
+                        drop(startup);
                         restore_cancelled_materialization(session, session_runtime, event_tx, materialization).await?;
                         cancel_and_drain_scheduler(
                             session,
@@ -1131,6 +1477,8 @@ async fn wait_for_stream_start<P: Provider>(
                     }
                     Some(Command::Shutdown) => return Ok(StartupAction::Shutdown),
                     Some(Command::NewSession) => {
+                        drop(startup);
+                        signal_child_cancellation(subagents)?;
                         cancel_and_drain_scheduler(
                             session,
                             session_runtime,
@@ -1148,7 +1496,8 @@ async fn wait_for_stream_start<P: Provider>(
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
-                        *session = session_runtime.begin_new_session(runtime_settings.clone());
+                        drain_children(subagents).await?;
+            *session = session_runtime.begin_new_session(runtime_settings.clone());
                         *allow_startup_call = false;
                         if !send_snapshot(event_tx, session).await {
                             return Ok(StartupAction::Shutdown);
@@ -1193,6 +1542,8 @@ async fn wait_for_stream_start<P: Provider>(
                                 continue;
                             }
                         };
+                        drop(startup);
+                        signal_child_cancellation(subagents)?;
                         cancel_and_drain_scheduler(
                             session,
                             session_runtime,
@@ -1210,7 +1561,8 @@ async fn wait_for_stream_start<P: Provider>(
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
-                        let mut next_session = prepared_runtime
+                        drain_children(subagents).await?;
+            let mut next_session = prepared_runtime
                             .activate_switch(prepared_recovery)
                             .map_err(|err| AgentError::Other(err.to_string()))?;
                         next_session.replace_settings(runtime_settings.clone());
@@ -1233,6 +1585,9 @@ async fn wait_for_stream_start<P: Provider>(
                     }
                     None => return Ok(StartupAction::Shutdown),
                 }
+            }
+            child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
+                if let Some(event) = child_event { forward_child_event(event, event_tx).await; }
             }
             stream = &mut startup => {
                 if continuation_start {
@@ -1263,6 +1618,7 @@ enum IdleAction {
 
 #[allow(clippy::too_many_arguments)]
 async fn process_idle_command(
+    subagents: &mut Option<RootSubagents>,
     catalog: Option<&AgentCatalog>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -1278,10 +1634,14 @@ async fn process_idle_command(
     tool_limits: &ToolLimits,
     tool_calls: &mut Option<ToolCallAssembly>,
 ) -> Result<IdleAction, AgentError> {
+    let Some(cmd) = route_command(subagents, session.id(), cmd, event_tx).await else {
+        return Ok(IdleAction::Continue);
+    };
     if !child_command_allowed(session, &cmd) {
         return Ok(IdleAction::Continue);
     }
     match cmd {
+        Command::SessionCommand { .. } => Ok(IdleAction::Continue),
         Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -1449,6 +1809,7 @@ async fn process_idle_command(
         }
         Command::Shutdown => Ok(IdleAction::Shutdown),
         Command::NewSession => {
+            signal_child_cancellation(subagents)?;
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
@@ -1462,6 +1823,7 @@ async fn process_idle_command(
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
             }
+            drain_children(subagents).await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
             if !send_approval_batch(event_tx, None).await {
@@ -1512,6 +1874,7 @@ async fn process_idle_command(
                     return Ok(IdleAction::Continue);
                 }
             };
+            signal_child_cancellation(subagents)?;
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
@@ -1525,6 +1888,7 @@ async fn process_idle_command(
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
             }
+            drain_children(subagents).await?;
             let mut next_session = prepared_runtime
                 .activate_switch(prepared_recovery)
                 .map_err(|err| AgentError::Other(err.to_string()))?;
@@ -1567,6 +1931,7 @@ enum StreamCommandAction {
 
 #[allow(clippy::too_many_arguments)]
 async fn process_stream_command(
+    subagents: &mut Option<RootSubagents>,
     catalog: Option<&AgentCatalog>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -1581,6 +1946,13 @@ async fn process_stream_command(
     registry: &ToolRegistry,
     tool_limits: &ToolLimits,
 ) -> Result<StreamCommandAction, AgentError> {
+    let cmd = match cmd {
+        Some(command) => match route_command(subagents, session.id(), command, event_tx).await {
+            Some(command) => Some(command),
+            None => return Ok(StreamCommandAction::Continue),
+        },
+        None => None,
+    };
     if cmd
         .as_ref()
         .is_some_and(|cmd| !child_command_allowed(session, cmd))
@@ -1588,6 +1960,7 @@ async fn process_stream_command(
         return Ok(StreamCommandAction::Continue);
     }
     match cmd {
+        Some(Command::SessionCommand { .. }) => Ok(StreamCommandAction::Continue),
         Some(Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -1669,6 +2042,7 @@ async fn process_stream_command(
             emit_snapshot: true,
         }),
         Some(Command::NewSession) => {
+            signal_child_cancellation(subagents)?;
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
@@ -1684,6 +2058,7 @@ async fn process_stream_command(
                 session.interrupt_assistant_turn();
             }
             persist_required(session_runtime, session, event_tx).await?;
+            drain_children(subagents).await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
             if !send_snapshot(event_tx, session).await {
@@ -1745,6 +2120,7 @@ async fn process_stream_command(
                     return Ok(StreamCommandAction::Continue);
                 }
             };
+            signal_child_cancellation(subagents)?;
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
@@ -1760,6 +2136,7 @@ async fn process_stream_command(
                 session.interrupt_assistant_turn();
             }
             persist_required(session_runtime, session, event_tx).await?;
+            drain_children(subagents).await?;
             let mut next_session = prepared_runtime
                 .activate_switch(prepared_recovery)
                 .map_err(|err| AgentError::Other(err.to_string()))?;
@@ -2769,6 +3146,31 @@ mod tests {
     use crate::session_store::SessionStore;
 
     #[test]
+    fn scoped_commands_cannot_retarget_root_or_nest_envelopes() {
+        let root = uuid::Uuid::new_v4();
+        assert_eq!(
+            root_scoped_command(root, root, Command::Cancel),
+            Some(Command::Cancel)
+        );
+        assert_eq!(
+            root_scoped_command(root, uuid::Uuid::new_v4(), Command::Cancel),
+            None
+        );
+        assert_eq!(root_scoped_command(root, root, Command::NewSession), None);
+        assert_eq!(
+            root_scoped_command(
+                root,
+                root,
+                Command::SessionCommand {
+                    session_id: root,
+                    command: Box::new(Command::Cancel),
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
         let state = tempfile::tempdir().unwrap();
         let store = SessionStore::new(
@@ -3645,6 +4047,7 @@ mod tests {
                 _ => Command::SwitchSession(target.id()),
             };
             process_idle_command(
+                &mut None,
                 None,
                 &mut session,
                 &mut runtime,
@@ -4239,5 +4642,500 @@ mod child_tests {
             expected
         );
         assert_eq!(prompts.lock().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod root_subagent_tests {
+    use super::*;
+    use crate::agent::projection::PromptProjection;
+    use crate::agent::session_runtime::StartupSessionMode;
+    use crate::agent::types::RunOutcome;
+    use crate::project::Project;
+    use crate::provider::types::StopReason;
+    use crate::session_store::SessionStore;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RootProvider(AtomicUsize, bool);
+    impl Provider for RootProvider {
+        async fn stream(
+            &self,
+            _: uuid::Uuid,
+            _: &PromptProjection,
+            _: &CallSettings,
+        ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+            if self.0.fetch_add(1, Ordering::SeqCst) > 0 {
+                return futures::future::pending().await;
+            }
+            let mut events = vec![
+                ProviderEvent::ToolCallStarted {
+                    item_id: "spawn-item".into(),
+                    call_id: "actual-spawn-call".into(),
+                    name: "spawn_agent".into(),
+                },
+                ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "spawn-item".into(),
+                    arguments: r#"{"description":"inspection","prompt":"inspect @literal"}"#.into(),
+                },
+            ];
+            if self.1 {
+                events.push(ProviderEvent::ToolCallStarted {
+                    item_id: "commit-item".into(),
+                    call_id: "commit-call".into(),
+                    name: "commit".into(),
+                });
+                events.push(ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "commit-item".into(),
+                    arguments: "{}".into(),
+                });
+            }
+            events.push(ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            });
+            Box::pin(futures::stream::iter(events))
+        }
+    }
+    struct ChildProvider(mpsc::UnboundedSender<(uuid::Uuid, CallSettings, PromptProjection)>);
+    impl Provider for ChildProvider {
+        async fn stream(
+            &self,
+            id: uuid::Uuid,
+            prompt: &PromptProjection,
+            settings: &CallSettings,
+        ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+            self.0.send((id, settings.clone(), prompt.clone())).unwrap();
+            Box::pin(
+                futures::stream::iter(vec![ProviderEvent::TextDelta("child partial".into())])
+                    .chain(futures::stream::pending()),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn root_runtime_launches_routes_and_drains_owned_children() {
+        for action in ["cancel", "new", "switch", "shutdown", "targeted"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store =
+                SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+            let (runtime, session) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            let root = session.id();
+            let (mut target_runtime, target) =
+                SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+            target_runtime.persist(&target).unwrap();
+            let catalog = Arc::new(AgentCatalog::default());
+            let limits = ToolLimits {
+                concurrent_tools: 1,
+                ..ToolLimits::default()
+            };
+            let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());
+            let mut blocker = Scheduler::with_shared_admission(admission.clone());
+            let release_capacity = Arc::new(tokio::sync::Notify::new());
+            if action == "cancel" {
+                blocker.admit(ToolInvocation::registered(
+                    0,
+                    uuid::Uuid::new_v4(),
+                    Arc::new(CommitTool {
+                        definition: crate::tool::ToolDefinition {
+                            name: "commit".into(),
+                            description: "test".into(),
+                            parameters: serde_json::json!({"type":"object"}),
+                            eligibility: crate::tool::ToolEligibility::AllModes,
+                        },
+                        entered: Arc::new(tokio::sync::Notify::new()),
+                        release: release_capacity.clone(),
+                    }),
+                    serde_json::json!({}),
+                ));
+                assert!(matches!(
+                    blocker.next_event().await,
+                    Some(SchedulerEvent::Prepared { .. })
+                ));
+                let Some(SchedulerEvent::Started { item_id, .. }) = blocker.next_event().await
+                else {
+                    panic!("capacity holder did not start");
+                };
+                blocker.acknowledge_started(item_id);
+            }
+            let (launched, mut launches) = mpsc::unbounded_channel();
+            let child_provider = Arc::new(ChildProvider(launched));
+            let factory_store = store.clone();
+            let factory_catalog = catalog.clone();
+            let factory_admission = admission.clone();
+            let factory_limits = limits.clone();
+            let children = RootSubagents::new(
+                root,
+                "test".into(),
+                Box::new(move |id| {
+                    let child_provider = child_provider.clone();
+                    SubagentCoordinator::start_with(
+                        CoordinatorConfig {
+                            delegating_session_id: id,
+                            store: factory_store.clone(),
+                            catalog: factory_catalog.clone(),
+                            limits: factory_limits.clone(),
+                            admission: factory_admission.clone(),
+                            max_concurrent: 4,
+                        },
+                        move |_| {
+                            let provider = child_provider.clone();
+                            async move { Ok(provider) }
+                        },
+                    )
+                }),
+            );
+            let mut registry = ToolRegistry::default();
+            registry
+                .register_all(delegation_tools(&catalog, children.binding.clone()))
+                .unwrap();
+            let (commands, input) = mpsc::unbounded_channel();
+            let (output, mut events) = mpsc::channel(128);
+            commands
+                .send(Command::SetModel("launch-model".into()))
+                .unwrap();
+            commands
+                .send(Command::Enqueue {
+                    submission_id: uuid::Uuid::new_v4(),
+                    message: UserMessage::new("delegate"),
+                })
+                .unwrap();
+            let run = tokio::spawn(run_agent_loop(
+                input,
+                output,
+                RootProvider(AtomicUsize::new(0), false),
+                CallSettings::default(),
+                session,
+                runtime,
+                PromptModeRegistry::built_in(),
+                "code".into(),
+                InstructionSet::default(),
+                Arc::new(registry),
+                limits,
+                Some(admission),
+                Some(catalog),
+                Some(children),
+            ));
+            if action == "cancel" {
+                assert!(
+                    tokio::time::timeout(std::time::Duration::from_millis(50), launches.recv())
+                        .await
+                        .is_err(),
+                    "root spawn bypassed shared capacity"
+                );
+                release_capacity.notify_one();
+                assert!(matches!(
+                    blocker.next_event().await,
+                    Some(SchedulerEvent::Finished { .. })
+                ));
+            }
+            let (child, settings, prompt) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), launches.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(settings.model, "launch-model");
+            assert!(
+                !prompt
+                    .tool_names()
+                    .iter()
+                    .any(|name| name == "spawn_agent" || name == "stop_agent")
+            );
+            let saved = store.read(child).unwrap().session;
+            assert_eq!(
+                saved.delegation().unwrap().spawn_tool_call_id,
+                "actual-spawn-call"
+            );
+            // Invalid switches and foreign cancellation must not cancel a running owned child.
+            commands
+                .send(Command::SwitchSession(uuid::Uuid::new_v4()))
+                .unwrap();
+            commands
+                .send(Command::SessionCommand {
+                    session_id: uuid::Uuid::new_v4(),
+                    command: Box::new(Command::Cancel),
+                })
+                .unwrap();
+            let mut saw_foreign_error = false;
+            let mut saw_child = false;
+            while !saw_foreign_error || !saw_child {
+                let event = tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                match event {
+                    AgentEvent::SessionEvent {
+                        root_session_id,
+                        session_id,
+                        event,
+                    } => {
+                        assert_eq!(root_session_id, root);
+                        if session_id == child && matches!(*event, AgentEvent::SessionSnapshot(_)) {
+                            saw_child = true;
+                        }
+                        if session_id != child && matches!(*event, AgentEvent::Error(_)) {
+                            saw_foreign_error = true;
+                        }
+                    }
+                    AgentEvent::SessionSnapshot(ref snapshot) => {
+                        assert!(snapshot.delegation().is_none())
+                    }
+                    _ => {}
+                }
+            }
+            assert!(
+                store
+                    .read(child)
+                    .unwrap()
+                    .session
+                    .delegation()
+                    .unwrap()
+                    .outcome
+                    .is_none()
+            );
+            let command = match action {
+                "cancel" => Command::Cancel,
+                "new" => Command::NewSession,
+                "switch" => Command::SwitchSession(target.id()),
+                "shutdown" => Command::Shutdown,
+                _ => Command::SessionCommand {
+                    session_id: child,
+                    command: Box::new(Command::Cancel),
+                },
+            };
+            commands.send(command).unwrap();
+            if action != "shutdown" {
+                // Synchronize through a root snapshot after cancellation/transition, then shut down.
+                if action != "targeted" {
+                    loop {
+                        let event =
+                            tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
+                                .await
+                                .unwrap()
+                                .unwrap();
+                        if let AgentEvent::SessionSnapshot(snapshot) = event
+                            && ((action == "cancel"
+                                && snapshot.id() == root
+                                && !snapshot.is_in_flight())
+                                || (action == "new" && snapshot.id() != root)
+                                || (action == "switch" && snapshot.id() == target.id()))
+                        {
+                            break;
+                        }
+                    }
+                }
+                commands.send(Command::Shutdown).unwrap();
+            }
+            let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+            tokio::time::timeout(std::time::Duration::from_secs(3), run)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            drain.await.unwrap();
+            assert!(
+                matches!(
+                    store
+                        .read(child)
+                        .unwrap()
+                        .session
+                        .delegation()
+                        .unwrap()
+                        .outcome,
+                    Some(RunOutcome::Cancelled { .. })
+                ),
+                "{action}"
+            );
+        }
+    }
+    struct CommitTool {
+        definition: crate::tool::ToolDefinition,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait::async_trait]
+    impl crate::tool::Tool for CommitTool {
+        fn definition(&self) -> &crate::tool::ToolDefinition {
+            &self.definition
+        }
+        async fn execute(
+            &self,
+            args: serde_json::Value,
+            mut context: crate::tool::ToolContext,
+        ) -> Result<crate::tool::ToolOutput, crate::tool::ToolError> {
+            context
+                .permission(crate::tool::GateRequest::new(args))
+                .await?;
+            context.cancellation.begin_commit()?;
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok("committed".into())
+        }
+    }
+    struct ObservedChild(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    struct ObservedStream(Arc<tokio::sync::Notify>);
+    impl futures::Stream for ObservedStream {
+        type Item = ProviderEvent;
+        fn poll_next(
+            self: Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<ProviderEvent>> {
+            std::task::Poll::Pending
+        }
+    }
+    impl Drop for ObservedStream {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    impl Provider for ObservedChild {
+        async fn stream(
+            &self,
+            _: uuid::Uuid,
+            _: &PromptProjection,
+            _: &CallSettings,
+        ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+            self.1.notify_one();
+            Box::pin(ObservedStream(self.0.clone()))
+        }
+    }
+    #[tokio::test]
+    async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (runtime, session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let root = session.id();
+        let catalog = Arc::new(AgentCatalog::default());
+        let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());
+        let child_dropped = Arc::new(tokio::sync::Notify::new());
+        let child_started = Arc::new(tokio::sync::Notify::new());
+        let child_provider = Arc::new(ObservedChild(child_dropped.clone(), child_started.clone()));
+        let factory_catalog = catalog.clone();
+        let factory_admission = admission.clone();
+        let children = RootSubagents::new(
+            root,
+            "test".into(),
+            Box::new(move |id| {
+                let provider = child_provider.clone();
+                SubagentCoordinator::start_with(
+                    CoordinatorConfig {
+                        delegating_session_id: id,
+                        store: store.clone(),
+                        catalog: factory_catalog.clone(),
+                        limits: ToolLimits::default(),
+                        admission: factory_admission.clone(),
+                        max_concurrent: 4,
+                    },
+                    move |_| {
+                        let provider = provider.clone();
+                        async move { Ok(provider) }
+                    },
+                )
+            }),
+        );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut registry = ToolRegistry::default();
+        registry
+            .register(Arc::new(CommitTool {
+                definition: crate::tool::ToolDefinition {
+                    name: "commit".into(),
+                    description: "test".into(),
+                    parameters: serde_json::json!({"type":"object"}),
+                    eligibility: crate::tool::ToolEligibility::AllModes,
+                },
+                entered: entered.clone(),
+                release: release.clone(),
+            }))
+            .unwrap();
+        registry
+            .register_all(delegation_tools(&catalog, children.binding.clone()))
+            .unwrap();
+        let (commands, input) = mpsc::unbounded_channel();
+        let (output, mut events) = mpsc::channel(128);
+        let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+        commands
+            .send(Command::Enqueue {
+                submission_id: uuid::Uuid::new_v4(),
+                message: UserMessage::new("delegate"),
+            })
+            .unwrap();
+        let run = tokio::spawn(run_agent_loop(
+            input,
+            output,
+            RootProvider(AtomicUsize::new(0), true),
+            CallSettings::default(),
+            session,
+            runtime,
+            PromptModeRegistry::built_in(),
+            "code".into(),
+            InstructionSet::default(),
+            Arc::new(registry),
+            ToolLimits::default(),
+            Some(admission),
+            Some(catalog),
+            Some(children),
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), child_started.notified())
+            .await
+            .unwrap();
+        commands.send(Command::Cancel).unwrap();
+        let cancelled =
+            tokio::time::timeout(std::time::Duration::from_secs(1), child_dropped.notified()).await;
+        assert!(!run.is_finished());
+        release.notify_one();
+        commands.send(Command::Shutdown).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        drain.await.unwrap();
+        assert!(
+            cancelled.is_ok(),
+            "child cancellation waited for root commit cleanup"
+        );
+    }
+    #[tokio::test]
+    async fn production_forwarder_preserves_activation_and_late_child_ownership() {
+        let first = Session::default();
+        let second = Session::default();
+        let child = uuid::Uuid::new_v4();
+        let late = AgentEvent::SessionEvent {
+            root_session_id: first.id(),
+            session_id: child,
+            event: Box::new(AgentEvent::Error(AgentError::Other("child failure".into()))),
+        };
+        let (tx, rx) = mpsc::channel(8);
+        let (output, mut events) = mpsc::channel(8);
+        tx.send(AgentEvent::SessionSnapshot(first.clone()))
+            .await
+            .unwrap();
+        tx.send(AgentEvent::ApprovalBatch(None)).await.unwrap();
+        tx.send(AgentEvent::SessionSnapshot(second.clone()))
+            .await
+            .unwrap();
+        tx.send(late.clone()).await.unwrap();
+        tx.send(AgentEvent::ApprovalBatch(None)).await.unwrap();
+        drop(tx);
+        forward_root_events(rx, output).await;
+        assert_eq!(
+            events.recv().await,
+            Some(AgentEvent::SessionSnapshot(first.clone()))
+        );
+        assert!(
+            matches!(events.recv().await, Some(AgentEvent::SessionEvent {root_session_id, session_id, ..}) if root_session_id == first.id() && session_id == first.id())
+        );
+        assert_eq!(
+            events.recv().await,
+            Some(AgentEvent::SessionSnapshot(second.clone()))
+        );
+        assert_eq!(events.recv().await, Some(late));
+        assert!(
+            matches!(events.recv().await, Some(AgentEvent::SessionEvent {root_session_id, session_id, ..}) if root_session_id == second.id() && session_id == second.id())
+        );
     }
 }

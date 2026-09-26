@@ -180,6 +180,15 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     command_sink: Option<AgentCommandSink>,
     agent_events: Option<AgentEventSource>,
     latest_session: Option<Session>,
+    pub(crate) child_sessions: std::collections::HashMap<uuid::Uuid, Session>,
+    pub(crate) child_progress: std::collections::HashMap<
+        uuid::Uuid,
+        std::collections::HashMap<uuid::Uuid, crate::tool::context::ToolProgress>,
+    >,
+    pub(crate) child_errors: std::collections::HashMap<uuid::Uuid, String>,
+    approval_queue: std::collections::VecDeque<(uuid::Uuid, ApprovalBatch)>,
+    approval_owner: Option<uuid::Uuid>,
+    approval_return_focus: Option<Id>,
     pending_submission: Option<uuid::Uuid>,
     agent_disconnected: bool,
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
@@ -300,6 +309,12 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            child_sessions: Default::default(),
+            child_progress: Default::default(),
+            child_errors: Default::default(),
+            approval_queue: Default::default(),
+            approval_owner: None,
+            approval_return_focus: None,
             pending_submission: None,
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
@@ -349,6 +364,12 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
+            child_sessions: Default::default(),
+            child_progress: Default::default(),
+            child_errors: Default::default(),
+            approval_queue: Default::default(),
+            approval_owner: None,
+            approval_return_focus: None,
             pending_submission: None,
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
@@ -580,6 +601,13 @@ impl<T: MisoTerminal> Model<T> {
             .is_some_and(|latest| latest.id() != session.id());
 
         if is_new_session {
+            self.child_sessions.clear();
+            self.child_progress.clear();
+            self.child_errors.clear();
+            self.approval_queue.clear();
+            self.approval_owner = None;
+            self.approval_batch = None;
+            self.refresh_approval_surface();
             self.projection = RenderProjection::default();
             let _ = self.app.attr(
                 &Id::Stream,
@@ -781,6 +809,13 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::CycleMode => self.cycle_mode(),
             UiMsg::Redraw => self.redraw = true,
             UiMsg::Interrupt => self.interrupt(),
+            UiMsg::Agent(AgentEvent::SessionEvent {
+                root_session_id,
+                session_id,
+                event,
+            }) => {
+                self.apply_owned_event(root_session_id, session_id, *event);
+            }
             UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
                 self.turn = Self::turn_from_session(&session);
                 self.apply_session_snapshot(session);
@@ -994,6 +1029,119 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
+    fn apply_owned_event(&mut self, root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) {
+        if self.latest_session.as_ref().map(Session::id) != Some(root) {
+            return;
+        }
+        match event {
+            AgentEvent::ApprovalBatch(batch) => self.queue_approval(owner, batch),
+            AgentEvent::SessionEvent { .. } => {}
+            event if owner == root => {
+                if matches!(&event, AgentEvent::SessionSnapshot(session) if session.id() != owner) {
+                    return;
+                }
+                self.update(UiMsg::Agent(event));
+            }
+            AgentEvent::SessionSnapshot(session) if session.id() == owner => {
+                if let Some(progress) = self.child_progress.get_mut(&owner) {
+                    progress.retain(|item, _| Self::tool_is_running(&session, *item));
+                }
+                if session
+                    .delegation()
+                    .is_some_and(|delegation| delegation.outcome.is_some())
+                {
+                    self.queue_approval(owner, None);
+                }
+                self.child_sessions.insert(owner, session);
+                self.redraw = true;
+            }
+            AgentEvent::ToolProgress {
+                tool_item_id,
+                progress,
+            } if self
+                .child_sessions
+                .get(&owner)
+                .is_some_and(|session| Self::tool_is_running(session, tool_item_id)) =>
+            {
+                self.child_progress
+                    .entry(owner)
+                    .or_default()
+                    .insert(tool_item_id, progress);
+                self.redraw = true;
+            }
+            AgentEvent::Error(error) => {
+                self.child_errors.insert(owner, error.to_string());
+                self.redraw = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn tool_is_running(session: &Session, item_id: uuid::Uuid) -> bool {
+        session.turns().iter().any(|turn| matches!(turn,
+            Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
+                Item::Tool(tool) if tool.id() == item_id && tool.status == ToolItemStatus::Running
+            ))
+        ))
+    }
+
+    fn queue_approval(&mut self, owner: uuid::Uuid, batch: Option<ApprovalBatch>) {
+        let was_active = self.approval_active();
+        let previous_owner = self.approval_owner;
+        let batch = batch.filter(|batch| !batch.calls.is_empty());
+        if let Some(index) = self.approval_queue.iter().position(|(id, _)| *id == owner) {
+            if let Some(batch) = batch {
+                self.approval_queue[index].1 = batch;
+            } else {
+                self.approval_queue.remove(index);
+            }
+        } else if let Some(batch) = batch {
+            self.approval_queue.push_back((owner, batch));
+        }
+        self.approval_owner = self.approval_queue.front().map(|(id, _)| *id);
+        self.approval_batch = self.approval_queue.front().map(|(_, batch)| batch.clone());
+        if previous_owner != self.approval_owner {
+            let _ = self.app.attr(
+                &Id::Approval,
+                Attribute::Custom(APPROVAL_SURFACE_ATTR),
+                AttrValue::String("null".into()),
+            );
+            self.approval_confirmed = false;
+        }
+        if !was_active && self.approval_active() {
+            self.approval_return_focus = self.app.focus().copied();
+        }
+        let label = self
+            .approval_owner
+            .map(|id| {
+                let name = self
+                    .child_sessions
+                    .get(&id)
+                    .and_then(Session::delegation)
+                    .map(|metadata| metadata.label.as_str())
+                    .unwrap_or("Session");
+                format!("{name} ({id})")
+            })
+            .unwrap_or_default();
+        let _ = self.app.attr(
+            &Id::Approval,
+            Attribute::Custom("miso.approval.owner"),
+            AttrValue::String(label),
+        );
+        self.refresh_approval_surface();
+        self.redraw = true;
+    }
+
+    fn approval_command(&self, command: Command) -> Command {
+        match self.approval_owner {
+            Some(session_id) => Command::SessionCommand {
+                session_id,
+                command: Box::new(command),
+            },
+            None => command,
+        }
+    }
+
     fn approval_calls(&self) -> &[ApprovalCall] {
         self.approval_batch
             .as_ref()
@@ -1014,7 +1162,8 @@ impl<T: MisoTerminal> Model<T> {
                 AttrValue::String("null".to_string()),
             );
             if self.app.focus() == Some(&Id::Approval) {
-                let _ = self.app.active(&Id::Composer);
+                let focus = self.approval_return_focus.take().unwrap_or(Id::Composer);
+                let _ = self.app.active(&focus);
             }
             return;
         }
@@ -1045,10 +1194,10 @@ impl<T: MisoTerminal> Model<T> {
         if call.decision != ApprovalDecision::Awaiting {
             return;
         }
-        self.send_agent_command_or_error(Command::ToolApproval {
+        self.send_agent_command_or_error(self.approval_command(Command::ToolApproval {
             tool_item_id: call.tool_item_id,
             approved,
-        });
+        }));
     }
 
     fn confirm_approvals(&mut self) {
@@ -1061,7 +1210,7 @@ impl<T: MisoTerminal> Model<T> {
         {
             return;
         }
-        if self.send_agent_command_or_error(Command::ExecuteApprovedTools) {
+        if self.send_agent_command_or_error(self.approval_command(Command::ExecuteApprovedTools)) {
             self.approval_confirmed = true;
         }
     }
@@ -1596,6 +1745,11 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self) {
+        if self.approval_active() && self.approval_owner.is_some() {
+            self.send_agent_command_or_error(self.approval_command(Command::Cancel));
+            self.redraw = true;
+            return;
+        }
         let has_active_work = self.pending_submission.is_some()
             || self.latest_session.as_ref().is_some_and(|session| {
                 matches!(
@@ -2135,6 +2289,190 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>()
+    }
+
+    fn scoped(root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) -> UiMsg {
+        UiMsg::Agent(AgentEvent::SessionEvent {
+            root_session_id: root,
+            session_id: owner,
+            event: Box::new(event),
+        })
+    }
+
+    #[test]
+    fn attributed_child_snapshot_never_replaces_root() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        let root = Session::default();
+        let child = Session::default();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        assert_eq!(model.latest_session.as_ref().unwrap().id(), root.id());
+        assert_eq!(model.child_sessions.get(&child.id()), Some(&child));
+    }
+
+    #[test]
+    fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        let root = Session::default();
+        let mut child = Session::default();
+        let item = uuid::Uuid::new_v4();
+        child.turns.push(assistant_turn_with_items(
+            TurnStatus::Streaming,
+            vec![Item::Tool(ToolItem {
+                format: crate::agent::types::ToolRecordFormat::V1,
+                canonical_arguments: None,
+                approval: None,
+                id: item,
+                source_sha256: None,
+                provider_item_id: None,
+                call_id: None,
+                name: "shell".into(),
+                status: ToolItemStatus::Running,
+                input: "{}".into(),
+                output: None,
+            })],
+        ));
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::Error(crate::agent::protocol::AgentError::Other(
+                "child failed".into(),
+            )),
+        ));
+        assert_eq!(
+            model.child_errors.get(&child.id()).map(String::as_str),
+            Some("child failed")
+        );
+        assert_eq!(model.turn, TurnSummary::Idle);
+        let progress = crate::tool::context::ToolProgress {
+            text: "child only".into(),
+            data: None,
+        };
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::ToolProgress {
+                tool_item_id: item,
+                progress,
+            },
+        ));
+        assert!(model.shell_output.is_empty());
+        assert_eq!(model.child_progress[&child.id()][&item].text, "child only");
+        model.update(scoped(
+            uuid::Uuid::new_v4(),
+            root.id(),
+            AgentEvent::Error(crate::agent::protocol::AgentError::Other("stale".into())),
+        ));
+        assert_eq!(model.turn, TurnSummary::Idle);
+        let new_root = Session::default();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(new_root)));
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child),
+        ));
+        assert!(model.child_sessions.is_empty());
+    }
+
+    #[test]
+    fn attributed_approvals_queue_route_and_restore_focus() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        let root = Session::default();
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        let item = uuid::Uuid::new_v4();
+        let batch = ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: item,
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "test".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        };
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+        model.app.active(&Id::Stream).unwrap();
+        for owner in [first, second] {
+            model.update(scoped(
+                root.id(),
+                owner,
+                AgentEvent::ApprovalBatch(Some(batch.clone())),
+            ));
+        }
+        let third = uuid::Uuid::new_v4();
+        model.update(scoped(
+            root.id(),
+            third,
+            AgentEvent::ApprovalBatch(Some(batch.clone())),
+        ));
+        model.update(scoped(root.id(), third, AgentEvent::ApprovalBatch(None)));
+        assert_eq!(model.approval_queue.len(), 2);
+        assert_eq!(model.approval_owner, Some(first));
+        model.update(UiMsg::ApprovalDecide(0, true));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SessionCommand {
+                session_id: first,
+                command: Box::new(Command::ToolApproval {
+                    tool_item_id: item,
+                    approved: true
+                })
+            }
+        );
+        model.update(UiMsg::ApprovalConfirm);
+        assert!(rx.try_recv().is_err());
+        let mut decided = batch.clone();
+        decided.calls[0].decision = ApprovalDecision::Approved;
+        model.update(scoped(
+            root.id(),
+            first,
+            AgentEvent::ApprovalBatch(Some(decided)),
+        ));
+        model.update(UiMsg::ApprovalConfirm);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SessionCommand {
+                session_id: first,
+                command: Box::new(Command::ExecuteApprovedTools)
+            }
+        );
+        model.update(scoped(root.id(), first, AgentEvent::ApprovalBatch(None)));
+        model.update(UiMsg::Interrupt);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SessionCommand {
+                session_id: second,
+                command: Box::new(Command::Cancel)
+            }
+        );
+        model.update(scoped(
+            uuid::Uuid::new_v4(),
+            second,
+            AgentEvent::ApprovalBatch(None),
+        ));
+        assert!(model.approval_active());
+        model.update(scoped(root.id(), second, AgentEvent::ApprovalBatch(None)));
+        assert_eq!(model.app.focus(), Some(&Id::Stream));
     }
 
     #[test]

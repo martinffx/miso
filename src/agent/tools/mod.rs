@@ -1,4 +1,5 @@
 pub mod shell;
+pub(crate) mod subagent;
 
 pub fn shell_tools(
     workspace_root: std::path::PathBuf,

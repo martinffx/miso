@@ -421,6 +421,9 @@ async fn wait_for_snapshot(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
         }
@@ -557,6 +560,9 @@ async fn wait_for_shell_output(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected shell output"),
             Err(_) => panic!("Timed out waiting for shell output"),
         }
@@ -578,6 +584,9 @@ async fn wait_for_approval_batch(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("event channel closed before approval batch"),
             Err(_) => panic!("timed out waiting for approval batch"),
         }
@@ -598,6 +607,9 @@ async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
         }
@@ -630,6 +642,9 @@ async fn wait_for_error(
                 | AgentEvent::UserTurnsRestored { .. }
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected error"),
             Err(_) => panic!("Timed out waiting for expected agent error"),
         }
@@ -657,6 +672,9 @@ async fn wait_for_mode_changed(
             )) => {}
             Ok(Some(AgentEvent::ApprovalBatch(_) | AgentEvent::ToolProgress { .. })) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected mode change"),
             Err(_) => panic!("Timed out waiting for mode change"),
         }
@@ -682,6 +700,9 @@ async fn wait_for_submission_accepted(
                 panic!("unexpected User Turn event before submission acceptance")
             }
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("event channel closed before submission acceptance"),
             Ok(Some(AgentEvent::ApprovalBatch(_))) => {}
             Err(_) => panic!("timed out waiting for submission acceptance"),
@@ -720,6 +741,9 @@ async fn wait_for_error_and_snapshot(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(_))) => saw_error = true,
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected error and snapshot"),
             Err(_) => panic!("Timed out waiting for error and snapshot"),
         }
@@ -5626,6 +5650,9 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("event channel closed before new session completed"),
             Err(_) => panic!("timed out waiting for new session completion"),
         }
