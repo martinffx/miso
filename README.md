@@ -172,16 +172,26 @@ Credential setup:
 
 ## Workspace Tools
 
-Miso advertises native `read`, `write`, `edit`, `shell`, `skill`, `todo`, and `question` tools to supported
-Providers. File tools and the file picker use the Workspace Root: the Git worktree
+Miso advertises these native tools to supported Providers:
+
+| Group | Tool | Purpose | Modes |
+| --- | --- | --- | --- |
+| Workspace | `read` | Read bounded UTF-8 text from a file. | All |
+| Workspace | `write` | Create or atomically replace a text file. | Code and custom |
+| Workspace | `edit` | Replace one exact text match, or all matches when requested. | Code and custom |
+| Workspace | `shell` | Run a shell command after approval. | Code and custom |
+| Session | `skill` | Load a skill's instructions with arguments. | All |
+| Session | `todo` | Replace or clear the Session's checklist. | All |
+| Session | `question` | Ask the user a structured question. | All |
+
+“All” includes Plan, Code, and custom Modes.
+
+File tools and the file picker use the Workspace Root: the Git worktree
 root, or the canonical launch directory outside Git. File tool paths that escape
 it, including traversal and symlink escapes, are rejected. Shell commands are
 unsandboxed and can access paths outside this root.
-`read` supports bounded UTF-8 text, while `write` creates or atomically replaces
-text files and `edit` replaces one exact match (or all matches when requested).
 
-Plan Mode advertises `read`, `skill`, `todo`, and `question`. Code Mode and custom Modes
-advertise all seven tools. Tool calls and outputs are retained in the Session and Miso automatically
+Tool calls and outputs are retained in the Session and Miso automatically
 continues the Assistant Turn after requested tools settle.
 
 One registry supplies both Provider definitions and executable implementations.
