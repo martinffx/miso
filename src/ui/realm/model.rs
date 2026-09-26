@@ -2146,6 +2146,7 @@ impl<T: MisoTerminal> Model<T> {
             Self::composer_height(line_count, terminal_height, activity_visible, status_height);
         let reserved_height =
             STREAM_COMPOSER_GAP_HEIGHT + activity_height + status_height + composer_height;
+        // The Composer takes priority: long drafts may intentionally hide the checklist entirely.
         let todo_height = desired_todo_height
             .min(terminal_height.saturating_sub(reserved_height + MIN_STREAM_HEIGHT));
         let reserved_height = reserved_height + todo_height;

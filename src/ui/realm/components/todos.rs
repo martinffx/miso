@@ -2,8 +2,9 @@ use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::ui::realm::projection::split_and_wrap_lines;
 use crate::ui::realm::text::SafeText;
 use crate::ui::theme::UiTheme;
-use ratatui::text::Line;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Default)]
 pub(crate) struct TodoView {
@@ -126,12 +127,13 @@ fn ellipsize(text: &str, width: usize) -> String {
     }
     let mut result = String::new();
     let mut used = 0;
-    for ch in text.chars() {
-        let next = ch.width().unwrap_or(0);
+    let span = Span::raw(text);
+    for grapheme in span.styled_graphemes(Style::default()) {
+        let next = grapheme.symbol.width();
         if used + next > width - 1 {
             break;
         }
-        result.push(ch);
+        result.push_str(grapheme.symbol);
         used += next;
     }
     result.push('…');
@@ -148,6 +150,28 @@ mod tests {
         TodoItem {
             content: content.into(),
             status,
+        }
+    }
+
+    #[test]
+    fn ellipsis_preserves_whole_graphemes_within_terminal_width() {
+        for (text, width, expected) in [
+            ("👍🏽abc", 3, "👍🏽…"),
+            ("👍🏽abc", 4, "👍🏽a…"),
+            ("🇳🇱x", 2, "…"),
+            ("🇳🇱abc", 3, "🇳🇱…"),
+            ("👩\u{200d}💻abc", 3, "👩\u{200d}💻…"),
+            ("e\u{301}abc", 2, "e\u{301}…"),
+            ("界abc", 3, "界…"),
+            ("👍🏽abc", 0, ""),
+            ("👍🏽abc", 1, "…"),
+            ("👍🏽", 2, "👍🏽"),
+            ("👍🏽abc", 5, "👍🏽abc"),
+            ("", 0, ""),
+        ] {
+            let rendered = ellipsize(text, width);
+            assert_eq!(rendered, expected, "text={text:?}, width={width}");
+            assert!(rendered.width() <= width);
         }
     }
 
