@@ -13,11 +13,13 @@ pub use catalog::{ToolRegistry, ToolRegistryError};
 pub use context::{GateRequest, ToolApproval, ToolContext};
 pub use edit::EditTool;
 pub use protocol::{
-    Tool, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolStatus,
+    Tool, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolScope, ToolStatus,
 };
 pub(crate) use read::ReadArguments;
 pub use read::ReadTool;
-pub(crate) use scheduler::{Scheduler, SchedulerEvent, ToolCancellation, ToolInvocation};
+pub(crate) use scheduler::{
+    Scheduler, SchedulerEvent, SharedAdmission, ToolCancellation, ToolInvocation,
+};
 pub use skill::SkillTool;
 pub(crate) use workspace::{ResolvedPath, WorkspaceResolver};
 pub use write::WriteTool;

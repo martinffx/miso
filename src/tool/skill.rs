@@ -3,6 +3,7 @@ use crate::skills::{SkillCatalog, read_skill_source, split_frontmatter};
 use crate::tool::context::ToolOrigin;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
+    ToolScope,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,6 +36,7 @@ impl SkillTool {
                     json!(available)
                 ),
                 eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
                 parameters: json!({"type":"object", "additionalProperties":false, "properties":{
                     "name":{"type":"string","minLength":1}, "arguments":{"type":"string"}
                 }, "required":["name"]}),

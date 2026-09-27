@@ -635,6 +635,9 @@ async fn wait_for_snapshot(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
         }
@@ -797,6 +800,9 @@ async fn wait_for_shell_output(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected shell output"),
             Err(_) => panic!("Timed out waiting for shell output"),
         }
@@ -822,6 +828,9 @@ async fn wait_for_approval_batch(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("event channel closed before approval batch"),
             Err(_) => panic!("timed out waiting for approval batch"),
         }
@@ -846,6 +855,9 @@ async fn next_snapshot(event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected snapshot"),
             Err(_) => panic!("Timed out waiting for expected snapshot"),
         }
@@ -882,6 +894,9 @@ async fn wait_for_error(
                 | AgentEvent::UserTurnsRestored { .. }
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected error"),
             Err(_) => panic!("Timed out waiting for expected agent error"),
         }
@@ -913,6 +928,9 @@ async fn wait_for_mode_changed(
                 | AgentEvent::Question(_),
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected mode change"),
             Err(_) => panic!("Timed out waiting for mode change"),
         }
@@ -942,6 +960,9 @@ async fn wait_for_submission_accepted(
                 panic!("unexpected User Turn event before submission acceptance")
             }
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("event channel closed before submission acceptance"),
             Ok(Some(AgentEvent::ApprovalBatch(_))) => {}
             Err(_) => panic!("timed out waiting for submission acceptance"),
@@ -984,6 +1005,9 @@ async fn wait_for_error_and_snapshot(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(_))) => saw_error = true,
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("Event channel closed before expected error and snapshot"),
             Err(_) => panic!("Timed out waiting for error and snapshot"),
         }
@@ -1007,14 +1031,14 @@ async fn wait_for_prompt_count(observations: &ProviderObservations, expected: us
 fn user_turn_text(turn: &Turn) -> Option<String> {
     match turn {
         Turn::User(user) => Some(user.text()),
-        Turn::Assistant(_) | Turn::Summary(_) => None,
+        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
 fn assistant_turn_text(turn: &Turn) -> Option<String> {
     match turn {
         Turn::Assistant(assistant) => Some(assistant.response_text()),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
@@ -1032,7 +1056,7 @@ fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
                 })
                 .collect(),
         ),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
@@ -1042,21 +1066,21 @@ fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str> {
             miso::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
             miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
         }),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
 fn assistant_turn_status(turn: &Turn) -> Option<TurnStatus> {
     match turn {
         Turn::Assistant(assistant) => Some(assistant.status()),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
 fn assistant_turn_ended_at(turn: &Turn) -> Option<Option<chrono::DateTime<Utc>>> {
     match turn {
         Turn::Assistant(assistant) => Some(assistant.ended_at()),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
@@ -1072,7 +1096,7 @@ fn provider_tool_items(turn: &Turn) -> Vec<&miso::agent::types::ToolItem> {
                 }
             })
             .collect(),
-        Turn::User(_) | Turn::Summary(_) => Vec::new(),
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => Vec::new(),
     }
 }
 
@@ -1114,7 +1138,7 @@ fn provider_tools_are_terminal(session: &Session, turn_index: usize, count: usiz
 fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
     match turn {
         Turn::User(user) => Some(user.status()),
-        Turn::Assistant(_) | Turn::Summary(_) => None,
+        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
@@ -5903,6 +5927,9 @@ async fn switching_sessions_drains_old_tools_before_new_session_events_and_work(
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
+            Ok(Some(AgentEvent::SessionEvent { .. })) => {
+                panic!("unexpected scoped event from legacy runner")
+            }
             Ok(None) => panic!("event channel closed before new session completed"),
             Err(_) => panic!("timed out waiting for new session completion"),
         }
@@ -7718,7 +7745,7 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
 async fn registered_runtime_tool_persists_continues_and_replays_after_removal() {
     use miso::tool::{
         GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
-        ToolRegistry,
+        ToolRegistry, ToolScope,
     };
     struct RuntimeTool {
         definition: ToolDefinition,
@@ -7753,6 +7780,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
                 description: "lookup".into(),
                 parameters: serde_json::json!({"type":"object"}),
                 eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
             },
             executions: executions.clone(),
         }))
@@ -7888,7 +7916,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
 async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work() {
     use miso::tool::{
         GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-        ToolOutput, ToolRegistry,
+        ToolOutput, ToolRegistry, ToolScope,
     };
     use serde_json::json;
     struct RuntimeAction {
@@ -7952,6 +7980,7 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
                     description: "runtime approval".into(),
                     parameters: json!({"type":"object","required":["index"]}),
                     eligibility: ToolEligibility::AllModes,
+                    scope: ToolScope::AllSessions,
                 },
                 last_gate: last_gate.clone(),
                 finish_ready: finish_ready.clone(),

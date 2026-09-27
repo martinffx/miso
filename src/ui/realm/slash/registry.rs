@@ -1,6 +1,6 @@
 use super::parser::{ParsedSlash, SlashInvocation, parse};
 
-const BUILTIN_COMMANDS: [SlashCommand; 6] = [
+const BUILTIN_COMMANDS: [SlashCommand; 7] = [
     SlashCommand {
         id: SlashCommandId::Help,
         name: "help",
@@ -49,10 +49,19 @@ const BUILTIN_COMMANDS: [SlashCommand; 6] = [
         source: SlashCommandSource::Builtin,
         available_while_streaming: true,
     },
+    SlashCommand {
+        id: SlashCommandId::Agents,
+        name: "agents",
+        aliases: &[],
+        description: "Inspect child agents",
+        source: SlashCommandSource::Builtin,
+        available_while_streaming: true,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlashCommandId {
+    Agents,
     Help,
     Clear,
     Quit,
@@ -233,7 +242,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             names,
-            vec!["help", "clear", "quit", "model", "theme", "mode"]
+            vec!["help", "clear", "quit", "model", "theme", "mode", "agents"]
         );
     }
 

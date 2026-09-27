@@ -132,6 +132,7 @@ enum OpenAiCredentials {
 }
 
 struct OAuthSession {
+    generation: u64,
     auth_path: PathBuf,
     access: SecretValue,
     refresh: SecretValue,
@@ -151,6 +152,18 @@ impl OpenAiProvider {
             None,
             None,
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_api_key_at(
+        api_key: SecretValue,
+        endpoint: String,
+    ) -> Result<Self, ProviderError> {
+        let mut provider = Self::for_api_key(api_key)?;
+        let mut policy = responses_policy(OpenAiBackend::PublicApi);
+        policy.responses_url = Box::leak(endpoint.into_boxed_str());
+        provider.responses_client = ResponsesClient::new(policy);
+        Ok(provider)
     }
 
     pub fn for_oauth(
@@ -215,6 +228,7 @@ impl OpenAiProvider {
                 })?;
                 let client = build_client(bearer_token.expose_secret(), Some(&account_id))?;
                 OpenAiCredentials::OAuth(Arc::new(Mutex::new(OAuthSession {
+                    generation: 0,
                     auth_path,
                     access: bearer_token,
                     refresh,
@@ -250,11 +264,33 @@ impl OAuthSession {
         self.refresh_with(now_ms).await
     }
 
-    async fn force_refresh(&mut self) -> Result<(), ProviderError> {
+    async fn refresh_if_current(&mut self, generation: u64) -> Result<(), ProviderError> {
         let now_ms = openai_oauth::current_time_ms().map_err(|err| {
             ProviderError::Credential(format!("OpenAI OAuth refresh failed: {err}"))
         })?;
-        self.refresh_with(now_ms).await
+        self.refresh_if_current_with(generation, now_ms, |refresh_token| {
+            let refresh_token = refresh_token.to_string();
+            async move { openai_oauth::refresh_access_token(&refresh_token).await }
+        })
+        .await
+    }
+
+    async fn refresh_if_current_with<F, Fut>(
+        &mut self,
+        generation: u64,
+        now_ms: u64,
+        refresh_tokens: F,
+    ) -> Result<(), ProviderError>
+    where
+        F: FnOnce(&str) -> Fut,
+        Fut: std::future::Future<
+                Output = Result<openai_oauth::RefreshTokenResponse, crate::auth::AuthError>,
+            >,
+    {
+        if self.generation != generation {
+            return Ok(());
+        }
+        self.refresh_with_tokens(now_ms, refresh_tokens).await
     }
 
     async fn refresh_with(&mut self, now_ms: u64) -> Result<(), ProviderError> {
@@ -296,6 +332,7 @@ impl OAuthSession {
         self.refresh = refreshed.refresh;
         self.expires = refreshed.expires;
         self.account_id = refreshed.account_id;
+        self.generation += 1;
         Ok(())
     }
 }
@@ -553,17 +590,13 @@ impl Provider for OpenAiProvider {
                     }
                 }
                 OpenAiCredentials::OAuth(session) => {
-                    // The agent loop currently drives one active provider
-                    // stream at a time, so we only serialize refresh state.
-                    // If provider usage becomes concurrent, revisit this 401
-                    // retry path before widening the mutex scope.
-                    let first_client = {
+                    let (first_client, generation) = {
                         let mut session = session.lock().await;
                         if let Err(err) = session.refresh_if_needed().await {
                             return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]))
                                 as Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
                         }
-                        session.client()
+                        (session.client(), session.generation)
                     };
 
                     let first_response = match responses_client
@@ -582,7 +615,7 @@ impl Provider for OpenAiProvider {
                     } else {
                         let retry_client = {
                             let mut session = session.lock().await;
-                            if let Err(err) = session.force_refresh().await {
+                            if let Err(err) = session.refresh_if_current(generation).await {
                                 return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
                                     err,
                                 )]))
@@ -787,11 +820,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_unauthorized_streams_reuse_new_credentials_and_retry_only_once() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::header};
+        for retry_status in [200, 401] {
+            let server = MockServer::start().await;
+            let (started, mut requests) = tokio::sync::mpsc::unbounded_channel();
+            Mock::given(header("authorization", "Bearer access"))
+                .respond_with(move |_: &wiremock::Request| {
+                    started.send(()).unwrap();
+                    ResponseTemplate::new(401).set_delay(Duration::from_millis(200))
+                })
+                .expect(2)
+                .mount(&server)
+                .await;
+            Mock::given(header("authorization", "Bearer new"))
+                .respond_with(
+                    ResponseTemplate::new(retry_status).set_body_string(
+                        "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+                    ),
+                )
+                .expect(2)
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut provider = OpenAiProvider::for_oauth(
+                secret("access"),
+                secret("refresh"),
+                u64::MAX,
+                "acct".into(),
+                dir.path().join("auth.json"),
+            )
+            .unwrap();
+            let mut policy = responses_policy(OpenAiBackend::ChatGptCodex);
+            policy.responses_url = Box::leak(server.uri().into_boxed_str());
+            provider.responses_client = ResponsesClient::new(policy);
+            let OpenAiCredentials::OAuth(session) = &provider.credentials else {
+                panic!("expected OAuth")
+            };
+            let projection = PromptProjection::new(SystemContext::from_prompt_body(""), vec![]);
+            let settings = CallSettings::default();
+            let refresh = async {
+                // Both HTTP requests must progress before either receives a response.
+                requests.recv().await.unwrap();
+                requests.recv().await.unwrap();
+                let mut state = session.lock().await;
+                state
+                    .refresh_with_tokens(openai_oauth::current_time_ms().unwrap(), |_| async {
+                        Ok(openai_oauth::RefreshTokenResponse {
+                            access_token: "new".into(),
+                            refresh_token: Some("rotated".into()),
+                            expires_in: Some(3600),
+                            id_token: None,
+                        })
+                    })
+                    .await
+                    .unwrap();
+            };
+            let (mut first, mut second, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    provider.stream(Uuid::new_v4(), &projection, &settings),
+                    provider.stream(Uuid::new_v4(), &projection, &settings),
+                    refresh
+                )
+            })
+            .await
+            .expect("provider calls must remain concurrent");
+            assert!(
+                session.try_lock().is_ok(),
+                "returned streams must not hold the refresh mutex"
+            );
+            for events in [&mut first, &mut second] {
+                if retry_status == 200 {
+                    assert!(matches!(
+                        events.next().await,
+                        Some(ProviderEvent::Done { .. })
+                    ));
+                } else {
+                    assert!(matches!(
+                        events.next().await,
+                        Some(ProviderEvent::Error(ProviderError::Api {
+                            status_code: Some(401),
+                            ..
+                        }))
+                    ));
+                }
+                assert!(events.next().await.is_none());
+            }
+            assert_eq!(session.lock().await.generation, 1);
+            server.verify().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_unauthorized_requests_refresh_each_generation_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = OpenAiProvider::for_oauth(
+            secret("access"),
+            secret("refresh"),
+            u64::MAX,
+            "acct".into(),
+            dir.path().join("auth.json"),
+        )
+        .unwrap();
+        let OpenAiCredentials::OAuth(session) = provider.credentials else {
+            panic!("expected OAuth")
+        };
+        let refreshes = std::sync::atomic::AtomicUsize::new(0);
+        let retry = || async {
+            session
+                .lock()
+                .await
+                .refresh_if_current_with(0, 1_000, |_| async {
+                    refreshes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::task::yield_now().await;
+                    Ok(openai_oauth::RefreshTokenResponse {
+                        access_token: "new".into(),
+                        refresh_token: Some("rotated".into()),
+                        expires_in: Some(3600),
+                        id_token: None,
+                    })
+                })
+                .await
+                .unwrap();
+        };
+        tokio::join!(retry(), retry(), retry());
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(session.lock().await.generation, 1);
+    }
+
+    #[tokio::test]
     async fn oauth_session_refresh_updates_credentials_before_requests() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
         let initial_client = build_client("old-access", Some("acct-1")).unwrap();
         let mut session = OAuthSession {
+            generation: 0,
             auth_path: path,
             access: secret("old-access"),
             refresh: secret("old-refresh"),
@@ -830,6 +993,7 @@ mod tests {
         let path = dir.path().join("auth.json");
         let initial_client = build_client("fresh-access", Some("acct-1")).unwrap();
         let mut session = OAuthSession {
+            generation: 0,
             auth_path: path,
             access: secret("fresh-access"),
             refresh: secret("fresh-refresh"),

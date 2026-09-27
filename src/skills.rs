@@ -10,12 +10,35 @@ use std::path::{Path, PathBuf};
 pub struct SkillMetadata {
     pub name: String,
     pub description: String,
-    #[serde(default = "default_user_invocable", rename = "user-invocable")]
+    #[serde(
+        default = "default_user_invocable",
+        rename = "user-invocable",
+        deserialize_with = "deserialize_bool"
+    )]
     pub user_invocable: bool,
-    #[serde(default, rename = "disable-model-invocation")]
+    #[serde(
+        default,
+        rename = "disable-model-invocation",
+        deserialize_with = "deserialize_bool"
+    )]
     pub disable_model_invocation: bool,
     #[serde(default, rename = "argument-hint")]
     pub argument_hint: Option<String>,
+}
+
+// Typed YAML coercion accepts quoted strings; skill flags require actual booleans.
+fn deserialize_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    struct BoolVisitor;
+    impl serde::de::Visitor<'_> for BoolVisitor {
+        type Value = bool;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a boolean")
+        }
+        fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<bool, E> {
+            Ok(value)
+        }
+    }
+    deserializer.deserialize_any(BoolVisitor)
 }
 
 fn default_user_invocable() -> bool {
@@ -200,7 +223,7 @@ pub(crate) fn valid_skill_name(name: &str) -> bool {
 
 fn parse_metadata(yaml: &str, directory_name: &str) -> Result<SkillMetadata, String> {
     let metadata: SkillMetadata =
-        serde_yaml_ng::from_str(yaml).map_err(|e| format!("invalid skill metadata: {e}"))?;
+        serde_saphyr::from_str(yaml).map_err(|e| format!("invalid skill metadata: {e}"))?;
     if !valid_skill_name(&metadata.name) || metadata.name != directory_name {
         return Err("skill name must match its directory and use 1–64 lowercase letters, digits, or single hyphens".into());
     }
@@ -235,30 +258,48 @@ pub(crate) struct SkillLoadError {
 }
 
 pub(crate) fn read_skill_source(base: &Path, max_bytes: usize) -> Result<String, SkillLoadError> {
+    read_bounded_regular_file(&base.join("SKILL.md"), max_bytes, true)
+}
+
+/// Reads a bounded, regular-file source without waiting for a writer (FIFOs are
+/// rejected immediately rather than blocking the caller). When `follow_symlinks`
+/// is false, a symlinked path is refused rather than followed, for sources that
+/// may come from untrusted, repo-controlled input.
+pub(crate) fn read_bounded_regular_file(
+    path: &Path,
+    max_bytes: usize,
+    follow_symlinks: bool,
+) -> Result<String, SkillLoadError> {
     let io_error = |error: std::io::Error| SkillLoadError {
         code: if error.kind() == std::io::ErrorKind::NotFound {
             "not_found"
         } else {
             "io"
         },
-        message: format!("failed to read SKILL.md: {error}"),
+        message: format!("failed to read {}: {error}", path.display()),
     };
-    // A replaced SKILL.md may be a FIFO; inspect its opened descriptor without blocking.
+    let mut open_flags = libc::O_NONBLOCK;
+    if !follow_symlinks {
+        open_flags |= libc::O_NOFOLLOW;
+    }
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(base.join("SKILL.md"))
+        .custom_flags(open_flags)
+        .open(path)
         .map_err(io_error)?;
     let metadata = file.metadata().map_err(io_error)?;
     if !metadata.is_file() {
         return Err(SkillLoadError {
             code: "not_a_file",
-            message: "SKILL.md must be a regular file".into(),
+            message: format!("{} must be a regular file", path.display()),
         });
     }
     let too_large = || SkillLoadError {
         code: "too_large",
-        message: format!("SKILL.md exceeds the {max_bytes}-byte source limit"),
+        message: format!(
+            "{} exceeds the {max_bytes}-byte source limit",
+            path.display()
+        ),
     };
     if metadata.len() > max_bytes as u64 {
         return Err(too_large());
@@ -272,7 +313,7 @@ pub(crate) fn read_skill_source(base: &Path, max_bytes: usize) -> Result<String,
     }
     String::from_utf8(bytes).map_err(|_| SkillLoadError {
         code: "invalid_utf8",
-        message: "SKILL.md must be UTF-8 text".into(),
+        message: format!("{} must be UTF-8 text", path.display()),
     })
 }
 
@@ -414,6 +455,31 @@ mod tests {
             "[not: metadata".into(),
         ] {
             assert!(parse_metadata(&yaml, "review").is_err(), "{yaml}");
+        }
+    }
+
+    #[test]
+    fn yaml_frontmatter_keeps_multiline_and_extension_metadata_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".agents/skills/review");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("SKILL.md");
+        let source = "---\nname: review\ndescription: |\n  Review code.\n  Explain findings.\nargument-hint: files\nextension: [one, two]\n---\nBody";
+        fs::write(&path, source).unwrap();
+        let catalog = SkillCatalog::discover(None, dir.path(), None, &ToolLimits::default());
+        assert_eq!(
+            catalog.get("review").unwrap().metadata().description,
+            "Review code.\nExplain findings.\n"
+        );
+        for invalid in [
+            source.replace("name: review", "name: review\nname: review"),
+            source.replace("extension: [one, two]", "extension: ["),
+            source.replace("name: review", "name: Reviewer"),
+        ] {
+            fs::write(&path, invalid).unwrap();
+            let catalog = SkillCatalog::discover(None, dir.path(), None, &ToolLimits::default());
+            assert!(catalog.get("review").is_none());
+            assert_eq!(catalog.diagnostics().len(), 1);
         }
     }
 

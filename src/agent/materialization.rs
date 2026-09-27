@@ -1,4 +1,4 @@
-use crate::agent::file_reference::{ParsedFileReference, parse_file_references};
+use crate::agent::file_reference::{ParsedFileReference, parse_file_references_with_catalog};
 use crate::agent::protocol::{PreparationFailure as ProtocolFailure, PreparationFailureReason};
 use crate::agent::types::{ItemId, ToolItem, ToolItemStatus, TurnId, UserTurn};
 use crate::config::ToolLimits;
@@ -57,11 +57,22 @@ impl MaterializationCoordinator {
         self.turn_id
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare(
         &mut self,
         turn: &UserTurn,
         registry: &ToolRegistry,
         limits: &ToolLimits,
+    ) -> MaterializationUpdate {
+        self.prepare_with_catalog(turn, registry, limits, None)
+    }
+
+    pub(crate) fn prepare_with_catalog(
+        &mut self,
+        turn: &UserTurn,
+        registry: &ToolRegistry,
+        limits: &ToolLimits,
+        catalog: Option<&crate::agent::definitions::AgentCatalog>,
     ) -> MaterializationUpdate {
         debug_assert_eq!(turn.id, self.turn_id);
         self.max_output_bytes = limits.materialization_output_bytes;
@@ -109,7 +120,7 @@ impl MaterializationCoordinator {
                     }
                 }
             }
-            for parsed in parse_file_references(&item.text) {
+            for parsed in parse_file_references_with_catalog(&item.text, catalog) {
                 let sequence = self.next_sequence;
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 match parsed {
@@ -341,6 +352,24 @@ mod tests {
     use tempfile::tempdir;
     use uuid::Uuid;
 
+    #[test]
+    fn agent_mentions_schedule_no_read_and_preserve_assignment_text() {
+        let turn = user_turn(&["Ask @general to review this naturally"]);
+        let mut coordinator = MaterializationCoordinator::new(turn.id);
+        let update = coordinator.prepare_with_catalog(
+            &turn,
+            &ToolRegistry::default(),
+            &ToolLimits::default(),
+            Some(&crate::agent::definitions::AgentCatalog::default()),
+        );
+        assert!(update.invocations.is_empty());
+        assert_eq!(
+            update.outcome,
+            Some(MaterializationOutcome::Ready(Vec::new()))
+        );
+        assert_eq!(turn.items[0].text, "Ask @general to review this naturally");
+    }
+
     fn test_result(result: Result<ToolOutput, ToolFailure>) -> ToolResult {
         ToolResult::from_execution(result.map_err(Into::into), false)
     }
@@ -438,6 +467,40 @@ mod tests {
             )))
             .unwrap();
         registry
+    }
+
+    #[test]
+    fn skill_preparation_distinguishes_agent_mentions_from_explicit_files() {
+        let workspace = tempdir().unwrap();
+        std::fs::write(workspace.path().join("general"), "explicit file").unwrap();
+        let registry = skill_registry(workspace.path());
+        let turn = skill_turn(&["/review @general @./general"]);
+        let mut coordinator = MaterializationCoordinator::new(turn.id);
+        let catalog = crate::agent::definitions::AgentCatalog::default();
+        let update = coordinator.prepare_with_catalog(&turn, &registry, &limits(2), Some(&catalog));
+        assert_eq!(
+            update.invocations.len(),
+            2,
+            "only the skill and explicit file consume budget"
+        );
+        let started = started_items(update.invocations);
+        assert!(
+            coordinator
+                .settle(started[&0], test_result(Ok("instructions".into())))
+                .is_none()
+        );
+        let Some(MaterializationOutcome::Ready(items)) =
+            coordinator.settle(started[&1], test_result(Ok("explicit file".into())))
+        else {
+            panic!("skill and explicit file should prepare successfully");
+        };
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["skill", "read"]
+        );
     }
 
     #[test]

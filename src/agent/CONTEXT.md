@@ -8,6 +8,18 @@ This context defines the language for the Agent-owned session model: durable ses
 The runtime boundary that owns the active Session and advances it in response to user input and provider output.
 _Avoid_: UI, product.
 
+**Agent Definition**:
+A startup-loaded name, description, prompt, optional identity color, and settings overrides used to launch a child. YAML frontmatter can supply the name; otherwise the filename supplies it. Built-in `general` inherits the delegating agent's settings.
+_Avoid_: Session, live configuration.
+
+**Subagent Run**:
+One child Session executing one assignment, with a durable outcome and inspectable history. It cannot delegate or resume execution after recovery.
+_Avoid_: Parent Session, background shell task.
+
+**Delegating Session**:
+The root Session that launched a Subagent Run. This relationship is distinct from compaction's Parent Session.
+_Avoid_: Parent Session when referring to delegation ownership.
+
 **Session**:
 A durable conversation context owned by the Agent.
 _Avoid_: Transcript, in-memory state only.
@@ -170,6 +182,11 @@ _Avoid_: Turn, Item.
 
 ## Operational Rules
 
+- Subagent Runs inherit a launch-time settings snapshot and constrained tools, with fresh context and a non-human assignment. They share tool admission with the root but cannot delegate or use the interactive `question` tool.
+- Persist terminal child outcomes before importing a Delegated Result Turn into the Delegating Session. Child identity deduplicates delivery; attribution remains distinct from human Steering and System Context.
+- Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
+- Completed and failed runs wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
+- Recovery reconciles child results, marks unfinished children interrupted, and never resumes their execution. Root switching and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
 - A Session owns its current Checklist. The `todo` tool replaces the whole list;
   the Agent saves the accepted replacement with the successful Tool result before
   publishing it. Failed, cancelled, and interrupted outcomes preserve the list.
@@ -194,6 +211,7 @@ _Avoid_: Turn, Item.
 - Tool execution uses one registry, gate, and terminal result. Calls without approval requirements can run during Provider streaming and batch review. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and do not join Provider approval batches.
 - Every stored Tool Item requires `miso-tool-v1`, even when unfinished. Incompatible records fail loading without migration or deletion; valid results remain usable without a registered implementation.
+- A Session Record carries no format version. A binary built without Subagent Run support silently ignores an unknown `delegation` field rather than rejecting the record, so pointing such a binary at a Session Store containing child records risks resuming one as a root Session.
 - `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
 
 Skill body deduplication belongs to Prompt Projection: compare the latest successful

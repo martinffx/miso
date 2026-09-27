@@ -1,0 +1,659 @@
+{
+  "feature": "tool-subagent",
+  "spec": "docs/specs/2026-09-25-tool-subagent/design.md",
+  "goal": "Add asynchronous, inspectable subagent runs with constrained inherited settings, shared tool admission, durable attributed results, and agent-specific approval and cancellation routing.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Definitions and durable state",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Add delegation metadata and attributed results",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Domain language, Data model and recovery",
+            "Existing Session and AssistantTurn lifecycle in src/agent/types.rs",
+            "Approved discussion: retain existing turn names; completed means normal execution, not assignment success; failures and cancellations retain incomplete response text"
+          ],
+          "description": "Keep UserTurn, AssistantTurn, and SummaryTurn; do not rename AssistantTurn or introduce a Delegation Turn. Represent child identity using its Session UUID, delegating Session, originating spawn tool call, selected definition, plain-text assignment, label, and run outcome. Store assignments with explicit non-human provenance in delegation metadata. Represent parent-visible child results as attributed AssistantTurns with separate pending/submitting/accepted delivery state. Imported results contain the outcome and final response, or the error and available response text marked incomplete on failure; cancelled outcomes retain incomplete text for the next explicit parent prompt. Keep run outcomes separate from AssistantTurn lifecycle status. Imported turns must never become the parent's active turn, continuation, or interruption target. Deduplicate results by child ID. Absent metadata preserves legacy root and locally authored turn behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Round-trip delegation, attribution, outcome, and delivery metadata",
+              "Deserialize legacy Sessions without delegation or attribution fields",
+              "Deduplicate repeated results from one child",
+              "Imported results do not change active-turn detection, continuation, or interruption",
+              "Completed runs can report inability to solve the assignment; failed and cancelled runs retain incomplete text"
+            ],
+            "acceptance": [
+              "Existing turn names remain unchanged",
+              "Assignment and result origin survive persistence",
+              "Run status describes execution rather than judging task success"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Persist and recover child Sessions",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Existing atomic SessionStore checkpoints and SessionRuntime recovery",
+            "T1 delegation metadata and result identity",
+            "design.md: US-6 and Data model and recovery"
+          ],
+          "description": "Persist child delegation metadata, committed history, and terminal outcome using existing checkpoint semantics. Add child lookup by delegating Session. Exclude child records from ordinary root listing and latest/continue selection; reject direct resume and runtime activation of children while allowing inspection. Mark unfinished children interrupted on recovery without starting inference or tools. Preserve committed terminal outcomes and legacy root records.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/session_store.rs",
+              "src/agent/session_runtime.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Legacy roots remain loadable and eligible for continue",
+              "Child records can be retrieved for inspection but never selected as roots",
+              "Direct child resume and runtime activation are rejected",
+              "Recovery marks unfinished children interrupted without inference or tool execution",
+              "Repeated recovery preserves committed history and terminal outcomes"
+            ],
+            "acceptance": [
+              "No child automatically restarts",
+              "Existing private atomic storage guarantees remain in effect"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Load agent definitions and configuration",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Configuration and definition files",
+            "Existing Config validation, config path resolution, and prompt loading conventions"
+          ],
+          "description": "Create a startup-loaded definition catalog with built-in general. Load direct Markdown files from agents/ beside the resolved miso.toml and .miso/agents/ in the workspace; workspace overrides personal, and either can override general. Use filename names, required description and nonempty prompt body, optional provider/model/reasoning_effort/tools fields, and require model when provider is overridden. Parse TOML +++ and YAML --- frontmatter through one validated schema using existing toml and serde-saphyr for YAML. Invalid files emit per-file diagnostics and retain valid lower-priority definitions. Add positive agents.max_concurrent defaulting to 4; set positive tools.limits.concurrent_tools default to 128 and retain calls_per_turn at 32. Load once, without live reload or another harness's schema.",
+          "files": {
+            "create": [
+              "src/agent/definitions.rs"
+            ],
+            "modify": [
+              "src/agent/mod.rs",
+              "src/config.rs",
+              "Cargo.toml",
+              "Cargo.lock"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Equivalent valid TOML and YAML definitions yield the same settings",
+              "Reject missing description/body and invalid provider/model/effort fields with per-file diagnostics",
+              "Validate built-in, personal, and workspace precedence including invalid override fallback",
+              "Missing directories preserve built-in general",
+              "Validate default limits and reject zero values"
+            ],
+            "acceptance": [
+              "Definition loading does not prevent startup because of an invalid individual file",
+              "Both formats share schema and validation",
+              "Only the approved YAML dependency is added"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Resolve child settings and allowed tools",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "T3 definition catalog",
+            "Parent runtime settings, loaded instructions, and eligible ToolRegistry entries at launch",
+            "Existing PromptMode and SystemContext behavior"
+          ],
+          "description": "Resolve effective child settings deterministically outside IO. Built-in general inherits provider, model, reasoning effort, Mode prompt, tools, and loaded instructions. Custom settings override only supplied values; a custom prompt replaces the Mode prompt while retaining instructions and the inherited execution restrictions, including Plan Mode. Snapshot inheritance at launch. Build child registries from the intersection of parent-allowed tools and an optional child allowlist, always removing spawn_agent and stop_agent. Children receive fresh conversation context, not parent history.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/definitions.rs",
+              "src/tool/catalog.rs",
+              "src/prompt.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "General inherits every specified setting",
+              "Custom prompt and partial settings overrides preserve omitted settings and instructions",
+              "Parent Plan Mode restrictions survive custom prompts",
+              "Empty and restricted allowlists cannot expand access",
+              "Delegation tools remain absent even when explicitly allowlisted",
+              "Later parent settings changes do not affect launched children"
+            ],
+            "acceptance": [
+              "Inheritance and eligibility resolution are deterministic",
+              "No nested delegation or implicit permission widening"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Shared execution",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Share scheduler admission across agents",
+          "depends_on": [],
+          "inputs": [
+            "Existing scheduler gate, ready queue, user-materialization priority, and ToolCancellation semantics",
+            "design.md: Shared admission"
+          ],
+          "description": "Share execution capacity and exclusive mutation resource keys across root and child schedulers while leaving invocation tracking and approval handling local. Reserve capacity and mutation targets together, release after execution cleanup, and wake other schedulers when resources become available. Preserve priority for user-requested reads and existing atomic mutation commit boundaries. Approval waits hold neither execution capacity nor mutation targets. All tools, including spawn and stop, use normal admission; direct UI cancellation bypasses tool capacity.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/tool/scheduler.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Shared execution count respects limits of one and 128 across multiple schedulers",
+              "Same-target file mutations never overlap across agents while distinct targets can run concurrently",
+              "Approval waits hold no capacity or resource reservation",
+              "Waiting cancellation releases resources and prevents execution",
+              "Completion and cancellation wake eligible work in other schedulers",
+              "User-requested reads retain priority and committing mutations drain safely"
+            ],
+            "acceptance": [
+              "Admission is shared without replacing local schedulers",
+              "Capacity and resource reservations do not leak"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Share providers and make OAuth refresh concurrency-safe",
+          "depends_on": [],
+          "inputs": [
+            "Existing provider factory, Provider trait, and credential resolution",
+            "OpenAiProvider OAuth mutex and unauthorized-response retry path",
+            "design.md: Provider reuse"
+          ],
+          "description": "Reuse provider instances by configured provider identity, including shared OAuth state. Resolve alternate-provider credentials lazily through the existing auth boundary; unavailable or invalid credentials fail launch with no parent-provider fallback. Support shared provider ownership without adding a new inference protocol. Recognize credential refresh performed by another concurrent request: stale unauthorized responses reuse newer credentials rather than rotating again. Keep provider streams concurrent and preserve bounded retry behavior.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/provider/factory.rs",
+              "src/provider/trait_def.rs",
+              "src/provider/openai.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Same-provider callers share one provider and OAuth state",
+              "Alternate-provider resolution is lazy and failures never fall back",
+              "Concurrent unauthorized responses trigger only the necessary refresh",
+              "Stale failures reuse the newer credential generation",
+              "Repeated unauthorized responses obey the existing retry bound",
+              "Independent streams remain concurrent"
+            ],
+            "acceptance": [
+              "Existing credential source precedence is retained",
+              "Refresh synchronization does not serialize entire provider streams"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Support one-assignment child execution",
+          "depends_on": [
+            "T1",
+            "T4",
+            "T5",
+            "T6"
+          ],
+          "inputs": [
+            "Existing long-lived agent loop and provider projection",
+            "T1 assignment metadata and outcomes",
+            "T4 effective child settings and registry",
+            "T5 shared admission and T6 provider reuse"
+          ],
+          "description": "Run child assignments through the existing agent loop with fresh Sessions and a one-assignment terminal lifecycle. Start from persisted plain-text assignment metadata with non-human origin; do not route assignments through human file-reference materialization or copy parent history. Project assignments as attributed input data using available provider roles, never system instructions. Retain ordinary tool continuations and approvals, then exit after normal completion, failure, or cancellation. Capture the final response on completion and the error plus available response text marked incomplete on failure. A normal answer saying the assignment could not be solved is still completed. Preserve interrupted recovery without rerunning work.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/projection.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Child starts with only its assignment, effective prompt, and applicable instructions",
+              "Assignment @ references do not cause automatic reads",
+              "Normal child tool continuations and approval waits complete through the existing loop",
+              "Child exits after normal completion including an unsuccessful answer",
+              "Failures before and after streaming produce failed outcomes with available incomplete text",
+              "Cancellation terminates the child and drains committing tools"
+            ],
+            "acceptance": [
+              "One child has one assignment and no follow-up or resume behavior",
+              "There is no separate child inference engine"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Coordinate child ownership and lifecycle",
+          "depends_on": [
+            "T2",
+            "T7"
+          ],
+          "inputs": [
+            "design.md: Root-owned coordinator and US-2 through US-4",
+            "T2 durable child records",
+            "T7 one-assignment runner"
+          ],
+          "description": "Add a root-owned coordinator for child IDs, capacity reservations, runtime tasks, command handles, and outcomes, exposing a narrow handle to tools. Validate and persist startup before child model calls. Reserve at most agents.max_concurrent children, excluding the root, and fail excess launches rather than queueing. Roll back failed launches and release capacity after cleanup. Target stops by owned child ID; terminal stops are idempotent and unknown or foreign IDs fail. Root cancellation, new/clear/switch, and shutdown cancel and drain outgoing children. Child events and outcomes retain their original delegating Session and never enter another active Session. Viewing an agent has no execution effect.",
+          "files": {
+            "create": [
+              "src/agent/subagents.rs"
+            ],
+            "modify": [
+              "src/agent/mod.rs",
+              "src/agent/protocol.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Four concurrent launches succeed and the fifth fails clearly",
+              "Concurrent startup reservations cannot exceed capacity",
+              "Validation or persistence failure releases reservations with no running orphan",
+              "Targeted stop affects only the owned child and terminal stop is idempotent",
+              "Unknown and foreign IDs are rejected",
+              "Root cancellation, Session transitions, and shutdown drain all outgoing work",
+              "Late outcomes retain original ownership"
+            ],
+            "acceptance": [
+              "Successful registration precedes child inference",
+              "No child task outlives root shutdown or escapes lifecycle cleanup"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Register spawn and stop tools",
+          "depends_on": [
+            "T4",
+            "T8"
+          ],
+          "inputs": [
+            "Existing Tool implementation, schema, gate, and common error conventions",
+            "design.md: Model-facing tools",
+            "T8 narrow coordinator handle"
+          ],
+          "description": "Register spawn_agent({agent?, description, prompt}) returning {agent_id, agent} and stop_agent({agent_id}) returning {agent_id, status}. Default agent to general; advertise catalog names and descriptions through spawn. Prompt is the assignment, not a system-prompt override. Disallow per-call provider, model, definition-prompt, and tool-policy overrides. Return spawn's immutable receipt after successful registration without awaiting the answer. Stop requests cancellation and returns current status without awaiting cleanup. Both tools use ordinary execution admission and common errors; neither appears in child registries.",
+          "files": {
+            "create": [
+              "src/agent/tools/subagent.rs"
+            ],
+            "modify": [
+              "src/agent/tools/mod.rs",
+              "src/agent/loop_task.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Spawn receipt arrives before the child answer and remains unchanged afterward",
+              "Validate schemas, default general, unknown definitions, unavailable credentials, and capacity errors",
+              "Stop returns current or terminal status without waiting for cleanup",
+              "Spawn and stop respect shared tool admission including saturation",
+              "Child registries never advertise or execute delegation tools"
+            ],
+            "acceptance": [
+              "Tools follow the shared contract and add no wait or polling interface",
+              "Launch errors leave no orphaned work"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Parent delivery and interaction",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Deliver durable child outcomes to the parent",
+          "depends_on": [
+            "T2",
+            "T8",
+            "T9"
+          ],
+          "inputs": [
+            "T1 attributed result and delivery state",
+            "T2 durable records and T8 terminal outcomes",
+            "Existing first-provider-event acceptance boundary and human steering behavior",
+            "Approved discussion: cancelled outcomes wait for the next explicit prompt"
+          ],
+          "description": "Persist each child outcome before waking the parent and deliver it once as an attributed AssistantTurn containing the outcome and final answer, or error plus incomplete response. An idle parent wakes for natural completion/failure; a busy parent consumes results at its next safe model-call boundary without treating them as human steering or interrupting its stream. Project child output as attributed input data through existing provider roles, not system instructions. Track pending/submitting/accepted delivery at the first-provider-event boundary; pre-acceptance failure retains input without a tight automatic retry loop. Cancelled outcomes remain for the next explicit parent prompt without automatic wake-up. Root cancellation also suppresses already-queued wake-ups. Reconcile terminal child records with missing parent results on recovery and deduplicate by child ID. Results remain attached to their originating delegating Session, and the launch receipt is never rewritten.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/projection.rs",
+              "src/agent/session_runtime.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Idle parent wakes on natural completion or failure",
+              "Busy parent receives completion at a safe call boundary without stream interruption",
+              "Human prompts and multiple completions coexist without losing order or duplicating input",
+              "Pre-acceptance provider failure retains results without automatic retry spin",
+              "Cancelled outcome appears on the next explicit prompt without waking the parent",
+              "Root cancellation suppresses queued wake-ups across completion races",
+              "Restart reconciles missing results and never appends an existing result twice",
+              "Late outcomes cannot enter another Session and launch receipts remain unchanged"
+            ],
+            "acceptance": [
+              "Durability precedes wake-up and acceptance is explicit",
+              "Attribution survives both storage and provider projection"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Classify agent mentions before file normalization",
+          "depends_on": [
+            "T3",
+            "T4"
+          ],
+          "inputs": [
+            "Existing file-reference parsing, materialization, and completion",
+            "T3 startup-loaded definition catalog",
+            "design.md: US-5"
+          ],
+          "description": "Share known-agent classification between submitted text and completion. Present matching agents before matching files with distinct labels. Exact known @name identifies an agent; @./name explicitly identifies a colliding file, classified before normalization removes ./ for typed and pasted submissions. Agent references trigger no reads and no UI-side launches: the parent formulates the delegated assignment. Keep ordinary file-reference behavior and natural-language delegation requests usable.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/file_reference.rs",
+              "src/agent/materialization.rs",
+              "src/agent/loop_task.rs",
+              "src/ui/realm/file_reference.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/slash/picker.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Known exact agent names are classified before path normalization",
+              "@./name reads a colliding file while @name identifies the agent",
+              "Typed and pasted submissions classify identically",
+              "Matching agents precede distinctly labelled matching files",
+              "Agent references never trigger reads or direct child launches",
+              "Existing file-reference-only parsing and materialization regressions pass"
+            ],
+            "acceptance": [
+              "The UI identifies definitions without deciding assignments",
+              "Classification and completion use the same startup catalog"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Route events and queue approvals by Session",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "Existing AgentEvent protocol, snapshot coalescer, and single approval surface",
+            "design.md: Runtime events and UI isolation"
+          ],
+          "description": "Attribute snapshots, progress, errors, and approval batches to their owning Session. Coalesce snapshots per Session rather than globally; child updates must not feed the root snapshot path. Queue simultaneous approval batches in arrival order with immutable owners. Route decisions and the separate explicit execute command to the owning agent, validating runtime ownership. Approval overlays appear over the current view and restore that view afterward; handle owner cancellation and stale events without losing other batches.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/ui/realm/agent_events.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/components/approval.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Interleaved root and child snapshots coalesce independently",
+              "Progress and errors update only their owning agent",
+              "Simultaneous approval batches retain all owners and arrive in order",
+              "Approval decisions do not execute calls until explicit confirmation",
+              "Owner cancellation removes only its obsolete batch",
+              "Stale events cannot change another active Session",
+              "Closing an approval overlay restores the prior root or child view"
+            ],
+            "acceptance": [
+              "Approvals cannot be routed by whichever agent happens to be viewed",
+              "Root state remains isolated from child snapshots"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Add child navigation and transcript inspection",
+          "depends_on": [
+            "T2",
+            "T12"
+          ],
+          "inputs": [
+            "Existing transcript renderer, picker, Composer controls, and native terminal scrollback",
+            "T2 recoverable child records",
+            "T12 attributed events and approvals",
+            "design.md: US-4 and UI isolation"
+          ],
+          "description": "Add /agents and Down from an empty unlocked parent Composer to open a child picker. Up/Down selects and Enter opens a full scrollable child transcript in a temporary alternate-screen inspector. Left/Right cycles siblings and Esc returns to the root. Child views have no Composer. Provide a labelled stop action with Ctrl-C targeting the viewed child; completed runs remain inspectable. Viewing never changes runtime Session ownership or pauses, resumes, or cancels work. Cache root updates while inspecting and commit accumulated root output exactly once on return. Render assignment and result attribution, resize correctly, and preserve approval overlays and their return views.",
+          "files": {
+            "create": [
+              "src/ui/realm/agents.rs"
+            ],
+            "modify": [
+              "src/ui/realm/mod.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/terminal.rs",
+              "src/ui/realm/projection.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/global_events.rs",
+              "src/ui/realm/slash/registry.rs",
+              "src/ui/realm/slash/dispatch.rs",
+              "src/ui/realm/slash/picker.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Both picker entry points preserve Composer and runtime ownership",
+              "Picker selection, sibling cycling, scrolling, and Esc return work",
+              "Ctrl-C in the inspector targets the viewed child only",
+              "Completed and recovered children remain inspectable without child input",
+              "Resize and approval overlays preserve inspection state",
+              "Root output arriving during inspection is committed once on return",
+              "Native root scrollback is preserved without child output or duplicate root lines"
+            ],
+            "acceptance": [
+              "Inspection reuses the transcript renderer without runtime Session switching",
+              "Child navigation has no execution semantics"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Integration and documentation",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "Wire startup and validate the complete feature",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T8",
+            "T9",
+            "T10",
+            "T11",
+            "T12",
+            "T13"
+          ],
+          "inputs": [
+            "All prior tasks and their focused tests",
+            "Existing scripted-provider and terminal test patterns",
+            "design.md: all user stories and validation",
+            "Approved conversation clarifications captured in T1, T7, and T10"
+          ],
+          "description": "Load definitions once at startup, surface diagnostics, and wire the catalog, shared admission, provider access, and coordinator into the application. Ensure shutdown joins child cleanup and root Session changes cannot consume outgoing child events. Use component tests at coordinator, runtime, and UI command/event boundaries with controlled providers and real temporary storage; retain one focused application wiring integration check without duplicating component assertions. Reuse Tokio channels, select!, JoinSet, and existing CancellationToken integration; do not add custom OS signal handlers, concurrency abstractions, dependencies, or terminal smoke-test infrastructure. Document configuration, both definition formats, inheritance, mentions, navigation, approvals, stopping, recovery, and the agreed outcome semantics. Update the design with the approved clarifications. Keep glossary changes focused on Agent Definition, Subagent Run, Delegating Session, and Viewed Agent; preserve Parent Session for compaction and existing turn names. No nested delegation, automatic worktrees, child follow-ups or messaging, completed-child resumption, polling/wait tools, live definition reload, or background shell-task browser.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "src/app.rs",
+              "README.md",
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "src/ui/CONTEXT.md",
+              "docs/specs/2026-09-25-tool-subagent/design.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Application wiring integration: two-child execution and parent result delivery while root conversation continues",
+              "Coordinator component coverage: capacity through cleanup, targeted stop, shutdown drain, owner approval routing",
+              "Runtime component coverage: durable exactly-once delivery at safe boundaries, cancellation suppresses wake, pre-acceptance failure does not spin, recovery ownership",
+              "UI component coverage: navigation, owned cancellation, approval focus, resize, and duplicate-free root return",
+              "Use deterministic channel/Notify barriers rather than sleeps; timeouts only detect hangs",
+              "cargo fmt --check",
+              "cargo test --locked",
+              "cargo clippy --all-targets --all-features --locked -- -D warnings"
+            ],
+            "acceptance": [
+              "All required design stories and clarified outcomes are covered at the appropriate component boundaries",
+              "Focused tests and full quality gates pass",
+              "Brief manual terminal check uses the existing application without a bespoke harness",
+              "Documentation describes implemented behavior without renaming existing turns"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Viewport and shared YAML follow-up (miso-4hs)",
+      "tasks": [
+        {
+          "id": "T15",
+          "name": "Shared YAML definitions and durable agent colors",
+          "depends_on": [],
+          "inputs": [
+            "Approved 2026-09-26 follow-up design",
+            "Existing component tests and event/render infrastructure"
+          ],
+          "description": "Use YAML-only agent frontmatter and serde-saphyr for both skills and agents, removing serde_yaml_ng. Add optional authoritative case-preserving name with filename fallback and optional validated color (red, blue, green, yellow, purple, orange, pink, cyan). Persist optional color in delegation and result attribution with legacy defaults. Preserve separate skill validation and complete provider results.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent",
+              "src/skills.rs",
+              "Cargo.toml",
+              "Cargo.lock"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Definition/catalog component coverage for name, color, YAML-only, overrides and invalid input",
+              "Skill parser compatibility including multiline/list/malformed/duplicate fields",
+              "Color survives launch, result import and persistence; legacy data loads"
+            ],
+            "acceptance": [
+              "Approved follow-up behavior; no custom signals, concurrency framework or new dependencies; component-level tests"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Agent viewport and compact durable result blocks",
+          "depends_on": [
+            "T15"
+          ],
+          "inputs": [
+            "Approved 2026-09-26 follow-up design",
+            "Existing component tests and event/render infrastructure"
+          ],
+          "description": "Show running child blocks below root output and above Composer: pulsing identity-color dot, padded filled name badge, assignment, latest three rendered content lines without inspector assignment banner. Use existing ticks at 500ms, including idle root. Same identity color across picker, inspector, viewport and scrollback; deterministic name-keyed theme palette fallback. Space in /agents toggles selected running child visibility, Enter inspects. Cap blocks at half available space above Composer, shrink tails evenly before omitting headers and showing +N more agents. Complete green, failed red, canceled/interrupted muted plus outcome label. Replace full imported result UI with compact terminal block of up to three result lines, through existing stable-prefix commit path, including hidden agents. Live tails never commit; retain full provider/durable/inspector answers.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Model/render component coverage for activity tail, visibility, constrained layout, idle ticks and outcomes",
+              "Exactly-once compact scrollback through duplicate delivery, resize, inspection and recovery",
+              "Stable theme identity and explicit colors, complete provider result preserved",
+              "Rendered long headers retain outcome text at ordinary and narrow widths, including wide Unicode text"
+            ],
+            "acceptance": [
+              "Approved follow-up behavior; no custom signals, concurrency framework or new dependencies; component-level tests"
+            ]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Documentation, review and quality gates",
+          "depends_on": [
+            "T15",
+            "T16"
+          ],
+          "inputs": [
+            "Approved 2026-09-26 follow-up design",
+            "Existing component tests and event/render infrastructure"
+          ],
+          "description": "Document implemented YAML schema and viewport terminology. Review combined patch and fix findings. Run full locked tests, formatting, strict Clippy, build and brief actual terminal check. Commit and push code and tracker updates.",
+          "files": {
+            "create": [],
+            "modify": [
+              "README.md",
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "src/ui/CONTEXT.md",
+              "docs/specs/2026-09-25-tool-subagent"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo test --locked",
+              "cargo clippy --all-targets --all-features --locked -- -D warnings",
+              "cargo build --locked",
+              "Brief terminal check without custom harness"
+            ],
+            "acceptance": [
+              "Approved follow-up behavior; no custom signals, concurrency framework or new dependencies; component-level tests"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

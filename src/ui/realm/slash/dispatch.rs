@@ -12,6 +12,7 @@ pub fn dispatch(input: &str) -> Option<SlashOutcome> {
     match recognize(input) {
         RecognizedSlash::Empty => Some(SlashOutcome::OpenPicker(PickerKind::Commands)),
         RecognizedSlash::Command(resolved) => Some(match resolved.command.id {
+            SlashCommandId::Agents => SlashOutcome::OpenPicker(PickerKind::Agents),
             SlashCommandId::Help => SlashOutcome::OpenPicker(PickerKind::Help),
             SlashCommandId::Clear => SlashOutcome::NewSession,
             SlashCommandId::Quit => SlashOutcome::Quit,

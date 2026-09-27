@@ -17,6 +17,7 @@ pub const APPROVAL_THEME_ATTR: &str = "miso.approval.theme";
 
 pub struct ApprovalSurface {
     data: Option<ApprovalBatch>,
+    owner: String,
     selected: usize,
     scroll: u16,
     theme: UiTheme,
@@ -27,6 +28,7 @@ impl ApprovalSurface {
     pub fn new() -> Self {
         Self {
             data: None,
+            owner: String::new(),
             selected: 0,
             scroll: 0,
             theme: default_theme(),
@@ -50,6 +52,12 @@ impl ApprovalSurface {
         };
 
         let mut lines = Vec::new();
+        if !self.owner.is_empty() {
+            lines.push(Line::styled(
+                sanitize_terminal_text(&self.owner),
+                self.theme.primary_bold,
+            ));
+        }
         if !self.warning_consumed
             && data
                 .calls
@@ -155,6 +163,12 @@ impl Component for ApprovalSurface {
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if attr == Attribute::Custom("miso.approval.owner") {
+            if let AttrValue::String(owner) = value {
+                self.owner = owner;
+            }
+            return;
+        }
         if attr == Attribute::Custom(APPROVAL_THEME_ATTR)
             && let AttrValue::String(theme_name) = value
         {
@@ -274,6 +288,23 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
 
         let mut decided = surface(ApprovalDecision::Approved);
         assert_eq!(decided.on(&key(Key::Enter)), Some(UiMsg::ApprovalConfirm));
+    }
+
+    #[test]
+    fn approval_owner_is_visible_and_sanitized() {
+        let mut surface = surface(ApprovalDecision::Awaiting);
+        surface.attr(
+            Attribute::Custom("miso.approval.owner"),
+            AttrValue::String("child \u{1b}[31mreviewer".into()),
+        );
+        let rendered = surface
+            .lines()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("child reviewer"));
+        assert!(!rendered.contains('\u{1b}'));
     }
 
     #[test]

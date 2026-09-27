@@ -44,9 +44,30 @@ impl SessionStore {
         self.project_dir().join(format!("{session_id}.json"))
     }
 
+    /// Children live under their own root's subdirectory rather than flat in the
+    /// project directory, so `children(parent_id)` never has to scan siblings
+    /// belonging to other roots (or other roots' children) to find its own.
+    pub(crate) fn child_session_path(
+        &self,
+        delegating_session_id: Uuid,
+        session_id: Uuid,
+    ) -> PathBuf {
+        self.project_dir()
+            .join(delegating_session_id.to_string())
+            .join("children")
+            .join(format!("{session_id}.json"))
+    }
+
+    fn record_path(&self, record: &SessionRecord) -> PathBuf {
+        match record.session.delegation() {
+            Some(metadata) => self.child_session_path(metadata.delegating_session_id, record.id),
+            None => self.session_path(record.id),
+        }
+    }
+
     pub fn write(&self, record: &SessionRecord) -> Result<(), SessionStoreError> {
         validate_record(record)?;
-        let path = self.session_path(record.id);
+        let path = self.record_path(record);
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("session path has no parent"))?;
@@ -77,28 +98,43 @@ impl SessionStore {
     }
 
     pub fn read(&self, session_id: Uuid) -> Result<SessionRecord, SessionStoreError> {
-        let path = self.session_path(session_id);
+        self.read_at(&self.session_path(session_id), session_id)
+    }
+
+    /// Reads a specific child directly by its own root, without scanning. The
+    /// coordinator already knows its own root id for every lookup it performs.
+    pub(crate) fn read_child(
+        &self,
+        delegating_session_id: Uuid,
+        child_id: Uuid,
+    ) -> Result<SessionRecord, SessionStoreError> {
+        self.read_at(
+            &self.child_session_path(delegating_session_id, child_id),
+            child_id,
+        )
+    }
+
+    fn read_at(
+        &self,
+        path: &std::path::Path,
+        session_id: Uuid,
+    ) -> Result<SessionRecord, SessionStoreError> {
+        let not_found = || SessionStoreError::NotFound {
+            session_id,
+            project_key: self.project.key().as_str().to_string(),
+        };
         if let Some(parent) = path.parent() {
             repair_private_directory(parent).map_err(|err| match err.kind() {
-                io::ErrorKind::NotFound => SessionStoreError::NotFound {
-                    session_id,
-                    project_key: self.project.key().as_str().to_string(),
-                },
+                io::ErrorKind::NotFound => not_found(),
                 _ => SessionStoreError::Io(err),
             })?;
         }
-        repair_private_file(&path).map_err(|err| match err.kind() {
-            io::ErrorKind::NotFound => SessionStoreError::NotFound {
-                session_id,
-                project_key: self.project.key().as_str().to_string(),
-            },
+        repair_private_file(path).map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => not_found(),
             _ => SessionStoreError::Io(err),
         })?;
-        let contents = fs::read_to_string(&path).map_err(|err| match err.kind() {
-            io::ErrorKind::NotFound => SessionStoreError::NotFound {
-                session_id,
-                project_key: self.project.key().as_str().to_string(),
-            },
+        let contents = fs::read_to_string(path).map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => not_found(),
             _ => SessionStoreError::Io(err),
         })?;
         let record = serde_json::from_str::<SessionRecord>(&contents)?;
@@ -112,15 +148,59 @@ impl SessionStore {
     }
 
     pub fn latest(&self) -> Result<Option<SessionRecord>, SessionStoreError> {
-        let dir = self.project_dir();
-        match fs::symlink_metadata(&dir) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(self
+            .roots()?
+            .into_iter()
+            .max_by_key(|record| record.updated_at))
+    }
+
+    /// Ordinary Sessions eligible for root activation. A corrupt record here fails
+    /// the call, matching the existing behavior `latest()` relies on. Children live
+    /// in their own root's subdirectory (see `child_session_path`), so this scan
+    /// never encounters them, corrupt or otherwise.
+    pub fn roots(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
+        Ok(Self::scan_directory(&self.project_dir(), false)?
+            .into_iter()
+            .filter(|record| record.session.delegation().is_none())
+            .collect())
+    }
+
+    /// Child transcripts for inspection, without recovery or execution. Reads
+    /// only this root's own subdirectory, never siblings belonging to other
+    /// roots or their children. An unreadable record is skipped with a warning
+    /// rather than failing the whole scan, so one corrupt child file cannot
+    /// block resuming, switching to, or continuing any root.
+    pub fn children(
+        &self,
+        delegating_session_id: Uuid,
+    ) -> Result<Vec<SessionRecord>, SessionStoreError> {
+        let dir = self
+            .project_dir()
+            .join(delegating_session_id.to_string())
+            .join("children");
+        Ok(Self::scan_directory(&dir, true)?
+            .into_iter()
+            .filter(|record| {
+                record
+                    .session
+                    .delegation()
+                    .is_some_and(|metadata| metadata.delegating_session_id == delegating_session_id)
+            })
+            .collect())
+    }
+
+    fn scan_directory(
+        dir: &std::path::Path,
+        skip_invalid: bool,
+    ) -> Result<Vec<SessionRecord>, SessionStoreError> {
+        match fs::symlink_metadata(dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
-        repair_private_directory(&dir)?;
+        repair_private_directory(dir)?;
 
-        let mut latest: Option<SessionRecord> = None;
+        let mut records = Vec::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let file_type = entry.file_type()?;
@@ -138,24 +218,36 @@ impl SessionStore {
             else {
                 continue;
             };
-            repair_private_file(&entry.path())?;
-            let contents = fs::read_to_string(entry.path())?;
-            let record = serde_json::from_str::<SessionRecord>(&contents)?;
-            if record.id != expected_id {
-                return Err(SessionStoreError::Validation(
-                    "record id must match scanned session id".to_string(),
-                ));
-            }
-            validate_record(&record)?;
-            if latest
-                .as_ref()
-                .is_none_or(|current| record.updated_at > current.updated_at)
-            {
-                latest = Some(record);
+            match Self::load_record(&entry.path(), expected_id) {
+                Ok(record) => records.push(record),
+                Err(error) if skip_invalid => {
+                    tracing::warn!(
+                        path = %entry.path().display(),
+                        error = %error,
+                        "skipping unreadable session record"
+                    );
+                }
+                Err(error) => return Err(error),
             }
         }
 
-        Ok(latest)
+        Ok(records)
+    }
+
+    fn load_record(
+        path: &std::path::Path,
+        expected_id: Uuid,
+    ) -> Result<SessionRecord, SessionStoreError> {
+        repair_private_file(path)?;
+        let contents = fs::read_to_string(path)?;
+        let record = serde_json::from_str::<SessionRecord>(&contents)?;
+        if record.id != expected_id {
+            return Err(SessionStoreError::Validation(
+                "record id must match scanned session id".to_string(),
+            ));
+        }
+        validate_record(&record)?;
+        Ok(record)
     }
 
     fn project_dir(&self) -> PathBuf {
@@ -1027,5 +1119,102 @@ mod tests {
             err,
             SessionStoreError::Validation(_) | SessionStoreError::Parse(_)
         ));
+    }
+
+    fn delegated_session(parent: Uuid) -> Session {
+        use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+        Session {
+            delegation: Some(Box::new(DelegationMetadata {
+                delegating_session_id: parent,
+                spawn_tool_call_id: "spawn-1".into(),
+                definition: "general".into(),
+                color: None,
+                assignment: DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "Inspect the code".into(),
+                },
+                label: "Inspection".into(),
+                outcome: None,
+            })),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn children_skips_unreadable_siblings_and_keeps_valid_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let parent = Uuid::new_v4();
+        let now = Utc::now();
+        let session = delegated_session(parent);
+        let child = SessionRecord {
+            id: session.id(),
+            branch: None,
+            created_at: now,
+            updated_at: now,
+            session,
+        };
+        store.write(&child).unwrap();
+
+        // A corrupt file inside this parent's own children/ directory (a true
+        // sibling under the new nested layout) must be skipped, not fail the scan.
+        let corrupt_child_path = store.child_session_path(parent, Uuid::new_v4());
+        std::fs::write(&corrupt_child_path, "{not-json").unwrap();
+
+        let children = store.children(parent).unwrap();
+
+        assert_eq!(children, vec![child.clone()]);
+
+        // A corrupt file at the flat, root-level layout is a completely separate
+        // namespace now and must not affect children() at all.
+        let corrupt_root_path = store.session_path(Uuid::new_v4());
+        std::fs::write(&corrupt_root_path, "{not-json").unwrap();
+        assert_eq!(store.children(parent).unwrap(), vec![child]);
+
+        // roots()/latest() must stay strict: a corrupt root-level file still fails
+        // them, but a corrupt file nested under some other root's children/
+        // directory must never reach this flat scan at all.
+        assert!(store.latest().is_err());
+    }
+
+    #[test]
+    fn children_are_isolated_per_root_and_unaffected_by_other_roots_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let root_a = Uuid::new_v4();
+        let root_b = Uuid::new_v4();
+        let now = Utc::now();
+
+        let session_a = delegated_session(root_a);
+        let child_a = SessionRecord {
+            id: session_a.id(),
+            branch: None,
+            created_at: now,
+            updated_at: now,
+            session: session_a,
+        };
+        store.write(&child_a).unwrap();
+
+        let session_b = delegated_session(root_b);
+        let child_b = SessionRecord {
+            id: session_b.id(),
+            branch: None,
+            created_at: now,
+            updated_at: now,
+            session: session_b,
+        };
+        store.write(&child_b).unwrap();
+
+        // Each root only ever sees its own children.
+        assert_eq!(store.children(root_a).unwrap(), vec![child_a.clone()]);
+        assert_eq!(store.children(root_b).unwrap(), vec![child_b.clone()]);
+
+        // A corrupt file under root_b's own children/ directory must not affect
+        // root_a's scan at all: children() only ever reads root_a's subdirectory.
+        let corrupt_under_b = store.child_session_path(root_b, Uuid::new_v4());
+        std::fs::write(&corrupt_under_b, "{not-json").unwrap();
+        assert_eq!(store.children(root_a).unwrap(), vec![child_a]);
+        // root_b's own scan still tolerates its own corrupt sibling.
+        assert_eq!(store.children(root_b).unwrap(), vec![child_b]);
     }
 }

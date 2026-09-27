@@ -1,6 +1,7 @@
 use crate::agent::todo::{MAX_TODO_CONTENT_CHARS, MAX_TODOS, TodoUpdate};
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
+    ToolScope,
 };
 use serde_json::{Value, json};
 
@@ -29,6 +30,7 @@ impl Default for TodoTool {
                     }}
                 }),
                 eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
             },
         }
     }

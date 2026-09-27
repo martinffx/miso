@@ -12,6 +12,25 @@ _Avoid_: Agent, session owner.
 The rendered view the UI derives from the Agent-owned Session.
 _Avoid_: Session itself.
 
+**Viewed Agent**:
+The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing runtime ownership or execution.
+_Avoid_: Active Session, resumed child.
+
+**Agent Block**:
+A compact projection of one Subagent Run: status dot, colored name badge,
+assignment, and up to three content lines. A running block is live viewport
+content; a Delegated Result can enter Native Scrollback once stable.
+_Avoid_: Full transcript, runtime owner.
+
+**Foreground Agent**:
+A Subagent Run whose live Agent Block is visible in the root Viewport. Hiding the
+block changes presentation only; all Subagent Runs execute asynchronously.
+_Avoid_: Blocking execution, Viewed Agent.
+
+**Agent Reference**:
+An exact known `@name` in user-authored text naming an Agent Definition. It does not request a file read or launch a child; `@./name` forces a colliding File Reference.
+_Avoid_: Assignment, UI launch command.
+
 **Viewport**:
 The live terminal region Miso redraws while it is running.
 _Avoid_: Scrollback, transcript.
@@ -126,6 +145,11 @@ The transient Status Area replacement that lets the user choose the live UI Them
 _Avoid_: Persistent settings screen, Agent control.
 
 ## Operational Rules
+
+- Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
+- Child inspection reuses transcript rendering without a Composer. `/agents` or Down from an empty unlocked Composer opens the picker; Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
+- Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
+- Approval overlays retain immutable Session ownership and restore the previous view. Queue simultaneous batches; decisions do not bypass explicit execution.
 
 - Retain submitted Composer text and block edits, paste, picker replacement, and duplicate submission until its matching acceptance. Send failure or correlated submission failure preserves text and unlocks editing.
 - Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.

@@ -27,11 +27,12 @@ current project.
 Run `make` or `make help` to see commands generated from the Makefile's `##` comments:
 
 ```sh
-make test   # Run all tests
-make lint   # Check formatting and run strict Clippy
-make fmt    # Fix formatting
-make run    # Start Miso
-make build  # Build Miso
+make test       # Run all tests
+make lint       # Check formatting and run strict Clippy
+make fmt        # Fix formatting
+make run        # Start Miso
+make build      # Build Miso for production
+make build-dev  # Build Miso for local development
 ```
 
 ## Configuration
@@ -58,7 +59,7 @@ file_reference_git_timeout_ms = 2000
 [tools.limits]
 arguments_bytes = 1048576
 calls_per_turn = 32
-concurrent_tools = 4
+concurrent_tools = 128
 edit_source_bytes = 10485760
 edit_result_bytes = 10485760
 skill_source_bytes = 51200
@@ -81,6 +82,9 @@ progress_data_bytes = 16384
 scheduler_signal_capacity = 32
 projection_tool_input_chars = 8000
 projection_tool_output_chars = 24000
+
+[agents]
+max_concurrent = 4
 ```
 
 Environment variables can override supported scalar settings:
@@ -99,11 +103,100 @@ maximum. Byte limits count bytes; `read_line_chars` and projection character
 limits count Unicode characters. Projection limits apply to text fallback only;
 native tool results retain their full accepted output.
 
-`concurrent_tools` is the shared execution limit for file tools, shell, skill
-loads, and user-requested `@path` reads. Approval and admission waits consume no execution
-slots. Explicit skill loads and `@path` reads share the `calls_per_turn` and
+`concurrent_tools` is the shared execution limit across the root and children
+for delegation, file tools, shell, skill loads, and user-requested `@path` reads.
+Approval and admission waits consume no execution slots. Explicit skill loads and `@path` reads share the `calls_per_turn` and
 `materialization_output_bytes` preparation budgets. A preparation failure rejects
 the whole submission before inference and restores its text.
+
+## Subagents
+
+Ask the assistant to delegate independent work, or mention a definition with
+`@general` or `@reviewer`. The assistant formulates each assignment and launches
+it with `spawn_agent`; mentioning a name does not launch work directly. Children
+share the workspace and can change files, so assign independent work. Same-file
+mutations are serialized, but this does not prevent logically conflicting edits.
+
+`agents.max_concurrent` defaults to `4` children, excluding the root. The limit
+must be positive; further launches fail instead of queueing. The shared tool
+limit defaults to `128`, separately from the `32` calls allowed per turn.
+
+The built-in `general` inherits the current provider, model, reasoning effort,
+Mode, allowed tools, and loaded AGENTS instructions. Each child starts with fresh
+context and one assignment, without the root's conversation history. Children
+cannot launch other children, use the interactive `question` tool, or receive
+follow-up assignments.
+
+Custom definitions are Markdown files loaded once at startup from `agents/`
+beside the resolved `miso.toml`, then `.miso/agents/` in the workspace root.
+Workspace definitions take precedence; either location can override `general`.
+Invalid files are diagnosed and skipped without hiding a valid earlier definition.
+Definitions use YAML frontmatter followed by Markdown instructions. For example,
+`reviewer.md` can contain:
+
+```markdown
+---
+name: Reviewer
+description: Review code for correctness
+color: purple
+tools: [read]
+---
+Review the assignment for concrete correctness problems. Explain each finding.
+```
+
+Optional `name` supplies the identity used for mentions, spawning, and display;
+otherwise the filename supplies it. Names preserve case (`@Reviewer` above).
+Optional `color` accepts `red`, `blue`, `green`, `yellow`, `purple`, `orange`,
+`pink`, or `cyan`. Without it, Miso selects a stable theme color from the name,
+consistent across runs. Agent definitions and skills share the YAML parser but
+have separate schemas. TOML agent frontmatter (`+++`) is no longer supported;
+application configuration remains TOML.
+
+`description` and a nonempty prompt body are required. Optional `provider`,
+`model`, `reasoning_effort`, and `tools` fields override inherited settings;
+overriding `provider` also requires `model`. Provider values use the same names
+as `miso.toml`. A custom prompt replaces the Mode prompt while retaining loaded
+AGENTS instructions and Plan Mode restrictions. Tool allowlists only narrow the
+root's permissions. Later root setting changes do not affect a running child.
+
+Known agent names appear before files in the `@` picker. Exact `@Reviewer`
+references the example agent; use `@./Reviewer` to read a file with the same name. This
+also applies to typed and pasted references.
+
+Running children appear in the main viewport above the Composer. Each block shows
+a pulsing dot, the agent name on a colored background, its assignment, and up to
+three recent transcript lines. Blocks use at most half the available area above
+the Composer; tails shrink before additional agents collapse into a count.
+Foreground means visible here; all children run asynchronously.
+
+Open `/agents`, or press Down with an empty unlocked Composer, to choose a child.
+Space toggles the selected running child's viewport visibility without affecting
+execution. Use Up/Down and Enter to open its transcript, Left/Right to switch siblings, and
+Esc to return to the root. Child inspection has no Composer and does not switch
+the active Session. Ctrl+C in a child view stops that child. Root output continues
+while inspecting and appears once on return. Approval requests identify their
+owner, queue when necessary, and still require decisions plus explicit execution.
+
+Terminal results appear once as compact blocks with an outcome and up to three
+final-result lines, including for hidden children. Completed dots are green,
+failed dots red, and canceled or interrupted dots muted; the name keeps its
+identity color. Full results remain available to the assistant and in the child
+inspector. Live activity tails do not enter terminal scrollback.
+
+Natural completion and failure deliver a Delegated Result to the root. An idle
+root continues automatically; a busy root receives the result at its next safe
+model-call boundary. Completion means the run ended normally, not that its
+assignment succeeded. Failed, canceled, and interrupted runs retain any
+incomplete response with that outcome. `stop_agent` requests cancellation and
+returns immediately; cleanup can still be in progress. Cancellation does not undo
+file changes. Root cancellation stops all its children and suppresses automatic
+continuation; recorded results remain available for the next explicit prompt.
+Starting or switching Sessions and exiting also stop outgoing children.
+
+Child transcripts remain inspectable after completion or restart. Recovery marks
+unfinished children interrupted and reconciles terminal results without duplicate
+delivery. It never restarts a child. Children are excluded from root Session
+listing, `--continue`, and `--resume`; further work needs a new assignment.
 
 ## Prompt Modes
 
@@ -264,7 +357,9 @@ Tool calls and outputs are retained in the Session and Miso automatically
 continues the Assistant Turn after requested tools settle.
 
 One registry supplies both Provider definitions and executable implementations.
-File tools register in `read`, `write`, `edit` order, followed by `shell`, `skill`, `todo`, and `question`.
+File tools register in `read`, `write`, `edit` order, followed by `shell`, `skill`,
+`todo`, and `question`. The root also registers `spawn_agent` and `stop_agent`;
+children cannot delegate or use `question`.
 Ready calls can run while other calls await approval. Calls do not execute in
 Provider order: a later ready mutation can pass an earlier approval-blocked one.
 Mutations to the same resolved target never run simultaneously. User-requested

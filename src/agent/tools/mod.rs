@@ -1,5 +1,6 @@
 pub mod question;
 pub mod shell;
+pub(crate) mod subagent;
 pub mod todo;
 
 pub fn shell_tools(

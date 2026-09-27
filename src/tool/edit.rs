@@ -2,7 +2,7 @@
 use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
-    WorkspaceResolver,
+    ToolScope, WorkspaceResolver,
 };
 use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,7 @@ pub(crate) fn edit_definition(limits: &crate::config::ToolLimits) -> ToolDefinit
             limits.edit_source_bytes, limits.edit_result_bytes
         ),
         eligibility: ToolEligibility::NonPlanModes,
+        scope: ToolScope::AllSessions,
         parameters: json!({
             "type": "object",
             "additionalProperties": false,

@@ -22,19 +22,37 @@ impl AgentEventSource {
 
     pub fn drain_ready(&mut self) -> AgentEventDrain {
         let mut events = Vec::new();
-        let mut latest_snapshot = None;
+        let mut snapshots: Vec<((Option<uuid::Uuid>, uuid::Uuid), AgentEvent)> = Vec::new();
         let mut disconnected = false;
 
         for _ in 0..MAX_AGENT_EVENTS_PER_DRAIN {
             match self.receiver.try_recv() {
-                Ok(AgentEvent::SessionSnapshot(session)) => {
-                    latest_snapshot = Some(session);
-                }
                 Ok(event) => {
-                    if let Some(session) = latest_snapshot.take() {
-                        events.push(AgentEvent::SessionSnapshot(session));
+                    let key = match &event {
+                        AgentEvent::SessionSnapshot(session) => Some((None, session.id())),
+                        AgentEvent::SessionEvent {
+                            root_session_id,
+                            session_id,
+                            event,
+                        } if matches!(event.as_ref(), AgentEvent::SessionSnapshot(_)) => {
+                            Some((Some(*root_session_id), *session_id))
+                        }
+                        _ => None,
+                    };
+                    if let Some(key) = key {
+                        // Unwrapped snapshots activate a root; do not reorder Session switches.
+                        if key.0.is_none() && snapshots.iter().any(|(id, _)| *id != key) {
+                            events.extend(snapshots.drain(..).map(|(_, event)| event));
+                        }
+                        if let Some((_, latest)) = snapshots.iter_mut().find(|(id, _)| *id == key) {
+                            *latest = event;
+                        } else {
+                            snapshots.push((key, event));
+                        }
+                    } else {
+                        events.extend(snapshots.drain(..).map(|(_, event)| event));
+                        events.push(event);
                     }
-                    events.push(event);
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -44,9 +62,7 @@ impl AgentEventSource {
             }
         }
 
-        if let Some(session) = latest_snapshot {
-            events.push(AgentEvent::SessionSnapshot(session));
-        }
+        events.extend(snapshots.into_iter().map(|(_, event)| event));
 
         AgentEventDrain {
             events,
@@ -83,7 +99,8 @@ mod tests {
         let (tx, rx) = mpsc::channel(4);
         let mut first = Session::default();
         first.create_pending_user_turn(UserMessage::new("first"));
-        let mut second = Session::default();
+        let mut second = first.clone();
+        second.turns.clear();
         second.create_pending_user_turn(UserMessage::new("second"));
         tx.try_send(AgentEvent::SessionSnapshot(first)).unwrap();
         tx.try_send(AgentEvent::SessionSnapshot(second)).unwrap();
@@ -99,6 +116,37 @@ mod tests {
             panic!("expected user turn");
         };
         assert_eq!(user.text(), "second");
+    }
+
+    #[test]
+    fn interleaved_snapshots_keep_each_session_latest() {
+        let (tx, rx) = mpsc::channel(8);
+        let root = Session::default();
+        let child = Session::default();
+        for session in [root.clone(), child.clone(), root.clone(), child.clone()] {
+            tx.try_send(AgentEvent::SessionEvent {
+                root_session_id: root.id(),
+                session_id: session.id(),
+                event: Box::new(AgentEvent::SessionSnapshot(session)),
+            })
+            .unwrap();
+        }
+        let drain = AgentEventSource::new(rx).drain_ready();
+        assert_eq!(drain.events.len(), 2);
+    }
+
+    #[test]
+    fn root_activation_snapshots_preserve_switch_order() {
+        let (tx, rx) = mpsc::channel(4);
+        let first = Session::default();
+        let second = Session::default();
+        for session in [first.clone(), second, first.clone()] {
+            tx.try_send(AgentEvent::SessionSnapshot(session)).unwrap();
+        }
+        let drain = AgentEventSource::new(rx).drain_ready();
+        assert!(
+            matches!(drain.events.last(), Some(AgentEvent::SessionSnapshot(session)) if session.id() == first.id())
+        );
     }
 
     #[test]

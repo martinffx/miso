@@ -1,7 +1,7 @@
-.PHONY: help test lint fmt run build
+.PHONY: help test lint fmt run build build-dev
 
 help: ## Show available commands
-	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z_-]+:.*## / { printf "  make %-8s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z_-]+:.*## / { printf "  make %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 test: ## Run all tests
 	cargo test --locked
@@ -16,5 +16,8 @@ fmt: ## Fix formatting
 run: ## Start Miso
 	cargo run --locked
 
-build: ## Build Miso
+build: ## Build Miso for production
+	cargo build --release --locked
+
+build-dev: ## Build Miso for local development
 	cargo build --locked

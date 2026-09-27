@@ -1,4 +1,4 @@
-use super::protocol::{Tool, ToolDefinition, ToolError};
+use super::protocol::{Tool, ToolDefinition, ToolError, ToolScope};
 #[cfg(test)]
 use super::read::ReadArguments;
 use serde_json::Value;
@@ -10,9 +10,9 @@ struct RegisteredTool {
     validator: jsonschema::Validator,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ToolRegistry {
-    entries: Vec<RegisteredTool>,
+    entries: Vec<Arc<RegisteredTool>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,10 +48,10 @@ impl ToolRegistry {
                     message: error.to_string(),
                 }
             })?;
-            incoming.push(RegisteredTool {
+            incoming.push(Arc::new(RegisteredTool {
                 implementation: tool,
                 validator,
-            });
+            }));
         }
         self.entries.extend(incoming);
         Ok(())
@@ -69,6 +69,25 @@ impl ToolRegistry {
     ) -> impl Iterator<Item = &'a ToolDefinition> {
         self.definitions()
             .filter(move |definition| definition.eligibility.allows(mode))
+    }
+
+    /// Snapshot the parent's eligible entries, optionally narrowing to an allowlist.
+    /// Tools scoped `RootOnly` (delegation, interactive questions) are unavailable to
+    /// children, even if allowlisted.
+    pub fn for_child(&self, mode: &str, allowlist: Option<&[String]>) -> Self {
+        Self {
+            entries: self
+                .entries
+                .iter()
+                .filter(|entry| {
+                    let definition = entry.implementation.definition();
+                    definition.eligibility.allows(mode)
+                        && definition.scope == ToolScope::AllSessions
+                        && allowlist.is_none_or(|names| names.contains(&definition.name))
+                })
+                .cloned()
+                .collect(),
+        }
     }
 
     pub fn lookup(
@@ -132,6 +151,7 @@ mod tests {
     use crate::tool::context::ToolContext;
     use crate::tool::protocol::{
         Tool, ToolDefinition as RegisteredDefinition, ToolEligibility, ToolError, ToolOutput,
+        ToolScope,
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -162,7 +182,96 @@ mod tests {
             description: "runtime-defined".into(),
             parameters: schema,
             eligibility: ToolEligibility::NonPlanModes,
+            scope: ToolScope::AllSessions,
         }))
+    }
+
+    #[test]
+    fn child_registry_intersects_eligibility_and_allowlist_and_removes_delegation() {
+        let mut parent = ToolRegistry::default();
+        for name in ["read", "spawn_agent", "stop_agent", "question"] {
+            parent
+                .register(Arc::new(DynamicTool(RegisteredDefinition {
+                    name: name.into(),
+                    description: String::new(),
+                    parameters: json!({}),
+                    eligibility: ToolEligibility::AllModes,
+                    scope: if name == "read" {
+                        ToolScope::AllSessions
+                    } else {
+                        ToolScope::RootOnly
+                    },
+                })))
+                .unwrap();
+        }
+        parent.register(dynamic("write", json!({}))).unwrap();
+        let all = parent.for_child("code", None);
+        assert_eq!(
+            all.definitions()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["read", "write"]
+        );
+        let allowlist = [
+            "read",
+            "write",
+            "spawn_agent",
+            "stop_agent",
+            "question",
+            "not_in_parent",
+        ]
+        .map(String::from);
+        let plan = parent.for_child("plan", Some(&allowlist));
+        assert_eq!(
+            plan.definitions()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["read"]
+        );
+        for name in [
+            "write",
+            "spawn_agent",
+            "stop_agent",
+            "question",
+            "not_in_parent",
+        ] {
+            assert!(plan.lookup(name, &json!({}), "code").is_err());
+        }
+        assert!(plan.lookup("read", &json!({}), "plan").is_ok());
+        assert_eq!(parent.for_child("code", Some(&[])).definitions().count(), 0);
+        let restricted = parent.for_child("code", Some(&["write".into()]));
+        assert_eq!(
+            restricted
+                .definitions()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["write"]
+        );
+        parent.register(dynamic("later", json!({}))).unwrap();
+        assert!(all.lookup("later", &json!({}), "code").is_err());
+    }
+
+    #[test]
+    fn child_registry_excludes_by_scope_not_by_name() {
+        let mut parent = ToolRegistry::default();
+        parent
+            .register(Arc::new(DynamicTool(RegisteredDefinition {
+                name: "totally_unreserved_name".into(),
+                description: String::new(),
+                parameters: json!({}),
+                eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::RootOnly,
+            })))
+            .unwrap();
+        parent.register(dynamic("write", json!({}))).unwrap();
+        assert_eq!(
+            parent
+                .for_child("code", None)
+                .definitions()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["write"]
+        );
     }
 
     #[test]

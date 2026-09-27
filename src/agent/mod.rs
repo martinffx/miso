@@ -1,3 +1,4 @@
+pub mod definitions;
 pub mod file_reference;
 pub mod loop_task;
 pub(crate) mod materialization;
@@ -6,6 +7,7 @@ pub mod protocol;
 pub mod question;
 pub mod session_runtime;
 pub mod shell;
+pub(crate) mod subagents;
 pub mod todo;
 pub mod tools;
 pub mod types;

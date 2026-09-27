@@ -20,6 +20,22 @@ _Avoid_: Agent, transcript owner.
 The assistant runtime that receives instructions, works on a Session, and produces user-visible output and tool activity.
 _Avoid_: Bot, model, LLM when referring to the whole workflow.
 
+**Agent Definition**:
+A startup-loaded name, description, prompt, optional identity color, and settings overrides used to launch a child. YAML frontmatter can supply the name; otherwise the filename supplies it. Built-in `general` inherits the delegating agent's settings.
+_Avoid_: Session, live configuration.
+
+**Subagent Run**:
+One child Session executing one assignment, with a durable outcome and inspectable history. It cannot delegate or resume execution after recovery.
+_Avoid_: Parent Session, background shell task.
+
+**Delegating Session**:
+The root Session that launched a Subagent Run. This relationship is distinct from compaction's Parent Session.
+_Avoid_: Parent Session when referring to delegation ownership.
+
+**Viewed Agent**:
+The root or child whose Session Projection is displayed. Inspection does not change the active runtime Session or affect execution.
+_Avoid_: Active Session, resumed child.
+
 **Session**:
 A durable conversation context that the Agent works on and the user can later continue or resume.
 _Avoid_: Transcript, chat log when the resumable scope matters.

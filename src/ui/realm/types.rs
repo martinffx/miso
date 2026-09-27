@@ -14,6 +14,7 @@ pub enum Id {
     Stream,
     Status,
     GlobalEvents,
+    AgentInspector,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +51,7 @@ pub enum UiMsg {
     PickerSelect,
     PickerClose,
     CycleMode,
+    InspectKey(tuirealm::event::KeyEvent),
     Interrupt,
     Agent(AgentEvent),
     Tick,

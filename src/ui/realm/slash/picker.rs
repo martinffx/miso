@@ -1,5 +1,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
+    Agents,
     Commands,
     Help,
     Files,
@@ -14,6 +15,7 @@ pub struct PickerItem {
     pub label: String,
     pub description: String,
     pub current: bool,
+    pub(crate) agent_badge: Option<(String, Option<crate::agent::types::AgentColor>)>,
 }
 
 impl PickerItem {
@@ -27,6 +29,7 @@ impl PickerItem {
             label: label.into(),
             description: description.into(),
             current: false,
+            agent_badge: None,
         }
     }
 
@@ -60,7 +63,7 @@ impl PickerState {
             PickerKind::Models | PickerKind::Modes | PickerKind::Themes => {
                 items.iter().position(|item| item.current).unwrap_or(0)
             }
-            PickerKind::Commands | PickerKind::Help | PickerKind::Files => 0,
+            PickerKind::Agents | PickerKind::Commands | PickerKind::Help | PickerKind::Files => 0,
         }
     }
 
@@ -70,6 +73,18 @@ impl PickerState {
         } else {
             0
         };
+    }
+
+    pub(crate) fn replace_items(&mut self, items: Vec<PickerItem>) {
+        let selected = self.selected_item().map(|item| item.value.clone());
+        self.items = items;
+        self.selected = selected
+            .and_then(|id| {
+                self.visible_items()
+                    .iter()
+                    .position(|item| item.value == id)
+            })
+            .unwrap_or(0);
     }
 
     pub fn kind(&self) -> PickerKind {
@@ -97,6 +112,10 @@ impl PickerState {
                     || item.value.to_ascii_lowercase().contains(&query)
                     || item.label.to_ascii_lowercase().contains(&query)
                     || item.description.to_ascii_lowercase().contains(&query)
+                    || item
+                        .agent_badge
+                        .as_ref()
+                        .is_some_and(|(name, _)| name.to_ascii_lowercase().contains(&query))
             })
             .collect()
     }

@@ -209,7 +209,7 @@ fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
             .into_iter()
             .map(|projected| projected.block)
             .collect(),
-        Turn::Summary(_) => Vec::new(),
+        Turn::DelegatedResult(_) | Turn::Summary(_) => Vec::new(),
     }
 }
 
@@ -626,7 +626,7 @@ fn pre_block(text: &str, classify_diff_lines: bool) -> PreBlock {
     }
 }
 
-fn truncate_to_display_width(text: &str, max_width: usize) -> String {
+pub(crate) fn truncate_to_display_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
@@ -635,7 +635,7 @@ fn truncate_to_display_width(text: &str, max_width: usize) -> String {
     let mut used_width = 0;
     for ch in text.chars() {
         let ch_width = char_display_width(ch);
-        if used_width > 0 && used_width + ch_width > max_width {
+        if used_width + ch_width > max_width {
             break;
         }
         result.push(ch);
@@ -1146,8 +1146,44 @@ pub(crate) fn render_session_lines_with_live_shell_output(
     thinking_tick: usize,
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
 ) -> RenderedSession {
+    render_session_content(
+        session,
+        theme,
+        width,
+        thinking_tick,
+        live_shell_output,
+        true,
+    )
+}
+
+pub(crate) fn render_session_content(
+    session: &Session,
+    theme: &UiTheme,
+    width: u16,
+    thinking_tick: usize,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    assignment_banner: bool,
+) -> RenderedSession {
     let mut rendered = RenderedSession::default();
     let mut stable_prefix_open = true;
+    if let Some(delegation) = session.delegation().filter(|_| assignment_banner) {
+        let mut text = format!(
+            "Assignment from agent {} ({})\n{}",
+            delegation.delegating_session_id, delegation.label, delegation.assignment.text
+        );
+        if let Some(crate::agent::types::RunOutcome::Failed { error, .. }) = &delegation.outcome {
+            text.push_str(&format!("\nRun failed: {error}"));
+        }
+        let lines = render_blocks_to_lines(
+            &RenderedBlocks {
+                blocks: vec![RenderBlock::UserBlock(UserBlock { text })],
+            },
+            theme,
+            width,
+        );
+        let stable_until = Some(lines.len());
+        push_rendered_lines(&mut rendered, lines, stable_until);
+    }
 
     for turn in &session.turns {
         match turn {
@@ -1167,6 +1203,17 @@ pub(crate) fn render_session_lines_with_live_shell_output(
                 } else {
                     None
                 };
+                push_rendered_lines(&mut rendered, lines, stable_until);
+            }
+            Turn::DelegatedResult(result) => {
+                let lines = super::agents::final_lines(result.attribution(), theme, width);
+                let lines = prepend_blank_lines(
+                    lines,
+                    usize::from(!rendered.lines.is_empty()),
+                    Style::default(),
+                    width,
+                );
+                let stable_until = stable_prefix_open.then_some(rendered.lines.len() + lines.len());
                 push_rendered_lines(&mut rendered, lines, stable_until);
             }
             Turn::Assistant(assistant) => {
@@ -1597,6 +1644,49 @@ mod tests {
 
     fn line_background(line: &Line<'static>) -> Option<ratatui::style::Color> {
         line.style.bg
+    }
+
+    #[test]
+    fn delegated_assignment_and_imported_failure_show_their_origin() {
+        use crate::agent::types::{
+            AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
+        };
+        let mut root = Session::new();
+        let mut child = Session::new();
+        child.delegation = Some(Box::new(DelegationMetadata {
+            color: None,
+            delegating_session_id: root.id(),
+            spawn_tool_call_id: "spawn".into(),
+            definition: "general".into(),
+            label: "Research".into(),
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Find facts".into(),
+            },
+            outcome: Some(RunOutcome::Failed {
+                error: "provider unavailable".into(),
+                incomplete_response: "partial findings".into(),
+            }),
+        }));
+        let child_text = render_session_lines(&child)
+            .lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(child_text.contains("Assignment from agent"));
+        assert!(child_text.contains("provider unavailable"));
+        assert!(root.import_child_result(&child));
+        let root_text = render_session_lines(&root)
+            .lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(root_text.contains("⏺  general "));
+        assert!(root_text.contains("failed"));
+        assert!(root_text.contains("provider unavailable"));
+        assert!(root_text.contains("partial findings"));
     }
 
     #[test]
