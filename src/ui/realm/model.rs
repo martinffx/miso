@@ -1058,12 +1058,20 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
             UiMsg::Agent(AgentEvent::ApprovalBatch(batch)) => {
-                self.approval_batch = batch;
-                if self.approval_active() {
-                    self.todo_view = Default::default();
+                // Route through the owner-aware queue like a child's batch does, so
+                // the root's own approvals never overwrite a queued child's batch
+                // (or vice versa) without updating `approval_owner` to match.
+                match self.latest_session.as_ref().map(Session::id) {
+                    Some(root_id) => self.queue_approval(root_id, batch),
+                    None => {
+                        self.approval_batch = batch;
+                        if self.approval_active() {
+                            self.todo_view = Default::default();
+                        }
+                        self.refresh_approval_surface();
+                        self.redraw = true;
+                    }
                 }
-                self.refresh_approval_surface();
-                self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::ModeChanged(mode_id)) => {
                 self.selection_metadata.current_mode = mode_id;
@@ -2327,8 +2335,31 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self) {
-        if self.approval_active() && self.approval_owner.is_some() {
-            self.send_agent_command_or_error(self.approval_command(Command::Cancel));
+        if self.approval_active()
+            && let Some(owner) = self.approval_owner
+        {
+            let root_id = self.latest_session.as_ref().map(Session::id);
+            if Some(owner) == root_id {
+                self.send_agent_command_or_error(self.approval_command(Command::Cancel));
+                self.redraw = true;
+                return;
+            }
+            // A queued child's approval overlay: deny every still-Awaiting call
+            // rather than cancelling the child. Execution stays explicit — the
+            // user still presses Enter to send ExecuteApprovedTools. Stopping a
+            // child remains available only from its own inspector (Ctrl-C there).
+            let awaiting: Vec<usize> = self
+                .approval_calls()
+                .iter()
+                .enumerate()
+                .filter(|(_, call)| call.decision == ApprovalDecision::Awaiting)
+                .map(|(index, _)| index)
+                .collect();
+            for index in awaiting {
+                self.decide_approval(index, false);
+            }
+            self.refresh_activity();
+            self.refresh_status();
             self.redraw = true;
             return;
         }
@@ -4184,12 +4215,18 @@ mod tests {
             }
         );
         model.update(scoped(root.id(), first, AgentEvent::ApprovalBatch(None)));
+        // Esc/Ctrl-C on a queued child's approval denies its Awaiting calls rather
+        // than cancelling the child outright; execution still requires the
+        // explicit ApprovalConfirm step.
         model.update(UiMsg::Interrupt);
         assert_eq!(
             rx.try_recv().unwrap(),
             Command::SessionCommand {
                 session_id: second,
-                command: Box::new(Command::Cancel)
+                command: Box::new(Command::ToolApproval {
+                    tool_item_id: item,
+                    approved: false,
+                })
             }
         );
         model.update(scoped(
@@ -4200,6 +4237,159 @@ mod tests {
         assert!(model.approval_active());
         model.update(scoped(root.id(), second, AgentEvent::ApprovalBatch(None)));
         assert_eq!(model.app.focus(), Some(&Id::Stream));
+    }
+
+    #[test]
+    fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        let root = Session::default();
+        let child = uuid::Uuid::new_v4();
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+        // No inspector is opened: the root view stays active throughout.
+        assert!(model.inspector.is_none());
+        model.update(scoped(
+            root.id(),
+            child,
+            AgentEvent::ApprovalBatch(Some(ApprovalBatch {
+                calls: vec![
+                    ApprovalCall {
+                        tool_item_id: first,
+                        name: "shell".into(),
+                        request: crate::tool::ToolApproval {
+                            title: "first".into(),
+                            details: serde_json::json!({}),
+                        },
+                        decision: ApprovalDecision::Awaiting,
+                    },
+                    ApprovalCall {
+                        tool_item_id: second,
+                        name: "shell".into(),
+                        request: crate::tool::ToolApproval {
+                            title: "second".into(),
+                            details: serde_json::json!({}),
+                        },
+                        decision: ApprovalDecision::Awaiting,
+                    },
+                ],
+            })),
+        ));
+        assert_eq!(model.approval_owner, Some(child));
+
+        // Ctrl-C and Esc both dispatch UiMsg::Interrupt (approval.rs).
+        model.update(UiMsg::Interrupt);
+
+        let mut denied = [false; 2];
+        for _ in 0..2 {
+            match rx.try_recv().unwrap() {
+                Command::SessionCommand {
+                    session_id,
+                    command,
+                } => {
+                    assert_eq!(
+                        session_id, child,
+                        "denial must target the child, not cancel it"
+                    );
+                    match *command {
+                        Command::ToolApproval {
+                            tool_item_id,
+                            approved,
+                        } => {
+                            assert!(!approved);
+                            if tool_item_id == first {
+                                denied[0] = true;
+                            } else if tool_item_id == second {
+                                denied[1] = true;
+                            } else {
+                                panic!("unexpected tool_item_id");
+                            }
+                        }
+                        other => panic!("expected a denial, got {other:?}"),
+                    }
+                }
+                other => panic!("expected a scoped denial, got {other:?}"),
+            }
+        }
+        assert_eq!(denied, [true, true]);
+        assert!(rx.try_recv().is_err(), "no Cancel or extra command sent");
+        // The child was never stopped: its batch (still Awaiting locally, pending
+        // the agent's echo) remains active, not cleared as it would be on Cancel.
+        assert!(model.approval_active());
+        assert_eq!(model.approval_owner, Some(child));
+    }
+
+    #[test]
+    fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(
+            ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+        )
+        .unwrap();
+        let root = Session::default();
+        let child = uuid::Uuid::new_v4();
+        let child_item = uuid::Uuid::new_v4();
+        let root_item = uuid::Uuid::new_v4();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+        model.update(scoped(
+            root.id(),
+            child,
+            AgentEvent::ApprovalBatch(Some(ApprovalBatch {
+                calls: vec![ApprovalCall {
+                    tool_item_id: child_item,
+                    name: "shell".into(),
+                    request: crate::tool::ToolApproval {
+                        title: "child call".into(),
+                        details: serde_json::json!({}),
+                    },
+                    decision: ApprovalDecision::Awaiting,
+                }],
+            })),
+        ));
+        assert_eq!(model.approval_owner, Some(child));
+
+        // The root's own batch arrives, unscoped, while the child's is displayed.
+        model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+            ApprovalBatch {
+                calls: vec![ApprovalCall {
+                    tool_item_id: root_item,
+                    name: "shell".into(),
+                    request: crate::tool::ToolApproval {
+                        title: "root call".into(),
+                        details: serde_json::json!({}),
+                    },
+                    decision: ApprovalDecision::Awaiting,
+                }],
+            },
+        ))));
+
+        // The child's batch must still be the one displayed and targeted: the
+        // root's arrival must not silently retarget decisions to the child, nor
+        // overwrite the display while still routing to the child's session.
+        assert_eq!(model.approval_owner, Some(child));
+        assert_eq!(model.approval_calls()[0].tool_item_id, child_item);
+        assert_eq!(model.approval_queue.len(), 2);
+
+        model.update(UiMsg::ApprovalDecide(0, true));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SessionCommand {
+                session_id: child,
+                command: Box::new(Command::ToolApproval {
+                    tool_item_id: child_item,
+                    approved: true,
+                })
+            }
+        );
+
+        // Once the child's batch clears, the root's queued batch becomes current.
+        model.update(scoped(root.id(), child, AgentEvent::ApprovalBatch(None)));
+        assert_eq!(model.approval_owner, Some(root.id()));
+        assert_eq!(model.approval_calls()[0].tool_item_id, root_item);
     }
 
     #[test]
@@ -7593,9 +7783,12 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
         assert_eq!(model.app.focus(), Some(&Id::Approval));
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::ToolApproval {
-                tool_item_id: first_id,
-                approved: true,
+            Command::SessionCommand {
+                session_id: session.id(),
+                command: Box::new(Command::ToolApproval {
+                    tool_item_id: first_id,
+                    approved: true,
+                })
             }
         );
         assert!(rx.try_recv().is_err());
@@ -7620,7 +7813,13 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
         ))));
         model.update(UiMsg::ApprovalConfirm);
 
-        assert_eq!(rx.try_recv().unwrap(), Command::ExecuteApprovedTools);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SessionCommand {
+                session_id: session.id(),
+                command: Box::new(Command::ExecuteApprovedTools)
+            }
+        );
         assert!(rx.try_recv().is_err());
     }
 
