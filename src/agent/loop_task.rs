@@ -436,7 +436,7 @@ type CoordinatorFactory = Box<
 >;
 
 struct RootSubagents {
-    owner: Option<SubagentCoordinator>,
+    owner: SubagentCoordinator,
     events: mpsc::UnboundedReceiver<ChildEvent>,
     factory: CoordinatorFactory,
     binding: SharedSpawnBinding,
@@ -448,7 +448,7 @@ impl RootSubagents {
     fn new(id: uuid::Uuid, provider: String, factory: CoordinatorFactory) -> Self {
         let (owner, events) = factory(id);
         Self {
-            owner: Some(owner),
+            owner,
             events,
             factory,
             binding: Arc::new(RwLock::new(None)),
@@ -463,23 +463,17 @@ impl RootSubagents {
         context: LaunchContext,
         calls: Option<&ToolCallAssembly>,
     ) -> Result<(), AgentError> {
-        if self
-            .owner
-            .as_ref()
-            .is_some_and(|owner| owner.delegating_session_id != session.id())
-        {
+        if self.owner.delegating_session_id != session.id() {
             *self.binding.write().expect("spawn binding poisoned") = None;
-            self.owner
-                .take()
-                .expect("coordinator owner")
-                .shutdown()
-                .await?;
             let (owner, events) = (self.factory)(session.id());
-            self.owner = Some(owner);
+            // Swap in the replacement before awaiting the old owner's shutdown, so a
+            // shutdown error never leaves `owner` in an unusable half-torn-down state.
+            let previous = std::mem::replace(&mut self.owner, owner);
             self.events = events;
+            previous.shutdown().await?;
         }
         *self.binding.write().expect("spawn binding poisoned") = Some(SpawnBinding {
-            handle: self.owner.as_ref().expect("coordinator owner").handle(),
+            handle: self.owner.handle(),
             context,
             tool_call_ids: calls
                 .map(|calls| {
@@ -495,21 +489,13 @@ impl RootSubagents {
     }
     async fn drain(&mut self) -> Result<(), AgentError> {
         *self.binding.write().expect("spawn binding poisoned") = None;
-        self.owner
-            .as_ref()
-            .expect("coordinator owner")
-            .cancel_all()
-            .await?;
+        self.owner.cancel_all().await?;
         self.cancel_pending = false;
         Ok(())
     }
-    async fn shutdown(mut self) -> Result<(), AgentError> {
+    async fn shutdown(self) -> Result<(), AgentError> {
         *self.binding.write().expect("spawn binding poisoned") = None;
-        self.owner
-            .take()
-            .expect("coordinator owner")
-            .shutdown()
-            .await
+        self.owner.shutdown().await
     }
 }
 
@@ -517,11 +503,7 @@ fn signal_child_cancellation(subagents: &mut Option<RootSubagents>) -> Result<()
     if let Some(children) = subagents {
         children.cancel_pending = true;
         children.wake_pending = false;
-        children
-            .owner
-            .as_ref()
-            .expect("coordinator owner")
-            .request_cancel_all()?;
+        children.owner.request_cancel_all()?;
     }
     Ok(())
 }
@@ -558,7 +540,7 @@ async fn route_command(
             command,
         } => {
             let result = if let Some(children) = subagents.as_ref() {
-                let owner = children.owner.as_ref().expect("coordinator owner");
+                let owner = &children.owner;
                 if matches!(*command, Command::Cancel) {
                     owner.handle().stop(session_id).await.map(|_| ())
                 } else {
@@ -588,12 +570,7 @@ async fn route_command(
     {
         children.cancel_pending = true;
         children.wake_pending = false;
-        if let Err(error) = children
-            .owner
-            .as_ref()
-            .expect("coordinator owner")
-            .request_cancel_all()
-        {
+        if let Err(error) = children.owner.request_cancel_all() {
             let _ = send_error(events, error).await;
         }
     }
@@ -1268,10 +1245,15 @@ async fn run_agent_loop<P: Provider>(
     Ok(())
     }.await;
 
-    drain_children(&mut subagents, session, &mut session_runtime, &event_tx).await?;
-    if let Some(children) = subagents.take() {
-        children.shutdown().await?;
-    }
+    // Both cleanup steps must run even if one fails, and neither may replace `result`:
+    // the loop's own outcome is what the caller (and delegated-settlement below) needs.
+    let drain_result =
+        drain_children(&mut subagents, session, &mut session_runtime, &event_tx).await;
+    let shutdown_result = match subagents.take() {
+        Some(children) => children.shutdown().await,
+        None => Ok(()),
+    };
+    let cleanup = drain_result.and(shutdown_result);
 
     if session.delegation().is_some() {
         // Even error exits must allow already-committing tools to finish before settlement.
@@ -1322,7 +1304,7 @@ async fn run_agent_loop<P: Provider>(
         let _ = send_snapshot(&event_tx, session).await;
         return Ok(());
     }
-    result
+    result.and(cleanup)
     }.await;
     questions.finish(session, &finished, &event_tx).await;
     finished.map(|_| owned_session)
@@ -6467,6 +6449,81 @@ mod root_subagent_tests {
             );
         }
     }
+
+    struct UnusedProvider;
+    impl Provider for UnusedProvider {
+        async fn stream(
+            &self,
+            _: uuid::Uuid,
+            _: &PromptProjection,
+            _: &CallSettings,
+        ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+            Box::pin(futures::stream::pending())
+        }
+    }
+
+    /// `RootSubagents.owner` used to be an `Option`, emptied by `.take()` before
+    /// awaiting the previous owner's shutdown; a failing shutdown left it `None`
+    /// and a later `.expect("coordinator owner")` panicked. `owner` is now a
+    /// plain field swapped in with `mem::replace` before that await, so it is
+    /// always usable across any number of session changes, by construction.
+    #[tokio::test]
+    async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let catalog = Arc::new(AgentCatalog::default());
+        let limits = ToolLimits::default();
+        let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(4).unwrap());
+
+        let factory_store = store.clone();
+        let factory_catalog = catalog.clone();
+        let factory_admission = admission.clone();
+        let factory_limits = limits.clone();
+        let factory: CoordinatorFactory = Box::new(move |id| {
+            SubagentCoordinator::start_with(
+                CoordinatorConfig {
+                    delegating_session_id: id,
+                    store: factory_store.clone(),
+                    catalog: factory_catalog.clone(),
+                    limits: factory_limits.clone(),
+                    admission: factory_admission.clone(),
+                    max_concurrent: 4,
+                },
+                |_: String| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
+            )
+        });
+
+        let mode = PromptModeRegistry::built_in().get("code").unwrap().clone();
+        let context = || LaunchContext {
+            provider: "test".into(),
+            settings: CallSettings::default(),
+            tools: Arc::new(ToolRegistry::default()),
+            mode: mode.clone(),
+            instructions: InstructionSet::default(),
+        };
+
+        let first = Session::new();
+        let mut children = RootSubagents::new(first.id(), "test".into(), factory);
+        assert_eq!(children.owner.delegating_session_id, first.id());
+
+        // Same session id: no swap.
+        children.refresh(&first, context(), None).await.unwrap();
+        assert_eq!(children.owner.delegating_session_id, first.id());
+
+        // Repeated session changes each force a swap-then-shutdown-old-owner cycle.
+        // None of them may panic, and `owner` must reflect the latest session
+        // immediately afterward.
+        for _ in 0..3 {
+            let next = Session::new();
+            children.refresh(&next, context(), None).await.unwrap();
+            assert_eq!(children.owner.delegating_session_id, next.id());
+        }
+
+        // The final owner is still fully usable for the normal cleanup path.
+        children.drain().await.unwrap();
+        children.shutdown().await.unwrap();
+    }
+
     struct CommitTool {
         definition: crate::tool::ToolDefinition,
         entered: Arc<tokio::sync::Notify>,
