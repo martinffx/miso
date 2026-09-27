@@ -26,9 +26,15 @@ pub(crate) fn status(session: &Session) -> &'static str {
 pub(crate) fn picker_items<'a>(
     sessions: impl Iterator<Item = &'a Session>,
     hidden: &std::collections::HashSet<uuid::Uuid>,
+    launch_order: &std::collections::HashMap<uuid::Uuid, u64>,
 ) -> Vec<PickerItem> {
     let mut children: Vec<_> = sessions.filter(|s| s.delegation().is_some()).collect();
-    children.sort_by_key(|s| s.id());
+    children.sort_by_key(|s| {
+        (
+            launch_order.get(&s.id()).copied().unwrap_or(u64::MAX),
+            s.id(),
+        )
+    });
     children
         .into_iter()
         .map(|s| {

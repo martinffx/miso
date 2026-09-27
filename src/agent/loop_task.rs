@@ -464,7 +464,10 @@ impl RootSubagents {
         calls: Option<&ToolCallAssembly>,
     ) -> Result<(), AgentError> {
         if self.owner.delegating_session_id != session.id() {
-            *self.binding.write().expect("spawn binding poisoned") = None;
+            *self
+                .binding
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner()) = None;
             let (owner, events) = (self.factory)(session.id());
             // Swap in the replacement before awaiting the old owner's shutdown, so a
             // shutdown error never leaves `owner` in an unusable half-torn-down state.
@@ -472,7 +475,10 @@ impl RootSubagents {
             self.events = events;
             previous.shutdown().await?;
         }
-        *self.binding.write().expect("spawn binding poisoned") = Some(SpawnBinding {
+        *self
+            .binding
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(SpawnBinding {
             handle: self.owner.handle(),
             context,
             tool_call_ids: calls
@@ -488,13 +494,19 @@ impl RootSubagents {
         Ok(())
     }
     async fn drain(&mut self) -> Result<(), AgentError> {
-        *self.binding.write().expect("spawn binding poisoned") = None;
+        *self
+            .binding
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
         self.owner.cancel_all().await?;
         self.cancel_pending = false;
         Ok(())
     }
     async fn shutdown(self) -> Result<(), AgentError> {
-        *self.binding.write().expect("spawn binding poisoned") = None;
+        *self
+            .binding
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
         self.owner.shutdown().await
     }
 }

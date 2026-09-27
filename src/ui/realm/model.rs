@@ -199,6 +199,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
         std::collections::HashMap<uuid::Uuid, crate::tool::context::ToolProgress>,
     >,
     pub(crate) child_errors: std::collections::HashMap<uuid::Uuid, String>,
+    // Assigned once, the first time a child id is seen, so agents display in launch order
+    // rather than by their (effectively random) UUID.
+    agent_launch_order: std::collections::HashMap<uuid::Uuid, u64>,
+    next_agent_launch_sequence: u64,
     approval_queue: std::collections::VecDeque<(uuid::Uuid, ApprovalBatch)>,
     approval_owner: Option<uuid::Uuid>,
     approval_return_focus: Option<Id>,
@@ -342,6 +346,8 @@ impl<T: MisoTerminal> Model<T> {
             child_sessions: Default::default(),
             child_progress: Default::default(),
             child_errors: Default::default(),
+            agent_launch_order: Default::default(),
+            next_agent_launch_sequence: 0,
             approval_queue: Default::default(),
             approval_owner: None,
             approval_return_focus: None,
@@ -407,6 +413,8 @@ impl<T: MisoTerminal> Model<T> {
             child_sessions: Default::default(),
             child_progress: Default::default(),
             child_errors: Default::default(),
+            agent_launch_order: Default::default(),
+            next_agent_launch_sequence: 0,
             approval_queue: Default::default(),
             approval_owner: None,
             approval_return_focus: None,
@@ -1423,6 +1431,12 @@ impl<T: MisoTerminal> Model<T> {
                 {
                     self.pending_agent_results.insert(owner);
                 }
+                if !self.agent_launch_order.contains_key(&owner) {
+                    let sequence = self.next_agent_launch_sequence;
+                    self.next_agent_launch_sequence += 1;
+                    self.agent_launch_order.insert(owner, sequence);
+                }
+                self.child_errors.remove(&owner);
                 self.child_sessions.insert(owner, session);
                 self.refresh_agent_picker();
                 self.redraw = true;
@@ -1611,8 +1625,11 @@ impl<T: MisoTerminal> Model<T> {
             Key::Home => view.scroll = 0,
             Key::End => view.scroll = usize::MAX,
             Key::Left | Key::Right => {
-                let items =
-                    super::agents::picker_items(self.child_sessions.values(), &self.hidden_agents);
+                let items = super::agents::picker_items(
+                    self.child_sessions.values(),
+                    &self.hidden_agents,
+                    &self.agent_launch_order,
+                );
                 if let Some(index) = items
                     .iter()
                     .position(|i| i.value == view.session_id.to_string())
@@ -1730,7 +1747,11 @@ impl<T: MisoTerminal> Model<T> {
         {
             return;
         }
-        let items = super::agents::picker_items(self.child_sessions.values(), &self.hidden_agents);
+        let items = super::agents::picker_items(
+            self.child_sessions.values(),
+            &self.hidden_agents,
+            &self.agent_launch_order,
+        );
         if let Some(picker) = self
             .picker
             .as_mut()
@@ -1744,6 +1765,11 @@ impl<T: MisoTerminal> Model<T> {
         if self.pending_submission.is_some() {
             return;
         }
+        // An empty Agents picker is never useful, whether reached via the composer's
+        // Down arrow or the /agents slash command.
+        if kind == PickerKind::Agents && self.child_sessions.is_empty() {
+            return;
+        }
         tracing::debug!(
             target: "miso::file_reference",
             kind = ?kind,
@@ -1755,9 +1781,11 @@ impl<T: MisoTerminal> Model<T> {
                 crate::ui::realm::slash::catalog::command_catalog(&self.selection_metadata.skills)
             }
             PickerKind::Help => Vec::new(),
-            PickerKind::Agents => {
-                super::agents::picker_items(self.child_sessions.values(), &self.hidden_agents)
-            }
+            PickerKind::Agents => super::agents::picker_items(
+                self.child_sessions.values(),
+                &self.hidden_agents,
+                &self.agent_launch_order,
+            ),
             PickerKind::Files => {
                 self.start_file_reference_search();
                 let mut items = self.file_picker_items("");
@@ -2705,7 +2733,15 @@ impl<T: MisoTerminal> Model<T> {
             });
             pending && !delivered && !self.hidden_agents.contains(&session.id())
         }).collect();
-        sessions.sort_by_key(|session| session.id());
+        sessions.sort_by_key(|session| {
+            (
+                self.agent_launch_order
+                    .get(&session.id())
+                    .copied()
+                    .unwrap_or(u64::MAX),
+                session.id(),
+            )
+        });
         let count = sessions.len();
         let max_height = usize::from(height);
         let visible = if count > max_height {
@@ -4144,6 +4180,91 @@ mod tests {
             AgentEvent::SessionSnapshot(child),
         ));
         assert!(model.child_sessions.is_empty());
+    }
+
+    #[test]
+    fn child_errors_clear_on_next_advancing_snapshot_for_that_child() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        let root = Session::default();
+        let child = Session::default();
+        let child_id = child.id();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+        model.update(scoped(
+            root.id(),
+            child_id,
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        model.update(scoped(
+            root.id(),
+            child_id,
+            AgentEvent::Error(crate::agent::protocol::AgentError::Other(
+                "child failed".into(),
+            )),
+        ));
+        assert_eq!(
+            model.child_errors.get(&child_id).map(String::as_str),
+            Some("child failed")
+        );
+        // The next advancing snapshot for the SAME child, under the SAME root,
+        // clears the stale error rather than leaving it around indefinitely.
+        model.update(scoped(
+            root.id(),
+            child_id,
+            AgentEvent::SessionSnapshot(child),
+        ));
+        assert!(!model.child_errors.contains_key(&child_id));
+    }
+
+    #[test]
+    fn agents_sort_by_launch_order_not_uuid() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        let root = Session::default();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+        let mut children = Vec::new();
+        for _ in 0..4 {
+            let child = viewport_child(&root, "general");
+            model.update(scoped(
+                root.id(),
+                child.id(),
+                AgentEvent::SessionSnapshot(child.clone()),
+            ));
+            children.push(child);
+        }
+        // Sanity: UUIDs are not already in launch order, so a naive UUID sort
+        // would not coincidentally match — otherwise this test proves nothing.
+        let mut by_uuid = children.clone();
+        by_uuid.sort_by_key(|s| s.id());
+        assert_ne!(
+            by_uuid.iter().map(Session::id).collect::<Vec<_>>(),
+            children.iter().map(Session::id).collect::<Vec<_>>(),
+            "test fixture must not already be UUID-sorted"
+        );
+
+        let items = crate::ui::realm::agents::picker_items(
+            model.child_sessions.values(),
+            &model.hidden_agents,
+            &model.agent_launch_order,
+        );
+        let ids: Vec<_> = items.iter().map(|item| item.value.clone()).collect();
+        let expected: Vec<_> = children.iter().map(|s| s.id().to_string()).collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn empty_agents_picker_does_not_open() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        model.update(UiMsg::Agent(
+            AgentEvent::SessionSnapshot(Session::default()),
+        ));
+        assert!(model.child_sessions.is_empty());
+        model.update(UiMsg::OpenPicker(PickerKind::Agents));
+        assert!(model.picker.is_none());
     }
 
     #[test]

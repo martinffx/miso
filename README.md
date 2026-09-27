@@ -27,11 +27,12 @@ current project.
 Run `make` or `make help` to see commands generated from the Makefile's `##` comments:
 
 ```sh
-make test   # Run all tests
-make lint   # Check formatting and run strict Clippy
-make fmt    # Fix formatting
-make run    # Start Miso
-make build  # Build Miso for production
+make test       # Run all tests
+make lint       # Check formatting and run strict Clippy
+make fmt        # Fix formatting
+make run        # Start Miso
+make build      # Build Miso for production
+make build-dev  # Build Miso for local development
 ```
 
 ## Configuration

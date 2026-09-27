@@ -96,7 +96,7 @@ impl Tool for DelegationTool {
         let binding = self
             .binding
             .read()
-            .expect("root launch binding poisoned")
+            .unwrap_or_else(|poison| poison.into_inner())
             .clone()
             .ok_or_else(|| {
                 ToolError::failure("runtime_unavailable", "subagent coordinator is unavailable")

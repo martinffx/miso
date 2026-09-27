@@ -211,6 +211,7 @@ _Avoid_: Turn, Item.
 - Tool execution uses one registry, gate, and terminal result. Calls without approval requirements can run during Provider streaming and batch review. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and do not join Provider approval batches.
 - Every stored Tool Item requires `miso-tool-v1`, even when unfinished. Incompatible records fail loading without migration or deletion; valid results remain usable without a registered implementation.
+- A Session Record carries no format version. A binary built without Subagent Run support silently ignores an unknown `delegation` field rather than rejecting the record, so pointing such a binary at a Session Store containing child records risks resuming one as a root Session.
 - `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
 
 Skill body deduplication belongs to Prompt Projection: compare the latest successful

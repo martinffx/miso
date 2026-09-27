@@ -270,8 +270,8 @@ async fn coordinate<P, F, Fut>(
                         let _ = reply.send(Err(AgentError::Config(format!("unknown agent definition '{}'", request.definition))));
                         continue;
                     };
-                    if request.assignment.trim().is_empty() || config.limits.concurrent_tools == 0 {
-                        let _ = reply.send(Err(AgentError::Config("invalid child assignment or settings".into())));
+                    if request.assignment.trim().is_empty() {
+                        let _ = reply.send(Err(AgentError::Config("assignment must not be empty".into())));
                         continue;
                     }
                     let settings = definition.resolve(

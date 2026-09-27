@@ -42,12 +42,24 @@ impl ProviderPool {
                 provider: provider.to_string(),
                 ..Config::default()
             };
-            let store = crate::auth::load_auth_store(&self.auth_path)
-                .map_err(|err| ProviderError::Credential(err.to_string()))?;
-            let auth =
-                crate::auth::resolve_credentials_for_startup(&config, &store, &self.auth_path)
-                    .await
-                    .map_err(|err| ProviderError::Credential(err.to_string()))?;
+            let store = crate::auth::load_auth_store(&self.auth_path).map_err(|err| {
+                tracing::warn!(provider = %provider, error = %err, "failed to load auth store");
+                ProviderError::Credential(format!(
+                    "credentials unavailable for provider {provider}"
+                ))
+            })?;
+            let auth = crate::auth::resolve_credentials_for_startup(
+                &config,
+                &store,
+                &self.auth_path,
+            )
+            .await
+            .map_err(|err| {
+                tracing::warn!(provider = %provider, error = %err, "credential resolution failed");
+                ProviderError::Credential(format!(
+                    "credentials unavailable for provider {provider}"
+                ))
+            })?;
             build_provider(&config, &auth, &self.auth_path)
         })
         .await
@@ -313,6 +325,45 @@ mod tests {
         let provider = build_provider(&config, &auth, Path::new("auth.json")).unwrap();
 
         assert!(matches!(provider, ActiveProvider::OpenRouter(_)));
+    }
+
+    #[tokio::test]
+    async fn credential_errors_are_generic_and_do_not_leak_the_auth_store_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth_path = dir.path().join("auth.json");
+        std::fs::write(&auth_path, "{not-json").unwrap();
+        let pool = ProviderPool::new(
+            crate::config::OPENAI_API_KEY_PROVIDER,
+            Arc::new(
+                build_provider(
+                    &Config {
+                        provider: crate::config::OPENAI_API_KEY_PROVIDER.into(),
+                        ..Config::default()
+                    },
+                    &ResolvedAuth::OpenAiApiKey {
+                        key: SecretValue::from("seed"),
+                    },
+                    Path::new("unused"),
+                )
+                .unwrap(),
+            ),
+            auth_path.clone(),
+        );
+
+        let err = pool
+            .get(crate::config::OPENROUTER_PROVIDER)
+            .await
+            .unwrap_err();
+
+        let message = err.to_string();
+        assert!(
+            message.contains("credentials unavailable for provider"),
+            "{message}"
+        );
+        assert!(
+            !message.contains(&auth_path.display().to_string()),
+            "error must not leak the auth-store path: {message}"
+        );
     }
 
     #[test]
