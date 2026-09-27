@@ -646,20 +646,38 @@ impl Session {
         })
     }
 
+    /// A Pending result (in particular a Cancelled outcome, which waits for
+    /// `explicit_prompt`) may sit behind assistant turns that were appended, sent,
+    /// and answered while it stayed invisible to the projection. Newly selected
+    /// turns are moved to the end, in their relative order, so a result that only
+    /// now becomes visible is presented as new rather than spliced into a past
+    /// position the model has already replied past.
     pub(crate) fn select_child_results(&mut self, explicit_prompt: bool) {
-        for turn in &mut self.turns {
-            if let Turn::Assistant(turn) = turn
-                && let Some(attribution) = &mut turn.attribution
+        let turns = std::mem::take(&mut self.turns);
+        let mut kept = Vec::with_capacity(turns.len());
+        let mut selected = Vec::new();
+        for mut turn in turns {
+            let is_selected = if let Turn::Assistant(assistant) = &mut turn
+                && let Some(attribution) = &mut assistant.attribution
                 && attribution.delivery == ResultDeliveryState::Pending
                 && (explicit_prompt
                     || matches!(
                         attribution.outcome,
                         RunOutcome::Completed { .. } | RunOutcome::Failed { .. }
-                    ))
-            {
+                    )) {
                 attribution.delivery = ResultDeliveryState::Submitting;
+                true
+            } else {
+                false
+            };
+            if is_selected {
+                selected.push(turn);
+            } else {
+                kept.push(turn);
             }
         }
+        kept.extend(selected);
+        self.turns = kept;
     }
 
     pub(crate) fn accept_child_results(&mut self) -> bool {
@@ -3865,6 +3883,43 @@ mod delegation_tests {
         parent.revert_child_results();
         assert!(parent.has_pending_child_results());
         assert!(!parent.has_submitting_child_results());
+    }
+
+    #[test]
+    fn cancelled_result_selected_later_moves_after_intervening_turns() {
+        let mut parent = Session::new();
+        let cancelled = child(
+            &parent,
+            RunOutcome::Cancelled {
+                incomplete_response: "partial".into(),
+            },
+        );
+        parent.import_child_result(&cancelled);
+        // Cancelled outcomes wait for an explicit prompt; a non-explicit selection
+        // must leave it Pending, invisible to the projection.
+        parent.select_child_results(false);
+        assert!(parent.has_pending_child_results());
+
+        // Work continues while the result stays hidden: a later turn is appended
+        // and answered without the model ever having seen the pending result.
+        parent.start_assistant_turn();
+        parent.append_response_text("later reply");
+        parent.finalize_assistant_turn().unwrap();
+        assert_eq!(parent.turns().len(), 2);
+        assert!(matches!(&parent.turns()[0], Turn::Assistant(t) if t.attribution().is_some()));
+
+        // Now the result becomes visible. It must be appended after the turn the
+        // model already replied to, not spliced back into its original position.
+        parent.select_child_results(true);
+        assert_eq!(parent.turns().len(), 2);
+        assert!(matches!(&parent.turns()[0], Turn::Assistant(t) if t.attribution().is_none()));
+        let Turn::Assistant(result_turn) = &parent.turns()[1] else {
+            panic!("expected the child result turn last");
+        };
+        assert_eq!(
+            result_turn.attribution().unwrap().delivery,
+            ResultDeliveryState::Submitting
+        );
     }
 
     #[test]

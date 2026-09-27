@@ -1661,9 +1661,16 @@ async fn wait_for_stream_start<P: Provider>(
             return Ok(StartupAction::Shutdown);
         }
     }
-    session.select_child_results(session.has_submitting_user_turn());
-    if let Some(children) = subagents {
-        children.wake_pending = false;
+    // A continuation reopens the earlier turn awaiting a tool response and streams
+    // the model's reaction into it. Selecting a pending child result here would let
+    // it jump ahead of that reaction in every later prompt, so leave it Pending and
+    // keep `wake_pending` set: `can_start_provider_call` still starts a fresh call
+    // for it once the continuation's turn finalizes.
+    if !continuation_start {
+        session.select_child_results(session.has_submitting_user_turn());
+        if let Some(children) = subagents {
+            children.wake_pending = false;
+        }
     }
     persist_required(session_runtime, session, event_tx).await?;
     if !send_snapshot(event_tx, session).await {
@@ -5791,7 +5798,7 @@ mod child_tests {
 #[cfg(test)]
 mod root_subagent_tests {
     use super::*;
-    use crate::agent::projection::PromptProjection;
+    use crate::agent::projection::{PromptProjection, PromptTurn};
     use crate::agent::session_runtime::StartupSessionMode;
     use crate::agent::types::RunOutcome;
     use crate::project::Project;
@@ -6209,6 +6216,200 @@ mod root_subagent_tests {
             run.await.unwrap().unwrap();
             drain.await.unwrap();
         }
+    }
+
+    /// A child result delivered while the root is mid tool-continuation used to be
+    /// spliced into that continuation's own prompt (`select_child_results` ran
+    /// unconditionally). It must instead stay hidden until the continuation's turn
+    /// finalizes, then arrive as its own, later delivery.
+    #[tokio::test]
+    async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (runtime, session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let root = session.id();
+        let factory_store = store.clone();
+        let mut children = RootSubagents::new(
+            root,
+            "test".into(),
+            Box::new(move |id| {
+                SubagentCoordinator::start_with(
+                    CoordinatorConfig {
+                        delegating_session_id: id,
+                        store: factory_store.clone(),
+                        catalog: Arc::new(AgentCatalog::default()),
+                        limits: ToolLimits::default(),
+                        admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                        max_concurrent: 4,
+                    },
+                    |_| async { Ok(Arc::new(UnusedProvider)) },
+                )
+            }),
+        );
+        let (child_tx, child_rx) = mpsc::unbounded_channel();
+        children.events = child_rx;
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut registry = ToolRegistry::default();
+        registry
+            .register(Arc::new(CommitTool {
+                definition: crate::tool::ToolDefinition {
+                    name: "commit".into(),
+                    description: "test".into(),
+                    parameters: serde_json::json!({"type":"object"}),
+                    eligibility: crate::tool::ToolEligibility::AllModes,
+                    scope: crate::tool::ToolScope::AllSessions,
+                },
+                entered: entered.clone(),
+                release: release.clone(),
+            }))
+            .unwrap();
+
+        let (calls, mut prompts) = mpsc::unbounded_channel();
+        let (commands, input) = mpsc::unbounded_channel();
+        let (output, mut events) = mpsc::channel(128);
+        let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+
+        let run = tokio::spawn(run_agent_loop(
+            input,
+            output,
+            DeliveryProvider(calls),
+            CallSettings::default(),
+            session,
+            runtime,
+            PromptModeRegistry::built_in(),
+            "code".into(),
+            InstructionSet::default(),
+            Arc::new(registry),
+            ToolLimits::default(),
+            None,
+            Some(Arc::new(AgentCatalog::default())),
+            Some(children),
+            None,
+        ));
+        commands
+            .send(Command::Enqueue {
+                submission_id: uuid::Uuid::new_v4(),
+                message: UserMessage::new("start"),
+            })
+            .unwrap();
+
+        // Call 1: the root calls the commit tool.
+        let (_, stream1) = tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        stream1
+            .send(ProviderEvent::ToolCallStarted {
+                item_id: "commit-item".into(),
+                call_id: "commit-call".into(),
+                name: "commit".into(),
+            })
+            .unwrap();
+        stream1
+            .send(ProviderEvent::ToolCallArgumentsDone {
+                item_id: "commit-item".into(),
+                arguments: "{}".into(),
+            })
+            .unwrap();
+        stream1
+            .send(ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+
+        // Deliver the child result while the commit tool is still executing, i.e.
+        // while the root's turn is AwaitingToolResponse, not yet ready to continue.
+        let child = terminal_child(
+            root,
+            RunOutcome::Completed {
+                response: "child answer".into(),
+            },
+        );
+        let child_id = child.id();
+        let (mut child_runtime, _) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        child_runtime.persist(&child).unwrap();
+        child_tx
+            .send(ChildEvent::Finished {
+                delegating_session_id: root,
+                child_session_id: child_id,
+                result: Ok(child),
+            })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !store
+                .read(root)
+                .unwrap()
+                .session
+                .has_pending_child_results()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Let the tool finish: the turn becomes ready for continuation.
+        release.notify_one();
+
+        // Call 2: the continuation. The deferred result must not appear in it.
+        let (prompt2, stream2) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(
+            !prompt2
+                .turns()
+                .iter()
+                .any(|turn| matches!(turn, PromptTurn::User { content } if content.contains("child answer"))),
+            "the deferred child result leaked into the tool continuation's prompt"
+        );
+        stream2
+            .send(ProviderEvent::TextDelta("reaction text".into()))
+            .unwrap();
+        stream2
+            .send(ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            })
+            .unwrap();
+
+        // Call 3: the continuation finalized with no active turn and a pending
+        // result, so a fresh call delivers it — appended after the reaction, never
+        // spliced into it.
+        let (prompt3, _stream3) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        let reaction_index = prompt3
+            .turns()
+            .iter()
+            .position(|turn| matches!(turn, PromptTurn::Assistant { content } if content.contains("reaction text")))
+            .expect("reaction text is projected");
+        let result_index = prompt3
+            .turns()
+            .iter()
+            .position(|turn| matches!(turn, PromptTurn::User { content } if content.contains("child answer")))
+            .expect("deferred result is now projected");
+        assert!(
+            reaction_index < result_index,
+            "the model's own reaction must be projected before the result it never saw while generating it"
+        );
+
+        commands.send(Command::Shutdown).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        drain.await.unwrap();
     }
 
     #[tokio::test]
