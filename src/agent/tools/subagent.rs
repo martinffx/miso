@@ -3,6 +3,7 @@ use crate::agent::subagents::{LaunchContext, SpawnRequest, StopStatus, SubagentH
 use crate::agent::types::{ItemId, RunOutcome};
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
+    ToolScope,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,6 +39,7 @@ pub(crate) fn delegation_tools(
                 "prompt":{"type":"string", "minLength":1}
             }, "required":["description","prompt"], "additionalProperties":false}),
             eligibility: ToolEligibility::AllModes,
+            scope: ToolScope::RootOnly,
         }, binding: binding.clone() }),
         Arc::new(DelegationTool { definition: ToolDefinition {
             name: "stop_agent".into(),
@@ -46,6 +48,7 @@ pub(crate) fn delegation_tools(
                 "agent_id":{"type":"string", "pattern":"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
             }, "required":["agent_id"], "additionalProperties":false}),
             eligibility: ToolEligibility::AllModes,
+            scope: ToolScope::RootOnly,
         }, binding }),
     ]
 }
@@ -440,6 +443,7 @@ mod tests {
                 description: "held commit".into(),
                 parameters: json!({"type":"object"}),
                 eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
             },
             entered,
             release,

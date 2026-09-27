@@ -9,7 +9,7 @@ use crate::agent::shell::{parse_shell_input, shell_tool_definition};
 use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-    ToolOutput,
+    ToolOutput, ToolScope,
 };
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use serde_json::{Value, json};
@@ -42,6 +42,7 @@ impl ShellTool {
                 description: definition["description"].as_str().unwrap().into(),
                 parameters: definition["parameters"].clone(),
                 eligibility: ToolEligibility::NonPlanModes,
+                scope: ToolScope::AllSessions,
             },
             workspace_root,
             shell,

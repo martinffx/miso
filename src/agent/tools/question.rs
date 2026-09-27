@@ -4,6 +4,7 @@ use crate::agent::question::{
 };
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
+    ToolScope,
 };
 use serde_json::{Value, json};
 
@@ -20,6 +21,7 @@ impl QuestionTool {
                 name: "question".into(),
                 description: "Ask the user single-choice questions with optional notes. Supply at least one suggested option per question. The UI adds None of the above; do not supply that option. Await the answers before requesting actions that depend on them. Dismissal returns a declined result.".into(),
                 eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::RootOnly,
                 parameters: json!({
                     "type":"object", "additionalProperties":false, "required":["questions"],
                     "properties":{"questions":{"type":"array", "minItems":1, "maxItems":MAX_QUESTIONS, "items":{

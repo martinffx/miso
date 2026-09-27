@@ -1,6 +1,6 @@
 use crate::config::ToolLimits;
 use crate::tool::context::{GateRequest, ToolContext};
-use crate::tool::protocol::{Tool, ToolDefinition, ToolEligibility, ToolError};
+use crate::tool::protocol::{Tool, ToolDefinition, ToolEligibility, ToolError, ToolScope};
 use crate::tool::{ResolvedPath, ToolFailure, ToolOutput, WorkspaceResolver};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -72,6 +72,7 @@ pub(crate) fn read_definition(limits: &ToolLimits) -> ToolDefinition {
             limits.read_source_bytes, limits.read_output_bytes, limits.read_line_chars
         ),
         eligibility: ToolEligibility::AllModes,
+        scope: ToolScope::AllSessions,
         parameters: json!({
             "type": "object",
             "additionalProperties": false,

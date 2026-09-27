@@ -1,7 +1,7 @@
 use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
-    WorkspaceResolver,
+    ToolScope, WorkspaceResolver,
 };
 use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,7 @@ pub(crate) fn write_definition(limits: &ToolLimits) -> ToolDefinition {
         name: "write".into(),
         description: "Create or replace a UTF-8 text file in the workspace.".into(),
         eligibility: ToolEligibility::NonPlanModes,
+        scope: ToolScope::AllSessions,
         parameters: json!({
             "type": "object",
             "additionalProperties": false,

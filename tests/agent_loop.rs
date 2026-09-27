@@ -7745,7 +7745,7 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
 async fn registered_runtime_tool_persists_continues_and_replays_after_removal() {
     use miso::tool::{
         GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
-        ToolRegistry,
+        ToolRegistry, ToolScope,
     };
     struct RuntimeTool {
         definition: ToolDefinition,
@@ -7780,6 +7780,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
                 description: "lookup".into(),
                 parameters: serde_json::json!({"type":"object"}),
                 eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
             },
             executions: executions.clone(),
         }))
@@ -7915,7 +7916,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
 async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work() {
     use miso::tool::{
         GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-        ToolOutput, ToolRegistry,
+        ToolOutput, ToolRegistry, ToolScope,
     };
     use serde_json::json;
     struct RuntimeAction {
@@ -7979,6 +7980,7 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
                     description: "runtime approval".into(),
                     parameters: json!({"type":"object","required":["index"]}),
                     eligibility: ToolEligibility::AllModes,
+                    scope: ToolScope::AllSessions,
                 },
                 last_gate: last_gate.clone(),
                 finish_ready: finish_ready.clone(),

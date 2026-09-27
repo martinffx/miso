@@ -21,6 +21,7 @@ pub struct ToolDefinition {
     pub description: String,
     pub parameters: Value,
     pub eligibility: ToolEligibility,
+    pub scope: ToolScope,
 }
 
 impl ToolDefinition {
@@ -47,6 +48,18 @@ impl ToolEligibility {
     pub fn allows(self, mode: &str) -> bool {
         self == Self::AllModes || mode != "plan"
     }
+}
+
+/// Whether a tool is eligible for a child Session's Tool Registry.
+///
+/// `RootOnly` tools (delegation and interactive-question tools) are excluded
+/// from `for_child` regardless of the definition's name, so adding a future
+/// root-only tool cannot accidentally reach children by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolScope {
+    #[default]
+    AllSessions,
+    RootOnly,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

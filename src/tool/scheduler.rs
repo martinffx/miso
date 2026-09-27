@@ -619,7 +619,7 @@ fn shared_failure(error: ToolError, started: bool) -> ToolResult {
 #[cfg(test)]
 mod registered_tests {
     use super::*;
-    use crate::tool::{ToolApproval, ToolDefinition, ToolEligibility, ToolOutput};
+    use crate::tool::{ToolApproval, ToolDefinition, ToolEligibility, ToolOutput, ToolScope};
     use serde_json::json;
     use uuid::Uuid;
 
@@ -673,6 +673,7 @@ mod registered_tests {
                 description: "test".into(),
                 parameters: json!({"type":"object"}),
                 eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
             })),
             args,
         )
@@ -950,6 +951,7 @@ mod registered_tests {
                     description: "test".into(),
                     parameters: json!({}),
                     eligibility: ToolEligibility::AllModes,
+                    scope: ToolScope::AllSessions,
                 },
                 entered: entered.clone(),
                 release: Arc::new(Mutex::new(receiver)),
@@ -1519,6 +1521,7 @@ mod registered_tests {
                     description: "test".into(),
                     parameters: json!({}),
                     eligibility: ToolEligibility::AllModes,
+                    scope: ToolScope::AllSessions,
                 },
                 committing,
                 entered: entered.clone(),

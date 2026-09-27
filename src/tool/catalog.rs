@@ -1,4 +1,4 @@
-use super::protocol::{Tool, ToolDefinition, ToolError};
+use super::protocol::{Tool, ToolDefinition, ToolError, ToolScope};
 #[cfg(test)]
 use super::read::ReadArguments;
 use serde_json::Value;
@@ -72,7 +72,8 @@ impl ToolRegistry {
     }
 
     /// Snapshot the parent's eligible entries, optionally narrowing to an allowlist.
-    /// Delegation and interactive questions are unavailable to children, even if allowlisted.
+    /// Tools scoped `RootOnly` (delegation, interactive questions) are unavailable to
+    /// children, even if allowlisted.
     pub fn for_child(&self, mode: &str, allowlist: Option<&[String]>) -> Self {
         Self {
             entries: self
@@ -81,10 +82,7 @@ impl ToolRegistry {
                 .filter(|entry| {
                     let definition = entry.implementation.definition();
                     definition.eligibility.allows(mode)
-                        && !matches!(
-                            definition.name.as_str(),
-                            "spawn_agent" | "stop_agent" | "question"
-                        )
+                        && definition.scope == ToolScope::AllSessions
                         && allowlist.is_none_or(|names| names.contains(&definition.name))
                 })
                 .cloned()
@@ -153,6 +151,7 @@ mod tests {
     use crate::tool::context::ToolContext;
     use crate::tool::protocol::{
         Tool, ToolDefinition as RegisteredDefinition, ToolEligibility, ToolError, ToolOutput,
+        ToolScope,
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -183,6 +182,7 @@ mod tests {
             description: "runtime-defined".into(),
             parameters: schema,
             eligibility: ToolEligibility::NonPlanModes,
+            scope: ToolScope::AllSessions,
         }))
     }
 
@@ -196,6 +196,11 @@ mod tests {
                     description: String::new(),
                     parameters: json!({}),
                     eligibility: ToolEligibility::AllModes,
+                    scope: if name == "read" {
+                        ToolScope::AllSessions
+                    } else {
+                        ToolScope::RootOnly
+                    },
                 })))
                 .unwrap();
         }
@@ -244,6 +249,29 @@ mod tests {
         );
         parent.register(dynamic("later", json!({}))).unwrap();
         assert!(all.lookup("later", &json!({}), "code").is_err());
+    }
+
+    #[test]
+    fn child_registry_excludes_by_scope_not_by_name() {
+        let mut parent = ToolRegistry::default();
+        parent
+            .register(Arc::new(DynamicTool(RegisteredDefinition {
+                name: "totally_unreserved_name".into(),
+                description: String::new(),
+                parameters: json!({}),
+                eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::RootOnly,
+            })))
+            .unwrap();
+        parent.register(dynamic("write", json!({}))).unwrap();
+        assert_eq!(
+            parent
+                .for_child("code", None)
+                .definitions()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["write"]
+        );
     }
 
     #[test]
