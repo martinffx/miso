@@ -118,22 +118,26 @@ impl SessionStore {
             .max_by_key(|record| record.updated_at))
     }
 
-    /// Ordinary Sessions eligible for root activation.
+    /// Ordinary Sessions eligible for root activation. A corrupt record here fails
+    /// the call, matching the existing behavior `latest()` relies on.
     pub fn roots(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
         Ok(self
-            .records()?
+            .records(false)?
             .into_iter()
             .filter(|record| record.session.delegation().is_none())
             .collect())
     }
 
-    /// Child transcripts for inspection, without recovery or execution.
+    /// Child transcripts for inspection, without recovery or execution. Unlike
+    /// `roots`, an unreadable sibling record is skipped with a warning rather
+    /// than failing the whole scan, so one corrupt child file cannot block
+    /// resuming, switching to, or continuing every root in the project.
     pub fn children(
         &self,
         delegating_session_id: Uuid,
     ) -> Result<Vec<SessionRecord>, SessionStoreError> {
         Ok(self
-            .records()?
+            .records(true)?
             .into_iter()
             .filter(|record| {
                 record
@@ -144,7 +148,7 @@ impl SessionStore {
             .collect())
     }
 
-    fn records(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
+    fn records(&self, skip_invalid: bool) -> Result<Vec<SessionRecord>, SessionStoreError> {
         let dir = self.project_dir();
         match fs::symlink_metadata(&dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -171,19 +175,36 @@ impl SessionStore {
             else {
                 continue;
             };
-            repair_private_file(&entry.path())?;
-            let contents = fs::read_to_string(entry.path())?;
-            let record = serde_json::from_str::<SessionRecord>(&contents)?;
-            if record.id != expected_id {
-                return Err(SessionStoreError::Validation(
-                    "record id must match scanned session id".to_string(),
-                ));
+            match Self::load_record(&entry.path(), expected_id) {
+                Ok(record) => records.push(record),
+                Err(error) if skip_invalid => {
+                    tracing::warn!(
+                        path = %entry.path().display(),
+                        error = %error,
+                        "skipping unreadable session record"
+                    );
+                }
+                Err(error) => return Err(error),
             }
-            validate_record(&record)?;
-            records.push(record);
         }
 
         Ok(records)
+    }
+
+    fn load_record(
+        path: &std::path::Path,
+        expected_id: Uuid,
+    ) -> Result<SessionRecord, SessionStoreError> {
+        repair_private_file(path)?;
+        let contents = fs::read_to_string(path)?;
+        let record = serde_json::from_str::<SessionRecord>(&contents)?;
+        if record.id != expected_id {
+            return Err(SessionStoreError::Validation(
+                "record id must match scanned session id".to_string(),
+            ));
+        }
+        validate_record(&record)?;
+        Ok(record)
     }
 
     fn project_dir(&self) -> PathBuf {
@@ -1055,5 +1076,50 @@ mod tests {
             err,
             SessionStoreError::Validation(_) | SessionStoreError::Parse(_)
         ));
+    }
+
+    fn delegated_session(parent: Uuid) -> Session {
+        use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+        Session {
+            delegation: Some(Box::new(DelegationMetadata {
+                delegating_session_id: parent,
+                spawn_tool_call_id: "spawn-1".into(),
+                definition: "general".into(),
+                color: None,
+                assignment: DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "Inspect the code".into(),
+                },
+                label: "Inspection".into(),
+                outcome: None,
+            })),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn children_skips_unreadable_siblings_and_keeps_valid_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf(), project());
+        let parent = Uuid::new_v4();
+        let now = Utc::now();
+        let session = delegated_session(parent);
+        let child = SessionRecord {
+            id: session.id(),
+            branch: None,
+            created_at: now,
+            updated_at: now,
+            session,
+        };
+        store.write(&child).unwrap();
+
+        let corrupt_path = store.session_path(Uuid::new_v4());
+        std::fs::write(&corrupt_path, "{not-json").unwrap();
+
+        let children = store.children(parent).unwrap();
+
+        assert_eq!(children, vec![child]);
+        // roots()/latest() must stay strict: a corrupt sibling still fails them.
+        assert!(store.latest().is_err());
     }
 }

@@ -567,6 +567,55 @@ mod tests {
     }
 
     #[test]
+    fn resume_and_switch_tolerate_a_corrupt_sibling_session_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), project());
+        let root = record_for(finalized_session("root"), Utc::now());
+        let child = record_for(delegated(Session::new(), root.id), Utc::now());
+        store.write(&root).unwrap();
+        store.write(&child).unwrap();
+        std::fs::write(store.session_path(Uuid::new_v4()), "{not-json").unwrap();
+
+        // Resume succeeds and still recovers the valid child despite the corrupt sibling.
+        let (mut runtime, resumed) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(root.id)).unwrap();
+        assert_eq!(resumed.id(), root.id);
+        assert!(
+            store
+                .read(child.id)
+                .unwrap()
+                .session
+                .delegation()
+                .unwrap()
+                .outcome
+                .is_some()
+        );
+
+        // Switch also succeeds and recovers children on activation.
+        let other = record_for(finalized_session("other"), Utc::now());
+        store.write(&other).unwrap();
+        let other_child = record_for(delegated(Session::new(), other.id), Utc::now());
+        store.write(&other_child).unwrap();
+        let prepared = runtime.prepare_switch(other.id).unwrap();
+        let switched = runtime.activate_switch(prepared).unwrap();
+        assert_eq!(switched.id(), other.id);
+        assert!(
+            store
+                .read(other_child.id)
+                .unwrap()
+                .session
+                .delegation()
+                .unwrap()
+                .outcome
+                .is_some()
+        );
+
+        // records() outside the children() path is unaffected: a corrupt file still
+        // fails a root-level scan.
+        assert!(store.roots().is_err());
+    }
+
+    #[test]
     fn switch_recovers_children_only_on_activation() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), project());
