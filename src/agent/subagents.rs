@@ -229,6 +229,12 @@ async fn coordinate<P, F, Fut>(
     let mut active = HashMap::<Uuid, mpsc::UnboundedSender<Command>>::new();
     let mut terminal = HashMap::new();
     let mut tasks = JoinSet::<(Uuid, Option<Result<Session, AgentError>>)>::new();
+    // Stop, for an id neither active nor terminal, reads the store to check whether
+    // it's a persisted-but-forgotten child. That's blocking disk I/O; running it here
+    // directly would stall Spawn/Stop/Command/Drain for every other child while it's
+    // in flight, so it goes through spawn_blocking and rejoins via this JoinSet.
+    let mut stop_lookups =
+        JoinSet::<(Uuid, Reply<StopStatus>, Result<StopStatus, AgentError>)>::new();
     let mut draining = false;
     let mut closing = false;
     let mut waiters = Vec::<Reply<()>>::new();
@@ -255,6 +261,13 @@ async fn coordinate<P, F, Fut>(
                     if let Some(outcome) = outcome { terminal.insert(id, outcome); }
                     let _ = events.send(ChildEvent::Finished { delegating_session_id: config.delegating_session_id, child_session_id: id, result });
                 }
+            }
+            Some(completion) = stop_lookups.join_next(), if !stop_lookups.is_empty() => {
+                let (id, reply, outcome) = completion.expect("stop lookup task panicked");
+                if let Ok(StopStatus::Terminal(ref result)) = outcome {
+                    terminal.insert(id, result.clone());
+                }
+                let _ = reply.send(outcome);
             }
             request = requests.recv(), if !closing => match request {
                 Some(Request::Spawn(request, context, reply)) => {
@@ -314,26 +327,26 @@ async fn coordinate<P, F, Fut>(
                     });
                 }
                 Some(Request::Stop(id, reply)) => {
-                    let result = if let Some(commands) = active.get(&id) {
+                    if let Some(commands) = active.get(&id) {
                         let _ = commands.send(Command::Cancel);
-                        Ok(StopStatus::Cancelling)
+                        let _ = reply.send(Ok(StopStatus::Cancelling));
                     } else if let Some(outcome) = terminal.get(&id) {
-                        Ok(StopStatus::Terminal(outcome.clone()))
+                        let _ = reply.send(Ok(StopStatus::Terminal(outcome.clone())));
                     } else {
-                        let persisted = config.store.read(id).ok().and_then(|record| {
-                            let metadata = record.session.delegation()?;
-                            (metadata.delegating_session_id == config.delegating_session_id)
-                                .then(|| metadata.outcome.clone()).flatten()
+                        let store = config.store.clone();
+                        let delegating_session_id = config.delegating_session_id;
+                        stop_lookups.spawn(async move {
+                            let joined = tokio::task::spawn_blocking(move || store.read(id)).await;
+                            let record = joined.ok().and_then(|read| read.ok());
+                            let persisted = record.and_then(|record| {
+                                let metadata = record.session.delegation()?;
+                                (metadata.delegating_session_id == delegating_session_id)
+                                    .then(|| metadata.outcome.clone()).flatten()
+                            });
+                            let outcome = persisted.map(StopStatus::Terminal).ok_or_else(unknown);
+                            (id, reply, outcome)
                         });
-                        match persisted {
-                            Some(outcome) => {
-                                terminal.insert(id, outcome.clone());
-                                Ok(StopStatus::Terminal(outcome))
-                            }
-                            None => Err(unknown()),
-                        }
-                    };
-                    let _ = reply.send(result);
+                    }
                 }
                 Some(Request::Command(id, command, reply)) => {
                     let result = active.get(&id).ok_or_else(unknown).and_then(|commands| commands.send(command).map_err(|_| closed()));
@@ -373,15 +386,25 @@ where
         _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return None; }
         result = resolve(settings.provider.clone()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return None; } }
     };
-    let prepared =
+    // Session creation and the first persist are blocking std::fs calls; this task
+    // already runs off the coordinator's own loop, but still shouldn't tie up a
+    // tokio worker thread for disk I/O.
+    let persisted_session = session.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
         SessionRuntime::start(store, StartupSessionMode::New).and_then(|(mut runtime, _)| {
-            runtime.persist(&session)?;
+            runtime.persist(&persisted_session)?;
             Ok(runtime)
-        });
+        })
+    })
+    .await;
     let mut runtime = match prepared {
-        Ok(runtime) => runtime,
-        Err(error) => {
+        Ok(Ok(runtime)) => runtime,
+        Ok(Err(error)) => {
             let _ = reply.send(Err(AgentError::Other(error.to_string())));
+            return None;
+        }
+        Err(join_error) => {
+            let _ = reply.send(Err(AgentError::Other(join_error.to_string())));
             return None;
         }
     };
@@ -403,10 +426,14 @@ where
                 incomplete_response: String::new(),
             });
         return Some(
-            runtime
-                .persist(&session)
-                .map(|_| session)
-                .map_err(|error| AgentError::Other(error.to_string())),
+            tokio::task::spawn_blocking(move || {
+                runtime
+                    .persist(&session)
+                    .map(|_| session)
+                    .map_err(|error| AgentError::Other(error.to_string()))
+            })
+            .await
+            .unwrap_or_else(|join_error| Err(AgentError::Other(join_error.to_string()))),
         );
     }
     let (event_tx, mut event_rx) = mpsc::channel(64);
@@ -904,5 +931,25 @@ mod tests {
             SubagentCoordinator::start_with(config(&dir), |_| async { Ok(Arc::new(Pending)) });
         assert!(foreign.handle().stop(id).await.is_err());
         foreign.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_stop_lookups_for_the_same_unknown_id_both_resolve() {
+        // The store-read fallback in Stop now runs through spawn_blocking and
+        // rejoins via a JoinSet, so two Stop requests for the same id can have
+        // lookups in flight at once; both must still resolve correctly rather
+        // than panicking or leaving one hanging.
+        let (_dir, owner, _events, _store) = fixture(1);
+        let unknown = uuid::Uuid::new_v4();
+        let handle = owner.handle();
+        let first = handle.clone();
+        let second = handle.clone();
+        let (a, b) = tokio::join!(
+            tokio::spawn(async move { first.stop(unknown).await }),
+            tokio::spawn(async move { second.stop(unknown).await }),
+        );
+        assert!(a.unwrap().is_err());
+        assert!(b.unwrap().is_err());
+        owner.shutdown().await.unwrap();
     }
 }
