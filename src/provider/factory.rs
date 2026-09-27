@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -19,18 +19,34 @@ pub enum ActiveProvider {
     OpenRouter(OpenRouterProvider),
 }
 
+/// Providers resolve in well under this even for a full network OAuth refresh
+/// (which carries its own shorter internal timeout); it exists only as an
+/// outer bound so one hung resolution can never wait forever.
+const PROVIDER_RESOLUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
+type ProviderCell = Arc<OnceCell<Arc<ActiveProvider>>>;
+
 /// Process-local provider instances keyed by configured provider identity.
-/// Models and reasoning effort remain per-call settings.
+/// Models and reasoning effort remain per-call settings. Each key's `OnceCell`
+/// resolves independently, so one slow or hung build never blocks lookups for
+/// an already-cached or differently-keyed provider; a failed build is not
+/// cached and can be retried on the next call.
 #[derive(Clone, Debug)]
 pub struct ProviderPool {
-    providers: Arc<Mutex<HashMap<String, Arc<ActiveProvider>>>>,
+    providers: Arc<Mutex<HashMap<String, ProviderCell>>>,
     auth_path: PathBuf,
 }
 
 impl ProviderPool {
     pub fn new(provider: &str, root: Arc<ActiveProvider>, auth_path: PathBuf) -> Self {
+        let cell = OnceCell::new();
+        // `set` cannot fail on a freshly constructed cell.
+        let _ = cell.set(root);
         Self {
-            providers: Arc::new(Mutex::new(HashMap::from([(provider.to_string(), root)]))),
+            providers: Arc::new(Mutex::new(HashMap::from([(
+                provider.to_string(),
+                Arc::new(cell),
+            )]))),
             auth_path,
         }
     }
@@ -74,14 +90,26 @@ impl ProviderPool {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<ActiveProvider, ProviderError>>,
     {
-        // ponytail: serialize rare provider initialization, never inference streams.
-        let mut providers = self.providers.lock().await;
-        if let Some(existing) = providers.get(provider) {
-            return Ok(existing.clone());
-        }
-        let instance = Arc::new(build().await?);
-        providers.insert(provider.to_string(), instance.clone());
-        Ok(instance)
+        // Only the map entry lookup/insert holds the lock; the (possibly slow,
+        // possibly network-bound) build itself runs after it's released, so
+        // resolving one provider never blocks a concurrent lookup of another.
+        let cell = {
+            let mut providers = self.providers.lock().await;
+            providers
+                .entry(provider.to_string())
+                .or_insert_with(|| Arc::new(OnceCell::new()))
+                .clone()
+        };
+        cell.get_or_try_init(|| async {
+            match tokio::time::timeout(PROVIDER_RESOLUTION_TIMEOUT, build()).await {
+                Ok(result) => result.map(Arc::new),
+                Err(_) => Err(ProviderError::Credential(
+                    "timed out resolving provider credentials".into(),
+                )),
+            }
+        })
+        .await
+        .cloned()
     }
 }
 
@@ -295,6 +323,76 @@ mod tests {
                 .await;
             assert!(matches!(result, Err(ProviderError::Credential(_))));
         }
+    }
+
+    #[tokio::test]
+    async fn one_slow_build_does_not_block_a_different_providers_lookup() {
+        let root = Arc::new(ActiveProvider::OpenAi(
+            OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
+        ));
+        let pool = ProviderPool::new(
+            crate::config::OPENAI_API_KEY_PROVIDER,
+            root,
+            Path::new("unused").to_path_buf(),
+        );
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let slow_pool = pool.clone();
+        let slow_entered = entered.clone();
+        let slow_release = release.clone();
+        let slow = tokio::spawn(async move {
+            slow_pool
+                .get_with("slow", || async move {
+                    slow_entered.notify_one();
+                    slow_release.notified().await;
+                    build_provider(
+                        &Config {
+                            provider: crate::config::OPENAI_API_KEY_PROVIDER.into(),
+                            ..Config::default()
+                        },
+                        &ResolvedAuth::OpenAiApiKey {
+                            key: SecretValue::from("slow"),
+                        },
+                        Path::new("unused"),
+                    )
+                })
+                .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+            .await
+            .expect("slow build must have started");
+
+        // The map lock is only held for the entry lookup/insert; a concurrent
+        // lookup of a DIFFERENT provider must resolve without waiting for the
+        // slow one still in flight.
+        let fast = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            pool.get_with("fast", || async {
+                build_provider(
+                    &Config {
+                        provider: crate::config::OPENAI_API_KEY_PROVIDER.into(),
+                        ..Config::default()
+                    },
+                    &ResolvedAuth::OpenAiApiKey {
+                        key: SecretValue::from("fast"),
+                    },
+                    Path::new("unused"),
+                )
+            }),
+        )
+        .await
+        .expect("fast lookup must not block on the slow one")
+        .unwrap();
+        assert!(matches!(*fast, ActiveProvider::OpenAi(_)));
+
+        release.notify_one();
+        let slow_result = tokio::time::timeout(std::time::Duration::from_secs(2), slow)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(slow_result.is_ok());
     }
 
     #[test]
