@@ -5423,9 +5423,10 @@ mod child_tests {
         }
     }
 
-    fn child_session(session: &mut Session) {
+    fn child_session(session: &mut Session) -> uuid::Uuid {
+        let parent = uuid::Uuid::new_v4();
         session.delegation = Some(Box::new(DelegationMetadata {
-            delegating_session_id: uuid::Uuid::new_v4(),
+            delegating_session_id: parent,
             spawn_tool_call_id: "spawn-1".into(),
             definition: "general".into(),
             color: None,
@@ -5436,6 +5437,7 @@ mod child_tests {
             label: "inspection".into(),
             outcome: None,
         }));
+        parent
     }
 
     #[tokio::test]
@@ -5484,7 +5486,7 @@ mod child_tests {
             );
             let (mut runtime, mut session) =
                 SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-            child_session(&mut session);
+            let parent = child_session(&mut session);
             runtime.persist(&session).unwrap();
             let id = session.id();
             let prompts = Arc::new(Mutex::new(Vec::new()));
@@ -5526,7 +5528,7 @@ mod child_tests {
             );
             assert_eq!(
                 store
-                    .read(id)
+                    .read_child(parent, id)
                     .unwrap()
                     .session
                     .delegation()
@@ -5714,7 +5716,7 @@ mod child_tests {
         );
         let (runtime, mut session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        child_session(&mut session);
+        let parent = child_session(&mut session);
         let id = session.id();
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
@@ -5756,7 +5758,7 @@ mod child_tests {
         assert!(!task.is_finished());
         assert!(
             store
-                .read(id)
+                .read_child(parent, id)
                 .unwrap()
                 .session
                 .delegation()
@@ -5905,7 +5907,7 @@ mod child_tests {
         );
         let (runtime, mut session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        child_session(&mut session);
+        let parent = child_session(&mut session);
         let id = session.id();
         let prompts = Arc::new(Mutex::new(Vec::new()));
         let mut script = tool_events("unavailable", "{}");
@@ -5951,7 +5953,7 @@ mod child_tests {
         assert_eq!(final_session.delegation().unwrap().outcome, expected);
         assert_eq!(
             store
-                .read(id)
+                .read_child(parent, id)
                 .unwrap()
                 .session
                 .delegation()
@@ -6711,7 +6713,7 @@ mod root_subagent_tests {
                     .iter()
                     .any(|name| name == "spawn_agent" || name == "stop_agent")
             );
-            let saved = store.read(child).unwrap().session;
+            let saved = store.read_child(root, child).unwrap().session;
             assert_eq!(
                 saved.delegation().unwrap().spawn_tool_call_id,
                 "actual-spawn-call"
@@ -6755,7 +6757,7 @@ mod root_subagent_tests {
             }
             assert!(
                 store
-                    .read(child)
+                    .read_child(root, child)
                     .unwrap()
                     .session
                     .delegation()
@@ -6806,7 +6808,7 @@ mod root_subagent_tests {
             assert!(
                 matches!(
                     store
-                        .read(child)
+                        .read_child(root, child)
                         .unwrap()
                         .session
                         .delegation()

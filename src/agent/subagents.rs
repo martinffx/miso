@@ -336,7 +336,10 @@ async fn coordinate<P, F, Fut>(
                         let store = config.store.clone();
                         let delegating_session_id = config.delegating_session_id;
                         stop_lookups.spawn(async move {
-                            let joined = tokio::task::spawn_blocking(move || store.read(id)).await;
+                            let joined = tokio::task::spawn_blocking(move || {
+                                store.read_child(delegating_session_id, id)
+                            })
+                            .await;
                             let record = joined.ok().and_then(|read| read.ok());
                             let persisted = record.and_then(|record| {
                                 let metadata = record.session.delegation()?;
@@ -566,10 +569,11 @@ mod tests {
         }
         assert_eq!(receipts.len(), 4);
         assert_eq!(failures, 1);
+        let parent = owner.delegating_session_id;
         for receipt in &receipts {
             assert!(
                 store
-                    .read(receipt.child_session_id)
+                    .read_child(parent, receipt.child_session_id)
                     .unwrap()
                     .session
                     .delegation()
@@ -582,7 +586,7 @@ mod tests {
         for receipt in receipts {
             assert!(matches!(
                 store
-                    .read(receipt.child_session_id)
+                    .read_child(parent, receipt.child_session_id)
                     .unwrap()
                     .session
                     .delegation()
@@ -643,7 +647,11 @@ mod tests {
             store.children(owner.delegating_session_id).unwrap().len(),
             1
         );
-        assert!(store.read(receipt.child_session_id).is_ok());
+        assert!(
+            store
+                .read_child(owner.delegating_session_id, receipt.child_session_id)
+                .is_ok()
+        );
         owner.shutdown().await.unwrap();
     }
     #[tokio::test]
@@ -654,7 +662,7 @@ mod tests {
         owner.cancel_all().await.unwrap();
         assert!(
             store
-                .read(a.child_session_id)
+                .read_child(owner.delegating_session_id, a.child_session_id)
                 .unwrap()
                 .session
                 .delegation()
@@ -789,6 +797,7 @@ mod tests {
         let (_dir, owner, mut events, store) = fixture(1);
         let handle = owner.handle();
         let receipt = handle.spawn(request(), context()).await.unwrap();
+        let parent = owner.delegating_session_id;
         drop(owner);
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while let Some(event) = events.recv().await {
@@ -807,7 +816,7 @@ mod tests {
         .unwrap();
         assert!(
             store
-                .read(receipt.child_session_id)
+                .read_child(parent, receipt.child_session_id)
                 .unwrap()
                 .session
                 .delegation()
@@ -849,6 +858,7 @@ mod tests {
     async fn model_execution_observes_durable_startup_and_completion_releases_capacity() {
         struct Completed {
             store: SessionStore,
+            delegating_session_id: Uuid,
         }
         impl Provider for Completed {
             async fn stream(
@@ -859,7 +869,7 @@ mod tests {
             ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
                 let record = self
                     .store
-                    .read(id)
+                    .read_child(self.delegating_session_id, id)
                     .expect("startup must be durable before inference");
                 assert_eq!(
                     record.session.delegation().unwrap().color,
@@ -892,9 +902,15 @@ mod tests {
         };
         let store = config.store.clone();
         let provider_store = store.clone();
+        let delegating_session_id = config.delegating_session_id;
         let (owner, mut events) = SubagentCoordinator::start_with(config, move |_| {
             let store = provider_store.clone();
-            async move { Ok(Arc::new(Completed { store })) }
+            async move {
+                Ok(Arc::new(Completed {
+                    store,
+                    delegating_session_id,
+                }))
+            }
         });
         let first = owner.handle().spawn(request(), context()).await.unwrap();
         loop {
@@ -1029,7 +1045,7 @@ mod tests {
             resumed.handle().stop(id).await.unwrap(),
             StopStatus::Terminal(
                 store
-                    .read(id)
+                    .read_child(parent, id)
                     .unwrap()
                     .session
                     .delegation()

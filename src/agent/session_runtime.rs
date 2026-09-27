@@ -384,7 +384,7 @@ mod tests {
         );
         store.write(&root).unwrap();
         store.write(&child).unwrap();
-        assert_eq!(store.read(child.id).unwrap(), child);
+        assert_eq!(store.read_child(root.id, child.id).unwrap(), child);
         assert_eq!(store.latest().unwrap(), Some(root.clone()));
         let (_, continued) = SessionRuntime::start(store, StartupSessionMode::Continue).unwrap();
         assert_eq!(continued.id(), root.id);
@@ -394,10 +394,8 @@ mod tests {
     fn child_resume_and_switch_are_rejected_without_rewriting_record() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), project());
-        let child = record_for(
-            delegated(finalized_session("child"), Uuid::new_v4()),
-            Utc::now(),
-        );
+        let parent = Uuid::new_v4();
+        let child = record_for(delegated(finalized_session("child"), parent), Utc::now());
         store.write(&child).unwrap();
         assert!(
             SessionRuntime::validate_startup(&store, StartupSessionMode::Resume(child.id)).is_err()
@@ -415,7 +413,7 @@ mod tests {
             },
         };
         assert!(runtime.activate_switch(prepared).is_err());
-        assert_eq!(store.read(child.id).unwrap(), child);
+        assert_eq!(store.read_child(parent, child.id).unwrap(), child);
     }
 
     #[test]
@@ -439,7 +437,7 @@ mod tests {
         }
         let (_, resumed) =
             SessionRuntime::start(store.clone(), StartupSessionMode::Resume(root.id)).unwrap();
-        let recovered = store.read(unfinished.id).unwrap();
+        let recovered = store.read_child(root.id, unfinished.id).unwrap();
         assert!(matches!(
             recovered.session.delegation().unwrap().outcome,
             Some(RunOutcome::Interrupted { .. })
@@ -449,16 +447,16 @@ mod tests {
             recovered.session.tool_item_status(tool_id),
             Some(ToolItemStatus::Cancelled)
         );
-        assert_eq!(store.read(terminal.id).unwrap(), terminal);
+        assert_eq!(store.read_child(root.id, terminal.id).unwrap(), terminal);
         assert_eq!(
             &resumed.turns()[..root.session.turns().len()],
             root.session.turns()
         );
         assert_eq!(resumed.turns().len(), root.session.turns().len() + 2);
-        let bytes = std::fs::read(store.session_path(unfinished.id)).unwrap();
+        let bytes = std::fs::read(store.child_session_path(root.id, unfinished.id)).unwrap();
         SessionRuntime::start(store.clone(), StartupSessionMode::Resume(root.id)).unwrap();
         assert_eq!(
-            std::fs::read(store.session_path(unfinished.id)).unwrap(),
+            std::fs::read(store.child_session_path(root.id, unfinished.id)).unwrap(),
             bytes
         );
     }
@@ -472,7 +470,8 @@ mod tests {
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let child = delegated(session, parent);
         runtime.persist(&child).unwrap();
-        let other = record_for(delegated(Session::new(), Uuid::new_v4()), Utc::now());
+        let other_parent = Uuid::new_v4();
+        let other = record_for(delegated(Session::new(), other_parent), Utc::now());
         store.write(&other).unwrap();
         assert_eq!(
             store
@@ -490,7 +489,7 @@ mod tests {
         assert_eq!(recovered.len(), 1);
         assert!(recovered[0].session.turns().is_empty());
         assert!(recovered[0].session.delegation().unwrap().outcome.is_some());
-        assert_eq!(store.read(other.id).unwrap(), other);
+        assert_eq!(store.read_child(other_parent, other.id).unwrap(), other);
         assert_eq!(
             recovered[0].session.delegation().unwrap().assignment,
             child.delegation().unwrap().assignment
@@ -508,14 +507,21 @@ mod tests {
         child.start_assistant_turn();
         child.append_response_text("uncommitted");
         runtime.persist(&child).unwrap();
-        assert!(store.read(child.id()).unwrap().session.turns().is_empty());
+        assert!(
+            store
+                .read_child(parent, child.id())
+                .unwrap()
+                .session
+                .turns()
+                .is_empty()
+        );
         child.interrupt_assistant_turn();
         child.delegation_mut().unwrap().outcome = Some(RunOutcome::Failed {
             error: "connection lost".into(),
             incomplete_response: "uncommitted".into(),
         });
         runtime.persist(&child).unwrap();
-        assert_eq!(store.read(child.id()).unwrap().session, child);
+        assert_eq!(store.read_child(parent, child.id()).unwrap().session, child);
         assert_eq!(runtime.recover_children(parent).unwrap()[0].session, child);
     }
 
@@ -582,7 +588,7 @@ mod tests {
         assert_eq!(resumed.id(), root.id);
         assert!(
             store
-                .read(child.id)
+                .read_child(root.id, child.id)
                 .unwrap()
                 .session
                 .delegation()
@@ -601,7 +607,7 @@ mod tests {
         assert_eq!(switched.id(), other.id);
         assert!(
             store
-                .read(other_child.id)
+                .read_child(other.id, other_child.id)
                 .unwrap()
                 .session
                 .delegation()
@@ -626,11 +632,11 @@ mod tests {
         let (mut runtime, _) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let prepared = runtime.prepare_switch(target.id).unwrap();
-        assert_eq!(store.read(child.id).unwrap(), child);
+        assert_eq!(store.read_child(target.id, child.id).unwrap(), child);
         runtime.activate_switch(prepared).unwrap();
         assert!(
             store
-                .read(child.id)
+                .read_child(target.id, child.id)
                 .unwrap()
                 .session
                 .delegation()
@@ -668,10 +674,13 @@ mod tests {
             );
             child.session.delegation_mut().unwrap().outcome = Some(outcome);
             store.write(&child).unwrap();
-            let bytes = std::fs::read(store.session_path(child.id)).unwrap();
+            let bytes = std::fs::read(store.child_session_path(parent, child.id)).unwrap();
             runtime.recover_children(parent).unwrap();
             runtime.recover_children(parent).unwrap();
-            assert_eq!(std::fs::read(store.session_path(child.id)).unwrap(), bytes);
+            assert_eq!(
+                std::fs::read(store.child_session_path(parent, child.id)).unwrap(),
+                bytes
+            );
         }
     }
 

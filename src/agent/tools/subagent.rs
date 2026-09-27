@@ -352,7 +352,10 @@ mod tests {
         assert_eq!(data["agent"], "general");
         assert_eq!(data.as_object().unwrap().len(), 2);
         let id = Uuid::parse_str(data["agent_id"].as_str().unwrap()).unwrap();
-        let record = f.store.read(id).unwrap();
+        let record = f
+            .store
+            .read_child(f.owner.delegating_session_id, id)
+            .unwrap();
         let metadata = record.session.delegation().unwrap();
         assert_eq!(metadata.spawn_tool_call_id, "provider-call-id");
         assert_eq!(metadata.assignment.text, "assignment @file");
@@ -502,7 +505,7 @@ mod tests {
             if let Some(id) = child {
                 assert!(
                     f.store
-                        .read(id)
+                        .read_child(f.owner.delegating_session_id, id)
                         .unwrap()
                         .session
                         .delegation()
@@ -589,7 +592,7 @@ mod tests {
         assert_eq!(result.data.unwrap()["status"], "cancelling");
         assert!(
             f.store
-                .read(id)
+                .read_child(f.owner.delegating_session_id, id)
                 .unwrap()
                 .session
                 .delegation()
