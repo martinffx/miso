@@ -657,7 +657,7 @@ async fn events_send_child_snapshot(
     events: &mpsc::Sender<AgentEvent>,
     root: uuid::Uuid,
     child: Session,
-) -> Result<(), mpsc::error::SendError<AgentEvent>> {
+) -> bool {
     events
         .send(AgentEvent::SessionEvent {
             root_session_id: root,
@@ -665,6 +665,7 @@ async fn events_send_child_snapshot(
             event: Box::new(AgentEvent::SessionSnapshot(child)),
         })
         .await
+        .is_ok()
 }
 
 /// Run one fresh delegated assignment, returning only after its terminal outcome is durable.
@@ -1438,10 +1439,7 @@ async fn prepare_activated_session(
             .children(session.id())
             .map_err(|error| AgentError::Other(error.to_string()))?
         {
-            if events_send_child_snapshot(event_tx, session.id(), record.session)
-                .await
-                .is_err()
-            {
+            if !events_send_child_snapshot(event_tx, session.id(), record.session).await {
                 return Ok(false);
             }
         }
