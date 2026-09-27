@@ -184,6 +184,21 @@ fn theme_name_for(theme: &UiTheme, configured_name: &str) -> String {
     "default".to_string()
 }
 
+/// True while any assistant turn has a Running Reasoning item, so its spinner
+/// needs a fresh tick each frame; false otherwise, so a cache keyed on this
+/// (rather than the raw tick counter) stays valid across idle ticks.
+fn session_needs_tick_reprojection(session: &Session) -> bool {
+    session.turns().iter().any(|turn| match turn {
+        crate::agent::types::Turn::Assistant(assistant) => assistant.items.iter().any(|item| {
+            matches!(
+                item,
+                Item::Reasoning(thinking) if thinking.status == ReasoningItemStatus::Running
+            )
+        }),
+        crate::agent::types::Turn::User(_) | crate::agent::types::Turn::Summary(_) => false,
+    })
+}
+
 pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
     terminal: Option<T>,
@@ -203,6 +218,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     // rather than by their (effectively random) UUID.
     agent_launch_order: std::collections::HashMap<uuid::Uuid, u64>,
     next_agent_launch_sequence: u64,
+    // RefCell: agent_viewport_lines is called from both &mut self (view()) and
+    // &self (todo_layout_metrics, itself called from &self and &mut self paths)
+    // contexts; a cache write must work from either.
+    child_render_cache: std::cell::RefCell<std::collections::HashMap<uuid::Uuid, ChildRenderCache>>,
     approval_queue: std::collections::VecDeque<(uuid::Uuid, ApprovalBatch)>,
     approval_owner: Option<uuid::Uuid>,
     approval_return_focus: Option<Id>,
@@ -253,6 +272,16 @@ struct SessionRenderCache {
     theme: UiTheme,
     thinking_tick: usize,
     rendered: Arc<crate::ui::realm::projection::RenderedSession>,
+}
+
+/// One child's rendered transcript, reused across the several calls per frame
+/// that need only its tail; invalidated explicitly wherever that child's
+/// session or progress actually changes, rather than compared for staleness
+/// on every read.
+struct ChildRenderCache {
+    width: u16,
+    thinking_tick: usize,
+    lines: Arc<Vec<ratatui::text::Line<'static>>>,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -348,6 +377,7 @@ impl<T: MisoTerminal> Model<T> {
             child_errors: Default::default(),
             agent_launch_order: Default::default(),
             next_agent_launch_sequence: 0,
+            child_render_cache: Default::default(),
             approval_queue: Default::default(),
             approval_owner: None,
             approval_return_focus: None,
@@ -415,6 +445,7 @@ impl<T: MisoTerminal> Model<T> {
             child_errors: Default::default(),
             agent_launch_order: Default::default(),
             next_agent_launch_sequence: 0,
+            child_render_cache: Default::default(),
             approval_queue: Default::default(),
             approval_owner: None,
             approval_return_focus: None,
@@ -688,6 +719,7 @@ impl<T: MisoTerminal> Model<T> {
             self.pending_agent_results.clear();
             self.child_progress.clear();
             self.child_errors.clear();
+            self.child_render_cache.borrow_mut().clear();
             self.approval_queue.clear();
             self.approval_owner = None;
             self.approval_batch = None;
@@ -779,20 +811,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn latest_session_needs_tick_reprojection(&self) -> bool {
-        self.latest_session.as_ref().is_some_and(|session| {
-            session.turns().iter().any(|turn| match turn {
-                crate::agent::types::Turn::Assistant(assistant) => {
-                    assistant.items.iter().any(|item| {
-                        matches!(
-                            item,
-                            Item::Reasoning(thinking)
-                                if thinking.status == ReasoningItemStatus::Running
-                        )
-                    })
-                }
-                crate::agent::types::Turn::User(_) | crate::agent::types::Turn::Summary(_) => false,
-            })
-        })
+        self.latest_session
+            .as_ref()
+            .is_some_and(session_needs_tick_reprojection)
     }
 
     fn replan_session(&mut self, session: &Session) {
@@ -1437,6 +1458,7 @@ impl<T: MisoTerminal> Model<T> {
                     self.agent_launch_order.insert(owner, sequence);
                 }
                 self.child_errors.remove(&owner);
+                self.child_render_cache.borrow_mut().remove(&owner);
                 self.child_sessions.insert(owner, session);
                 self.refresh_agent_picker();
                 self.redraw = true;
@@ -1453,6 +1475,7 @@ impl<T: MisoTerminal> Model<T> {
                     .entry(owner)
                     .or_default()
                     .insert(tool_item_id, progress);
+                self.child_render_cache.borrow_mut().remove(&owner);
                 self.redraw = true;
             }
             AgentEvent::Error(error) => {
@@ -2761,7 +2784,7 @@ impl<T: MisoTerminal> Model<T> {
                 .flatten()
                 .map(|(id, progress)| (*id, super::agents::progress_chunks(progress)))
                 .collect();
-            let content = if let Some(outcome) = &d.outcome {
+            let content: Vec<Line<'static>> = if let Some(outcome) = &d.outcome {
                 super::projection::split_and_wrap_lines(
                     outcome.response(),
                     usize::from(width.saturating_sub(4).max(1)),
@@ -2770,15 +2793,44 @@ impl<T: MisoTerminal> Model<T> {
                 .map(Line::from)
                 .collect()
             } else {
-                super::projection::render_session_content(
-                    session,
-                    &self.theme,
-                    width.saturating_sub(4).max(1),
-                    self.status_tick,
-                    &progress,
-                    false,
-                )
-                .lines
+                let render_width = width.saturating_sub(4).max(1);
+                let tick = if session_needs_tick_reprojection(session) {
+                    self.status_tick
+                } else {
+                    0
+                };
+                let cached = self
+                    .child_render_cache
+                    .borrow()
+                    .get(&session.id())
+                    .filter(|cache| cache.width == render_width && cache.thinking_tick == tick)
+                    .map(|cache| Arc::clone(&cache.lines));
+                let lines = match cached {
+                    Some(lines) => lines,
+                    None => {
+                        let rendered = Arc::new(
+                            super::projection::render_session_content(
+                                session,
+                                &self.theme,
+                                render_width,
+                                tick,
+                                &progress,
+                                false,
+                            )
+                            .lines,
+                        );
+                        self.child_render_cache.borrow_mut().insert(
+                            session.id(),
+                            ChildRenderCache {
+                                width: render_width,
+                                thinking_tick: tick,
+                                lines: Arc::clone(&rendered),
+                            },
+                        );
+                        rendered
+                    }
+                };
+                lines.as_ref().clone()
             };
             let tail: Vec<_> = content
                 .into_iter()
@@ -3557,6 +3609,72 @@ mod tests {
             outcome: None,
         }));
         child
+    }
+
+    #[test]
+    fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
+        let mut model =
+            Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+                .unwrap();
+        let root = Session::default();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+        let child = viewport_child(&root, "general");
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+
+        let _ = model.agent_viewport_lines(80, 10);
+        let first = Arc::as_ptr(
+            &model
+                .child_render_cache
+                .borrow()
+                .get(&child.id())
+                .expect("first call must populate the cache")
+                .lines,
+        );
+
+        // A second call with the same width/tick must reuse the cached render
+        // rather than walking the session again.
+        let _ = model.agent_viewport_lines(80, 10);
+        let second = Arc::as_ptr(
+            &model
+                .child_render_cache
+                .borrow()
+                .get(&child.id())
+                .unwrap()
+                .lines,
+        );
+        assert_eq!(
+            first, second,
+            "unchanged content must reuse the cached render"
+        );
+
+        // A new snapshot for the same child must evict the stale cache entry.
+        // (Comparing Arc pointers here would be unreliable: the allocator can
+        // legitimately reuse a freed Arc's address for the next allocation.)
+        let mut updated = child.clone();
+        updated.start_assistant_turn();
+        updated.append_response_text("distinctive marker text");
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(updated),
+        ));
+        assert!(
+            model.child_render_cache.borrow().get(&child.id()).is_none(),
+            "a new snapshot must evict the stale cache entry"
+        );
+
+        // The next render reflects the updated content.
+        let lines = model.agent_viewport_lines(80, 10);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.to_string().contains("distinctive marker text")),
+            "the render after invalidation must reflect the updated session"
+        );
     }
 
     #[test]
