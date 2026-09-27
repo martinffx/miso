@@ -209,7 +209,7 @@ fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
             .into_iter()
             .map(|projected| projected.block)
             .collect(),
-        Turn::Summary(_) => Vec::new(),
+        Turn::DelegatedResult(_) | Turn::Summary(_) => Vec::new(),
     }
 }
 
@@ -1205,20 +1205,18 @@ pub(crate) fn render_session_content(
                 };
                 push_rendered_lines(&mut rendered, lines, stable_until);
             }
+            Turn::DelegatedResult(result) => {
+                let lines = super::agents::final_lines(result.attribution(), theme, width);
+                let lines = prepend_blank_lines(
+                    lines,
+                    usize::from(!rendered.lines.is_empty()),
+                    Style::default(),
+                    width,
+                );
+                let stable_until = stable_prefix_open.then_some(rendered.lines.len() + lines.len());
+                push_rendered_lines(&mut rendered, lines, stable_until);
+            }
             Turn::Assistant(assistant) => {
-                if let Some(attribution) = assistant.attribution() {
-                    let lines = super::agents::final_lines(attribution, theme, width);
-                    let lines = prepend_blank_lines(
-                        lines,
-                        usize::from(!rendered.lines.is_empty()),
-                        Style::default(),
-                        width,
-                    );
-                    let stable_until =
-                        stable_prefix_open.then_some(rendered.lines.len() + lines.len());
-                    push_rendered_lines(&mut rendered, lines, stable_until);
-                    continue;
-                }
                 let mut turn_started = false;
                 for projected in project_assistant_blocks_with_live_shell_output(
                     &assistant.items,
@@ -1605,7 +1603,6 @@ mod tests {
 
     fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
         Turn::Assistant(AssistantTurn {
-            attribution: None,
             id: Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
@@ -1931,7 +1928,6 @@ mod tests {
     fn interrupted_assistant_tool_output_renders_with_assistant_history() {
         let mut session = Session::default();
         session.turns.push(Turn::Assistant(AssistantTurn {
-            attribution: None,
             id: Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: Some(timestamp()),

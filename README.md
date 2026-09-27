@@ -183,7 +183,7 @@ failed dots red, and canceled or interrupted dots muted; the name keeps its
 identity color. Full results remain available to the assistant and in the child
 inspector. Live activity tails do not enter terminal scrollback.
 
-Natural completion and failure deliver an attributed result to the root. An idle
+Natural completion and failure deliver a Delegated Result to the root. An idle
 root continues automatically; a busy root receives the result at its next safe
 model-call boundary. Completion means the run ended normally, not that its
 assignment succeeded. Failed, canceled, and interrupted runs retain any

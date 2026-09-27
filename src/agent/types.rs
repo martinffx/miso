@@ -131,7 +131,24 @@ pub struct ResultAttribution {
 pub enum Turn {
     User(UserTurn),
     Assistant(AssistantTurn),
+    /// A Delegated Result is never root assistant speech: the compiler enforces
+    /// that distinction by construction, where a Some(attribution) field on
+    /// AssistantTurn previously relied on every reader remembering to check it.
+    DelegatedResult(DelegatedResultTurn),
     Summary(SummaryTurn),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegatedResultTurn {
+    pub(crate) id: TurnId,
+    pub(crate) delivered_at: DateTime<Utc>,
+    pub(crate) attribution: ResultAttribution,
+}
+
+impl DelegatedResultTurn {
+    pub fn attribution(&self) -> &ResultAttribution {
+        &self.attribution
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,8 +164,6 @@ pub struct UserTurn {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantTurn {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) attribution: Option<ResultAttribution>,
     pub(crate) id: TurnId,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) ended_at: Option<DateTime<Utc>>,
@@ -430,10 +445,6 @@ impl UserTurn {
 }
 
 impl AssistantTurn {
-    pub fn attribution(&self) -> Option<&ResultAttribution> {
-        self.attribution.as_ref()
-    }
-
     pub fn items(&self) -> &[Item] {
         &self.items
     }
@@ -605,28 +616,22 @@ impl Session {
             return false;
         };
         if delegation.delegating_session_id != self.id || self.turns.iter().any(|turn| {
-            matches!(turn, Turn::Assistant(assistant) if assistant.attribution.as_ref().is_some_and(|a| a.child_session_id == child.id))
+            matches!(turn, Turn::DelegatedResult(result) if result.attribution.child_session_id == child.id)
         }) {
             return false;
         }
         let now = Utc::now();
-        self.turns.push(Turn::Assistant(AssistantTurn {
-            attribution: Some(ResultAttribution {
+        self.turns.push(Turn::DelegatedResult(DelegatedResultTurn {
+            id: Uuid::new_v4(),
+            delivered_at: now,
+            attribution: ResultAttribution {
                 child_session_id: child.id,
                 definition: delegation.definition.clone(),
                 color: delegation.color,
                 label: delegation.label.clone(),
                 outcome: outcome.clone(),
                 delivery: ResultDeliveryState::Pending,
-            }),
-            id: Uuid::new_v4(),
-            started_at: now,
-            ended_at: Some(now),
-            items: vec![Item::Response(ResponseItem {
-                id: Uuid::new_v4(),
-                text: outcome.response().to_owned(),
-            })],
-            status: TurnStatus::Finalized,
+            },
         }));
         true
     }
@@ -641,8 +646,7 @@ impl Session {
 
     fn has_child_delivery(&self, state: ResultDeliveryState) -> bool {
         self.turns.iter().any(|turn| {
-            matches!(turn, Turn::Assistant(turn)
-            if turn.attribution.as_ref().is_some_and(|a| a.delivery == state))
+            matches!(turn, Turn::DelegatedResult(result) if result.attribution.delivery == state)
         })
     }
 
@@ -657,15 +661,14 @@ impl Session {
         let mut kept = Vec::with_capacity(turns.len());
         let mut selected = Vec::new();
         for mut turn in turns {
-            let is_selected = if let Turn::Assistant(assistant) = &mut turn
-                && let Some(attribution) = &mut assistant.attribution
-                && attribution.delivery == ResultDeliveryState::Pending
+            let is_selected = if let Turn::DelegatedResult(result) = &mut turn
+                && result.attribution.delivery == ResultDeliveryState::Pending
                 && (explicit_prompt
                     || matches!(
-                        attribution.outcome,
+                        result.attribution.outcome,
                         RunOutcome::Completed { .. } | RunOutcome::Failed { .. }
                     )) {
-                attribution.delivery = ResultDeliveryState::Submitting;
+                result.attribution.delivery = ResultDeliveryState::Submitting;
                 true
             } else {
                 false
@@ -701,11 +704,10 @@ impl Session {
     ) -> bool {
         let mut changed = false;
         for turn in &mut self.turns {
-            if let Turn::Assistant(turn) = turn
-                && let Some(attribution) = &mut turn.attribution
-                && attribution.delivery == from
+            if let Turn::DelegatedResult(result) = turn
+                && result.attribution.delivery == from
             {
-                attribution.delivery = to;
+                result.attribution.delivery = to;
                 changed = true;
             }
         }
@@ -763,7 +765,9 @@ impl Session {
     pub fn pending_user_turn_id(&self) -> Option<TurnId> {
         self.turns.iter().find_map(|turn| match turn {
             Turn::User(user) if user.status == UserTurnStatus::Pending => Some(user.id),
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
     }
 
@@ -784,7 +788,9 @@ impl Session {
     pub fn submitting_user_turn_id(&self) -> Option<TurnId> {
         self.turns.iter().find_map(|turn| match turn {
             Turn::User(user) if user.status == UserTurnStatus::Submitting => Some(user.id),
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
     }
 
@@ -797,7 +803,10 @@ impl Session {
             .iter()
             .filter_map(|turn| match turn {
                 Turn::User(user) if user.status == UserTurnStatus::Submitting => Some(user.id),
-                Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+                Turn::User(_)
+                | Turn::Assistant(_)
+                | Turn::DelegatedResult(_)
+                | Turn::Summary(_) => None,
             })
             .collect()
     }
@@ -972,7 +981,10 @@ impl Session {
             .iter()
             .filter_map(|turn| match turn {
                 Turn::User(user) if user.status == UserTurnStatus::Ready => Some(user.id),
-                Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+                Turn::User(_)
+                | Turn::Assistant(_)
+                | Turn::DelegatedResult(_)
+                | Turn::Summary(_) => None,
             })
             .collect();
         for turn in &mut self.turns {
@@ -1044,7 +1056,6 @@ impl Session {
 
     pub fn start_assistant_turn(&mut self) {
         self.turns.push(Turn::Assistant(AssistantTurn {
-            attribution: None,
             id: Uuid::new_v4(),
             started_at: Utc::now(),
             ended_at: None,
@@ -1352,7 +1363,7 @@ impl Session {
                 }
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             }),
-            Turn::User(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
         })
     }
 
@@ -1513,7 +1524,7 @@ impl Session {
                 Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status),
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             }),
-            Turn::User(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
         })
     }
 
@@ -1523,7 +1534,7 @@ impl Session {
                 Item::Tool(tool) if tool.id == tool_item_id => tool.output(),
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             }),
-            Turn::User(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
         })
     }
 
@@ -1549,12 +1560,10 @@ impl Session {
             let Turn::Assistant(assistant) = turn else {
                 continue;
             };
-            if assistant.attribution.is_some()
-                || !matches!(
-                    assistant.status,
-                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-                )
-            {
+            if !matches!(
+                assistant.status,
+                TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+            ) {
                 continue;
             }
 
@@ -1586,7 +1595,7 @@ impl Session {
         self.turns.iter().rev().any(|turn| {
             matches!(
                 turn,
-                Turn::Assistant(assistant) if assistant.attribution.is_none() && assistant.status == TurnStatus::Streaming
+                Turn::Assistant(assistant) if assistant.status == TurnStatus::Streaming
             )
         })
     }
@@ -1596,77 +1605,74 @@ impl Session {
             .iter()
             .rev()
             .find_map(|turn| match turn {
-                Turn::Assistant(assistant) if assistant.attribution.is_none() => {
-                    Some(assistant.status == TurnStatus::Interrupted)
-                }
-                Turn::Assistant(_) => None,
-                Turn::User(_) | Turn::Summary(_) => None,
+                Turn::Assistant(assistant) => Some(assistant.status == TurnStatus::Interrupted),
+                Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
             })
             .unwrap_or(false)
     }
 
     fn streaming_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
         self.turns.iter_mut().rev().find_map(|turn| match turn {
-            Turn::Assistant(assistant)
-                if assistant.attribution.is_none() && assistant.status == TurnStatus::Streaming =>
-            {
+            Turn::Assistant(assistant) if assistant.status == TurnStatus::Streaming => {
                 Some(assistant)
             }
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
     }
 
     fn awaiting_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
         self.turns.iter_mut().rev().find_map(|turn| match turn {
-            Turn::Assistant(assistant)
-                if assistant.attribution.is_none()
-                    && assistant.status == TurnStatus::AwaitingToolResponse =>
-            {
+            Turn::Assistant(assistant) if assistant.status == TurnStatus::AwaitingToolResponse => {
                 Some(assistant)
             }
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
     }
 
     fn awaiting_assistant_turn(&self) -> Option<&AssistantTurn> {
         self.turns.iter().rev().find_map(|turn| match turn {
-            Turn::Assistant(assistant)
-                if assistant.attribution.is_none()
-                    && assistant.status == TurnStatus::AwaitingToolResponse =>
-            {
+            Turn::Assistant(assistant) if assistant.status == TurnStatus::AwaitingToolResponse => {
                 Some(assistant)
             }
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
     }
 
     fn open_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
         self.turns.iter_mut().rev().find_map(|turn| match turn {
             Turn::Assistant(assistant)
-                if assistant.attribution.is_none()
-                    && matches!(
-                        assistant.status,
-                        TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-                    ) =>
+                if matches!(
+                    assistant.status,
+                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                ) =>
             {
                 Some(assistant)
             }
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
     }
 
     fn open_assistant_turn(&self) -> Option<&AssistantTurn> {
         self.turns.iter().rev().find_map(|turn| match turn {
             Turn::Assistant(assistant)
-                if assistant.attribution.is_none()
-                    && matches!(
-                        assistant.status,
-                        TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-                    ) =>
+                if matches!(
+                    assistant.status,
+                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                ) =>
             {
                 Some(assistant)
             }
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
     }
 
@@ -1682,7 +1688,10 @@ impl Session {
             .iter_mut()
             .find_map(|turn| match turn {
                 Turn::User(user) if user.id == turn_id => Some(user),
-                Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+                Turn::User(_)
+                | Turn::Assistant(_)
+                | Turn::DelegatedResult(_)
+                | Turn::Summary(_) => None,
             })
             .ok_or(UserTurnUpdateError::UnknownUserTurn)
     }
@@ -1696,7 +1705,7 @@ impl Session {
             Turn::Assistant(assistant) => assistant.items.iter().any(
                 |item| matches!(item, Item::Tool(tool) if tool.call_id.as_deref() == Some(call_id)),
             ),
-            Turn::Summary(_) => false,
+            Turn::DelegatedResult(_) | Turn::Summary(_) => false,
         })
     }
 
@@ -1766,12 +1775,10 @@ impl Session {
                     }
                 }
                 Turn::Assistant(assistant) => {
-                    if assistant.attribution.is_none()
-                        && matches!(
-                            assistant.status,
-                            TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-                        )
-                    {
+                    if matches!(
+                        assistant.status,
+                        TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                    ) {
                         active_assistant_turns += 1;
                     }
                     match assistant.status {
@@ -1830,6 +1837,7 @@ impl Session {
                         tool.validate_result()?;
                     }
                 }
+                Turn::DelegatedResult(_) => {}
                 Turn::Summary(summary) => {
                     if summary.started_at > summary.ended_at {
                         return Err(SessionValidationError::InvalidTurnTimestamps);
@@ -1948,7 +1956,6 @@ mod tests {
     fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
         let started_at = Utc::now();
         Turn::Assistant(AssistantTurn {
-            attribution: None,
             id: Uuid::new_v4(),
             started_at,
             ended_at: matches!(status, TurnStatus::Finalized | TurnStatus::Interrupted)
@@ -2169,7 +2176,6 @@ mod tests {
                     status: UserTurnStatus::Done,
                 }),
                 Turn::Assistant(AssistantTurn {
-                    attribution: None,
                     id: Uuid::new_v4(),
                     started_at: base,
                     ended_at: Some(base + Duration::seconds(1)),
@@ -2888,7 +2894,6 @@ mod tests {
     #[test]
     fn multiple_response_items_concatenate_without_separator() {
         let assistant = AssistantTurn {
-            attribution: None,
             id: Uuid::new_v4(),
             started_at: Utc::now(),
             ended_at: Some(Utc::now()),
@@ -3401,14 +3406,14 @@ mod tests {
     fn user_turn_items(turn: &Turn) -> Option<Vec<&str>> {
         match turn {
             Turn::User(user) => Some(user.items.iter().map(|item| item.text.as_str()).collect()),
-            Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
         }
     }
 
     fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
         match turn {
             Turn::User(user) => Some(user.status()),
-            Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
         }
     }
     #[test]
@@ -3827,12 +3832,12 @@ mod delegation_tests {
         assert!(parent.import_child_result(&restored));
         let encoded = serde_json::to_value(&parent).unwrap();
         let restored: Session = serde_json::from_value(encoded).unwrap();
-        let Turn::Assistant(turn) = &restored.turns[0] else {
+        let Turn::DelegatedResult(turn) = &restored.turns[0] else {
             panic!()
         };
-        assert_eq!(turn.attribution().unwrap().color, Some(AgentColor::Purple));
+        assert_eq!(turn.attribution().color, Some(AgentColor::Purple));
         assert_eq!(
-            turn.attribution().unwrap().outcome.response(),
+            turn.attribution().outcome.response(),
             "Full answer\nwith all details"
         );
 
@@ -3840,7 +3845,7 @@ mod delegation_tests {
         delegation.as_object_mut().unwrap().remove("color");
         let legacy: DelegationMetadata = serde_json::from_value(delegation).unwrap();
         assert_eq!(legacy.color, None);
-        let mut attribution = serde_json::to_value(turn.attribution().unwrap()).unwrap();
+        let mut attribution = serde_json::to_value(turn.attribution()).unwrap();
         attribution.as_object_mut().unwrap().remove("color");
         let legacy: ResultAttribution = serde_json::from_value(attribution).unwrap();
         assert_eq!(legacy.color, None);
@@ -3871,7 +3876,7 @@ mod delegation_tests {
             .turns()
             .iter()
             .filter_map(|t| match t {
-                Turn::Assistant(t) => t.attribution().map(|a| a.delivery),
+                Turn::DelegatedResult(t) => Some(t.attribution().delivery),
                 _ => None,
             })
             .collect();
@@ -3906,18 +3911,18 @@ mod delegation_tests {
         parent.append_response_text("later reply");
         parent.finalize_assistant_turn().unwrap();
         assert_eq!(parent.turns().len(), 2);
-        assert!(matches!(&parent.turns()[0], Turn::Assistant(t) if t.attribution().is_some()));
+        assert!(matches!(&parent.turns()[0], Turn::DelegatedResult(_)));
 
         // Now the result becomes visible. It must be appended after the turn the
         // model already replied to, not spliced back into its original position.
         parent.select_child_results(true);
         assert_eq!(parent.turns().len(), 2);
-        assert!(matches!(&parent.turns()[0], Turn::Assistant(t) if t.attribution().is_none()));
-        let Turn::Assistant(result_turn) = &parent.turns()[1] else {
+        assert!(matches!(&parent.turns()[0], Turn::Assistant(_)));
+        let Turn::DelegatedResult(result_turn) = &parent.turns()[1] else {
             panic!("expected the child result turn last");
         };
         assert_eq!(
-            result_turn.attribution().unwrap().delivery,
+            result_turn.attribution().delivery,
             ResultDeliveryState::Submitting
         );
     }
@@ -3950,10 +3955,10 @@ mod delegation_tests {
                 ResultDeliveryState::Submitting,
                 ResultDeliveryState::Accepted,
             ] {
-                let Turn::Assistant(turn) = &mut parent.turns[0] else {
+                let Turn::DelegatedResult(turn) = &mut parent.turns[0] else {
                     panic!()
                 };
-                let attribution = turn.attribution.as_mut().unwrap();
+                let attribution = &mut turn.attribution;
                 attribution.delivery = delivery;
                 assert_eq!(attribution.outcome, outcome);
                 let decoded: Session =
@@ -3989,42 +3994,38 @@ mod delegation_tests {
         assert!(parent.import_child_result(&child));
         assert!(!parent.import_child_result(&child));
         assert_eq!(parent.turns.len(), 1);
-        let Turn::Assistant(turn) = &parent.turns[0] else {
+        let Turn::DelegatedResult(turn) = &parent.turns[0] else {
             panic!()
         };
-        assert_eq!(turn.response_text(), "Unable to answer");
-        assert!(!turn.attribution().unwrap().outcome.is_incomplete());
+        assert_eq!(turn.attribution().outcome.response(), "Unable to answer");
+        assert!(!turn.attribution().outcome.is_incomplete());
     }
 
     #[test]
     fn imported_results_never_become_active_continuations_or_interruption_targets() {
-        for status in [
-            TurnStatus::Streaming,
-            TurnStatus::AwaitingToolResponse,
-            TurnStatus::Interrupted,
-        ] {
-            let mut parent = Session::new();
-            let child = child(
-                &parent,
-                RunOutcome::Cancelled {
-                    incomplete_response: "partial".into(),
-                },
-            );
-            parent.import_child_result(&child);
-            let Turn::Assistant(imported) = &mut parent.turns[0] else {
-                panic!()
-            };
-            imported.status = status;
-            let before = parent.clone();
-            assert!(!parent.has_active_assistant_turn());
-            assert!(!parent.has_assistant_continuation_ready());
-            assert!(!parent.is_in_flight());
-            assert!(!parent.last_turn_interrupted());
-            assert!(!parent.resume_assistant_continuation());
-            parent.interrupt_assistant_turn();
-            assert!(!parent.recover_open_tool_response_turns());
-            assert_eq!(parent, before);
-        }
+        // A DelegatedResult turn carries no status field at all, so unlike the
+        // old attributed-AssistantTurn representation there is no way to force
+        // it into Streaming/AwaitingToolResponse/Interrupted — the compiler
+        // rules it out by construction. This just confirms the session-level
+        // invariants still hold for a freshly imported result.
+        let mut parent = Session::new();
+        let child = child(
+            &parent,
+            RunOutcome::Cancelled {
+                incomplete_response: "partial".into(),
+            },
+        );
+        parent.import_child_result(&child);
+        assert!(matches!(parent.turns[0], Turn::DelegatedResult(_)));
+        let before = parent.clone();
+        assert!(!parent.has_active_assistant_turn());
+        assert!(!parent.has_assistant_continuation_ready());
+        assert!(!parent.is_in_flight());
+        assert!(!parent.last_turn_interrupted());
+        assert!(!parent.resume_assistant_continuation());
+        parent.interrupt_assistant_turn();
+        assert!(!parent.recover_open_tool_response_turns());
+        assert_eq!(parent, before);
     }
 
     #[test]
@@ -4067,11 +4068,10 @@ mod delegation_tests {
         };
         assert_eq!(local.response_text(), "root response");
         assert_eq!(local.status(), TurnStatus::Interrupted);
-        let Turn::Assistant(imported) = &parent.turns[1] else {
+        let Turn::DelegatedResult(imported) = &parent.turns[1] else {
             panic!()
         };
-        assert_eq!(imported.status(), TurnStatus::Finalized);
-        assert_eq!(imported.response_text(), "partial");
-        assert!(imported.attribution().unwrap().outcome.is_incomplete());
+        assert_eq!(imported.attribution().outcome.response(), "partial");
+        assert!(imported.attribution().outcome.is_incomplete());
     }
 }

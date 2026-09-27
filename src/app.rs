@@ -435,8 +435,7 @@ mod tests {
                     }
                     if session_id == root_id {
                         let results = session.turns().iter().filter(|turn| matches!(turn,
-                            Turn::Assistant(turn) if turn.attribution.as_ref().is_some_and(|result|
-                                result.delivery == ResultDeliveryState::Accepted))).count();
+                            Turn::DelegatedResult(turn) if turn.attribution().delivery == ResultDeliveryState::Accepted)).count();
                         let continued = session.turns().iter().any(|turn| matches!(turn,
                             Turn::Assistant(turn) if turn.response_text().contains("root continues")));
                         delivered |= results == 2 && continued;

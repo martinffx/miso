@@ -1031,14 +1031,14 @@ async fn wait_for_prompt_count(observations: &ProviderObservations, expected: us
 fn user_turn_text(turn: &Turn) -> Option<String> {
     match turn {
         Turn::User(user) => Some(user.text()),
-        Turn::Assistant(_) | Turn::Summary(_) => None,
+        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
 fn assistant_turn_text(turn: &Turn) -> Option<String> {
     match turn {
         Turn::Assistant(assistant) => Some(assistant.response_text()),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
@@ -1056,7 +1056,7 @@ fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
                 })
                 .collect(),
         ),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
@@ -1066,21 +1066,21 @@ fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str> {
             miso::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
             miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
         }),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
 fn assistant_turn_status(turn: &Turn) -> Option<TurnStatus> {
     match turn {
         Turn::Assistant(assistant) => Some(assistant.status()),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
 fn assistant_turn_ended_at(turn: &Turn) -> Option<Option<chrono::DateTime<Utc>>> {
     match turn {
         Turn::Assistant(assistant) => Some(assistant.ended_at()),
-        Turn::User(_) | Turn::Summary(_) => None,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 
@@ -1096,7 +1096,7 @@ fn provider_tool_items(turn: &Turn) -> Vec<&miso::agent::types::ToolItem> {
                 }
             })
             .collect(),
-        Turn::User(_) | Turn::Summary(_) => Vec::new(),
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => Vec::new(),
     }
 }
 
@@ -1138,7 +1138,7 @@ fn provider_tools_are_terminal(session: &Session, turn_index: usize, count: usiz
 fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
     match turn {
         Turn::User(user) => Some(user.status()),
-        Turn::Assistant(_) | Turn::Summary(_) => None,
+        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
     }
 }
 

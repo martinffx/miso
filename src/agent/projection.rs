@@ -188,8 +188,8 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                     }
                 }
             }
-            Turn::Assistant(assistant) if assistant.attribution.is_some() => {
-                let attribution = assistant.attribution.as_ref().expect("attributed turn");
+            Turn::DelegatedResult(result) => {
+                let attribution = &result.attribution;
                 if attribution.delivery != crate::agent::types::ResultDeliveryState::Pending {
                     // Child output is untrusted input data, never root assistant speech or instructions.
                     let truncated = attribution.outcome.response().chars().count()
@@ -215,7 +215,8 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                     });
                 }
             }
-            Turn::Assistant(assistant) if assistant.status != TurnStatus::Streaming => {
+            Turn::Assistant(assistant) if assistant.status == TurnStatus::Streaming => {}
+            Turn::Assistant(assistant) => {
                 prompt.extend(prompt_assistant_turns(assistant, limits, &mut skill_bodies));
                 for item in &assistant.items {
                     let Item::Tool(tool) = item else { continue };
@@ -244,7 +245,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                     }
                 }
             }
-            Turn::Assistant(_) | Turn::Summary(_) => {}
+            Turn::Summary(_) => {}
         }
     }
 
@@ -669,23 +670,25 @@ mod tests {
 
     #[test]
     fn child_results_are_attributed_input_only_after_selection() {
-        use crate::agent::types::{ResultAttribution, ResultDeliveryState, RunOutcome};
+        use crate::agent::types::{
+            DelegatedResultTurn, ResultAttribution, ResultDeliveryState, RunOutcome,
+        };
         let full_answer =
             "First finding\nSecond finding\nThird finding\nFourth finding\nFinal recommendation";
-        let mut result = assistant_turn(TurnStatus::Finalized, vec![response_item(full_answer)]);
-        let Turn::Assistant(turn) = &mut result else {
-            unreachable!()
-        };
-        turn.attribution = Some(ResultAttribution {
-            child_session_id: Uuid::new_v4(),
-            definition: "general".into(),
-            color: Some(crate::agent::types::AgentColor::Purple),
-            label: "Inspector".into(),
-            outcome: RunOutcome::Failed {
-                error: "lost connection".into(),
-                incomplete_response: full_answer.into(),
+        let result = Turn::DelegatedResult(DelegatedResultTurn {
+            id: Uuid::new_v4(),
+            delivered_at: Utc::now(),
+            attribution: ResultAttribution {
+                child_session_id: Uuid::new_v4(),
+                definition: "general".into(),
+                color: Some(crate::agent::types::AgentColor::Purple),
+                label: "Inspector".into(),
+                outcome: RunOutcome::Failed {
+                    error: "lost connection".into(),
+                    incomplete_response: full_answer.into(),
+                },
+                delivery: ResultDeliveryState::Pending,
             },
-            delivery: ResultDeliveryState::Pending,
         });
         let mut session = Session {
             turns: vec![result],
@@ -701,22 +704,24 @@ mod tests {
 
     #[test]
     fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
-        use crate::agent::types::{ResultAttribution, ResultDeliveryState, RunOutcome};
-        let huge_answer = "a".repeat(50);
-        let mut result = assistant_turn(TurnStatus::Finalized, vec![response_item(&huge_answer)]);
-        let Turn::Assistant(turn) = &mut result else {
-            unreachable!()
+        use crate::agent::types::{
+            DelegatedResultTurn, ResultAttribution, ResultDeliveryState, RunOutcome,
         };
+        let huge_answer = "a".repeat(50);
         let child_session_id = Uuid::new_v4();
-        turn.attribution = Some(ResultAttribution {
-            child_session_id,
-            definition: "general".into(),
-            color: None,
-            label: "Inspector".into(),
-            outcome: RunOutcome::Completed {
-                response: huge_answer.clone(),
+        let result = Turn::DelegatedResult(DelegatedResultTurn {
+            id: Uuid::new_v4(),
+            delivered_at: Utc::now(),
+            attribution: ResultAttribution {
+                child_session_id,
+                definition: "general".into(),
+                color: None,
+                label: "Inspector".into(),
+                outcome: RunOutcome::Completed {
+                    response: huge_answer.clone(),
+                },
+                delivery: ResultDeliveryState::Submitting,
             },
-            delivery: ResultDeliveryState::Submitting,
         });
         let session = Session {
             turns: vec![result],
@@ -840,7 +845,6 @@ mod tests {
 
     fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
         Turn::Assistant(AssistantTurn {
-            attribution: None,
             id: Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: matches!(status, TurnStatus::Finalized | TurnStatus::Interrupted)

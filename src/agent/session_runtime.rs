@@ -306,7 +306,6 @@ mod tests {
         let mut session = finalized_session("first");
         let tool_id = Uuid::new_v4();
         session.turns.push(Turn::Assistant(AssistantTurn {
-            attribution: None,
             id: Uuid::new_v4(),
             started_at: Utc::now(),
             ended_at: None,
@@ -544,7 +543,7 @@ mod tests {
                 .turns()
                 .iter()
                 .filter_map(|t| match t {
-                    Turn::Assistant(t) => t.attribution(),
+                    Turn::DelegatedResult(t) => Some(t.attribution()),
                     _ => None,
                 })
                 .collect();
@@ -1144,7 +1143,6 @@ mod tests {
         let other_id = Uuid::new_v4();
         let session = Session {
             turns: vec![Turn::Assistant(AssistantTurn {
-                attribution: None,
                 id: Uuid::new_v4(),
                 started_at: Utc::now(),
                 ended_at: None,
@@ -1206,7 +1204,6 @@ mod tests {
         let shell_ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
         let session = Session {
             turns: vec![Turn::Assistant(AssistantTurn {
-                attribution: None,
                 id: Uuid::new_v4(),
                 started_at: Utc::now(),
                 ended_at: None,
@@ -1337,14 +1334,14 @@ mod tests {
     fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
         match turn {
             Turn::User(user) => Some(user.status()),
-            Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
         }
     }
 
     fn user_turn_text(turn: &Turn) -> Option<String> {
         match turn {
             Turn::User(user) => Some(user.text()),
-            Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
         }
     }
 }

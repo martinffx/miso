@@ -1353,7 +1353,7 @@ async fn run_agent_loop<P: Provider>(
 /// snapshot (used only to observe partial streamed text before settlement).
 fn child_response(session: &Session, completed: bool) -> String {
     let Some(last) = session.turns().iter().rev().find_map(|turn| match turn {
-        Turn::Assistant(turn) if turn.attribution().is_none() => Some(turn),
+        Turn::Assistant(turn) => Some(turn),
         _ => None,
     }) else {
         return String::new();
@@ -1558,7 +1558,9 @@ async fn enqueue_user_message(
                 item.skill_request.is_some()
                     || !parse_file_references_with_catalog(&item.text, catalog).is_empty()
             })),
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
         .ok_or_else(|| AgentError::Other("enqueued user turn is missing".to_string()))?;
     let rejection = prepare_user_turn(
@@ -1605,7 +1607,9 @@ async fn prepare_user_turn(
         .iter()
         .find_map(|turn| match turn {
             Turn::User(user) if user.id == turn_id => Some(user.status),
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
         .ok_or_else(|| AgentError::Other("preparing user turn is missing".to_string()))?;
     if !needs_preparation {
@@ -1629,7 +1633,9 @@ async fn prepare_user_turn(
         .iter()
         .find_map(|turn| match turn {
             Turn::User(user) if user.id == turn_id => Some(user),
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
+                None
+            }
         })
         .ok_or_else(|| AgentError::Other("materializing user turn is missing".to_string()))?;
     let update = materialization
@@ -3631,7 +3637,6 @@ mod tests {
             source_sha256: None,
         };
         let turn = AssistantTurn {
-            attribution: None,
             id: uuid::Uuid::new_v4(),
             started_at: now,
             ended_at: Some(now),
@@ -3689,7 +3694,6 @@ mod tests {
             source_sha256: None,
         };
         let turn = AssistantTurn {
-            attribution: None,
             id: uuid::Uuid::new_v4(),
             started_at: now,
             ended_at: Some(now),
@@ -6377,7 +6381,7 @@ mod root_subagent_tests {
                     stop_reason: StopReason::EndTurn,
                 })
                 .unwrap();
-            next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if !session.has_pending_child_results() && !session.has_submitting_child_results() && session.turns().iter().any(|turn| matches!(turn, Turn::Assistant(turn) if turn.attribution().is_some())))).await;
+            next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionSnapshot(session) if !session.has_pending_child_results() && !session.has_submitting_child_results() && session.turns().iter().any(|turn| matches!(turn, Turn::DelegatedResult(_))))).await;
             let durable = store.read(root).unwrap().session;
             assert!(
                 !durable.has_pending_child_results() && !durable.has_submitting_child_results()

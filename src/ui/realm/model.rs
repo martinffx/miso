@@ -195,7 +195,9 @@ fn session_needs_tick_reprojection(session: &Session) -> bool {
                 Item::Reasoning(thinking) if thinking.status == ReasoningItemStatus::Running
             )
         }),
-        crate::agent::types::Turn::User(_) | crate::agent::types::Turn::Summary(_) => false,
+        crate::agent::types::Turn::User(_)
+        | crate::agent::types::Turn::DelegatedResult(_)
+        | crate::agent::types::Turn::Summary(_) => false,
     })
 }
 
@@ -745,9 +747,8 @@ impl<T: MisoTerminal> Model<T> {
             self.pending_model = None;
         }
         for turn in session.turns() {
-            if let Turn::Assistant(assistant) = turn
-                && let Some(result) = assistant.attribution()
-            {
+            if let Turn::DelegatedResult(delegated) = turn {
+                let result = delegated.attribution();
                 self.pending_agent_results.remove(&result.child_session_id);
                 // The durable result can beat the final scoped snapshot. Retain its
                 // terminal state even if a later root compaction removes the turn.
@@ -2751,7 +2752,7 @@ impl<T: MisoTerminal> Model<T> {
             });
             let delivered = self.latest_session.as_ref().is_some_and(|root| {
                 root.turns().iter().any(|turn| matches!(turn,
-                    Turn::Assistant(a) if a.attribution().is_some_and(|result| result.child_session_id == session.id())
+                    Turn::DelegatedResult(result) if result.attribution().child_session_id == session.id()
                 ))
             });
             pending && !delivered && !self.hidden_agents.contains(&session.id())
@@ -4907,7 +4908,6 @@ mod tests {
 
     fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
         Turn::Assistant(AssistantTurn {
-            attribution: None,
             id: uuid::Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: matches!(status, TurnStatus::Finalized | TurnStatus::Interrupted)
@@ -4922,7 +4922,6 @@ mod tests {
 
     fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
         Turn::Assistant(AssistantTurn {
-            attribution: None,
             id: uuid::Uuid::new_v4(),
             started_at: timestamp(),
             ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),

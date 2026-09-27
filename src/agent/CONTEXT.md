@@ -183,7 +183,7 @@ _Avoid_: Turn, Item.
 ## Operational Rules
 
 - Subagent Runs inherit a launch-time settings snapshot and constrained tools, with fresh context and a non-human assignment. They share tool admission with the root but cannot delegate or use the interactive `question` tool.
-- Persist terminal child outcomes before importing an attributed Assistant Turn into the Delegating Session. Child identity deduplicates delivery; attribution remains distinct from human Steering and System Context.
+- Persist terminal child outcomes before importing a Delegated Result Turn into the Delegating Session. Child identity deduplicates delivery; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
 - Completed and failed runs wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
 - Recovery reconciles child results, marks unfinished children interrupted, and never resumes their execution. Root switching and shutdown drain outgoing children; late outcomes retain their original Delegating Session.

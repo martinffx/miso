@@ -17,7 +17,7 @@ In scope:
 - One built-in definition, `general`, and custom Markdown agent definitions.
 - Inheritance of parent settings, constrained tool access, and fresh child context.
 - Shared tool admission and file-mutation exclusion across root and children.
-- Durable child transcripts and attributed completion delivery to the parent.
+- Durable child transcripts and Delegated Result delivery to the parent.
 - Child navigation, approval routing, and agent mentions alongside file references.
 
 Out of scope:
@@ -68,7 +68,7 @@ delegation does not lock the conversation.
 
 - A new parent prompt follows normal steering behavior. Existing children retain
   their assignments and keep running unless stopped.
-- Natural completion or failure delivers an attributed result. An idle parent
+- Natural completion or failure delivers a Delegated Result. An idle parent
   wakes; a busy parent receives the result at its next safe model-call boundary.
 - Viewing another agent never pauses, resumes, cancels, or redirects work.
 - The parent can stop a child by ID. The UI can stop a child directly.
@@ -125,13 +125,13 @@ scrollback. These are the integration points for this feature.
 
 | Concern | Existing solution | Decision | Current requirement |
 | --- | --- | --- | --- |
-| Model execution | `src/agent/loop_task.rs` | modify | Run the same loop for one child assignment and consume attributed results in the parent. |
+| Model execution | `src/agent/loop_task.rs` | modify | Run the same loop for one child assignment and consume Delegated Results in the parent. |
 | Tool contracts and eligibility | `src/tool/protocol.rs`, `src/tool/catalog.rs` | reuse | Register launch and stop through the common interface; constrain child registries. |
 | Execution admission | `src/tool/scheduler.rs` | modify | Share capacity and mutation keys between otherwise local schedulers. |
 | Agent definitions | Prompt loading and instruction diagnostics in `src/config.rs`, `src/instructions.rs` | new | Load custom definitions independently, with nonfatal per-file diagnostics. |
 | Child ownership | Existing Session IDs and command channels | new | Coordinate launches, capacity reservations, cancellation, and result routing for one root. |
 | Durable history | `src/agent/types.rs`, `src/agent/session_runtime.rs`, `src/session_store.rs` | modify | Record delegation and input origin, recover interrupted children, and exclude them from root activation. |
-| Provider projection | `src/agent/projection.rs` and existing Provider adapters | modify | Project child results as attributed input data while preserving their non-human origin. |
+| Provider projection | `src/agent/projection.rs` and existing Provider adapters | modify | Project child results as Delegated Result input data while preserving their non-human origin. |
 | Provider and credentials | `src/provider/factory.rs`, `src/provider/openai.rs`, `src/auth.rs` | modify | Reuse credentials and Provider instances safely across concurrent calls. |
 | Transcript navigation | `src/ui/realm/model.rs`, existing picker, renderer, and terminal | modify | Inspect children without switching the runtime Session or corrupting root scrollback. |
 | Approval routing | Existing approval batches and UI overlays | modify | Attribute, queue, and route approvals from multiple agents. |
@@ -295,7 +295,7 @@ Child snapshots, tool progress, approval batches, and terminal outcomes carry
 child identity. Commands originating in a child view carry the target identity.
 The runtime validates ownership instead of inferring it from the UI's current view.
 
-Completion and failure are attributed input to the parent, not edits to the
+Completion and failure are a Delegated Result input to the parent, not edits to the
 original launch receipt. Busy-parent delivery waits for the next safe call boundary
 and does not interrupt its stream as though a human had submitted steering input.
 
@@ -307,7 +307,7 @@ definition, task label, and outcome. The child owns its transcript.
 
 Record the delegated assignment and completion input with explicit non-human
 provenance. Provider projection may use an available wire message role, but must
-label the content as attributed data rather than elevate it to system instructions.
+label the content as a Delegated Result rather than elevate it to system instructions.
 Do not lose its origin in storage or present it as human-authored input.
 
 Completion means execution ended normally, not that the assignment succeeded.
@@ -393,7 +393,7 @@ Agents and skills use `serde-saphyr` for YAML; agent TOML frontmatter is removed
 Their schemas remain separate; application configuration remains TOML. Agent
 `name` is optional and authoritative, preserving case, with filename fallback.
 Optional `color` accepts red, blue, green, yellow, purple, orange, pink, cyan.
-Persist that color with delegation and attributed results; old records default
+Persist that color with delegation and Delegated Results; old records default
 to automatic selection. Automatic colors select a stable pseudo-random theme
 palette slot keyed by definition name, stable across launches and restarts.
 
