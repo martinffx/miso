@@ -443,6 +443,8 @@ struct RootSubagents {
     provider: String,
     cancel_pending: bool,
     wake_pending: bool,
+    #[cfg(test)]
+    refresh_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
 impl RootSubagents {
     fn new(id: uuid::Uuid, provider: String, factory: CoordinatorFactory) -> Self {
@@ -455,6 +457,8 @@ impl RootSubagents {
             provider,
             cancel_pending: false,
             wake_pending: false,
+            #[cfg(test)]
+            refresh_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
     async fn refresh(
@@ -463,6 +467,9 @@ impl RootSubagents {
         context: LaunchContext,
         calls: Option<&ToolCallAssembly>,
     ) -> Result<(), AgentError> {
+        #[cfg(test)]
+        self.refresh_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.owner.delegating_session_id != session.id() {
             *self
                 .binding
@@ -794,6 +801,12 @@ async fn run_agent_loop<P: Provider>(
     }
 
     let mut displayed_batch = None;
+    // (session id, model, mode id, tool-call count) — the only inputs that actually
+    // change `LaunchContext` or the child binding's tool_call_ids during the loop.
+    // Rebuilding and refreshing on every stream/child event, rather than only when
+    // one of these changes, cloned the tool registry, prompt mode and instruction
+    // set on every token for no reason.
+    let mut last_launch_generation: Option<(uuid::Uuid, String, String, usize)> = None;
     loop {
         if subagents.as_ref().is_some_and(|children| children.cancel_pending) {
             drain_children(&mut subagents, session, &mut session_runtime, &event_tx).await?;
@@ -802,13 +815,25 @@ async fn run_agent_loop<P: Provider>(
             allow_startup_call = true;
         }
         if let Some(children) = subagents.as_mut() {
-            let mode = prompt_modes.get(&active_mode_id).expect("validated prompt mode").clone();
-            let context = LaunchContext {
-                provider: children.provider.clone(), settings: runtime_settings.clone(),
-                tools: Arc::new(registry.for_child(mode.id(), None)), mode,
-                instructions: instruction_set.clone(),
-            };
-            children.refresh(session, context, tool_calls.as_ref()).await?;
+            let call_ids_len = tool_calls
+                .as_ref()
+                .map_or(0, |calls: &ToolCallAssembly| calls.call_ids.len());
+            let generation = (
+                session.id(),
+                runtime_settings.model.clone(),
+                active_mode_id.clone(),
+                call_ids_len,
+            );
+            if last_launch_generation.as_ref() != Some(&generation) {
+                let mode = prompt_modes.get(&active_mode_id).expect("validated prompt mode").clone();
+                let context = LaunchContext {
+                    provider: children.provider.clone(), settings: runtime_settings.clone(),
+                    tools: Arc::new(registry.for_child(mode.id(), None)), mode,
+                    instructions: instruction_set.clone(),
+                };
+                children.refresh(session, context, tool_calls.as_ref()).await?;
+                last_launch_generation = Some(generation);
+            }
         }
         if session.delegation().is_some() && active_stream.is_none() && scheduler.is_idle()
             && !session.has_active_assistant_turn() && !allow_startup_call {
@@ -6866,6 +6891,119 @@ mod root_subagent_tests {
         // The final owner is still fully usable for the normal cleanup path.
         children.drain().await.unwrap();
         children.shutdown().await.unwrap();
+    }
+
+    /// The launch context used to be rebuilt, and the child binding refreshed,
+    /// on every single provider stream event — once per streamed token, not just
+    /// on a real change to session/model/mode/tool-calls.
+    #[tokio::test]
+    async fn launch_context_refresh_is_skipped_when_nothing_relevant_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (runtime, session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let root = session.id();
+        let children = RootSubagents::new(
+            root,
+            "test".into(),
+            Box::new(move |id| {
+                SubagentCoordinator::start_with(
+                    CoordinatorConfig {
+                        delegating_session_id: id,
+                        store: store.clone(),
+                        catalog: Arc::new(AgentCatalog::default()),
+                        limits: ToolLimits::default(),
+                        admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
+                        max_concurrent: 4,
+                    },
+                    |_: String| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
+                )
+            }),
+        );
+        let refresh_calls = children.refresh_calls.clone();
+
+        let (calls, mut prompts) = mpsc::unbounded_channel();
+        let (commands, input) = mpsc::unbounded_channel();
+        let (output, mut events) = mpsc::channel(128);
+
+        let run = tokio::spawn(run_agent_loop(
+            input,
+            output,
+            DeliveryProvider(calls),
+            CallSettings::default(),
+            session,
+            runtime,
+            PromptModeRegistry::built_in(),
+            "code".into(),
+            InstructionSet::default(),
+            Arc::new(ToolRegistry::default()),
+            ToolLimits::default(),
+            None,
+            Some(Arc::new(AgentCatalog::default())),
+            Some(children),
+            None,
+        ));
+        commands
+            .send(Command::Enqueue {
+                submission_id: uuid::Uuid::new_v4(),
+                message: UserMessage::new("start"),
+            })
+            .unwrap();
+
+        let (_, stream) = tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        const DELTAS: usize = 20;
+        let expected: String = (0..DELTAS).map(|i| format!("chunk {i} ")).collect();
+        for i in 0..DELTAS {
+            stream
+                .send(ProviderEvent::TextDelta(format!("chunk {i} ")))
+                .unwrap();
+        }
+        stream
+            .send(ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            })
+            .unwrap();
+
+        // `Command::Shutdown` is biased ahead of the active stream in the loop's
+        // select!, so sending it before the deltas are actually delivered would
+        // preempt them. Wait for the finalized turn with the full text first.
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if let AgentEvent::SessionSnapshot(session) = events
+                    .recv()
+                    .await
+                    .expect("event stream must not close early")
+                    && let Some(Turn::Assistant(turn)) = session.turns().last()
+                    && turn.status() == crate::agent::types::TurnStatus::Finalized
+                    && turn.response_text() == expected
+                {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("delta delivery must complete within the timeout");
+
+        commands.send(Command::Shutdown).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        while events.try_recv().is_ok() {}
+
+        // 20 deltas plus Done and Shutdown, none of which change session, model,
+        // mode or the (empty, no tool calls) generation. A handful of refreshes
+        // around startup/shutdown is expected; anywhere near DELTAS would mean
+        // the skip isn't working.
+        let count = refresh_calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            count < DELTAS,
+            "expected the refresh to be skipped for unrelated events, got {count} refreshes"
+        );
     }
 
     struct CommitTool {
