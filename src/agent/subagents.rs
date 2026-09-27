@@ -441,13 +441,37 @@ where
         commands, event_tx, provider, session, runtime, settings, limits, admission,
     );
     tokio::pin!(task);
+    // `SessionSnapshot` carries a full cloned Session and fires on every streamed
+    // token; forwarding every one into the coordinator's unbounded channel grows
+    // it unboundedly if the root falls behind. Coalesce to the latest snapshot,
+    // flushed on this tick, while every other event (approvals, errors, the
+    // terminal Finished) still forwards immediately, unbuffered.
+    let mut snapshot_tick = tokio::time::interval(std::time::Duration::from_millis(250));
+    snapshot_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pending_snapshot: Option<AgentEvent> = None;
     let result = loop {
         tokio::select! {
             result = &mut task => break result,
-            Some(event) = event_rx.recv() => { let _ = events.send(ChildEvent::Event { delegating_session_id: parent, child_session_id: id, event }); }
+            Some(event) = event_rx.recv() => {
+                if matches!(event, AgentEvent::SessionSnapshot(_)) {
+                    pending_snapshot = Some(event);
+                } else {
+                    let _ = events.send(ChildEvent::Event { delegating_session_id: parent, child_session_id: id, event });
+                }
+            }
+            _ = snapshot_tick.tick() => {
+                if let Some(event) = pending_snapshot.take() {
+                    let _ = events.send(ChildEvent::Event { delegating_session_id: parent, child_session_id: id, event });
+                }
+            }
         }
     };
+    // The terminal Finished event below carries its own full Session, superseding
+    // any snapshot still pending here.
     while let Ok(event) = event_rx.try_recv() {
+        if matches!(event, AgentEvent::SessionSnapshot(_)) {
+            continue;
+        }
         let _ = events.send(ChildEvent::Event {
             delegating_session_id: parent,
             child_session_id: id,
@@ -895,6 +919,95 @@ mod tests {
         );
         let second = owner.handle().spawn(request(), context()).await.unwrap();
         assert_ne!(first.child_session_id, second.child_session_id);
+        owner.shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn rapid_child_deltas_coalesce_into_fewer_snapshots_but_deliver_the_final_state() {
+        const DELTAS: usize = 200;
+        // A real (short) pause partway through crosses at least one snapshot-tick
+        // boundary, so the test exercises the periodic flush, not just the "so fast
+        // it all lands before the first tick" case.
+        struct Bursty;
+        impl Provider for Bursty {
+            async fn stream(
+                &self,
+                _: Uuid,
+                _: &PromptProjection,
+                _: &CallSettings,
+            ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
+                Box::pin(futures::stream::unfold(0usize, |i| async move {
+                    if i == DELTAS / 2 {
+                        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    }
+                    if i < DELTAS {
+                        Some((ProviderEvent::TextDelta(format!("{i} ")), i + 1))
+                    } else if i == DELTAS {
+                        Some((
+                            ProviderEvent::Done {
+                                stop_reason: crate::provider::types::StopReason::EndTurn,
+                            },
+                            i + 1,
+                        ))
+                    } else {
+                        None
+                    }
+                }))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (owner, mut events) =
+            SubagentCoordinator::start_with(config(&dir), |_| async { Ok(Arc::new(Bursty)) });
+        let receipt = owner.handle().spawn(request(), context()).await.unwrap();
+
+        let mut snapshot_count = 0usize;
+        let mut last_response = String::new();
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .expect("child must settle within the timeout")
+                .unwrap()
+            {
+                ChildEvent::Event {
+                    event: AgentEvent::SessionSnapshot(session),
+                    ..
+                } => {
+                    snapshot_count += 1;
+                    if let Some(crate::agent::types::Turn::Assistant(turn)) = session.turns().last()
+                    {
+                        last_response = turn.response_text();
+                    }
+                }
+                ChildEvent::Finished {
+                    child_session_id,
+                    result,
+                    ..
+                } => {
+                    assert_eq!(child_session_id, receipt.child_session_id);
+                    let outcome = result.unwrap().delegation().unwrap().outcome.clone();
+                    if let Some(RunOutcome::Completed { response }) = outcome {
+                        last_response = response;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            snapshot_count > 0,
+            "the periodic flush must deliver at least one coalesced snapshot \
+             while the child is still working"
+        );
+        // Uncoalesced, this scenario delivers well over 100 snapshots (measured:
+        // 143); coalesced, it delivers a small handful bounded by the number of
+        // ~250ms tick windows crossed (measured: 1). 20 leaves generous margin
+        // for scheduling variance while still failing hard if coalescing regresses.
+        assert!(
+            snapshot_count < 20,
+            "expected coalescing to reduce {DELTAS} deltas to a handful of \
+             snapshots, got {snapshot_count}"
+        );
+        let expected_final: String = (0..DELTAS).map(|i| format!("{i} ")).collect();
+        assert_eq!(last_response, expected_final);
         owner.shutdown().await.unwrap();
     }
     #[tokio::test]
