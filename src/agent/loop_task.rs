@@ -1266,7 +1266,6 @@ async fn run_agent_loop<P: Provider>(
             &mut allow_startup_call,
         )
         .await;
-        let response = child_response(session);
         let completed = session
             .turns()
             .iter()
@@ -1278,6 +1277,7 @@ async fn run_agent_loop<P: Provider>(
                 _ => None,
             })
             .unwrap_or(false);
+        let response = child_response(session, completed);
         let failure = result.as_ref().err().or(drained.as_ref().err());
         let outcome = if let Some(error) = failure {
             crate::agent::types::RunOutcome::Failed {
@@ -1310,16 +1310,44 @@ async fn run_agent_loop<P: Provider>(
     finished.map(|_| owned_session)
 }
 
-fn child_response(session: &Session) -> String {
-    session
-        .turns()
+/// The durable parent input for a delegated result is "the outcome and final
+/// answer" (design.md), not a transcript of the child's narration. `completed`
+/// selects between the settled outcome's final answer and a raw in-progress
+/// snapshot (used only to observe partial streamed text before settlement).
+fn child_response(session: &Session, completed: bool) -> String {
+    let Some(last) = session.turns().iter().rev().find_map(|turn| match turn {
+        Turn::Assistant(turn) if turn.attribution().is_none() => Some(turn),
+        _ => None,
+    }) else {
+        return String::new();
+    };
+    if !completed {
+        return last.response_text();
+    }
+    final_child_answer(last)
+}
+
+/// The text after a turn's last tool call is the model's final answer; earlier
+/// narration between tool calls is not durable parent input. Falls back to the
+/// whole turn's response text when nothing follows the last tool call.
+fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
+    let after_last_tool = turn
+        .items()
         .iter()
-        .filter_map(|turn| match turn {
-            Turn::Assistant(turn) => Some(turn.response_text()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+        .rposition(|item| matches!(item, crate::agent::types::Item::Tool(_)))
+        .map(|index| {
+            turn.items()[index + 1..]
+                .iter()
+                .filter_map(|item| match item {
+                    crate::agent::types::Item::Response(response) => Some(response.text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>()
+        });
+    match after_last_tool {
+        Some(text) if !text.trim().is_empty() => text,
+        _ => turn.response_text(),
+    }
 }
 
 fn root_scoped_command(root: uuid::Uuid, owner: uuid::Uuid, command: Command) -> Option<Command> {
@@ -3542,6 +3570,109 @@ mod tests {
     use crate::project::Project;
     use crate::session_store::SessionStore;
 
+    #[test]
+    fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
+        use crate::agent::types::{
+            AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, ToolRecordFormat,
+            fixture_tool_result,
+        };
+        let now = chrono::Utc::now();
+        let tool = ToolItem {
+            format: ToolRecordFormat::V1,
+            canonical_arguments: None,
+            approval: None,
+            id: uuid::Uuid::new_v4(),
+            provider_item_id: None,
+            call_id: Some("call-1".into()),
+            name: "read".into(),
+            status: ToolItemStatus::Completed,
+            input: "{}".into(),
+            output: Some(fixture_tool_result(
+                ToolItemStatus::Completed,
+                "file contents".into(),
+            )),
+            source_sha256: None,
+        };
+        let turn = AssistantTurn {
+            attribution: None,
+            id: uuid::Uuid::new_v4(),
+            started_at: now,
+            ended_at: Some(now),
+            items: vec![
+                Item::Response(ResponseItem {
+                    id: uuid::Uuid::new_v4(),
+                    text: "Let me check the file.".into(),
+                }),
+                Item::Tool(tool),
+                Item::Response(ResponseItem {
+                    id: uuid::Uuid::new_v4(),
+                    text: "Based on that, the answer is 42.".into(),
+                }),
+            ],
+            status: crate::agent::types::TurnStatus::Finalized,
+        };
+        let session = Session {
+            turns: vec![Turn::Assistant(turn)],
+            ..Session::default()
+        };
+
+        // A completed outcome keeps only the text after the last tool call.
+        assert_eq!(
+            child_response(&session, true),
+            "Based on that, the answer is 42."
+        );
+        // An incomplete/in-progress snapshot keeps everything, unfiltered.
+        assert_eq!(
+            child_response(&session, false),
+            "Let me check the file.Based on that, the answer is 42."
+        );
+    }
+
+    #[test]
+    fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_call() {
+        use crate::agent::types::{
+            AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, ToolRecordFormat,
+            fixture_tool_result,
+        };
+        let now = chrono::Utc::now();
+        let tool = ToolItem {
+            format: ToolRecordFormat::V1,
+            canonical_arguments: None,
+            approval: None,
+            id: uuid::Uuid::new_v4(),
+            provider_item_id: None,
+            call_id: Some("call-1".into()),
+            name: "read".into(),
+            status: ToolItemStatus::Completed,
+            input: "{}".into(),
+            output: Some(fixture_tool_result(
+                ToolItemStatus::Completed,
+                "file contents".into(),
+            )),
+            source_sha256: None,
+        };
+        let turn = AssistantTurn {
+            attribution: None,
+            id: uuid::Uuid::new_v4(),
+            started_at: now,
+            ended_at: Some(now),
+            items: vec![
+                Item::Response(ResponseItem {
+                    id: uuid::Uuid::new_v4(),
+                    text: "Let me check the file.".into(),
+                }),
+                Item::Tool(tool),
+            ],
+            status: crate::agent::types::TurnStatus::Finalized,
+        };
+        let session = Session {
+            turns: vec![Turn::Assistant(turn)],
+            ..Session::default()
+        };
+
+        assert_eq!(child_response(&session, true), "Let me check the file.");
+    }
+
     #[tokio::test]
     async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
         for outcome in ["success", "missing", "cancel"] {
@@ -5655,7 +5786,7 @@ mod child_tests {
             let drain = tokio::spawn(async move {
                 while let Some(event) = events.recv().await {
                     if let AgentEvent::SessionSnapshot(session) = event
-                        && child_response(&session) == "partial"
+                        && child_response(&session, false) == "partial"
                     {
                         seen_text.notify_one();
                     }

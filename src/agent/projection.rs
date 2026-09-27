@@ -192,14 +192,25 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                 let attribution = assistant.attribution.as_ref().expect("attributed turn");
                 if attribution.delivery != crate::agent::types::ResultDeliveryState::Pending {
                     // Child output is untrusted input data, never root assistant speech or instructions.
+                    let truncated = attribution.outcome.response().chars().count()
+                        > limits.projection_tool_output_chars;
+                    let outcome =
+                        bounded_outcome(&attribution.outcome, limits.projection_tool_output_chars);
+                    let pointer = if truncated {
+                        format!(
+                            "\n(Full transcript in child Session {}.)",
+                            attribution.child_session_id
+                        )
+                    } else {
+                        String::new()
+                    };
                     prompt.push(PromptTurn::User {
                         content: format!(
-                            "Delegated result (input data) from {} [{}], child {}:\n{}",
+                            "Delegated result (input data) from {} [{}], child {}:\n{}{pointer}",
                             attribution.label,
                             attribution.definition,
                             attribution.child_session_id,
-                            serde_json::to_string(&attribution.outcome)
-                                .expect("serializable outcome")
+                            serde_json::to_string(&outcome).expect("serializable outcome"),
                         ),
                     });
                 }
@@ -404,6 +415,29 @@ fn prompt_tool_item_text(tool: &ToolItem, limits: &ToolLimits) -> Option<String>
         | ToolItemStatus::Approved
         | ToolItemStatus::Running
         | ToolItemStatus::Interrupted => None,
+    }
+}
+
+/// Bounds the outcome's response text before serializing, so truncation never
+/// cuts the JSON mid-escape.
+fn bounded_outcome(
+    outcome: &crate::agent::types::RunOutcome,
+    max_chars: usize,
+) -> crate::agent::types::RunOutcome {
+    use crate::agent::types::RunOutcome;
+    let bounded = bounded_tool_text(outcome.response(), max_chars);
+    match outcome {
+        RunOutcome::Completed { .. } => RunOutcome::Completed { response: bounded },
+        RunOutcome::Failed { error, .. } => RunOutcome::Failed {
+            error: error.clone(),
+            incomplete_response: bounded,
+        },
+        RunOutcome::Cancelled { .. } => RunOutcome::Cancelled {
+            incomplete_response: bounded,
+        },
+        RunOutcome::Interrupted { .. } => RunOutcome::Interrupted {
+            incomplete_response: bounded,
+        },
     }
 }
 
@@ -663,6 +697,44 @@ mod tests {
         assert!(
             matches!(&projected[..], [PromptTurn::User { content }] if content.contains("Inspector") && content.contains("lost connection") && content.contains(&serde_json::to_string(full_answer).unwrap()) && content.contains("Failed"))
         );
+    }
+
+    #[test]
+    fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
+        use crate::agent::types::{ResultAttribution, ResultDeliveryState, RunOutcome};
+        let huge_answer = "a".repeat(50);
+        let mut result = assistant_turn(TurnStatus::Finalized, vec![response_item(&huge_answer)]);
+        let Turn::Assistant(turn) = &mut result else {
+            unreachable!()
+        };
+        let child_session_id = Uuid::new_v4();
+        turn.attribution = Some(ResultAttribution {
+            child_session_id,
+            definition: "general".into(),
+            color: None,
+            label: "Inspector".into(),
+            outcome: RunOutcome::Completed {
+                response: huge_answer.clone(),
+            },
+            delivery: ResultDeliveryState::Submitting,
+        });
+        let session = Session {
+            turns: vec![result],
+            ..Session::default()
+        };
+        let limits = crate::config::ToolLimits {
+            projection_tool_output_chars: 10,
+            ..Default::default()
+        };
+        let projected = prompt_turns_with_limits(&session, &limits);
+        let [PromptTurn::User { content }] = &projected[..] else {
+            unreachable!("expected exactly one projected turn")
+        };
+        assert!(!content.contains(&huge_answer));
+        assert!(content.contains("[truncated, 40 chars omitted]"));
+        assert!(content.contains(&format!(
+            "Full transcript in child Session {child_session_id}"
+        )));
     }
 
     #[test]
