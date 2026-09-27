@@ -13,8 +13,7 @@ pub use catalog::{ToolRegistry, ToolRegistryError};
 pub use context::{GateRequest, ToolApproval, ToolContext};
 pub use edit::EditTool;
 pub use protocol::{
-    Tool, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolScope,
-    ToolStatus,
+    Tool, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolScope, ToolStatus,
 };
 pub(crate) use read::ReadArguments;
 pub use read::ReadTool;

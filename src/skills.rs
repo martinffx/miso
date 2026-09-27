@@ -258,30 +258,48 @@ pub(crate) struct SkillLoadError {
 }
 
 pub(crate) fn read_skill_source(base: &Path, max_bytes: usize) -> Result<String, SkillLoadError> {
+    read_bounded_regular_file(&base.join("SKILL.md"), max_bytes, true)
+}
+
+/// Reads a bounded, regular-file source without waiting for a writer (FIFOs are
+/// rejected immediately rather than blocking the caller). When `follow_symlinks`
+/// is false, a symlinked path is refused rather than followed, for sources that
+/// may come from untrusted, repo-controlled input.
+pub(crate) fn read_bounded_regular_file(
+    path: &Path,
+    max_bytes: usize,
+    follow_symlinks: bool,
+) -> Result<String, SkillLoadError> {
     let io_error = |error: std::io::Error| SkillLoadError {
         code: if error.kind() == std::io::ErrorKind::NotFound {
             "not_found"
         } else {
             "io"
         },
-        message: format!("failed to read SKILL.md: {error}"),
+        message: format!("failed to read {}: {error}", path.display()),
     };
-    // A replaced SKILL.md may be a FIFO; inspect its opened descriptor without blocking.
+    let mut open_flags = libc::O_NONBLOCK;
+    if !follow_symlinks {
+        open_flags |= libc::O_NOFOLLOW;
+    }
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(base.join("SKILL.md"))
+        .custom_flags(open_flags)
+        .open(path)
         .map_err(io_error)?;
     let metadata = file.metadata().map_err(io_error)?;
     if !metadata.is_file() {
         return Err(SkillLoadError {
             code: "not_a_file",
-            message: "SKILL.md must be a regular file".into(),
+            message: format!("{} must be a regular file", path.display()),
         });
     }
     let too_large = || SkillLoadError {
         code: "too_large",
-        message: format!("SKILL.md exceeds the {max_bytes}-byte source limit"),
+        message: format!(
+            "{} exceeds the {max_bytes}-byte source limit",
+            path.display()
+        ),
     };
     if metadata.len() > max_bytes as u64 {
         return Err(too_large());
@@ -295,7 +313,7 @@ pub(crate) fn read_skill_source(base: &Path, max_bytes: usize) -> Result<String,
     }
     String::from_utf8(bytes).map_err(|_| SkillLoadError {
         code: "invalid_utf8",
-        message: "SKILL.md must be UTF-8 text".into(),
+        message: format!("{} must be UTF-8 text", path.display()),
     })
 }
 

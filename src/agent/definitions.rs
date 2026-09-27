@@ -2,11 +2,16 @@ use crate::agent::types::{AgentColor, CallSettings, Effort};
 use crate::config::SUPPORTED_PROVIDERS;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptMode;
+use crate::skills::read_bounded_regular_file;
 use crate::tool::ToolRegistry;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Definition source files are Markdown with YAML frontmatter; larger files are
+/// almost certainly not agent definitions and would otherwise be read in full.
+const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 
 /// Validated, startup-loaded configuration for a delegated agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,8 +74,8 @@ impl AgentDefinition {
         let (header, prompt) = crate::skills::split_frontmatter(contents)?;
         let fields: Frontmatter = serde_saphyr::from_str(header).map_err(|err| err.to_string())?;
         let name = fields.name.as_deref().unwrap_or(name);
-        if name.trim().is_empty() {
-            return Err("agent name must not be empty".into());
+        if !valid_agent_name(name) {
+            return Err("agent name must be 1-64 ASCII letters, digits, '-', or '_'".into());
         }
         if fields.description.trim().is_empty() {
             return Err("description must not be empty".into());
@@ -113,6 +118,15 @@ impl AgentDefinition {
     }
 }
 
+/// Reserved so a definition's `@name` cannot capture unrelated `@path` file
+/// mentions and cannot inject control or ANSI sequences into the TUI.
+fn valid_agent_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionDiagnostic {
     pub path: PathBuf,
@@ -148,13 +162,21 @@ impl Default for AgentCatalog {
 impl AgentCatalog {
     pub fn load(config_path: &Path, workspace: &Path) -> Self {
         let mut catalog = Self::default();
+        // Personal definitions are the user's own files; symlinks (e.g. a
+        // dotfiles-managed directory) are followed and overriding built-in
+        // `general` is the expected way to customize it, so it's not diagnosed.
         catalog.load_directory(
             &config_path
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join("agents"),
+            true,
+            false,
         );
-        catalog.load_directory(&workspace.join(".miso/agents"));
+        // Workspace definitions come from a cloned repository and are untrusted:
+        // symlinks are refused, and overriding an existing definition (including
+        // `general`) is diagnosed so a silent identity swap is visible.
+        catalog.load_directory(&workspace.join(".miso/agents"), false, true);
         catalog
     }
 
@@ -175,7 +197,16 @@ impl AgentCatalog {
             .push(DefinitionDiagnostic { path, message });
     }
 
-    fn load_directory(&mut self, directory: &Path) {
+    /// `follow_symlinks` controls both directory-entry traversal and how the
+    /// source file itself is opened. `warn_on_external_override` diagnoses a
+    /// definition replacing one loaded by an earlier call (personal or
+    /// built-in); a same-directory name collision is always diagnosed.
+    fn load_directory(
+        &mut self,
+        directory: &Path,
+        follow_symlinks: bool,
+        warn_on_external_override: bool,
+    ) {
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
@@ -192,21 +223,61 @@ impl AgentCatalog {
             }
         }
         paths.sort();
+        let mut seen_in_directory: BTreeMap<String, PathBuf> = BTreeMap::new();
         for path in paths {
-            if path.extension().is_none_or(|ext| ext != "md") || path.is_dir() {
+            if path.extension().is_none_or(|ext| ext != "md") {
                 continue;
+            }
+            if follow_symlinks {
+                if path.is_dir() {
+                    continue;
+                }
+            } else {
+                match fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_symlink() => {
+                        self.diagnose(
+                            path,
+                            "workspace agent definitions must not be symlinks".into(),
+                        );
+                        continue;
+                    }
+                    Ok(meta) if meta.is_dir() => continue,
+                    Ok(_) => {}
+                    Err(err) => {
+                        self.diagnose(path, err.to_string());
+                        continue;
+                    }
+                }
             }
             let result = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
                 .ok_or_else(|| "agent filename must be valid UTF-8".to_string())
                 .and_then(|name| {
-                    let contents = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+                    let contents =
+                        read_bounded_regular_file(&path, MAX_DEFINITION_BYTES, follow_symlinks)
+                            .map_err(|err| err.message)?;
                     AgentDefinition::parse(name, &contents)
                 });
             match result {
                 Ok(definition) => {
-                    self.definitions.insert(definition.name.clone(), definition);
+                    let name = definition.name.clone();
+                    if let Some(previous_path) = seen_in_directory.get(&name) {
+                        self.diagnose(
+                            path.clone(),
+                            format!(
+                                "agent '{name}' duplicates the definition in {}; this file wins",
+                                previous_path.display()
+                            ),
+                        );
+                    } else if warn_on_external_override && self.definitions.contains_key(&name) {
+                        self.diagnose(
+                            path.clone(),
+                            format!("agent '{name}' overrides an existing definition"),
+                        );
+                    }
+                    seen_in_directory.insert(name.clone(), path.clone());
+                    self.definitions.insert(name, definition);
                 }
                 Err(err) => self.diagnose(path, err),
             }
@@ -459,8 +530,12 @@ mod tests {
         assert_eq!(catalog.get("general").unwrap().description, "Workspace");
         assert_eq!(catalog.get("review").unwrap().description, "Reviews code");
         assert_eq!(catalog.definitions().count(), 2);
-        assert_eq!(catalog.diagnostics().len(), 1);
-        assert_eq!(catalog.diagnostics()[0].path, workspace.join("review.md"));
+        // workspace/general.md overrides personal's general (diagnosed, still loaded);
+        // workspace/review.md fails to parse (diagnosed, previous value kept).
+        assert_eq!(catalog.diagnostics().len(), 2);
+        assert_eq!(catalog.diagnostics()[0].path, workspace.join("general.md"));
+        assert!(catalog.diagnostics()[0].message.contains("overrides"));
+        assert_eq!(catalog.diagnostics()[1].path, workspace.join("review.md"));
         fs::write(workspace.join("general.md"), "invalid").unwrap();
         assert_eq!(catalog.get("general").unwrap().description, "Workspace");
         let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
@@ -468,5 +543,133 @@ mod tests {
         fs::write(personal.join("general.md"), "invalid").unwrap();
         let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
         assert!(catalog.get("general").is_some());
+    }
+
+    #[test]
+    fn invalid_names_are_rejected_and_valid_names_preserve_case() {
+        for name in ["Reviewer", "agent-1", "agent_2", &"a".repeat(64)] {
+            assert!(
+                AgentDefinition::parse(
+                    "review",
+                    &format!("---\nname: {name}\ndescription: valid\n---\nbody")
+                )
+                .is_ok(),
+                "{name}"
+            );
+        }
+        for name in [
+            "with space",
+            "with/slash",
+            "with.dot",
+            "with@sign",
+            &"a".repeat(65),
+        ] {
+            assert!(
+                AgentDefinition::parse(
+                    "review",
+                    &format!("---\nname: {name}\ndescription: valid\n---\nbody")
+                )
+                .is_err(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_definition_file_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let personal = dir.path().join("agents");
+        fs::create_dir_all(&personal).unwrap();
+        let padding = "a".repeat(MAX_DEFINITION_BYTES);
+        fs::write(
+            personal.join("huge.md"),
+            format!("---\ndescription: {padding}\n---\nbody"),
+        )
+        .unwrap();
+        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        assert!(catalog.get("huge").is_none());
+        assert_eq!(catalog.diagnostics().len(), 1);
+        assert!(catalog.diagnostics()[0].message.contains("exceeds"));
+    }
+
+    #[test]
+    fn fifo_definition_file_does_not_block_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join(".miso/agents");
+        fs::create_dir_all(&workspace).unwrap();
+        let fifo = workspace.join("block.md");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let config_path = dir.path().join("miso.toml");
+        let workspace_root = dir.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tx.send(AgentCatalog::load(&config_path, &workspace_root))
+                .unwrap()
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(1));
+        if result.is_err() {
+            // Release a regressed blocking open so a failing test leaves no worker behind.
+            let _release = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+        }
+        worker.join().unwrap();
+        let catalog = result.expect("a FIFO source must not block loading");
+        assert!(catalog.get("block").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_symlink_definitions_are_refused_and_diagnosed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.md");
+        fs::write(&outside, YAML).unwrap();
+        let workspace = dir.path().join(".miso/agents");
+        fs::create_dir_all(&workspace).unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.join("linked.md")).unwrap();
+        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        assert!(catalog.get("linked").is_none());
+        assert_eq!(catalog.diagnostics().len(), 1);
+        assert!(catalog.diagnostics()[0].message.contains("symlink"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn personal_symlink_definitions_are_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.md");
+        fs::write(&outside, YAML).unwrap();
+        let personal = dir.path().join("agents");
+        fs::create_dir_all(&personal).unwrap();
+        std::os::unix::fs::symlink(&outside, personal.join("linked.md")).unwrap();
+        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        assert!(catalog.get("linked").is_some());
+        assert!(catalog.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn duplicate_name_within_one_directory_is_diagnosed() {
+        let dir = tempfile::tempdir().unwrap();
+        let personal = dir.path().join("agents");
+        fs::create_dir_all(&personal).unwrap();
+        fs::write(
+            personal.join("a-first.md"),
+            "---\nname: shared\ndescription: First\n---\nbody",
+        )
+        .unwrap();
+        fs::write(
+            personal.join("z-second.md"),
+            "---\nname: shared\ndescription: Second\n---\nbody",
+        )
+        .unwrap();
+        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        assert_eq!(catalog.get("shared").unwrap().description, "Second");
+        assert_eq!(catalog.diagnostics().len(), 1);
+        assert_eq!(catalog.diagnostics()[0].path, personal.join("z-second.md"));
+        assert!(catalog.diagnostics()[0].message.contains("duplicates"));
     }
 }
