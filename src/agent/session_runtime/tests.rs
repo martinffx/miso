@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::types::{
-    AssistantTurn, Item, RestoredUserTurn, ToolItem, ToolItemStatus, UserMessage, UserTurnStatus,
+    AssistantTurn, Item, RestoredUserTurn, ToolItem, ToolItemStatus, Turn, UserMessage,
+    UserTurnStatus,
 };
 use crate::project::Project;
 use chrono::Duration;
@@ -885,15 +886,9 @@ fn persist_drops_streaming_text_but_retains_tool_checkpoint() {
 }
 
 fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
-    match turn {
-        Turn::User(user) => Some(user.status()),
-        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
+    turn.as_user().map(|user| user.status())
 }
 
 fn user_turn_text(turn: &Turn) -> Option<String> {
-    match turn {
-        Turn::User(user) => Some(user.text()),
-        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
+    turn.as_user().map(|user| user.text())
 }

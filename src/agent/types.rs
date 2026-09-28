@@ -186,6 +186,41 @@ pub enum Turn {
     Summary(SummaryTurn),
 }
 
+impl Turn {
+    /// Thin accessor for the "give me the user turn, if this turn is one"
+    /// check that used to be a repeated exhaustive match at every call site.
+    pub fn as_user(&self) -> Option<&UserTurn> {
+        match self {
+            Turn::User(user) => Some(user),
+            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        }
+    }
+
+    pub fn as_user_mut(&mut self) -> Option<&mut UserTurn> {
+        match self {
+            Turn::User(user) => Some(user),
+            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        }
+    }
+
+    /// Thin accessor for the "give me the assistant turn, if this turn is
+    /// one" check that used to be a repeated exhaustive match at every call
+    /// site.
+    pub fn as_assistant(&self) -> Option<&AssistantTurn> {
+        match self {
+            Turn::Assistant(assistant) => Some(assistant),
+            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        }
+    }
+
+    pub fn as_assistant_mut(&mut self) -> Option<&mut AssistantTurn> {
+        match self {
+            Turn::Assistant(assistant) => Some(assistant),
+            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelegatedResultTurn {
     pub(crate) id: TurnId,
@@ -444,6 +479,22 @@ pub enum ToolItemStatus {
     Cancelled,
     Denied,
     Interrupted,
+}
+
+impl ToolItemStatus {
+    /// True while the tool item's lifecycle hasn't reached a terminal state:
+    /// it can still be approved, start running, or be cancelled. Replaces
+    /// the repeated `Pending | AwaitingApproval | Approved | Running` match
+    /// that used to appear at every "is this tool item still open" check.
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self,
+            ToolItemStatus::Pending
+                | ToolItemStatus::AwaitingApproval
+                | ToolItemStatus::Approved
+                | ToolItemStatus::Running
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -837,11 +888,10 @@ impl Session {
     }
 
     pub fn pending_user_turn_id(&self) -> Option<TurnId> {
-        self.turns.iter().find_map(|turn| match turn {
-            Turn::User(user) if user.status == UserTurnStatus::Pending => Some(user.id),
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
+        self.turns.iter().find_map(|turn| {
+            turn.as_user()
+                .filter(|user| user.status == UserTurnStatus::Pending)
+                .map(|user| user.id)
         })
     }
 
@@ -850,9 +900,10 @@ impl Session {
     }
 
     pub fn has_ready_user_turn(&self) -> bool {
-        self.turns
-            .iter()
-            .any(|turn| matches!(turn, Turn::User(user) if user.status == UserTurnStatus::Ready))
+        self.turns.iter().any(|turn| {
+            turn.as_user()
+                .is_some_and(|user| user.status == UserTurnStatus::Ready)
+        })
     }
 
     pub fn has_actionable_user_turn(&self) -> bool {
@@ -860,11 +911,10 @@ impl Session {
     }
 
     pub fn submitting_user_turn_id(&self) -> Option<TurnId> {
-        self.turns.iter().find_map(|turn| match turn {
-            Turn::User(user) if user.status == UserTurnStatus::Submitting => Some(user.id),
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
+        self.turns.iter().find_map(|turn| {
+            turn.as_user()
+                .filter(|user| user.status == UserTurnStatus::Submitting)
+                .map(|user| user.id)
         })
     }
 
@@ -875,12 +925,10 @@ impl Session {
     pub fn submitting_user_turn_ids(&self) -> Vec<TurnId> {
         self.turns
             .iter()
-            .filter_map(|turn| match turn {
-                Turn::User(user) if user.status == UserTurnStatus::Submitting => Some(user.id),
-                Turn::User(_)
-                | Turn::Assistant(_)
-                | Turn::DelegatedResult(_)
-                | Turn::Summary(_) => None,
+            .filter_map(|turn| {
+                turn.as_user()
+                    .filter(|user| user.status == UserTurnStatus::Submitting)
+                    .map(|user| user.id)
             })
             .collect()
     }
@@ -896,19 +944,10 @@ impl Session {
     pub fn has_open_tool_item(&self) -> bool {
         self.open_assistant_turn()
             .map(|assistant| {
-                assistant.items.iter().any(|item| {
-                    matches!(
-                        item,
-                        Item::Tool(tool)
-                            if matches!(
-                                tool.status,
-                                ToolItemStatus::Pending
-                                    | ToolItemStatus::AwaitingApproval
-                                    | ToolItemStatus::Approved
-                                    | ToolItemStatus::Running
-                            )
-                    )
-                })
+                assistant
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, Item::Tool(tool) if tool.status.is_open()))
             })
             .unwrap_or(false)
     }
@@ -1024,7 +1063,7 @@ impl Session {
         turn_id: TurnId,
     ) -> Result<Vec<UserItem>, UserTurnUpdateError> {
         let index = self.user_turn_index(turn_id)?;
-        let Turn::User(user) = &self.turns[index] else {
+        let Some(user) = self.turns[index].as_user() else {
             unreachable!("user turn index must point to a user turn");
         };
         if !matches!(
@@ -1053,16 +1092,14 @@ impl Session {
         let selected: Vec<_> = self
             .turns
             .iter()
-            .filter_map(|turn| match turn {
-                Turn::User(user) if user.status == UserTurnStatus::Ready => Some(user.id),
-                Turn::User(_)
-                | Turn::Assistant(_)
-                | Turn::DelegatedResult(_)
-                | Turn::Summary(_) => None,
+            .filter_map(|turn| {
+                turn.as_user()
+                    .filter(|user| user.status == UserTurnStatus::Ready)
+                    .map(|user| user.id)
             })
             .collect();
         for turn in &mut self.turns {
-            if let Turn::User(user) = turn
+            if let Some(user) = turn.as_user_mut()
                 && selected.contains(&user.id)
             {
                 user.status = UserTurnStatus::Submitting;
@@ -1096,7 +1133,7 @@ impl Session {
 
     pub fn recover_submitting_user_turns(&mut self) {
         for turn in &mut self.turns {
-            if let Turn::User(user) = turn
+            if let Some(user) = turn.as_user_mut()
                 && user.status == UserTurnStatus::Submitting
             {
                 user.status = UserTurnStatus::Ready;
@@ -1109,7 +1146,7 @@ impl Session {
     pub(crate) fn recover_materializing_user_turns(&mut self) -> Vec<RestoredUserTurn> {
         let mut restored = Vec::new();
         self.turns.retain(|turn| {
-            let Turn::User(user) = turn else {
+            let Some(user) = turn.as_user() else {
                 return true;
             };
             if user.status != UserTurnStatus::Materializing {
@@ -1387,13 +1424,7 @@ impl Session {
     ) -> Result<(), ToolItemUpdateError> {
         use crate::tool::ToolStatus;
         let tool = self.provider_tool_item_mut(id)?;
-        if !matches!(
-            tool.status,
-            ToolItemStatus::Pending
-                | ToolItemStatus::AwaitingApproval
-                | ToolItemStatus::Approved
-                | ToolItemStatus::Running
-        ) {
+        if !tool.status.is_open() {
             return Err(ToolItemUpdateError::TerminalToolItem);
         }
         let allowed = match result.status {
@@ -1430,14 +1461,18 @@ impl Session {
     }
 
     pub fn provider_tool_item(&self, tool_item_id: ItemId) -> Option<&ToolItem> {
-        self.turns.iter().find_map(|turn| match turn {
-            Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
-                Item::Tool(tool) if tool.id == tool_item_id && tool.provider_item_id.is_some() => {
-                    Some(tool)
-                }
-                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
-            }),
-            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        self.turns.iter().find_map(|turn| {
+            turn.as_assistant()?
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Tool(tool)
+                        if tool.id == tool_item_id && tool.provider_item_id.is_some() =>
+                    {
+                        Some(tool)
+                    }
+                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                })
         })
     }
 
@@ -1573,13 +1608,7 @@ impl Session {
         let mut cancelled_any = false;
         for item in &mut assistant.items {
             if let Item::Tool(tool) = item
-                && matches!(
-                    tool.status,
-                    ToolItemStatus::Pending
-                        | ToolItemStatus::AwaitingApproval
-                        | ToolItemStatus::Approved
-                        | ToolItemStatus::Running
-                )
+                && tool.status.is_open()
             {
                 tool.cancel();
                 cancelled_any = true;
@@ -1593,22 +1622,26 @@ impl Session {
     }
 
     pub fn tool_item_status(&self, tool_item_id: ItemId) -> Option<ToolItemStatus> {
-        self.turns.iter().find_map(|turn| match turn {
-            Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
-                Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status),
-                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
-            }),
-            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        self.turns.iter().find_map(|turn| {
+            turn.as_assistant()?
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status),
+                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                })
         })
     }
 
     pub fn tool_item_output(&self, tool_item_id: ItemId) -> Option<&str> {
-        self.turns.iter().find_map(|turn| match turn {
-            Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
-                Item::Tool(tool) if tool.id == tool_item_id => tool.output(),
-                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
-            }),
-            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        self.turns.iter().find_map(|turn| {
+            turn.as_assistant()?
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Tool(tool) if tool.id == tool_item_id => tool.output(),
+                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                })
         })
     }
 
@@ -1631,7 +1664,7 @@ impl Session {
     pub fn recover_open_tool_response_turns(&mut self) -> bool {
         let mut recovered_any = false;
         for turn in &mut self.turns {
-            let Turn::Assistant(assistant) = turn else {
+            let Some(assistant) = turn.as_assistant_mut() else {
                 continue;
             };
             if !matches!(
@@ -1643,13 +1676,7 @@ impl Session {
 
             for item in &mut assistant.items {
                 if let Item::Tool(tool) = item
-                    && matches!(
-                        tool.status,
-                        ToolItemStatus::Pending
-                            | ToolItemStatus::AwaitingApproval
-                            | ToolItemStatus::Approved
-                            | ToolItemStatus::Running
-                    )
+                    && tool.status.is_open()
                 {
                     tool.cancel();
                 }
@@ -1667,10 +1694,8 @@ impl Session {
 
     pub fn is_in_flight(&self) -> bool {
         self.turns.iter().rev().any(|turn| {
-            matches!(
-                turn,
-                Turn::Assistant(assistant) if assistant.status == TurnStatus::Streaming
-            )
+            turn.as_assistant()
+                .is_some_and(|assistant| assistant.status == TurnStatus::Streaming)
         })
     }
 
@@ -1678,95 +1703,79 @@ impl Session {
         self.turns
             .iter()
             .rev()
-            .find_map(|turn| match turn {
-                Turn::Assistant(assistant) => Some(assistant.status == TurnStatus::Interrupted),
-                Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+            .find_map(|turn| {
+                turn.as_assistant()
+                    .map(|assistant| assistant.status == TurnStatus::Interrupted)
             })
             .unwrap_or(false)
     }
 
-    fn streaming_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
-        self.turns.iter_mut().rev().find_map(|turn| match turn {
-            Turn::Assistant(assistant) if assistant.status == TurnStatus::Streaming => {
-                Some(assistant)
-            }
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
+    /// The single search the five near-identical "find the last/current
+    /// assistant turn" helpers below share: scan from the newest turn for
+    /// the last one that is an assistant turn matching `predicate`.
+    fn last_assistant_turn(
+        &self,
+        predicate: impl Fn(&AssistantTurn) -> bool,
+    ) -> Option<&AssistantTurn> {
+        self.turns
+            .iter()
+            .rev()
+            .find_map(|turn| turn.as_assistant().filter(|assistant| predicate(assistant)))
+    }
+
+    fn last_assistant_turn_mut(
+        &mut self,
+        predicate: impl Fn(&AssistantTurn) -> bool,
+    ) -> Option<&mut AssistantTurn> {
+        self.turns.iter_mut().rev().find_map(|turn| {
+            turn.as_assistant_mut()
+                .filter(|assistant| predicate(assistant))
         })
     }
 
+    fn streaming_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
+        self.last_assistant_turn_mut(|assistant| assistant.status == TurnStatus::Streaming)
+    }
+
     fn awaiting_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
-        self.turns.iter_mut().rev().find_map(|turn| match turn {
-            Turn::Assistant(assistant) if assistant.status == TurnStatus::AwaitingToolResponse => {
-                Some(assistant)
-            }
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
+        self.last_assistant_turn_mut(|assistant| {
+            assistant.status == TurnStatus::AwaitingToolResponse
         })
     }
 
     fn awaiting_assistant_turn(&self) -> Option<&AssistantTurn> {
-        self.turns.iter().rev().find_map(|turn| match turn {
-            Turn::Assistant(assistant) if assistant.status == TurnStatus::AwaitingToolResponse => {
-                Some(assistant)
-            }
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
-        })
+        self.last_assistant_turn(|assistant| assistant.status == TurnStatus::AwaitingToolResponse)
     }
 
     fn open_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
-        self.turns.iter_mut().rev().find_map(|turn| match turn {
-            Turn::Assistant(assistant)
-                if matches!(
-                    assistant.status,
-                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-                ) =>
-            {
-                Some(assistant)
-            }
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
+        self.last_assistant_turn_mut(|assistant| {
+            matches!(
+                assistant.status,
+                TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+            )
         })
     }
 
     fn open_assistant_turn(&self) -> Option<&AssistantTurn> {
-        self.turns.iter().rev().find_map(|turn| match turn {
-            Turn::Assistant(assistant)
-                if matches!(
-                    assistant.status,
-                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-                ) =>
-            {
-                Some(assistant)
-            }
-            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
-                None
-            }
+        self.last_assistant_turn(|assistant| {
+            matches!(
+                assistant.status,
+                TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+            )
         })
     }
 
     fn user_turn_index(&self, turn_id: TurnId) -> Result<usize, UserTurnUpdateError> {
         self.turns
             .iter()
-            .position(|turn| matches!(turn, Turn::User(user) if user.id == turn_id))
+            .position(|turn| turn.as_user().is_some_and(|user| user.id == turn_id))
             .ok_or(UserTurnUpdateError::UnknownUserTurn)
     }
 
     fn user_turn_mut(&mut self, turn_id: TurnId) -> Result<&mut UserTurn, UserTurnUpdateError> {
         self.turns
             .iter_mut()
-            .find_map(|turn| match turn {
-                Turn::User(user) if user.id == turn_id => Some(user),
-                Turn::User(_)
-                | Turn::Assistant(_)
-                | Turn::DelegatedResult(_)
-                | Turn::Summary(_) => None,
-            })
+            .find_map(|turn| turn.as_user_mut().filter(|user| user.id == turn_id))
             .ok_or(UserTurnUpdateError::UnknownUserTurn)
     }
 
@@ -1791,15 +1800,17 @@ impl Session {
         if self.submitting_batch != turn_ids
             || turn_ids.is_empty()
             || turn_ids.iter().any(|&id| {
-                !self.turns.iter().any(
-                    |turn| matches!(turn, Turn::User(user) if user.id == id && user.status == UserTurnStatus::Submitting),
-                )
+                !self.turns.iter().any(|turn| {
+                    turn.as_user().is_some_and(|user| {
+                        user.id == id && user.status == UserTurnStatus::Submitting
+                    })
+                })
             })
         {
             return Err(UserTurnUpdateError::InvalidUserTurnBatch);
         }
         for turn in &mut self.turns {
-            if let Turn::User(user) = turn
+            if let Some(user) = turn.as_user_mut()
                 && turn_ids.contains(&user.id)
             {
                 user.status = to;
@@ -1896,16 +1907,12 @@ impl Session {
                         {
                             return Err(SessionValidationError::DuplicateToolCorrelation);
                         }
-                        if matches!(
-                            tool.status,
-                            ToolItemStatus::Pending
-                                | ToolItemStatus::AwaitingApproval
-                                | ToolItemStatus::Approved
-                                | ToolItemStatus::Running
-                        ) && matches!(
-                            assistant.status,
-                            TurnStatus::Finalized | TurnStatus::Interrupted
-                        ) {
+                        if tool.status.is_open()
+                            && matches!(
+                                assistant.status,
+                                TurnStatus::Finalized | TurnStatus::Interrupted
+                            )
+                        {
                             return Err(SessionValidationError::InvalidToolLifecycle);
                         }
                         tool.validate_result()?;

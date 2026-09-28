@@ -834,75 +834,59 @@ pub(crate) async fn wait_for_prompt_count(observations: &ProviderObservations, e
 }
 
 pub(crate) fn user_turn_text(turn: &Turn) -> Option<String> {
-    match turn {
-        Turn::User(user) => Some(user.text()),
-        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
+    turn.as_user().map(|user| user.text())
 }
 
 pub(crate) fn assistant_turn_text(turn: &Turn) -> Option<String> {
-    match turn {
-        Turn::Assistant(assistant) => Some(assistant.response_text()),
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
+    turn.as_assistant()
+        .map(|assistant| assistant.response_text())
 }
 
 pub(crate) fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
-    match turn {
-        Turn::Assistant(assistant) => Some(
+    turn.as_assistant().map(|assistant| {
+        assistant
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                miso::agent::types::Item::Reasoning(reasoning) => Some(reasoning.text()),
+                miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str> {
+    turn.as_assistant()?
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            miso::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
+            miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
+        })
+}
+
+pub(crate) fn assistant_turn_status(turn: &Turn) -> Option<TurnStatus> {
+    turn.as_assistant().map(|assistant| assistant.status())
+}
+
+pub(crate) fn assistant_turn_ended_at(turn: &Turn) -> Option<Option<chrono::DateTime<Utc>>> {
+    turn.as_assistant().map(|assistant| assistant.ended_at())
+}
+
+pub(crate) fn provider_tool_items(turn: &Turn) -> Vec<&miso::agent::types::ToolItem> {
+    turn.as_assistant()
+        .map(|assistant| {
             assistant
                 .items()
                 .iter()
                 .filter_map(|item| match item {
-                    miso::agent::types::Item::Reasoning(reasoning) => Some(reasoning.text()),
-                    miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => {
-                        None
-                    }
+                    miso::agent::types::Item::Tool(tool) => Some(tool),
+                    miso::agent::types::Item::Response(_)
+                    | miso::agent::types::Item::Reasoning(_) => None,
                 })
-                .collect(),
-        ),
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
-}
-
-pub(crate) fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str> {
-    match turn {
-        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
-            miso::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
-            miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
-        }),
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
-}
-
-pub(crate) fn assistant_turn_status(turn: &Turn) -> Option<TurnStatus> {
-    match turn {
-        Turn::Assistant(assistant) => Some(assistant.status()),
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
-}
-
-pub(crate) fn assistant_turn_ended_at(turn: &Turn) -> Option<Option<chrono::DateTime<Utc>>> {
-    match turn {
-        Turn::Assistant(assistant) => Some(assistant.ended_at()),
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
-}
-
-pub(crate) fn provider_tool_items(turn: &Turn) -> Vec<&miso::agent::types::ToolItem> {
-    match turn {
-        Turn::Assistant(assistant) => assistant
-            .items()
-            .iter()
-            .filter_map(|item| match item {
-                miso::agent::types::Item::Tool(tool) => Some(tool),
-                miso::agent::types::Item::Response(_) | miso::agent::types::Item::Reasoning(_) => {
-                    None
-                }
-            })
-            .collect(),
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => Vec::new(),
-    }
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn hanging_write_events(count: usize) -> Vec<ProviderEvent> {
@@ -945,8 +929,5 @@ pub(crate) fn provider_tools_are_terminal(
 }
 
 pub(crate) fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
-    match turn {
-        Turn::User(user) => Some(user.status()),
-        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
+    turn.as_user().map(|user| user.status())
 }

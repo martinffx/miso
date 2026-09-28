@@ -2464,15 +2464,10 @@ async fn handle_scheduler_event(
             mut result,
             ..
         }) => {
-            if matches!(
-                session.tool_item_status(item_id),
-                Some(
-                    ToolItemStatus::Pending
-                        | ToolItemStatus::AwaitingApproval
-                        | ToolItemStatus::Approved
-                        | ToolItemStatus::Running
-                )
-            ) {
+            if session
+                .tool_item_status(item_id)
+                .is_some_and(|status| status.is_open())
+            {
                 let is_todo = session
                     .provider_tool_item(item_id)
                     .is_some_and(|tool| tool.name() == "todo");

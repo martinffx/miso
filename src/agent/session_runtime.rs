@@ -1,6 +1,4 @@
-use crate::agent::types::{
-    CallSettings, RunOutcome, Session, SessionKind, Turn, TurnId, TurnStatus,
-};
+use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId, TurnStatus};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -153,9 +151,9 @@ impl SessionRuntime {
                     .turns()
                     .iter()
                     .rev()
-                    .find_map(|turn| match turn {
-                        Turn::Assistant(assistant) => Some(assistant.response_text()),
-                        _ => None,
+                    .find_map(|turn| {
+                        turn.as_assistant()
+                            .map(|assistant| assistant.response_text())
                     })
                     .unwrap_or_default();
                 if let Some(metadata) = recovered.delegation_mut() {
@@ -218,7 +216,7 @@ impl ActiveRecord {
 fn durable_session(session: &Session) -> Session {
     let mut durable = session.clone();
     durable.turns.retain_mut(|turn| {
-        let Turn::Assistant(assistant) = turn else {
+        let Some(assistant) = turn.as_assistant_mut() else {
             return true;
         };
         if assistant.status() != TurnStatus::Streaming {

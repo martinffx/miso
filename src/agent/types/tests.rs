@@ -1480,17 +1480,12 @@ fn complete_reasoning_item_stores_encrypted_content_for_replay() {
 }
 
 fn user_turn_items(turn: &Turn) -> Option<Vec<&str>> {
-    match turn {
-        Turn::User(user) => Some(user.items.iter().map(|item| item.text.as_str()).collect()),
-        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
+    turn.as_user()
+        .map(|user| user.items.iter().map(|item| item.text.as_str()).collect())
 }
 
 fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
-    match turn {
-        Turn::User(user) => Some(user.status()),
-        Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
-    }
+    turn.as_user().map(|user| user.status())
 }
 #[test]
 fn tool_items_serialize_provider_call_ids_and_shell_lifecycle_states() {
