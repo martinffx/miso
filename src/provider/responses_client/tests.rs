@@ -1,7 +1,9 @@
 use super::*;
+use crate::agent::projection::PromptTurn;
 use crate::agent::types::Effort;
 use crate::prompt::SystemContext;
-use crate::provider::types::StopReason;
+use crate::provider::types::{ProviderReasoningItem, StopReason};
+use serde_json::Value;
 
 fn test_policy() -> ResponsesBackendPolicy {
     ResponsesBackendPolicy {
