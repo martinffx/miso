@@ -782,7 +782,7 @@ mod tests {
     use crate::agent::protocol::AgentError;
     use crate::agent::types::{
         AssignmentProvenance, AssistantTurn, AssistantTurnStatus, DelegatedAssignment,
-        DelegationMetadata, ToolItem, ToolRecordFormat,
+        DelegationMetadata, ToolItem, ToolItemOrigin, ToolRecordFormat,
     };
     use tuirealm::event::{Key, KeyModifiers};
 
@@ -847,8 +847,7 @@ mod tests {
                 approval: None,
                 id: item_id,
                 source_sha256: None,
-                provider_item_id: None,
-                call_id: None,
+                origin: ToolItemOrigin::Legacy,
                 name: "shell".into(),
                 status,
                 input: "{}".into(),

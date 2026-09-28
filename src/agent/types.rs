@@ -474,16 +474,232 @@ impl ReasoningItem {
     }
 }
 
+/// A tool call's provider-assigned correlation id (`provider_item_id` on
+/// disk): the id the model provider assigns a function-call item, paired
+/// with its `call_id`. Never empty — enforced where it is parsed
+/// (`ToolItemOrigin::parse`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ProviderItemId(String);
+
+impl ProviderItemId {
+    fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A tool call's client-assigned correlation id (`call_id` on disk): set by
+/// whichever side originated the call — the provider (paired with a
+/// `ProviderItemId`) or this crate's own user-context tooling (`read`/
+/// `skill` snapshots attached ahead of a user turn). Never empty.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CallId(String);
+
+impl CallId {
+    fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Where a `ToolItem`'s correlation ids came from, replacing two
+/// independently-optional `provider_item_id`/`call_id` fields whose valid
+/// combinations used to be re-derived, ad hoc, at every read site that
+/// needed to tell a provider-correlated call apart from a user-context
+/// snapshot or a pre-correlation legacy record. The fourth combination (a
+/// `provider_item_id` without a `call_id`) never occurs in practice and is
+/// rejected in `parse` below, so it can no longer be constructed by loading
+/// old data — this is the type-level replacement for half of the
+/// `UnpairedToolCorrelation` check `Session::validate()` used to perform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ToolItemOrigin {
+    /// Neither id set: a record from before tool calls carried correlation
+    /// ids, or a tool cancelled before it was ever admitted.
+    Legacy,
+    /// Correlated with a provider-issued function call.
+    Provider {
+        provider_item_id: ProviderItemId,
+        call_id: CallId,
+    },
+    /// A `read`/`skill` snapshot attached to a user turn ahead of the
+    /// provider round trip, correlated only by the synthetic `call_id` this
+    /// crate assigned it. `Session::validate()` still enforces *where* each
+    /// origin may appear (`UserContext` only inside a `UserTurn`, never
+    /// inside an `AssistantTurn`) — that is a cross-type placement rule, not
+    /// a fact about the `ToolItem` alone, so it stays there.
+    UserContext { call_id: CallId },
+}
+
+impl ToolItemOrigin {
+    /// Parses the raw on-disk `(provider_item_id, call_id)` pair, rejecting
+    /// the one combination `ToolItemOrigin` cannot represent (a
+    /// `provider_item_id` without a `call_id`) and either id being present
+    /// but empty — the same shapes `Session::validate()` used to reject
+    /// later, now caught once at the parse boundary.
+    fn parse(provider_item_id: Option<String>, call_id: Option<String>) -> Result<Self, String> {
+        fn non_empty(label: &str, value: String) -> Result<String, String> {
+            if value.is_empty() {
+                Err(format!("tool item {label} is present but empty"))
+            } else {
+                Ok(value)
+            }
+        }
+        match (provider_item_id, call_id) {
+            (None, None) => Ok(Self::Legacy),
+            (None, Some(call_id)) => Ok(Self::user_context(non_empty("call_id", call_id)?)),
+            (Some(provider_item_id), Some(call_id)) => Ok(Self::provider(
+                non_empty("provider_item_id", provider_item_id)?,
+                non_empty("call_id", call_id)?,
+            )),
+            (Some(_), None) => {
+                Err("tool item carries a provider_item_id without a call_id".to_string())
+            }
+        }
+    }
+
+    fn into_raw(self) -> (Option<String>, Option<String>) {
+        match self {
+            Self::Legacy => (None, None),
+            Self::Provider {
+                provider_item_id,
+                call_id,
+            } => (Some(provider_item_id.0), Some(call_id.0)),
+            Self::UserContext { call_id } => (None, Some(call_id.0)),
+        }
+    }
+
+    pub(crate) fn provider(
+        provider_item_id: impl Into<String>,
+        call_id: impl Into<String>,
+    ) -> Self {
+        Self::Provider {
+            provider_item_id: ProviderItemId::new(provider_item_id),
+            call_id: CallId::new(call_id),
+        }
+    }
+
+    pub(crate) fn user_context(call_id: impl Into<String>) -> Self {
+        Self::UserContext {
+            call_id: CallId::new(call_id),
+        }
+    }
+
+    pub(crate) fn provider_item_id(&self) -> Option<&str> {
+        match self {
+            Self::Provider {
+                provider_item_id, ..
+            } => Some(provider_item_id.as_str()),
+            Self::Legacy | Self::UserContext { .. } => None,
+        }
+    }
+
+    pub(crate) fn call_id(&self) -> Option<&str> {
+        match self {
+            Self::Provider { call_id, .. } | Self::UserContext { call_id } => {
+                Some(call_id.as_str())
+            }
+            Self::Legacy => None,
+        }
+    }
+
+    pub(crate) fn is_provider(&self) -> bool {
+        matches!(self, Self::Provider { .. })
+    }
+
+    pub(crate) fn is_user_context(&self) -> bool {
+        matches!(self, Self::UserContext { .. })
+    }
+}
+
+/// Mirrors `ToolItem`'s on-disk shape exactly: separate `provider_item_id`
+/// and `call_id` fields, parsed once at the storage boundary into
+/// `ToolItemOrigin` via `TryFrom` rather than re-derived at every call site
+/// that needs to know which kind of correlation (or none) a tool item
+/// carries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RawToolItem {
+    format: ToolRecordFormat,
+    canonical_arguments: Option<serde_json::Value>,
+    approval: Option<crate::tool::ToolApproval>,
+    id: ItemId,
+    #[serde(default)]
+    provider_item_id: Option<String>,
+    #[serde(default)]
+    call_id: Option<String>,
+    name: String,
+    status: ToolItemStatus,
+    input: String,
+    output: Option<crate::tool::ToolResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_sha256: Option<String>,
+}
+
+impl TryFrom<RawToolItem> for ToolItem {
+    type Error = String;
+
+    fn try_from(raw: RawToolItem) -> Result<Self, Self::Error> {
+        let RawToolItem {
+            format,
+            canonical_arguments,
+            approval,
+            id,
+            provider_item_id,
+            call_id,
+            name,
+            status,
+            input,
+            output,
+            source_sha256,
+        } = raw;
+        let origin = ToolItemOrigin::parse(provider_item_id, call_id)?;
+        Ok(Self {
+            format,
+            canonical_arguments,
+            approval,
+            id,
+            origin,
+            name,
+            status,
+            input,
+            output,
+            source_sha256,
+        })
+    }
+}
+
+impl From<ToolItem> for RawToolItem {
+    fn from(item: ToolItem) -> Self {
+        let (provider_item_id, call_id) = item.origin.into_raw();
+        Self {
+            format: item.format,
+            canonical_arguments: item.canonical_arguments,
+            approval: item.approval,
+            id: item.id,
+            provider_item_id,
+            call_id,
+            name: item.name,
+            status: item.status,
+            input: item.input,
+            output: item.output,
+            source_sha256: item.source_sha256,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawToolItem", into = "RawToolItem")]
 pub struct ToolItem {
     pub(crate) format: ToolRecordFormat,
     pub(crate) canonical_arguments: Option<serde_json::Value>,
     pub(crate) approval: Option<crate::tool::ToolApproval>,
     pub(crate) id: ItemId,
-    #[serde(default)]
-    pub(crate) provider_item_id: Option<String>,
-    #[serde(default)]
-    pub(crate) call_id: Option<String>,
+    pub(crate) origin: ToolItemOrigin,
     pub(crate) name: String,
     pub(crate) status: ToolItemStatus,
     pub(crate) input: String,
@@ -556,7 +772,7 @@ impl ToolItem {
         );
         let canonical_required = approval_required
             || self.approval.is_some()
-            || (self.provider_item_id.is_some()
+            || (self.origin.is_provider()
                 && matches!(
                     self.status,
                     ToolItemStatus::Running
@@ -617,11 +833,11 @@ impl ToolItem {
     }
 
     pub fn provider_item_id(&self) -> Option<&str> {
-        self.provider_item_id.as_deref()
+        self.origin.provider_item_id()
     }
 
     pub fn call_id(&self) -> Option<&str> {
-        self.call_id.as_deref()
+        self.origin.call_id()
     }
 
     pub fn status(&self) -> ToolItemStatus {
@@ -1213,7 +1429,7 @@ impl Session {
         let mut call_ids = HashSet::new();
         if snapshots
             .iter()
-            .filter_map(|tool| tool.call_id.as_deref())
+            .filter_map(|tool| tool.call_id())
             .any(|call_id| !call_ids.insert(call_id) || self.has_tool_call_id(call_id))
         {
             return Err(UserTurnUpdateError::InvalidUserSnapshot);
@@ -1483,8 +1699,7 @@ impl Session {
             approval: None,
             id,
             source_sha256: None,
-            provider_item_id: None,
-            call_id: None,
+            origin: ToolItemOrigin::Legacy,
             name: name.into(),
             status,
             input: input.into(),
@@ -1509,7 +1724,7 @@ impl Session {
             return Err(AssistantTurnUpdateError::InvalidToolCall);
         }
         if assistant.items.iter().any(|item| {
-            matches!(item, Item::Tool(tool) if tool.provider_item_id.as_deref() == Some(&provider_item_id) || tool.call_id.as_deref() == Some(&call_id))
+            matches!(item, Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id.as_str()) || tool.call_id() == Some(call_id.as_str()))
         }) {
             return Err(AssistantTurnUpdateError::InvalidToolCall);
         }
@@ -1520,8 +1735,7 @@ impl Session {
             approval: None,
             id,
             source_sha256: None,
-            provider_item_id: Some(provider_item_id),
-            call_id: Some(call_id),
+            origin: ToolItemOrigin::provider(provider_item_id, call_id),
             name: name.into(),
             status: ToolItemStatus::Pending,
             input: input.into(),
@@ -1634,9 +1848,7 @@ impl Session {
                 .items
                 .iter()
                 .find_map(|item| match item {
-                    Item::Tool(tool)
-                        if tool.id == tool_item_id && tool.provider_item_id.is_some() =>
-                    {
+                    Item::Tool(tool) if tool.id == tool_item_id && tool.origin.is_provider() => {
                         Some(tool)
                     }
                     Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
@@ -1652,9 +1864,7 @@ impl Session {
             .items
             .iter()
             .find_map(|item| match item {
-                Item::Tool(tool) if tool.provider_item_id.as_deref() == Some(provider_item_id) => {
-                    Some(tool)
-                }
+                Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id) => Some(tool),
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
     }
@@ -1683,7 +1893,7 @@ impl Session {
             .items
             .iter_mut()
             .find_map(|item| match item {
-                Item::Tool(tool) if tool.id == tool_item_id && tool.provider_item_id.is_some() => {
+                Item::Tool(tool) if tool.id == tool_item_id && tool.origin.is_provider() => {
                     Some(tool)
                 }
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
@@ -1702,9 +1912,7 @@ impl Session {
             .items
             .iter_mut()
             .find_map(|item| match item {
-                Item::Tool(tool) if tool.provider_item_id.as_deref() == Some(provider_item_id) => {
-                    Some(tool)
-                }
+                Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id) => Some(tool),
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .ok_or(ToolItemUpdateError::UnknownToolItem)
@@ -1958,10 +2166,11 @@ impl Session {
             Turn::User(user) => user
                 .tool_items
                 .iter()
-                .any(|tool| tool.call_id.as_deref() == Some(call_id)),
-            Turn::Assistant(assistant) => assistant.items.iter().any(
-                |item| matches!(item, Item::Tool(tool) if tool.call_id.as_deref() == Some(call_id)),
-            ),
+                .any(|tool| tool.call_id() == Some(call_id)),
+            Turn::Assistant(assistant) => assistant
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Tool(tool) if tool.call_id() == Some(call_id))),
             Turn::DelegatedResult(_) | Turn::Summary(_) => false,
         })
     }
@@ -2019,15 +2228,21 @@ impl Session {
                     let mut call_ids = HashSet::new();
                     for tool in &user.tool_items {
                         tool.validate_result()?;
+                        // `tool.origin` (miso-0ff.22) already guarantees a
+                        // `UserContext` item's `call_id` is set and
+                        // non-empty; a user turn's tool items must all be
+                        // `UserContext`-origin, which is a cross-type
+                        // placement rule (which turn kind an origin may
+                        // appear in), not a fact `ToolItem` alone can
+                        // enforce, so it stays here.
                         if !matches!(tool.name.as_str(), "read" | "skill")
                             || tool.status != ToolItemStatus::Completed
                             || tool.output.is_none()
-                            || tool.call_id.as_deref().is_none_or(str::is_empty)
-                            || tool.provider_item_id.is_some()
+                            || !tool.origin.is_user_context()
                         {
                             return Err(SessionValidationError::InvalidUserToolItem);
                         }
-                        if let Some(call_id) = tool.call_id.as_deref() {
+                        if let Some(call_id) = tool.call_id() {
                             if !call_ids.insert(call_id) {
                                 return Err(SessionValidationError::InvalidUserToolItem);
                             }
@@ -2059,19 +2274,24 @@ impl Session {
                         let Item::Tool(tool) = item else {
                             continue;
                         };
-                        if tool.provider_item_id.is_some() != tool.call_id.is_some() {
+                        // `tool.origin` (miso-0ff.22) can no longer represent
+                        // a `provider_item_id` without a `call_id`, or either
+                        // id present but empty — both are rejected at the
+                        // parse boundary now. A `UserContext`-origin item
+                        // (call_id only) is still a real `ToolItemOrigin`,
+                        // just not a legal one inside an `AssistantTurn`;
+                        // that placement rule is cross-type, so it stays
+                        // here rather than folding into the origin type.
+                        if tool.origin.is_user_context() {
                             return Err(SessionValidationError::UnpairedToolCorrelation);
                         }
-                        if tool.provider_item_id.as_deref() == Some("")
-                            || tool.call_id.as_deref() == Some("")
-                        {
-                            return Err(SessionValidationError::UnpairedToolCorrelation);
-                        }
-                        if let (Some(provider_item_id), Some(call_id)) =
-                            (&tool.provider_item_id, &tool.call_id)
+                        if let ToolItemOrigin::Provider {
+                            provider_item_id,
+                            call_id,
+                        } = &tool.origin
                             && (!provider_item_ids.insert(provider_item_id)
                                 || !call_ids.insert(call_id)
-                                || !tool_call_ids.insert(call_id))
+                                || !tool_call_ids.insert(call_id.as_str()))
                         {
                             return Err(SessionValidationError::DuplicateToolCorrelation);
                         }
@@ -2111,11 +2331,7 @@ fn is_user_context_result(tool: &ToolItem) -> bool {
         && tool.validate_result().is_ok()
         && tool.status == ToolItemStatus::Completed
         && tool.output.is_some()
-        && tool
-            .call_id
-            .as_deref()
-            .is_some_and(|call_id| !call_id.is_empty())
-        && tool.provider_item_id.is_none()
+        && tool.origin.is_user_context()
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

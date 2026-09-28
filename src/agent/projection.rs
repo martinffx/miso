@@ -160,7 +160,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                     prompt.push(PromptTurn::User { content });
                 }
                 for tool in user.tool_items() {
-                    if let (Some(call_id), Some(output)) = (&tool.call_id, tool.model_output()) {
+                    if let (Some(call_id), Some(output)) = (tool.call_id(), tool.model_output()) {
                         let output = projected_skill_output(tool, output, &mut skill_bodies);
                         if tool.kind() == ToolKind::Read
                             && let Some(arguments) = read_arguments(tool)
@@ -177,12 +177,12 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                             }
                         }
                         prompt.push(PromptTurn::ToolCall {
-                            call_id: call_id.clone(),
+                            call_id: call_id.to_string(),
                             name: tool.name.clone(),
                             arguments: tool.input.clone(),
                         });
                         prompt.push(PromptTurn::ToolOutput {
-                            call_id: call_id.clone(),
+                            call_id: call_id.to_string(),
                             output: output.clone(),
                         });
                     }
@@ -327,17 +327,17 @@ fn prompt_tool_item_call_and_result(
     tool: &ToolItem,
     skill_bodies: &mut HashMap<(String, String), String>,
 ) -> Option<(PromptTurn, PromptTurn)> {
-    let call_id = tool.call_id.as_ref()?;
+    let call_id = tool.call_id()?;
     let output = tool.model_output()?;
     match tool.status {
         ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed => Some((
             PromptTurn::ToolCall {
-                call_id: call_id.clone(),
+                call_id: call_id.to_string(),
                 name: tool.name.clone(),
                 arguments: tool.input.clone(),
             },
             PromptTurn::ToolOutput {
-                call_id: call_id.clone(),
+                call_id: call_id.to_string(),
                 output: projected_skill_output(tool, output, skill_bodies),
             },
         )),
@@ -402,7 +402,7 @@ fn projected_skill_output(
 }
 
 fn prompt_tool_item_text(tool: &ToolItem, limits: &ToolLimits) -> Option<String> {
-    if tool.call_id.is_some() {
+    if tool.call_id().is_some() {
         return None;
     }
 

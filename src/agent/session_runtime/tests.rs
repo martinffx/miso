@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::types::{
-    AssistantTurn, AssistantTurnStatus, Item, RestoredUserTurn, ToolItem, ToolItemStatus, Turn,
-    UserMessage, UserTurnStatus,
+    AssistantTurn, AssistantTurnStatus, Item, RestoredUserTurn, ToolItem, ToolItemOrigin,
+    ToolItemStatus, Turn, UserMessage, UserTurnStatus,
 };
 use crate::project::Project;
 use chrono::Duration;
@@ -35,8 +35,7 @@ fn awaiting_tool_response_session() -> (Session, crate::agent::types::ItemId) {
             approval: None,
             id: tool_id,
             source_sha256: None,
-            provider_item_id: None,
-            call_id: None,
+            origin: ToolItemOrigin::Legacy,
             name: "approval".to_string(),
             status: ToolItemStatus::Pending,
             input: "Need approval?".to_string(),
@@ -624,8 +623,7 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
                 approval: None,
                 id: Uuid::new_v4(),
                 source_sha256: None,
-                provider_item_id: None,
-                call_id: Some("user_read_1".to_string()),
+                origin: ToolItemOrigin::user_context("user_read_1"),
                 name: "read".to_string(),
                 status: ToolItemStatus::Completed,
                 input: r#"{"path":"notes.txt","offset":1,"limit":2000}"#.to_string(),
@@ -736,8 +734,7 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
                     }),
                     id: shell_id,
                     source_sha256: None,
-                    provider_item_id: Some("fc_shell".to_string()),
-                    call_id: Some("call_shell".to_string()),
+                    origin: ToolItemOrigin::provider("fc_shell", "call_shell"),
                     name: "shell".to_string(),
                     status: ToolItemStatus::AwaitingApproval,
                     input: "pwd".to_string(),
@@ -749,8 +746,7 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
                     approval: None,
                     id: other_id,
                     source_sha256: None,
-                    provider_item_id: None,
-                    call_id: None,
+                    origin: ToolItemOrigin::Legacy,
                     name: "approval".to_string(),
                     status: ToolItemStatus::Pending,
                     input: "Need approval?".to_string(),
@@ -804,8 +800,10 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
                     }),
                     id,
                     source_sha256: None,
-                    provider_item_id: Some(format!("fc_shell_{index}")),
-                    call_id: Some(format!("call_shell_{index}")),
+                    origin: ToolItemOrigin::provider(
+                        format!("fc_shell_{index}"),
+                        format!("call_shell_{index}"),
+                    ),
                     name: "shell".to_string(),
                     status,
                     input: r#"{"command":"pwd"}"#.to_string(),

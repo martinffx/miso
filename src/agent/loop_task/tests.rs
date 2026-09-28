@@ -7,8 +7,8 @@ use std::num::NonZeroUsize;
 #[test]
 fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
     use crate::agent::types::{
-        AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemStatus,
-        ToolRecordFormat, fixture_tool_result,
+        AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemOrigin,
+        ToolItemStatus, ToolRecordFormat, fixture_tool_result,
     };
     let now = chrono::Utc::now();
     let tool = ToolItem {
@@ -16,8 +16,7 @@ fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
         canonical_arguments: None,
         approval: None,
         id: uuid::Uuid::new_v4(),
-        provider_item_id: None,
-        call_id: Some("call-1".into()),
+        origin: ToolItemOrigin::user_context("call-1"),
         name: "read".into(),
         status: ToolItemStatus::Completed,
         input: "{}".into(),
@@ -63,8 +62,8 @@ fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
 #[test]
 fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_call() {
     use crate::agent::types::{
-        AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemStatus,
-        ToolRecordFormat, fixture_tool_result,
+        AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemOrigin,
+        ToolItemStatus, ToolRecordFormat, fixture_tool_result,
     };
     let now = chrono::Utc::now();
     let tool = ToolItem {
@@ -72,8 +71,7 @@ fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_ca
         canonical_arguments: None,
         approval: None,
         id: uuid::Uuid::new_v4(),
-        provider_item_id: None,
-        call_id: Some("call-1".into()),
+        origin: ToolItemOrigin::user_context("call-1"),
         name: "read".into(),
         status: ToolItemStatus::Completed,
         input: "{}".into(),

@@ -70,8 +70,7 @@ fn tool_item(status: ToolItemStatus, output: Option<&str>) -> (ItemId, Item) {
             approval: None,
             id,
             source_sha256: None,
-            provider_item_id: None,
-            call_id: None,
+            origin: ToolItemOrigin::Legacy,
             name: "approval".to_string(),
             status,
             input: "Need approval?".to_string(),
@@ -88,8 +87,7 @@ fn user_read_tool_item(call_id: &str) -> ToolItem {
         approval: None,
         id: Uuid::new_v4(),
         source_sha256: None,
-        provider_item_id: None,
-        call_id: Some(call_id.to_string()),
+        origin: ToolItemOrigin::user_context(call_id.to_string()),
         name: "read".to_string(),
         status: ToolItemStatus::Completed,
         input: "{}".to_string(),
@@ -105,8 +103,7 @@ fn provider_tool_item(call_id: &str) -> Item {
         approval: None,
         id: Uuid::new_v4(),
         source_sha256: None,
-        provider_item_id: Some("fc_1".to_string()),
-        call_id: Some(call_id.to_string()),
+        origin: ToolItemOrigin::provider("fc_1", call_id.to_string()),
         name: "read".to_string(),
         status: ToolItemStatus::Completed,
         input: "{}".to_string(),
@@ -155,8 +152,8 @@ fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
         let mut tool = user_read_tool_item("skill_1");
         tool.name = "skill".into();
         match variant {
-            0 => tool.provider_item_id = Some("provider".into()),
-            1 => tool.call_id = None,
+            0 => tool.origin = ToolItemOrigin::provider("provider", "skill_1"),
+            1 => tool.origin = ToolItemOrigin::Legacy,
             2 => tool.status = ToolItemStatus::Failed,
             _ => tool.output = None,
         }
@@ -665,8 +662,7 @@ fn validate_rejects_duplicate_user_owned_tool_call_ids() {
                     approval: None,
                     id: Uuid::new_v4(),
                     source_sha256: None,
-                    provider_item_id: None,
-                    call_id: Some("user_read_1".to_string()),
+                    origin: ToolItemOrigin::user_context("user_read_1"),
                     name: "read".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "{}".to_string(),
@@ -680,8 +676,7 @@ fn validate_rejects_duplicate_user_owned_tool_call_ids() {
                     approval: None,
                     id: Uuid::new_v4(),
                     source_sha256: None,
-                    provider_item_id: None,
-                    call_id: Some("user_read_1".to_string()),
+                    origin: ToolItemOrigin::user_context("user_read_1"),
                     name: "read".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "{}".to_string(),
@@ -763,9 +758,58 @@ fn validate_rejects_invalid_user_owned_tool_items() {
         serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Pending", "input": "{}", "output": null }),
         serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Completed", "input": "{}", "output": null }),
         serde_json::json!({ "provider_item_id": "fc_1", "call_id": "user_read_1", "name": "read", "status": "Completed", "input": "{}", "output": "done" }),
-        serde_json::json!({ "provider_item_id": null, "call_id": "", "name": "read", "status": "Completed", "input": "{}", "output": "done" }),
     ] {
         assert!(session_with_user_tool_item(tool_item).validate().is_err());
+    }
+}
+
+/// A raw tool-item shape carrying a `provider_item_id` without a `call_id`
+/// (the one combination `ToolItemOrigin` cannot represent), or either id
+/// present but empty, is rejected at the parse boundary instead of loading
+/// successfully and only failing later when `Session::validate()` happens
+/// to run. This is the type-level replacement for the runtime checks
+/// `Session::validate()` used to perform on `provider_item_id`/`call_id`
+/// (miso-0ff.22) — including the case previously covered by
+/// `validate_rejects_invalid_user_owned_tool_items`'s empty-`call_id` entry,
+/// which a `session_with_user_tool_item(...).validate()` call can no longer
+/// reach (deserialization now fails first).
+#[test]
+fn malformed_tool_item_origin_raw_shapes_are_rejected_at_the_parse_boundary() {
+    let base = serde_json::json!({
+        "format": "miso-tool-v1",
+        "canonical_arguments": null,
+        "approval": null,
+        "id": Uuid::new_v4(),
+        "name": "read",
+        "status": "Pending",
+        "input": "{}",
+        "output": null,
+    });
+    let malformed = [
+        {
+            let mut raw = base.clone();
+            raw["provider_item_id"] = serde_json::json!("fc_1");
+            raw
+        },
+        {
+            let mut raw = base.clone();
+            raw["call_id"] = serde_json::json!("");
+            raw
+        },
+        {
+            let mut raw = base.clone();
+            raw["provider_item_id"] = serde_json::json!("");
+            raw["call_id"] = serde_json::json!("call_1");
+            raw
+        },
+    ];
+    for raw in malformed {
+        let error = serde_json::from_value::<ToolItem>(raw.clone())
+            .expect_err(&format!("expected {raw} to be rejected"));
+        assert!(
+            error.to_string().contains("call_id") || error.to_string().contains("provider_item_id"),
+            "unexpected error for {raw}: {error}"
+        );
     }
 }
 
@@ -1063,8 +1107,8 @@ fn provider_tool_items_retain_correlation_and_lifecycle() {
         .unwrap();
 
     let tool = session.provider_tool_item(tool_id).unwrap();
-    assert_eq!(tool.provider_item_id.as_deref(), Some("fc_1"));
-    assert_eq!(tool.call_id.as_deref(), Some("call_1"));
+    assert_eq!(tool.provider_item_id(), Some("fc_1"));
+    assert_eq!(tool.call_id(), Some("call_1"));
     assert_eq!(tool.status, ToolItemStatus::Completed);
     assert_eq!(tool.output(), Some("Read lines 1-1."));
 }
@@ -1354,8 +1398,7 @@ fn append_response_text_creates_new_response_after_non_response_items() {
                     approval: None,
                     id: Uuid::new_v4(),
                     source_sha256: None,
-                    provider_item_id: None,
-                    call_id: None,
+                    origin: ToolItemOrigin::Legacy,
                     name: "bash".to_string(),
                     status: ToolItemStatus::Completed,
                     input: "pwd".to_string(),
@@ -1531,8 +1574,7 @@ fn tool_items_serialize_provider_call_ids_and_shell_lifecycle_states() {
         approval: None,
         id: Uuid::nil(),
         source_sha256: None,
-        provider_item_id: None,
-        call_id: Some("call_123".to_string()),
+        origin: ToolItemOrigin::user_context("call_123"),
         name: "shell".to_string(),
         status: ToolItemStatus::AwaitingApproval,
         input: "pwd".to_string(),
