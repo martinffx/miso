@@ -1,7 +1,9 @@
 use super::*;
 use super::harness::{HoldTool, LoopHarness};
 use crate::agent::projection::{PromptProjection, PromptTurn};
+use crate::agent::root_subagents::CoordinatorFactory;
 use crate::agent::session_runtime::StartupSessionMode;
+use crate::agent::subagents::ChildEvent;
 use crate::agent::types::RunOutcome;
 use crate::project::Project;
 use crate::provider::types::StopReason;
@@ -894,7 +896,10 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
     assert_eq!(children.owner.delegating_session_id, first.id());
 
     // Same session id: no swap.
-    children.refresh(&first, context(), None).await.unwrap();
+    children
+        .refresh(&first, context(), HashMap::new())
+        .await
+        .unwrap();
     assert_eq!(children.owner.delegating_session_id, first.id());
 
     // Repeated session changes each force a swap-then-shutdown-old-owner cycle.
@@ -902,7 +907,10 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
     // immediately afterward.
     for _ in 0..3 {
         let next = Session::new();
-        children.refresh(&next, context(), None).await.unwrap();
+        children
+            .refresh(&next, context(), HashMap::new())
+            .await
+            .unwrap();
         assert_eq!(children.owner.delegating_session_id, next.id());
     }
 

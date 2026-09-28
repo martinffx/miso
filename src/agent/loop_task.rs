@@ -6,12 +6,16 @@ use crate::agent::protocol::{
     AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, SubmissionId,
 };
 use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
+use crate::agent::root_subagents::{
+    RootSubagents, drain_children, events_send_child_snapshot, forward_child_event, route_command,
+    signal_child_cancellation,
+};
 use crate::agent::session_runtime::SessionRuntime;
 #[cfg(test)]
 use crate::agent::shell::ShellResult;
 use crate::agent::shell::resolved_shell;
-use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
-use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding, delegation_tools};
+use crate::agent::subagents::{CoordinatorConfig, LaunchContext, SubagentCoordinator};
+use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
     CallSettings, ItemId, Session, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
 };
@@ -27,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 const TOOL_CALL_LIMIT_ERROR: &str = "provider protocol error: provider tool call limit exceeded";
@@ -431,240 +435,6 @@ async fn forward_root_events(
     }
 }
 
-type CoordinatorFactory = Box<
-    dyn Fn(uuid::Uuid) -> (SubagentCoordinator, mpsc::UnboundedReceiver<ChildEvent>) + Send + Sync,
->;
-
-struct RootSubagents {
-    owner: SubagentCoordinator,
-    events: mpsc::UnboundedReceiver<ChildEvent>,
-    factory: CoordinatorFactory,
-    binding: SharedSpawnBinding,
-    provider: String,
-    cancel_pending: bool,
-    wake_pending: bool,
-    #[cfg(test)]
-    refresh_calls: Arc<std::sync::atomic::AtomicUsize>,
-}
-impl RootSubagents {
-    fn new(id: uuid::Uuid, provider: String, factory: CoordinatorFactory) -> Self {
-        let (owner, events) = factory(id);
-        Self {
-            owner,
-            events,
-            factory,
-            binding: Arc::new(RwLock::new(None)),
-            provider,
-            cancel_pending: false,
-            wake_pending: false,
-            #[cfg(test)]
-            refresh_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        }
-    }
-    async fn refresh(
-        &mut self,
-        session: &Session,
-        context: LaunchContext,
-        calls: Option<&ToolCallAssembly>,
-    ) -> Result<(), AgentError> {
-        #[cfg(test)]
-        self.refresh_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if self.owner.delegating_session_id != session.id() {
-            *self
-                .binding
-                .write()
-                .unwrap_or_else(|poison| poison.into_inner()) = None;
-            let (owner, events) = (self.factory)(session.id());
-            // Swap in the replacement before awaiting the old owner's shutdown, so a
-            // shutdown error never leaves `owner` in an unusable half-torn-down state.
-            let previous = std::mem::replace(&mut self.owner, owner);
-            self.events = events;
-            previous.shutdown().await?;
-        }
-        *self
-            .binding
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(SpawnBinding {
-            handle: self.owner.handle(),
-            context,
-            tool_call_ids: calls
-                .map(|calls| {
-                    calls
-                        .call_ids
-                        .iter()
-                        .map(|(call, item)| (*item, call.clone()))
-                        .collect()
-                })
-                .unwrap_or_default(),
-        });
-        Ok(())
-    }
-    async fn drain(&mut self) -> Result<(), AgentError> {
-        *self
-            .binding
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
-        self.owner.cancel_all().await?;
-        self.cancel_pending = false;
-        Ok(())
-    }
-    async fn shutdown(self) -> Result<(), AgentError> {
-        *self
-            .binding
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
-        self.owner.shutdown().await
-    }
-}
-
-fn signal_child_cancellation(subagents: &mut Option<RootSubagents>) -> Result<(), AgentError> {
-    if let Some(children) = subagents {
-        children.cancel_pending = true;
-        children.wake_pending = false;
-        children.owner.request_cancel_all()?;
-    }
-    Ok(())
-}
-
-async fn drain_children(
-    subagents: &mut Option<RootSubagents>,
-    session: &mut Session,
-    runtime: &mut SessionRuntime,
-    events: &mpsc::Sender<AgentEvent>,
-) -> Result<(), AgentError> {
-    if let Some(children) = subagents {
-        children.drain().await?;
-        children.wake_pending = false;
-        while let Ok(event) = children.events.try_recv() {
-            forward_child_event(event, events, session, runtime).await?;
-        }
-    }
-    Ok(())
-}
-
-async fn route_command(
-    subagents: &mut Option<RootSubagents>,
-    root: uuid::Uuid,
-    command: Command,
-    events: &mpsc::Sender<AgentEvent>,
-) -> Option<Command> {
-    let command = match command {
-        Command::SessionCommand {
-            session_id,
-            command,
-        } if session_id == root => root_scoped_command(root, session_id, *command)?,
-        Command::SessionCommand {
-            session_id,
-            command,
-        } => {
-            let result = if let Some(children) = subagents.as_ref() {
-                let owner = &children.owner;
-                if matches!(*command, Command::Cancel) {
-                    owner.handle().stop(session_id).await.map(|_| ())
-                } else {
-                    owner.command(session_id, *command).await
-                }
-            } else {
-                Err(AgentError::Other("unknown child Session".into()))
-            };
-            if let Err(error) = result {
-                let _ = events
-                    .send(AgentEvent::SessionEvent {
-                        root_session_id: root,
-                        session_id,
-                        event: Box::new(AgentEvent::Error(error)),
-                    })
-                    .await;
-            }
-            return None;
-        }
-        command => command,
-    };
-    if matches!(command, Command::Cancel | Command::Shutdown)
-        && let Some(children) = subagents
-    {
-        children.cancel_pending = true;
-        children.wake_pending = false;
-        if let Err(error) = children.owner.request_cancel_all() {
-            let _ = send_error(events, error).await;
-        }
-    }
-    Some(command)
-}
-
-async fn forward_child_event(
-    event: ChildEvent,
-    events: &mpsc::Sender<AgentEvent>,
-    parent: &mut Session,
-    runtime: &mut SessionRuntime,
-) -> Result<bool, AgentError> {
-    let mut wake = false;
-    if let ChildEvent::Finished {
-        delegating_session_id,
-        result: Ok(child),
-        ..
-    } = &event
-        && *delegating_session_id == parent.id()
-        && parent.import_child_result(child)
-    {
-        persist_required(runtime, parent, events).await?;
-        let _ = send_snapshot(events, parent).await;
-        wake = child.delegation().is_some_and(|metadata| {
-            matches!(
-                metadata.outcome,
-                Some(
-                    crate::agent::types::RunOutcome::Completed { .. }
-                        | crate::agent::types::RunOutcome::Failed { .. }
-                )
-            )
-        });
-    }
-
-    let (root_session_id, session_id, event) = match event {
-        ChildEvent::Event {
-            delegating_session_id,
-            child_session_id,
-            event,
-        } => (delegating_session_id, child_session_id, event),
-        ChildEvent::Finished {
-            delegating_session_id,
-            child_session_id,
-            result,
-        } => (
-            delegating_session_id,
-            child_session_id,
-            match result {
-                Ok(session) => AgentEvent::SessionSnapshot(session),
-                Err(error) => AgentEvent::Error(error),
-            },
-        ),
-    };
-    let _ = events
-        .send(AgentEvent::SessionEvent {
-            root_session_id,
-            session_id,
-            event: Box::new(event),
-        })
-        .await;
-    Ok(wake)
-}
-
-async fn events_send_child_snapshot(
-    events: &mpsc::Sender<AgentEvent>,
-    root: uuid::Uuid,
-    child: Session,
-) -> bool {
-    events
-        .send(AgentEvent::SessionEvent {
-            root_session_id: root,
-            session_id: child.id(),
-            event: Box::new(AgentEvent::SessionSnapshot(child)),
-        })
-        .await
-        .is_ok()
-}
-
 /// Run one fresh delegated assignment, returning only after its terminal outcome is durable.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn child_task<P: Provider>(
@@ -829,7 +599,17 @@ async fn run_agent_loop<P: Provider>(
                     tools: Arc::new(registry.for_child(mode.id(), None)), mode,
                     instructions: instruction_set.clone(),
                 };
-                children.refresh(session, context, tool_calls.as_ref()).await?;
+                let tool_call_ids = tool_calls
+                    .as_ref()
+                    .map(|calls| {
+                        calls
+                            .call_ids
+                            .iter()
+                            .map(|(call, item)| (*item, call.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                children.refresh(session, context, tool_call_ids).await?;
                 last_launch_generation = Some(generation);
             }
         }
@@ -1385,7 +1165,11 @@ fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
     }
 }
 
-fn root_scoped_command(root: uuid::Uuid, owner: uuid::Uuid, command: Command) -> Option<Command> {
+pub(super) fn root_scoped_command(
+    root: uuid::Uuid,
+    owner: uuid::Uuid,
+    command: Command,
+) -> Option<Command> {
     (root == owner
         && matches!(
             command,
@@ -3293,7 +3077,7 @@ async fn shutdown_without_stream(
 
 /// Send a session snapshot to the UI.
 /// Returns false if the event channel is closed (time to shut down).
-async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -> bool {
+pub(super) async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -> bool {
     event_tx
         .send(AgentEvent::SessionSnapshot(session.clone()))
         .await
@@ -3353,7 +3137,7 @@ async fn send_mode_changed(event_tx: &mpsc::Sender<AgentEvent>, mode_id: String)
         .is_ok()
 }
 
-async fn send_error(event_tx: &mpsc::Sender<AgentEvent>, err: AgentError) -> bool {
+pub(super) async fn send_error(event_tx: &mpsc::Sender<AgentEvent>, err: AgentError) -> bool {
     event_tx.send(AgentEvent::Error(err)).await.is_ok()
 }
 
@@ -3403,7 +3187,7 @@ async fn persist_completed_outcome(
     }
 }
 
-async fn persist_required(
+pub(super) async fn persist_required(
     session_runtime: &mut SessionRuntime,
     session: &Session,
     event_tx: &mpsc::Sender<AgentEvent>,
