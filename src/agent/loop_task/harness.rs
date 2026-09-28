@@ -8,8 +8,8 @@ use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationM
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use crate::tool::{
-    GateRequest, SharedAdmission, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-    ToolOutput, ToolScope,
+    GateRequest, SharedAdmission, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility,
+    ToolError, ToolOutput, ToolScope,
 };
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -308,6 +308,8 @@ pub(super) struct HoldTool {
     pub(super) signalled: Arc<Notify>,
     pub(super) release: Arc<Notify>,
     executions: Arc<AtomicUsize>,
+    approval: Option<ToolApproval>,
+    output: ToolOutput,
 }
 impl HoldTool {
     pub(super) fn new(name: &str) -> Self {
@@ -323,7 +325,25 @@ impl HoldTool {
             signalled: Arc::new(Notify::new()),
             release: Arc::new(Notify::new()),
             executions: Arc::new(AtomicUsize::new(0)),
+            approval: None,
+            output: "held".into(),
         }
+    }
+
+    /// Makes the tool approval-gated: `permission()` then blocks (before
+    /// `entered` fires) until the loop has both marked the call approved
+    /// (`Command::ToolApproval`) and released it (`Command::ExecuteApprovedTools`),
+    /// so a test can hold a call in "approved but not started" by withholding
+    /// the latter.
+    pub(super) fn approval(mut self, approval: ToolApproval) -> Self {
+        self.approval = Some(approval);
+        self
+    }
+
+    /// The output returned once released (default: the text `"held"`).
+    pub(super) fn output(mut self, output: impl Into<ToolOutput>) -> Self {
+        self.output = output.into();
+        self
     }
 
     /// How many times `execute` has been called. Lets a test assert a retried
@@ -343,7 +363,12 @@ impl Tool for HoldTool {
         mut context: ToolContext,
     ) -> Result<ToolOutput, ToolError> {
         self.executions.fetch_add(1, Ordering::SeqCst);
-        context.permission(GateRequest::new(args)).await?;
+        context
+            .permission(GateRequest {
+                approval: self.approval.clone(),
+                ..GateRequest::new(args)
+            })
+            .await?;
         self.entered.notify_one();
         tokio::select! {
             _ = context.cancelled() => {
@@ -352,6 +377,6 @@ impl Tool for HoldTool {
             }
             _ = self.release.notified() => {}
         }
-        Ok("held".into())
+        Ok(self.output.clone())
     }
 }

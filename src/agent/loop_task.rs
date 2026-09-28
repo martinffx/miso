@@ -12,8 +12,6 @@ use crate::agent::root_subagents::{
     route_command, signal_child_cancellation,
 };
 use crate::agent::session_runtime::SessionRuntime;
-#[cfg(test)]
-use crate::agent::shell::ShellResult;
 use crate::agent::shell::resolved_shell;
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;

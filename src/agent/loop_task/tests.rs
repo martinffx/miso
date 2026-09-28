@@ -1332,9 +1332,68 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
     );
 }
 
+/// The first provider-owned tool item named `name` in `session`.
+fn provider_tool<'a>(
+    session: &'a Session,
+    name: &str,
+) -> Option<&'a crate::agent::types::ToolItem> {
+    session.turns().iter().find_map(|turn| match turn {
+        Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
+            crate::agent::types::Item::Tool(tool) if tool.name() == name => Some(tool),
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+fn shell_approval() -> crate::tool::ToolApproval {
+    crate::tool::ToolApproval {
+        title: "Run shell command".into(),
+        details: serde_json::json!({}),
+    }
+}
+
+/// Starts a provider call that issues one approval-gated `shell` tool call and
+/// leaves its stream open, then returns the sender driving that stream and the
+/// shell item's id once it is awaiting approval.
+async fn open_stream_awaiting_shell_approval(
+    harness: &mut LoopHarness,
+    calls: &mut mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
+) -> (mpsc::UnboundedSender<ProviderEvent>, uuid::Uuid) {
+    harness.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("first"),
+    });
+    let call = tokio::time::timeout(std::time::Duration::from_secs(2), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    call.send(ProviderEvent::ToolCallStarted {
+        item_id: "shell-item".into(),
+        call_id: "shell-call".into(),
+        name: "shell".into(),
+    })
+    .unwrap();
+    call.send(ProviderEvent::ToolCallArgumentsDone {
+        item_id: "shell-item".into(),
+        arguments: r#"{"command":"pwd"}"#.into(),
+    })
+    .unwrap();
+    let awaiting = harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if provider_tool(session, "shell").is_some_and(|tool| tool.status() == ToolItemStatus::AwaitingApproval))
+        })
+        .await;
+    let AgentEvent::SessionSnapshot(session) = awaiting else {
+        unreachable!()
+    };
+    (call, provider_tool(&session, "shell").unwrap().id)
+}
+
 #[tokio::test]
 async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
-    for event in [
+    for failure in [
         None,
         Some(ProviderEvent::Error(
             crate::provider::types::ProviderError::Network {
@@ -1343,88 +1402,52 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
             },
         )),
     ] {
-        let workspace = tempfile::tempdir().unwrap();
-        std::fs::write(workspace.path().join("next.txt"), "next context").unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(
-            state.path().to_path_buf(),
-            Project::from_cwd(workspace.path()).unwrap(),
+        let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
+        let read = Arc::new(HoldTool::new("read").output("next context"));
+        let (calls_tx, mut calls) = mpsc::unbounded_channel();
+        let mut harness = LoopHarness::root(
+            ChannelProvider(calls_tx),
+            Arc::new(inert_provider()),
+            vec![
+                shell.clone() as Arc<dyn crate::tool::Tool>,
+                read.clone() as Arc<dyn crate::tool::Tool>,
+            ],
         );
-        let (mut runtime, mut session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        let first = session.create_pending_user_turn(UserMessage::new("first"));
-        session.mark_user_turn_ready(first).unwrap();
-        let selected = session.select_ready_user_turns();
-        session.mark_submitting_user_turns_done(&selected).unwrap();
-        session.start_assistant_turn();
-        session.append_response_text("partial response");
-        let shell_id = session
-            .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
+        let (call, _) = open_stream_awaiting_shell_approval(&mut harness, &mut calls).await;
+
+        // The next turn's read is now running (held), and the still-open stream
+        // then fails: the shell call must be cancelled, but the user's
+        // preparation must survive and still reach the next provider call.
+        harness.send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("next @next.txt"),
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), read.entered.notified())
+            .await
             .unwrap();
-        session
-            .prepare_provider_tool(
-                shell_id,
-                crate::tool::GateRequest {
-                    arguments: serde_json::from_str(
-                        session.provider_tool_item(shell_id).unwrap().input(),
-                    )
-                    .unwrap(),
-                    approval: Some(crate::tool::ToolApproval {
-                        title: "Run shell command".into(),
-                        details: serde_json::json!({}),
-                    }),
-                    exclusive_resource: None,
-                },
-            )
-            .unwrap();
-        let (tx, _rx) = mpsc::channel(64);
-        let mut scheduler = Scheduler::new();
-        let mut materialization = None;
-        let mut allow = false;
-        enqueue_user_message(
-            None,
-            &mut session,
-            &mut runtime,
-            &tx,
-            &mut scheduler,
-            &mut materialization,
-            &crate::agent::projection::test_registry_at(workspace.path()),
-            &ToolLimits::default(),
-            &mut allow,
-            uuid::Uuid::new_v4(),
-            UserMessage::new("next @next.txt"),
-        )
-        .await
-        .unwrap();
-        // The queued Started event has not been acknowledged: failure deterministically
-        // occurs before any file read executes, without timing sleeps.
-        let mut calls = ToolCallAssembly::new(
-            Arc::new(crate::agent::projection::test_registry()),
-            vec!["read".into()],
-            ToolLimits::default(),
-            0,
-        );
-        let mut interrupt_after = false;
-        handle_stream_event(
-            &mut session,
-            &mut runtime,
-            event,
-            &tx,
-            &mut allow,
-            &mut calls,
-            &mut scheduler,
-            &mut materialization,
-            &mut interrupt_after,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            session.tool_item_status(shell_id),
-            Some(ToolItemStatus::Cancelled)
-        );
+        match failure {
+            Some(event) => call.send(event).unwrap(),
+            None => drop(call),
+        }
+        harness
+            .events_until(|event| {
+                matches!(event, AgentEvent::SessionSnapshot(session)
+                    if provider_tool(session, "shell").is_some_and(|tool| tool.status() == ToolItemStatus::Cancelled))
+            })
+            .await;
+        read.release.notify_one();
+
+        let ready = harness
+            .events_until(|event| {
+                matches!(event, AgentEvent::SessionSnapshot(session)
+                    if matches!(session.turns().last(), Some(Turn::User(user)) if user.status() == UserTurnStatus::Ready))
+            })
+            .await;
+        let AgentEvent::SessionSnapshot(mut session) = ready else {
+            unreachable!()
+        };
         assert!(matches!(
-            session
-                .provider_tool_item(shell_id)
+            provider_tool(&session, "shell")
                 .unwrap()
                 .result()
                 .unwrap()
@@ -1432,45 +1455,17 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
             crate::tool::ToolStatus::Cancelled
         ));
         assert!(
-            materialization.is_some(),
-            "provider failure must not detach user preparation"
-        );
-        while !scheduler.is_idle() {
-            let event = scheduler.next_event().await;
-            handle_scheduler_event(
-                &mut session,
-                &mut runtime,
-                &tx,
-                &mut scheduler,
-                &mut materialization,
-                &mut allow,
-                event,
-                true,
-            )
-            .await
-            .unwrap();
-        }
-        assert!(allow && can_start_provider_call(&session));
-        assert!(
             matches!(&session.turns()[1], Turn::Assistant(turn) if turn.status() == crate::agent::types::TurnStatus::Interrupted)
         );
-        let batch = session.select_ready_user_turns();
-        assert_eq!(batch.len(), 1);
+        assert_eq!(session.select_ready_user_turns().len(), 1);
         let prompt = crate::agent::projection::prompt_turns_for_pending_call(&session);
         assert!(prompt.iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::ToolOutput {output, ..} if output.contains("next context"))));
-        assert_eq!(
-            store
-                .read(session.id())
-                .unwrap()
-                .session
-                .turns()
-                .last()
-                .and_then(|turn| match turn {
-                    Turn::User(user) => Some(user.status()),
-                    _ => None,
-                }),
-            Some(UserTurnStatus::Ready)
-        );
+        assert_eq!(read.executions(), 1);
+        // The preserved read feeds a fresh provider call.
+        tokio::time::timeout(std::time::Duration::from_secs(2), calls.recv())
+            .await
+            .expect("next provider call after stream failure")
+            .unwrap();
     }
 }
 
@@ -1684,162 +1679,137 @@ fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
 }
 #[tokio::test]
 async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        state.path().to_path_buf(),
-        Project::from_cwd(state.path()).unwrap(),
+    let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
+    let read = Arc::new(HoldTool::new("read"));
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(calls_tx),
+        Arc::new(inert_provider()),
+        vec![
+            shell.clone() as Arc<dyn crate::tool::Tool>,
+            read.clone() as Arc<dyn crate::tool::Tool>,
+        ],
     );
-    let (mut runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
-    session.start_assistant_turn();
-    let tool_id = session
-        .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
-        .unwrap();
-    session
-        .prepare_provider_tool(
-            tool_id,
-            crate::tool::GateRequest {
-                arguments: serde_json::from_str(
-                    session.provider_tool_item(tool_id).unwrap().input(),
-                )
-                .unwrap(),
-                approval: Some(crate::tool::ToolApproval {
-                    title: "Run shell command".into(),
-                    details: serde_json::json!({}),
-                }),
-                exclusive_resource: None,
-            },
-        )
-        .unwrap();
-    session.approve_provider_tool(tool_id).unwrap();
-    session.start_provider_tool_item(tool_id).unwrap();
-    session.await_tool_response();
-    let user_id = session.create_pending_user_turn(UserMessage::new("@context.txt"));
-    session.start_user_turn_materialization(user_id).unwrap();
-    let (tx, _rx) = mpsc::channel(16);
-    let mut scheduler = Scheduler::new();
-    let mut materialization = None;
-    let mut allow = false;
-    let result = ShellResult::completed("workspace", "", Some(0), None, false, false, false);
-    handle_scheduler_event(
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut scheduler,
-        &mut materialization,
-        &mut allow,
-        Some(SchedulerEvent::Finished {
-            sequence: 0,
-            item_id: tool_id,
-            result: crate::tool::ToolResult::from_execution(
-                crate::agent::tools::shell::shell_execution_result(result),
-                true,
-            ),
-            work: crate::tool::SchedulerWork::ProviderTool,
-        }),
-        true,
-    )
-    .await
+    let (call, shell_id) = open_stream_awaiting_shell_approval(&mut harness, &mut calls).await;
+    call.send(ProviderEvent::Done {
+        stop_reason: crate::provider::types::StopReason::EndTurn,
+    })
     .unwrap();
-    assert_eq!(
-        session.tool_item_status(tool_id),
-        Some(ToolItemStatus::Completed)
-    );
+    harness
+        .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
+        .await;
+
+    // Approve and start the shell call, then submit input whose file read is
+    // still running (held) when the shell call settles.
+    harness.send(Command::ToolApproval {
+        tool_item_id: shell_id,
+        approved: true,
+    });
+    harness.send(Command::ExecuteApprovedTools);
+    tokio::time::timeout(std::time::Duration::from_secs(2), shell.entered.notified())
+        .await
+        .unwrap();
+    harness.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("@context.txt"),
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), read.entered.notified())
+        .await
+        .unwrap();
+
+    shell.release.notify_one();
+    let settled = harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if session.tool_item_status(shell_id) == Some(ToolItemStatus::Completed))
+        })
+        .await;
+    let AgentEvent::SessionSnapshot(session) = settled else {
+        unreachable!()
+    };
     assert!(session.has_active_assistant_turn());
     assert!(!session.has_ready_user_turn());
     assert!(
-        matches!(&session.turns()[1], Turn::User(user) if user.status() == UserTurnStatus::Materializing)
+        matches!(session.turns().last(), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing)
     );
 }
+
 #[tokio::test]
 async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approval() {
     for action in ["cancel", "new"] {
-        let workspace = tempfile::tempdir().unwrap();
-        std::fs::write(workspace.path().join("context.txt"), "context").unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(
-            state.path().to_path_buf(),
-            Project::from_cwd(workspace.path()).unwrap(),
+        let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
+        let read = Arc::new(HoldTool::new("read"));
+        let (calls_tx, mut calls) = mpsc::unbounded_channel();
+        let mut harness = LoopHarness::root(
+            ChannelProvider(calls_tx),
+            Arc::new(inert_provider()),
+            vec![
+                shell.clone() as Arc<dyn crate::tool::Tool>,
+                read.clone() as Arc<dyn crate::tool::Tool>,
+            ],
         );
-        let (mut runtime, mut session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        let session_id = session.id();
-        let first = session.create_pending_user_turn(UserMessage::new("first"));
-        session.mark_user_turn_ready(first).unwrap();
-        let selected = session.select_ready_user_turns();
-        session.mark_submitting_user_turns_done(&selected).unwrap();
-        session.start_assistant_turn();
-        let shell_id = session
-            .append_provider_tool_call("shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
-            .unwrap();
-        session
-            .prepare_provider_tool(
-                shell_id,
-                crate::tool::GateRequest {
-                    arguments: serde_json::from_str(
-                        session.provider_tool_item(shell_id).unwrap().input(),
-                    )
-                    .unwrap(),
-                    approval: Some(crate::tool::ToolApproval {
-                        title: "Run shell command".into(),
-                        details: serde_json::json!({}),
-                    }),
-                    exclusive_resource: None,
-                },
-            )
-            .unwrap();
-        session.approve_provider_tool(shell_id).unwrap();
-        session.await_tool_response();
-        let (tx, _rx) = mpsc::channel(128);
-        let mut scheduler = Scheduler::new();
-        let mut materialization = None;
-        let mut allow = false;
-        enqueue_user_message(
-            None,
-            &mut session,
-            &mut runtime,
-            &tx,
-            &mut scheduler,
-            &mut materialization,
-            &crate::agent::projection::test_registry_at(workspace.path()),
-            &ToolLimits::default(),
-            &mut allow,
-            uuid::Uuid::new_v4(),
-            UserMessage::new("@context.txt"),
-        )
-        .await
+        let (call, shell_id) = open_stream_awaiting_shell_approval(&mut harness, &mut calls).await;
+        call.send(ProviderEvent::Done {
+            stop_reason: crate::provider::types::StopReason::EndTurn,
+        })
         .unwrap();
-        assert!(materialization.is_some());
-        let command = match action {
+        harness
+            .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
+            .await;
+
+        // Approve the shell call but never send `ExecuteApprovedTools`, so it
+        // stays approved-but-not-started, then submit input whose file read is
+        // still running (held).
+        harness.send(Command::ToolApproval {
+            tool_item_id: shell_id,
+            approved: true,
+        });
+        harness
+            .events_until(|event| {
+                matches!(event, AgentEvent::SessionSnapshot(session)
+                    if session.tool_item_status(shell_id) == Some(ToolItemStatus::Approved))
+            })
+            .await;
+        harness.send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("@context.txt"),
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), read.entered.notified())
+            .await
+            .unwrap();
+
+        harness.send(match action {
             "cancel" => Command::Cancel,
             _ => Command::NewSession,
+        });
+        // Cancelling the held read blocks in `HoldTool` until released.
+        tokio::time::timeout(std::time::Duration::from_secs(2), read.signalled.notified())
+            .await
+            .unwrap();
+        read.release.notify_one();
+
+        // The abandoned session must durably revoke the shell approval, and
+        // recovery must keep the unfinished read's text for restoration.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        let saved = loop {
+            let saved = harness.store.read(harness.id).unwrap().session;
+            if saved.tool_item_status(shell_id) == Some(ToolItemStatus::Cancelled) {
+                break saved;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{action}: cancellation never reached disk"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         };
-        process_idle_command(
-            &mut LoopRole::Root(None),
-            None,
-            &mut session,
-            &mut runtime,
-            command,
-            &tx,
-            &mut CallSettings::default(),
-            &PromptModeRegistry::built_in(),
-            &mut "code".to_string(),
-            &mut allow,
-            &mut scheduler,
-            &mut materialization,
-            &crate::agent::projection::test_registry_at(workspace.path()),
-            &ToolLimits::default(),
-            &mut None,
+        assert!(!saved.has_ready_user_turn());
+        assert_eq!(shell.executions(), 1);
+        assert_eq!(read.executions(), 1);
+        let (_, recovered) = SessionRuntime::start(
+            harness.store.clone(),
+            StartupSessionMode::Resume(harness.id),
         )
-        .await
         .unwrap();
-        assert!(scheduler.is_idle());
-        let saved = store.read(session_id).unwrap().session;
-        assert_eq!(
-            saved.tool_item_status(shell_id),
-            Some(ToolItemStatus::Cancelled)
-        );
-        let (_, recovered) =
-            SessionRuntime::start(store, StartupSessionMode::Resume(session_id)).unwrap();
         assert_eq!(recovered.pending_restorations()[0].items, ["@context.txt"]);
         assert!(!recovered.has_ready_user_turn());
     }
