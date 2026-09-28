@@ -271,8 +271,7 @@ fn session_serde_omits_runtime_settings() {
             }),
         ],
         settings: CallSettings::with_model("openai/gpt-5.5"),
-        open_accumulation_turn_id: None,
-        submitting_batch: Vec::new(),
+        accumulation: Accumulation::Closed,
         pending_restorations: Vec::new(),
     };
 

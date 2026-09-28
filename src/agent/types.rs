@@ -24,9 +24,58 @@ pub struct Session {
     #[serde(skip, default)]
     pub(crate) settings: CallSettings,
     #[serde(skip, default)]
-    pub(crate) open_accumulation_turn_id: Option<TurnId>,
-    #[serde(skip, default)]
-    pub(crate) submitting_batch: Vec<TurnId>,
+    pub(crate) accumulation: Accumulation,
+}
+
+/// Which user turn, if any, is still open to receive further
+/// `append_to_user_turn` calls. At most one turn is open at a time: the
+/// pointer moves when a new turn is created or an existing one is
+/// reopened (`Session::create_pending_user_turn`,
+/// `Session::reopen_accumulation`), and it closes as a side effect of the
+/// transition methods below rather than via a hand-written `= None` at each
+/// call site. Runtime-only (`serde(skip)`): a freshly loaded session always
+/// starts closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Accumulation {
+    #[default]
+    Closed,
+    Open(TurnId),
+}
+
+impl Accumulation {
+    fn turn_id(self) -> Option<TurnId> {
+        match self {
+            Accumulation::Closed => None,
+            Accumulation::Open(id) => Some(id),
+        }
+    }
+
+    fn is_open_for(self, id: TurnId) -> bool {
+        self == Accumulation::Open(id)
+    }
+
+    /// Closes the accumulation, unconditionally.
+    fn close(&mut self) {
+        *self = Accumulation::Closed;
+    }
+
+    /// Closes the accumulation if it is currently open on `id`; a no-op
+    /// otherwise.
+    fn close_if(&mut self, id: TurnId) {
+        if self.is_open_for(id) {
+            self.close();
+        }
+    }
+
+    /// Closes the accumulation if it is currently open on one of `ids`; a
+    /// no-op otherwise.
+    fn close_if_any(&mut self, ids: &[TurnId]) {
+        if let Accumulation::Open(id) = *self
+            && ids.contains(&id)
+        {
+            self.close();
+        }
+    }
 }
 
 /// The assignment is authored by the delegating assistant, never by the human.
@@ -690,8 +739,7 @@ impl Default for Session {
             turns: Vec::new(),
             todos: Vec::new(),
             settings: CallSettings::default(),
-            open_accumulation_turn_id: None,
-            submitting_batch: Vec::new(),
+            accumulation: Accumulation::Closed,
             pending_restorations: Vec::new(),
         }
     }
@@ -884,7 +932,15 @@ impl Session {
     }
 
     pub fn open_accumulation_turn_id(&self) -> Option<TurnId> {
-        self.open_accumulation_turn_id
+        self.accumulation.turn_id()
+    }
+
+    /// Reopens accumulation on an existing turn (e.g. a `Pending` turn found
+    /// again after session restore, where the runtime-only pointer was
+    /// reset). Session-internal turn creation opens accumulation itself; use
+    /// this only to reopen a turn that already exists.
+    pub(crate) fn reopen_accumulation(&mut self, turn_id: TurnId) {
+        self.accumulation = Accumulation::Open(turn_id);
     }
 
     pub fn pending_user_turn_id(&self) -> Option<TurnId> {
@@ -979,7 +1035,7 @@ impl Session {
             tool_items: Vec::new(),
             status: UserTurnStatus::Pending,
         }));
-        self.open_accumulation_turn_id = Some(id);
+        self.accumulation = Accumulation::Open(id);
         id
     }
 
@@ -988,7 +1044,7 @@ impl Session {
         turn_id: TurnId,
         message: UserMessage,
     ) -> Result<(), UserTurnUpdateError> {
-        if self.open_accumulation_turn_id != Some(turn_id) {
+        if !self.accumulation.is_open_for(turn_id) {
             return Err(UserTurnUpdateError::ClosedUserTurn);
         }
         let user = self.user_turn_mut(turn_id)?;
@@ -1075,9 +1131,7 @@ impl Session {
         let Turn::User(user) = self.turns.remove(index) else {
             unreachable!("user turn index must point to a user turn");
         };
-        if self.open_accumulation_turn_id == Some(turn_id) {
-            self.open_accumulation_turn_id = None;
-        }
+        self.accumulation.close_if(turn_id);
         self.pending_restorations.push(RestoredUserTurn {
             turn_id,
             items: user.items.iter().map(|item| item.text.clone()).collect(),
@@ -1086,7 +1140,7 @@ impl Session {
     }
 
     pub fn select_ready_user_turns(&mut self) -> Vec<TurnId> {
-        if !self.submitting_batch.is_empty() {
+        if self.has_submitting_user_turn() {
             return Vec::new();
         }
         let selected: Vec<_> = self
@@ -1105,15 +1159,7 @@ impl Session {
                 user.status = UserTurnStatus::Submitting;
             }
         }
-        if !selected.is_empty() {
-            if self
-                .open_accumulation_turn_id
-                .is_some_and(|id| selected.contains(&id))
-            {
-                self.open_accumulation_turn_id = None;
-            }
-            self.submitting_batch = selected.clone();
-        }
+        self.accumulation.close_if_any(&selected);
         selected
     }
 
@@ -1139,8 +1185,7 @@ impl Session {
                 user.status = UserTurnStatus::Ready;
             }
         }
-        self.submitting_batch.clear();
-        self.open_accumulation_turn_id = None;
+        self.accumulation.close();
     }
 
     pub(crate) fn recover_materializing_user_turns(&mut self) -> Vec<RestoredUserTurn> {
@@ -1159,7 +1204,7 @@ impl Session {
             false
         });
         if !restored.is_empty() {
-            self.open_accumulation_turn_id = None;
+            self.accumulation.close();
         }
         self.pending_restorations.extend(restored.iter().cloned());
         restored
@@ -1792,12 +1837,17 @@ impl Session {
         })
     }
 
+    /// `turn_ids` must be exactly the caller's snapshot of
+    /// `submitting_user_turn_ids()` at the moment `select_ready_user_turns`
+    /// handed it out; that status is recomputed here from `self.turns`
+    /// rather than cached, so a batch requested against stale state is
+    /// rejected instead of silently transitioning the wrong turns.
     fn transition_submitting_batch(
         &mut self,
         turn_ids: &[TurnId],
         to: UserTurnStatus,
     ) -> Result<(), UserTurnUpdateError> {
-        if self.submitting_batch != turn_ids
+        if self.submitting_user_turn_ids() != turn_ids
             || turn_ids.is_empty()
             || turn_ids.iter().any(|&id| {
                 !self.turns.iter().any(|turn| {
@@ -1816,7 +1866,6 @@ impl Session {
                 user.status = to;
             }
         }
-        self.submitting_batch.clear();
         Ok(())
     }
 

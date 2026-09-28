@@ -1360,7 +1360,7 @@ async fn prepare_activated_session(
     let Some(turn_id) = session.pending_user_turn_id() else {
         return Ok(true);
     };
-    session.open_accumulation_turn_id = Some(turn_id);
+    session.reopen_accumulation(turn_id);
     let needs_preparation = session.turns().iter().any(|turn| match turn {
         Turn::User(user) if user.id == turn_id => user.items.iter().any(|item| {
             item.skill_request.is_some()
