@@ -369,6 +369,37 @@ fn rendered_picker(model: &mut Model<FakeTerminal>) -> Vec<String> {
         .collect()
 }
 
+/// Renders one frame and returns the todo view's header row plus its first
+/// content row (or fewer, if the view is empty/hidden) — the same area
+/// `Model::view` draws `TodoView::lines()` into. Reuses
+/// `Model::todo_layout_metrics`/`layout_areas` like `rendered_picker` does.
+/// The header alone (`· Full · PgUp/PgDn` for the expanded view vs `· N
+/// hidden` for the compact one) distinguishes full/compact; the first
+/// content row is what "scrolled" vs "back at the top" looks like from
+/// outside the component. Deliberately limited to these two rows rather
+/// than the whole area: `TodoView::lines()` clamps `scroll` while
+/// rendering, and the *number* of visible rows shifts with unrelated
+/// layout changes (e.g. the activity row appearing/disappearing as a turn
+/// starts streaming) even when scroll itself hasn't moved, so comparing
+/// full snapshots would flag those as spurious differences. Not meaningful
+/// while approval is active: `Model::view` then renders only the
+/// `Approval` component over the whole frame, so there is no todos area to
+/// read back.
+fn rendered_todos(model: &mut Model<FakeTerminal>) -> Vec<String> {
+    model.view().unwrap();
+    let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
+    let metrics = model.todo_layout_metrics(width, height, model.stream_line_count);
+    let areas = Model::<FakeTerminal>::layout_areas(
+        ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
+        metrics,
+    );
+    let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    (areas.todos.y..areas.todos.y + areas.todos.height)
+        .take(2)
+        .map(|row| buffer_row_string(buffer, row))
+        .collect()
+}
+
 fn scoped(root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) -> UiMsg {
     UiMsg::Agent(AgentEvent::SessionEvent {
         root_session_id: root,
@@ -2355,8 +2386,15 @@ fn todo_identical_replacement_resets_scroll_once() {
     let mut model = todo_model();
     let mut session = todo_session(20);
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    model.todo_view.full = true;
-    model.todo_view.scroll = 5;
+    model.update(UiMsg::ToggleTodos);
+    let top_of_full = rendered_todos(&mut model);
+    model.update(UiMsg::PageTodos(true));
+    let scrolled = rendered_todos(&mut model);
+    assert_ne!(
+        scrolled, top_of_full,
+        "PageDown must move away from the top"
+    );
+
     session.start_assistant_turn();
     let snapshot = serde_json::json!({"todos": session.todos()});
     let id = session
@@ -2370,7 +2408,12 @@ fn todo_identical_replacement_resets_scroll_once() {
         .unwrap();
     session.start_provider_tool_item(id).unwrap();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    assert_eq!(model.todo_view.scroll, 5);
+    assert_eq!(
+        rendered_todos(&mut model),
+        scrolled,
+        "a snapshot while the todo tool is still running must not reset scroll"
+    );
+
     session
         .settle_provider_tool(
             id,
@@ -2385,12 +2428,21 @@ fn todo_identical_replacement_resets_scroll_once() {
         )
         .unwrap();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    assert_eq!(model.todo_view.scroll, 0);
-    assert!(model.todo_view.full);
-    model.todo_view.scroll = 5;
+    assert_eq!(
+        rendered_todos(&mut model),
+        top_of_full,
+        "settling the (even identical) todo replacement must reset scroll once, while staying expanded"
+    );
+
+    model.update(UiMsg::PageTodos(true));
+    let scrolled_again = rendered_todos(&mut model);
     session.append_response_text("continuation");
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
-    assert_eq!(model.todo_view.scroll, 5);
+    assert_eq!(
+        rendered_todos(&mut model),
+        scrolled_again,
+        "an ordinary continuation update must not reset scroll"
+    );
 }
 
 #[test]
@@ -2435,23 +2487,39 @@ fn todo_keys_keep_composer_focus_draft_and_cursor() {
 
 #[test]
 fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
-    use tuirealm::event::{Key, KeyModifiers};
     let mut model = todo_model();
     let mut session = todo_session(20);
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
-    model.view().unwrap();
-    send_key(&mut model, Key::PageDown);
-    let scroll = model.todo_view.scroll;
-    assert!(scroll > 0);
+    model.update(UiMsg::ToggleTodos);
+    let top_of_full = rendered_todos(&mut model);
+    model.update(UiMsg::PageTodos(true));
+    let scrolled = rendered_todos(&mut model);
+    assert_ne!(
+        scrolled, top_of_full,
+        "PageDown must move away from the top"
+    );
+
     session.start_assistant_turn();
     session.append_response_text("streaming");
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    assert_eq!(model.todo_view.scroll, scroll);
+    assert_eq!(
+        rendered_todos(&mut model),
+        scrolled,
+        "a streaming update with unchanged todos must not reset scroll"
+    );
+
     session.todos[1].content = "replacement".into();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    assert!(model.todo_view.full);
-    assert_eq!(model.todo_view.scroll, 0);
+    assert_eq!(
+        rendered_todos(&mut model),
+        top_of_full,
+        "a todos replacement must reset scroll while staying expanded"
+    );
+
+    // An incoming approval interrupts and force-collapses the todo view. It
+    // takes over the whole frame while active (see `rendered_todos`'s doc
+    // comment), so there is nothing rendered there to read back — these two
+    // checks read the private field directly.
     model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
         ApprovalBatch {
             calls: vec![ApprovalCall {
@@ -2468,20 +2536,34 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     assert!(!model.todo_view.full);
     assert_eq!(model.app.focus(), Some(&Id::Approval));
     model.update(UiMsg::ToggleTodos);
-    assert!(!model.todo_view.full);
+    assert!(
+        !model.todo_view.full,
+        "ToggleTodos must be ignored while approval is active"
+    );
     model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
-    send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+
+    model.update(UiMsg::ToggleTodos);
     session.todos.clear();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
-    assert!(!model.todo_view.full);
-    model.view().unwrap();
+    assert!(
+        rendered_todos(&mut model).is_empty(),
+        "clearing the todos must collapse and hide the view"
+    );
+
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(1))));
-    assert!(!model.todo_view.full);
-    send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+    let fresh_session = rendered_todos(&mut model);
+    assert!(
+        !fresh_session.is_empty() && !fresh_session[0].contains("Full"),
+        "a new session must start with the todo view compact:\n{fresh_session:?}"
+    );
+    model.update(UiMsg::ToggleTodos);
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(2))));
-    assert!(!model.todo_view.full);
-    assert_eq!(model.todo_view.scroll, 0);
+    let another_new_session = rendered_todos(&mut model);
+    assert!(
+        !another_new_session.is_empty() && !another_new_session[0].contains("Full"),
+        "another new session must reset the todo view to compact:\n{another_new_session:?}"
+    );
 }
 
 #[test]
@@ -2489,19 +2571,44 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
     use tuirealm::event::{Key, KeyModifiers};
     let mut model = todo_model();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(20))));
+    let compact = rendered_todos(&mut model);
+    assert!(!compact[0].contains("Full"), "{compact:?}");
+
     model.update(UiMsg::OpenPicker(PickerKind::Help));
     send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
-    assert!(!model.todo_view.full);
+    assert_eq!(
+        rendered_todos(&mut model),
+        compact,
+        "Ctrl-T must be ignored while a picker is open"
+    );
+
     send_key(&mut model, Key::Esc);
     send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+    let top_of_full = rendered_todos(&mut model);
+    assert!(top_of_full[0].contains("Full"), "{top_of_full:?}");
     for _ in 0..100 {
         send_key(&mut model, Key::PageDown);
     }
-    assert!(model.todo_view.scroll > 0);
+    assert_ne!(
+        rendered_todos(&mut model),
+        top_of_full,
+        "100 PageDowns must scroll away from the top"
+    );
+
     model.terminal.as_mut().unwrap().width = 120;
     model.terminal.as_mut().unwrap().screen_height = Some(100);
-    model.view().unwrap();
-    assert_eq!(model.todo_view.scroll, 0);
+    let after_resize = rendered_todos(&mut model);
+    // A deterministic "scroll 0, full" baseline at the *current* (post-resize)
+    // width: comparing directly against `top_of_full` (rendered at the old,
+    // narrower width) would fail on wrapping differences alone, regardless of
+    // whether resize actually clamped scroll back to the top.
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::ToggleTodos);
+    assert_eq!(
+        after_resize,
+        rendered_todos(&mut model),
+        "a much taller viewport must clamp scroll back to the top on its own"
+    );
     paste_text(&mut model, "first\nsecond\nthird");
     for height in 1..18 {
         model.terminal.as_mut().unwrap().screen_height = Some(height);
@@ -5880,12 +5987,19 @@ fn closing_picker_preserves_question_focus_and_resets_cursor() {
 #[test]
 fn question_focus_preserves_composer_and_approval_decisions() {
     use crate::agent::protocol::QuestionEvent;
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     model.apply_session_snapshot(todo_session(20));
     model.update(UiMsg::ToggleTodos);
-    model.todo_view.scroll = 5;
+    model.update(UiMsg::PageTodos(true));
+    let scrolled = rendered_todos(&mut model);
+    assert!(scrolled[0].contains("Full"), "{scrolled:?}");
+
     send_key(&mut model, tuirealm::event::Key::Char('x'));
     let id = present_question(&mut model);
     assert_eq!(model.app.focus(), Some(&Id::Question));
@@ -5893,8 +6007,11 @@ fn question_focus_preserves_composer_and_approval_decisions() {
     model.update(UiMsg::ToggleTodos);
     model.update(UiMsg::PageTodos(true));
     question_key(&mut model, tuirealm::event::Key::PageDown);
-    assert!(model.todo_view.full);
-    assert_eq!(model.todo_view.scroll, 5);
+    assert_eq!(
+        rendered_todos(&mut model),
+        scrolled,
+        "ToggleTodos, PageTodos, and the question's own PageDown must not affect the todo view while a question is active"
+    );
     let batch = ApprovalBatch {
         calls: vec![ApprovalCall {
             tool_item_id: uuid::Uuid::new_v4(),
