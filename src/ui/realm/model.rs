@@ -223,8 +223,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     projection: RenderProjection,
     committed_snapshot: Option<(Session, u16)>,
     render_cache: Option<SessionRenderCache>,
-    #[cfg(test)]
-    projection_builds: usize,
     stream_line_count: usize,
     turn: TurnSummary,
     status_tick: usize,
@@ -259,6 +257,27 @@ struct SessionRenderCache {
     theme: UiTheme,
     thinking_tick: usize,
     rendered: Arc<crate::ui::realm::projection::RenderedSession>,
+}
+
+/// Whether `replan_latest_session`'s cache needs rebuilding: true when the
+/// shell-output projection was marked dirty, when there is no cache yet, or
+/// when the content width, theme, or thinking tick it was built for no
+/// longer matches (screen *height* and other cosmetic state deliberately
+/// don't invalidate the cache). Exercising this directly, rather than only
+/// by counting rebuilds through a full `Model` via a `#[cfg(test)]` counter,
+/// is what lets `Model` drop its `projection_builds` field: the
+/// skip-when-unchanged guarantee lives here, deterministically.
+fn session_render_cache_stale(
+    cache: Option<&SessionRenderCache>,
+    width: u16,
+    theme: &UiTheme,
+    thinking_tick: usize,
+    shell_output_dirty: bool,
+) -> bool {
+    shell_output_dirty
+        || cache.is_none_or(|cache| {
+            cache.width != width || &cache.theme != theme || cache.thinking_tick != thinking_tick
+        })
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -357,8 +376,6 @@ impl<T: MisoTerminal> Model<T> {
             projection: RenderProjection::default(),
             committed_snapshot: None,
             render_cache: None,
-            #[cfg(test)]
-            projection_builds: 0,
             stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -413,8 +430,6 @@ impl<T: MisoTerminal> Model<T> {
             projection: RenderProjection::default(),
             committed_snapshot: None,
             render_cache: None,
-            #[cfg(test)]
-            projection_builds: 0,
             stream_line_count: 0,
             turn: TurnSummary::Idle,
             status_tick: 0,
@@ -713,17 +728,13 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             0
         };
-        if self.shell_output_projection_dirty
-            || self.render_cache.as_ref().is_none_or(|cache| {
-                cache.width != width
-                    || cache.theme != self.theme
-                    || cache.thinking_tick != thinking_tick
-            })
-        {
-            #[cfg(test)]
-            {
-                self.projection_builds += 1;
-            }
+        if session_render_cache_stale(
+            self.render_cache.as_ref(),
+            width,
+            &self.theme,
+            thinking_tick,
+            self.shell_output_projection_dirty,
+        ) {
             self.render_cache = Some(SessionRenderCache {
                 width,
                 theme: self.theme.clone(),
@@ -749,10 +760,6 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn replan_session(&mut self, session: &Session) {
-        #[cfg(test)]
-        {
-            self.projection_builds += 1;
-        }
         let width = self.current_stream_width();
         let thinking_tick = if self.latest_session_needs_tick_reprojection() {
             self.status_tick

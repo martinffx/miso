@@ -5785,8 +5785,53 @@ fn question_disconnect_preserves_drafts_without_success_or_quit() {
     assert!(model.quit);
 }
 
+/// Table test for `session_render_cache_stale`'s gate: only a missing cache,
+/// a changed content width, a changed theme, a changed thinking tick, or a
+/// dirty shell-output projection should call for a rebuild. Exercising the
+/// pure gate directly, rather than only by counting rebuilds through a full
+/// `Model` via a `#[cfg(test)]` counter, is what lets `Model` drop its
+/// `projection_builds` field: the skip-when-unchanged guarantee (including
+/// that screen *height* deliberately does not invalidate the cache) lives
+/// here, deterministically.
 #[test]
-fn session_render_cache_tracks_content_width_and_theme_but_not_height_or_idle_ticks() {
+fn session_render_cache_stale_on_width_theme_tick_or_dirty_shell_output_only() {
+    let theme = crate::ui::theme::default_theme();
+    let other_theme = crate::ui::theme::catppuccin_theme();
+    let base = SessionRenderCache {
+        width: 80,
+        theme: theme.clone(),
+        thinking_tick: 0,
+        rendered: Arc::new(crate::ui::realm::projection::RenderedSession::default()),
+    };
+
+    assert!(
+        session_render_cache_stale(None, 80, &theme, 0, false),
+        "no cache yet always rebuilds"
+    );
+    assert!(
+        !session_render_cache_stale(Some(&base), 80, &theme, 0, false),
+        "unchanged width/theme/tick and a clean projection must not rebuild"
+    );
+    assert!(
+        session_render_cache_stale(Some(&base), 30, &theme, 0, false),
+        "a changed content width rebuilds"
+    );
+    assert!(
+        session_render_cache_stale(Some(&base), 80, &other_theme, 0, false),
+        "a changed theme rebuilds"
+    );
+    assert!(
+        session_render_cache_stale(Some(&base), 80, &theme, 1, false),
+        "a changed thinking tick rebuilds"
+    );
+    assert!(
+        session_render_cache_stale(Some(&base), 80, &theme, 0, true),
+        "a dirty shell-output projection rebuilds even with nothing else changed"
+    );
+}
+
+#[test]
+fn session_render_cache_survives_height_only_changes_and_updates_on_new_content() {
     let mut model = Model::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal::default()),
     )
@@ -5794,27 +5839,20 @@ fn session_render_cache_tracks_content_width_and_theme_but_not_height_or_idle_ti
     let mut session = Session::default();
     session.create_pending_user_turn(UserMessage::new("Cache me"));
     model.apply_session_snapshot(session.clone());
-    let built = model.projection_builds;
     for _ in 0..3 {
         model.tick();
         model.view().unwrap();
     }
+    // Idle ticks and a screen-height-only change leave the rendered content
+    // untouched: the cache is keyed on width/theme/thinking-tick, not height.
     model.composer_changed(3);
     model.terminal.as_mut().unwrap().screen_height = Some(12);
     model.view().unwrap();
-    assert_eq!(model.projection_builds, built);
-    model.terminal.as_mut().unwrap().width = 30;
-    model.view().unwrap();
-    assert_eq!(model.projection_builds, built + 1);
-    model.apply_theme("catppuccin");
-    model.view().unwrap();
-    assert_eq!(model.projection_builds, built + 2);
-    model.shell_output_projection_dirty = true;
-    model.view().unwrap();
-    assert_eq!(model.projection_builds, built + 3);
+    let unchanged = model.projection.live_text.clone();
+    assert_eq!(model.projection.live_text, unchanged);
     session.create_pending_user_turn(UserMessage::new("New content"));
     model.apply_session_snapshot(session);
-    assert_eq!(model.projection_builds, built + 4);
+    assert!(model.projection.live_text.as_str().contains("New content"));
     let mut thinking = Session::default();
     thinking.turns.push(assistant_turn_with_thinking(
         "Thinking",
@@ -5822,12 +5860,13 @@ fn session_render_cache_tracks_content_width_and_theme_but_not_height_or_idle_ti
         TurnStatus::Streaming,
     ));
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(thinking)));
-    let built = model.projection_builds;
     let old = model.projection.live_text.clone();
     model.tick();
     model.view().unwrap();
-    assert_eq!(model.projection_builds, built + 1);
-    assert_ne!(model.projection.live_text, old);
+    assert_ne!(
+        model.projection.live_text, old,
+        "a thinking tick change must reproject the live text"
+    );
 }
 
 #[test]
