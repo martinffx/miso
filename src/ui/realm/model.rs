@@ -15,10 +15,11 @@ use crate::agent::protocol::{
 use crate::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
-    Item, ReasoningItemStatus, RestoredUserTurn, Session, SessionKind, ToolItemStatus, Turn,
-    UserMessage, UserTurnStatus,
+    Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserMessage,
+    UserTurnStatus,
 };
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
+use crate::ui::realm::agents::{ChildChange, InspectAction};
 use crate::ui::realm::approval_queue::{
     ApprovalOwner, ApprovalQueue, InterruptAction, NonEmptyBatch,
 };
@@ -192,7 +193,7 @@ fn theme_name_for(theme: &UiTheme, configured_name: &str) -> String {
 /// True while any assistant turn has a Running Reasoning item, so its spinner
 /// needs a fresh tick each frame; false otherwise, so a cache keyed on this
 /// (rather than the raw tick counter) stays valid across idle ticks.
-fn session_needs_tick_reprojection(session: &Session) -> bool {
+pub(super) fn session_needs_tick_reprojection(session: &Session) -> bool {
     session.turns().iter().any(|turn| match turn {
         crate::agent::types::Turn::Assistant(assistant) => assistant.items.iter().any(|item| {
             matches!(
@@ -212,23 +213,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     command_sink: Option<AgentCommandSink>,
     agent_events: Option<AgentEventSource>,
     latest_session: Option<Session>,
-    hidden_agents: HashSet<uuid::Uuid>,
-    // Keep observed completions visible until their durable parent attribution arrives.
-    pending_agent_results: HashSet<uuid::Uuid>,
-    pub(crate) child_sessions: std::collections::HashMap<uuid::Uuid, Session>,
-    pub(crate) child_progress: std::collections::HashMap<
-        uuid::Uuid,
-        std::collections::HashMap<uuid::Uuid, crate::tool::context::ToolProgress>,
-    >,
-    pub(crate) child_errors: std::collections::HashMap<uuid::Uuid, String>,
-    // Assigned once, the first time a child id is seen, so agents display in launch order
-    // rather than by their (effectively random) UUID.
-    agent_launch_order: std::collections::HashMap<uuid::Uuid, u64>,
-    next_agent_launch_sequence: u64,
-    // RefCell: agent_viewport_lines is called from both &mut self (view()) and
-    // &self (todo_layout_metrics, itself called from &self and &mut self paths)
-    // contexts; a cache write must work from either.
-    child_render_cache: std::cell::RefCell<std::collections::HashMap<uuid::Uuid, ChildRenderCache>>,
+    agents: super::agents::AgentViews,
     approval: ApprovalQueue,
     todo_view: crate::ui::realm::components::todos::TodoView,
     pending_submission: Option<uuid::Uuid>,
@@ -254,7 +239,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     selection_metadata: StartupSelectionMetadata,
     pending_model: Option<String>,
     picker: Option<PickerState>,
-    inspector: Option<super::agents::Inspector>,
     file_references: Vec<FileReference>,
     agent_catalog: Option<Arc<crate::agent::definitions::AgentCatalog>>,
     file_reference_search_generation: u64,
@@ -275,16 +259,6 @@ struct SessionRenderCache {
     theme: UiTheme,
     thinking_tick: usize,
     rendered: Arc<crate::ui::realm::projection::RenderedSession>,
-}
-
-/// One child's rendered transcript, reused across the several calls per frame
-/// that need only its tail; invalidated explicitly wherever that child's
-/// session or progress actually changes, rather than compared for staleness
-/// on every read.
-struct ChildRenderCache {
-    width: u16,
-    thinking_tick: usize,
-    lines: Arc<Vec<ratatui::text::Line<'static>>>,
 }
 
 struct ModelOpts<T = RealmTerminal> {
@@ -373,14 +347,7 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
-            hidden_agents: Default::default(),
-            pending_agent_results: Default::default(),
-            child_sessions: Default::default(),
-            child_progress: Default::default(),
-            child_errors: Default::default(),
-            agent_launch_order: Default::default(),
-            next_agent_launch_sequence: 0,
-            child_render_cache: Default::default(),
+            agents: Default::default(),
             approval: Default::default(),
             todo_view: Default::default(),
             pending_submission: None,
@@ -406,7 +373,6 @@ impl<T: MisoTerminal> Model<T> {
             selection_metadata: opts.selection_metadata,
             pending_model: None,
             picker: None,
-            inspector: None,
             file_references: Vec::new(),
             agent_catalog: None,
             file_reference_search_generation: 0,
@@ -437,14 +403,7 @@ impl<T: MisoTerminal> Model<T> {
             command_sink: opts.command_sink,
             agent_events: opts.agent_events,
             latest_session: None,
-            hidden_agents: Default::default(),
-            pending_agent_results: Default::default(),
-            child_sessions: Default::default(),
-            child_progress: Default::default(),
-            child_errors: Default::default(),
-            agent_launch_order: Default::default(),
-            next_agent_launch_sequence: 0,
-            child_render_cache: Default::default(),
+            agents: Default::default(),
             approval: Default::default(),
             todo_view: Default::default(),
             pending_submission: None,
@@ -470,7 +429,6 @@ impl<T: MisoTerminal> Model<T> {
             selection_metadata: opts.selection_metadata,
             pending_model: None,
             picker: None,
-            inspector: None,
             file_references: Vec::new(),
             agent_catalog: None,
             file_reference_search_generation: 0,
@@ -708,13 +666,7 @@ impl<T: MisoTerminal> Model<T> {
         }
 
         if is_new_session {
-            let was_inspecting = self.inspector.take().is_some();
-            self.child_sessions.clear();
-            self.hidden_agents.clear();
-            self.pending_agent_results.clear();
-            self.child_progress.clear();
-            self.child_errors.clear();
-            self.child_render_cache.borrow_mut().clear();
+            let was_inspecting = self.agents.clear();
             self.approval.clear();
             self.refresh_approval_surface();
             if was_inspecting {
@@ -737,19 +689,7 @@ impl<T: MisoTerminal> Model<T> {
         {
             self.pending_model = None;
         }
-        for turn in session.turns() {
-            if let Turn::DelegatedResult(delegated) = turn {
-                let result = delegated.attribution();
-                self.pending_agent_results.remove(&result.child_session_id);
-                // The durable result can beat the final scoped snapshot. Retain its
-                // terminal state even if a later root compaction removes the turn.
-                if let Some(child) = self.child_sessions.get_mut(&result.child_session_id)
-                    && let Some(delegation) = child.delegation_mut()
-                {
-                    delegation.outcome = Some(result.outcome.clone());
-                }
-            }
-        }
+        self.agents.record_delivered_results(&session);
         self.latest_session = Some(session.clone());
         self.refresh_agent_picker();
         self.shell_output.retain(|tool_item_id, _| {
@@ -836,7 +776,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn apply_rendered_session(&mut self, rendered: &crate::ui::realm::projection::RenderedSession) {
-        if self.inspector.is_some() {
+        if self.agents.is_inspecting() {
             return;
         }
         // Events can arrive between Esc and the next draw. Restore the root
@@ -1171,7 +1111,7 @@ impl<T: MisoTerminal> Model<T> {
             Id::Approval
         } else {
             let previous = self.approval.take_return_focus();
-            if self.inspector.is_some() {
+            if self.agents.is_inspecting() {
                 Id::AgentInspector
             } else if previous == Some(Id::Stream) {
                 Id::Stream
@@ -1419,74 +1359,22 @@ impl<T: MisoTerminal> Model<T> {
                 }
                 self.update(UiMsg::Agent(event));
             }
-            AgentEvent::SessionSnapshot(session) if session.id() == owner => {
-                if self
-                    .child_sessions
-                    .get(&owner)
-                    .and_then(|s| s.delegation())
-                    .is_some_and(|d| d.outcome.is_some())
-                    && session.delegation().is_some_and(|d| d.outcome.is_none())
-                {
-                    return;
+            event => {
+                let is_snapshot = matches!(event, AgentEvent::SessionSnapshot(_));
+                match self.agents.apply_child(owner, event) {
+                    ChildChange::Ignored => {}
+                    ChildChange::Updated { settled } => {
+                        if is_snapshot {
+                            self.refresh_agent_picker();
+                        }
+                        if settled {
+                            self.queue_approval(ApprovalOwner::Child(owner), None);
+                        }
+                        self.redraw = true;
+                    }
                 }
-                if let Some(progress) = self.child_progress.get_mut(&owner) {
-                    progress.retain(|item, _| Self::tool_is_running(&session, *item));
-                }
-                if session
-                    .delegation()
-                    .is_some_and(|delegation| delegation.outcome.is_some())
-                {
-                    self.queue_approval(ApprovalOwner::Child(owner), None);
-                }
-                if self
-                    .child_sessions
-                    .get(&owner)
-                    .and_then(|s| s.delegation())
-                    .is_some_and(|d| d.outcome.is_none())
-                    && session.delegation().is_some_and(|d| d.outcome.is_some())
-                {
-                    self.pending_agent_results.insert(owner);
-                }
-                if !self.agent_launch_order.contains_key(&owner) {
-                    let sequence = self.next_agent_launch_sequence;
-                    self.next_agent_launch_sequence += 1;
-                    self.agent_launch_order.insert(owner, sequence);
-                }
-                self.child_errors.remove(&owner);
-                self.child_render_cache.borrow_mut().remove(&owner);
-                self.child_sessions.insert(owner, session);
-                self.refresh_agent_picker();
-                self.redraw = true;
             }
-            AgentEvent::ToolProgress {
-                tool_item_id,
-                progress,
-            } if self
-                .child_sessions
-                .get(&owner)
-                .is_some_and(|session| Self::tool_is_running(session, tool_item_id)) =>
-            {
-                self.child_progress
-                    .entry(owner)
-                    .or_default()
-                    .insert(tool_item_id, progress);
-                self.child_render_cache.borrow_mut().remove(&owner);
-                self.redraw = true;
-            }
-            AgentEvent::Error(error) => {
-                self.child_errors.insert(owner, error.to_string());
-                self.redraw = true;
-            }
-            _ => {}
         }
-    }
-
-    fn tool_is_running(session: &Session, item_id: uuid::Uuid) -> bool {
-        session.turns().iter().any(|turn| matches!(turn,
-            Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
-                Item::Tool(tool) if tool.id() == item_id && tool.status == ToolItemStatus::Running
-            ))
-        ))
     }
 
     fn queue_approval(&mut self, owner: ApprovalOwner, batch: Option<ApprovalBatch>) {
@@ -1511,12 +1399,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         let label = match self.approval.owner() {
             Some(ApprovalOwner::Root(id)) | Some(ApprovalOwner::Child(id)) => {
-                let name = self
-                    .child_sessions
-                    .get(&id)
-                    .and_then(Session::delegation)
-                    .map(|metadata| metadata.label.as_str())
-                    .unwrap_or("Session");
+                let name = self.agents.session_label(id).unwrap_or("Session");
                 format!("{name} ({id})")
             }
             Some(ApprovalOwner::Detached) | None => String::new(),
@@ -1592,50 +1475,17 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
-        use tuirealm::event::{Key, KeyModifiers};
-        let Some(view) = self.inspector.as_mut() else {
-            return;
-        };
-        match key.code {
-            Key::Esc => {
-                self.inspector = None;
+        match self.agents.inspect_key(key) {
+            InspectAction::None => {}
+            InspectAction::Close => {
                 let _ = self.app.active(&Id::Composer);
             }
-            Key::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let session_id = view.session_id;
+            InspectAction::Cancel(session_id) => {
                 self.send_agent_command_or_error(Command::SessionCommand {
                     session_id,
                     command: Box::new(Command::Cancel),
                 });
             }
-            Key::Up => view.scroll = view.scroll.saturating_sub(1),
-            Key::Down => view.scroll = view.scroll.saturating_add(1),
-            Key::PageUp => view.scroll = view.scroll.saturating_sub(10),
-            Key::PageDown => view.scroll = view.scroll.saturating_add(10),
-            Key::Home => view.scroll = 0,
-            Key::End => view.scroll = usize::MAX,
-            Key::Left | Key::Right => {
-                let items = super::agents::picker_items(
-                    self.child_sessions.values(),
-                    &self.hidden_agents,
-                    &self.agent_launch_order,
-                );
-                if let Some(index) = items
-                    .iter()
-                    .position(|i| i.value == view.session_id.to_string())
-                {
-                    let next = if key.code == Key::Right {
-                        (index + 1) % items.len()
-                    } else {
-                        (index + items.len() - 1) % items.len()
-                    };
-                    if let Ok(id) = items[next].value.parse() {
-                        view.session_id = id;
-                        view.scroll = 0;
-                    }
-                }
-            }
-            _ => {}
         }
         self.redraw = true;
     }
@@ -1644,64 +1494,17 @@ impl<T: MisoTerminal> Model<T> {
         use ratatui::{layout::Rect, widgets::Paragraph};
         let approval_active = self.approval_active();
         let question_active = self.active_question.is_some();
-        let Some(view) = self.inspector.as_mut() else {
-            return Ok(());
-        };
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
         let (width, height) = terminal.size()?;
-        let progress = self
-            .child_progress
-            .get(&view.session_id)
-            .into_iter()
-            .flatten()
-            .map(|(id, progress)| (*id, super::agents::progress_chunks(progress)))
-            .collect();
-        let mut lines = self
-            .child_sessions
-            .get(&view.session_id)
-            .map(|session| {
-                render_session_lines_with_live_shell_output(
-                    session,
-                    &self.theme,
-                    width,
-                    self.status_tick,
-                    &progress,
-                )
-                .lines
-            })
-            .unwrap_or_default();
-        if let Some(error) = self.child_errors.get(&view.session_id) {
-            lines.push(ratatui::text::Line::from(
-                crate::ui::realm::text::sanitize_terminal_text(error),
-            ));
-        }
+        let Some((title, body)) =
+            self.agents
+                .inspector_frame(width, height, &self.theme, self.status_tick)
+        else {
+            return Ok(());
+        };
         let body_height = height.saturating_sub(2);
-        view.scroll = view
-            .scroll
-            .min(lines.len().saturating_sub(usize::from(body_height)));
-        let body: Vec<_> = lines
-            .into_iter()
-            .skip(view.scroll)
-            .take(usize::from(body_height))
-            .collect();
-        let title = self
-            .child_sessions
-            .get(&view.session_id)
-            .and_then(|s| s.delegation())
-            .map(|d| {
-                super::agents::header(
-                    &d.definition,
-                    d.color,
-                    &d.label,
-                    d.outcome.as_ref(),
-                    &self.theme,
-                    self.status_tick,
-                    width,
-                )
-            })
-            .unwrap_or_else(|| ratatui::text::Line::from("Agent"));
         let app = &mut self.app;
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
@@ -1737,11 +1540,7 @@ impl<T: MisoTerminal> Model<T> {
         {
             return;
         }
-        let items = super::agents::picker_items(
-            self.child_sessions.values(),
-            &self.hidden_agents,
-            &self.agent_launch_order,
-        );
+        let items = self.agents.picker_items();
         if let Some(picker) = self
             .picker
             .as_mut()
@@ -1757,7 +1556,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         // An empty Agents picker is never useful, whether reached via the composer's
         // Down arrow or the /agents slash command.
-        if kind == PickerKind::Agents && self.child_sessions.is_empty() {
+        if kind == PickerKind::Agents && !self.agents.has_children() {
             return;
         }
         tracing::debug!(
@@ -1771,11 +1570,7 @@ impl<T: MisoTerminal> Model<T> {
                 crate::ui::realm::slash::catalog::command_catalog(&self.selection_metadata.skills)
             }
             PickerKind::Help => Vec::new(),
-            PickerKind::Agents => super::agents::picker_items(
-                self.child_sessions.values(),
-                &self.hidden_agents,
-                &self.agent_launch_order,
-            ),
+            PickerKind::Agents => self.agents.picker_items(),
             PickerKind::Files => {
                 self.start_file_reference_search();
                 let mut items = self.file_picker_items("");
@@ -2018,15 +1813,8 @@ impl<T: MisoTerminal> Model<T> {
                 .and_then(|p| p.selected_item())
                 .and_then(|item| item.value.parse::<uuid::Uuid>().ok());
             if let Some(id) = id
-                && self
-                    .child_sessions
-                    .get(&id)
-                    .and_then(|s| s.delegation())
-                    .is_some_and(|d| d.outcome.is_none())
+                && self.agents.toggle_hidden(id)
             {
-                if !self.hidden_agents.remove(&id) {
-                    self.hidden_agents.insert(id);
-                }
                 self.refresh_agent_picker();
             }
             self.redraw = true;
@@ -2136,10 +1924,7 @@ impl<T: MisoTerminal> Model<T> {
             (Some(PickerKind::Agents), item) => {
                 self.close_picker();
                 if let Some(id) = item.and_then(|i| i.value.parse().ok()) {
-                    self.inspector = Some(super::agents::Inspector {
-                        session_id: id,
-                        scroll: 0,
-                    });
+                    self.agents.open_inspector(id);
                     let _ = self.app.active(&Id::AgentInspector);
                 }
             }
@@ -2530,7 +2315,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn restore_terminal(&mut self) -> io::Result<()> {
-        self.inspector = None;
+        self.agents.close_inspector();
         if let Some(terminal) = self.terminal.as_mut() {
             terminal.set_inspection(false)?;
         }
@@ -2574,9 +2359,9 @@ impl<T: MisoTerminal> Model<T> {
 
     pub fn view(&mut self) -> io::Result<()> {
         if let Some(terminal) = self.terminal.as_mut() {
-            terminal.set_inspection(self.inspector.is_some())?;
+            terminal.set_inspection(self.agents.is_inspecting())?;
         }
-        if self.inspector.is_some() {
+        if self.agents.is_inspecting() {
             return self.view_inspector();
         }
         // Width, composer and picker changes can alter both wrapping and the
@@ -2701,149 +2486,13 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn agent_viewport_lines(&self, width: u16, height: u16) -> Vec<ratatui::text::Line<'static>> {
-        use ratatui::text::{Line, Span};
-        if height == 0 || width == 0 {
-            return Vec::new();
-        }
-        let mut sessions: Vec<_> = self.child_sessions.values().filter(|session| {
-            let pending = session.delegation().is_some_and(|d| {
-                d.outcome.is_none() || self.pending_agent_results.contains(&session.id())
-            });
-            let delivered = self.latest_session.as_ref().is_some_and(|root| {
-                root.turns().iter().any(|turn| matches!(turn,
-                    Turn::DelegatedResult(result) if result.attribution().child_session_id == session.id()
-                ))
-            });
-            pending && !delivered && !self.hidden_agents.contains(&session.id())
-        }).collect();
-        sessions.sort_by_key(|session| {
-            (
-                self.agent_launch_order
-                    .get(&session.id())
-                    .copied()
-                    .unwrap_or(u64::MAX),
-                session.id(),
-            )
-        });
-        let count = sessions.len();
-        let max_height = usize::from(height);
-        let visible = if count > max_height {
-            max_height.saturating_sub(1)
-        } else {
-            count
-        };
-        let overflow = usize::from(visible < count);
-        let tail_budget = max_height.saturating_sub(visible + overflow);
-        let mut blocks = Vec::new();
-        for session in sessions.into_iter().take(visible) {
-            let d = match session.kind() {
-                SessionKind::Delegated(metadata) => metadata,
-                SessionKind::Root => unreachable!("filtered to delegated sessions above"),
-            };
-            let progress = self
-                .child_progress
-                .get(&session.id())
-                .into_iter()
-                .flatten()
-                .map(|(id, progress)| (*id, super::agents::progress_chunks(progress)))
-                .collect();
-            let content: Vec<Line<'static>> = if let Some(outcome) = &d.outcome {
-                super::projection::split_and_wrap_lines(
-                    outcome.response(),
-                    usize::from(width.saturating_sub(4).max(1)),
-                )
-                .into_iter()
-                .map(Line::from)
-                .collect()
-            } else {
-                let render_width = width.saturating_sub(4).max(1);
-                let tick = if session_needs_tick_reprojection(session) {
-                    self.status_tick
-                } else {
-                    0
-                };
-                let cached = self
-                    .child_render_cache
-                    .borrow()
-                    .get(&session.id())
-                    .filter(|cache| cache.width == render_width && cache.thinking_tick == tick)
-                    .map(|cache| Arc::clone(&cache.lines));
-                let lines = match cached {
-                    Some(lines) => lines,
-                    None => {
-                        let rendered = Arc::new(
-                            super::projection::render_session_content(
-                                session,
-                                &self.theme,
-                                render_width,
-                                tick,
-                                &progress,
-                                false,
-                            )
-                            .lines,
-                        );
-                        self.child_render_cache.borrow_mut().insert(
-                            session.id(),
-                            ChildRenderCache {
-                                width: render_width,
-                                thinking_tick: tick,
-                                lines: Arc::clone(&rendered),
-                            },
-                        );
-                        rendered
-                    }
-                };
-                lines.as_ref().clone()
-            };
-            let tail: Vec<_> = content
-                .into_iter()
-                .filter(|line| !line.to_string().trim().is_empty())
-                .rev()
-                .take(3)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            blocks.push((
-                super::agents::header(
-                    &d.definition,
-                    d.color,
-                    &d.label,
-                    d.outcome.as_ref(),
-                    &self.theme,
-                    self.status_tick,
-                    width,
-                ),
-                tail,
-            ));
-        }
-        // Distribute the scarce tail rows evenly, with stable ordering for the remainder.
-        let mut allocation = vec![0; blocks.len()];
-        let mut remaining = tail_budget;
-        for level in 0..3 {
-            for (index, (_, tail)) in blocks.iter().enumerate() {
-                if remaining > 0 && tail.len() > level {
-                    allocation[index] += 1;
-                    remaining -= 1;
-                }
+        match self.latest_session.as_ref() {
+            Some(root) => {
+                self.agents
+                    .viewport_lines(root, &self.theme, self.status_tick, width, height)
             }
+            None => Vec::new(),
         }
-        let mut lines = Vec::new();
-        for ((header, tail), allocated) in blocks.into_iter().zip(allocation) {
-            lines.push(header);
-            let skip = tail.len().saturating_sub(allocated);
-            lines.extend(tail.into_iter().skip(skip).map(|mut line| {
-                line.spans.insert(0, Span::raw("    "));
-                line
-            }));
-        }
-        if overflow > 0 {
-            lines.push(Line::from(Span::styled(
-                format!("+{} more agents", count - visible),
-                self.theme.muted,
-            )));
-        }
-        lines
     }
 
     fn activity_visible(&self) -> bool {
