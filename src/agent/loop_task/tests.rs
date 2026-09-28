@@ -485,6 +485,9 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
     assert!(rx.try_recv().is_err());
 }
 
+/// Stays a direct test: half of it (dropping the in-flight completion future
+/// mid-retry and asserting `session == before`) is unreachable through the
+/// harness, since the loop task is stuck inside `persist_completed_outcome`.
 #[tokio::test]
 async fn todo_settlement_retries_save_before_updating_live_state_and_continuation() {
     let state = tempfile::tempdir().unwrap();
@@ -844,10 +847,102 @@ impl Provider for HoldToolCallProvider {
     }
 }
 
-/// Provider variant only: `completed_outcomes_retry_checkpoint_without_losing_results`
-/// with a `user_owned`/materialization-read variant is deferred (no pause
-/// point exists for it with the current harness) -- see the follow-up bead
-/// filed for deferred-durability tests.
+/// User-owned variant: a `@path` mention materializes through the registered
+/// `"read"` tool, so a `HoldTool` under that name pauses the materialization
+/// read between its Running save and its Finished save. The retry of the
+/// Finished checkpoint must keep the captured result and never re-run the read.
+#[tokio::test]
+async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results() {
+    let read = Arc::new(HoldTool::new("read"));
+    let mut harness = LoopHarness::root(
+        inert_provider(),
+        Arc::new(inert_provider()),
+        vec![read.clone() as Arc<dyn crate::tool::Tool>],
+    );
+
+    harness.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("read @context.txt"),
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), read.entered.notified())
+        .await
+        .unwrap();
+    let user_read_status = |session: &Session| {
+        session.turns().iter().find_map(|turn| match turn {
+            Turn::User(user) => user.tool_items().first().map(|item| item.status()),
+            _ => None,
+        })
+    };
+    // A user-owned read is recorded on the turn only once it finishes, so the
+    // last durable state before the hold is the `Materializing` turn. Poll the
+    // record so the directory swap below can never race an in-flight save.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let materializing = harness.store.read(harness.id).is_ok_and(|record| {
+            matches!(record.session.turns().last(), Some(Turn::User(user))
+                if user.status() == UserTurnStatus::Materializing)
+        });
+        if materializing {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Materializing turn never reached disk"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let directory = harness
+        .store
+        .session_path(harness.id)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let backup = directory.with_extension("backup");
+    std::fs::rename(&directory, &backup).unwrap();
+    std::fs::write(&directory, "block checkpoint").unwrap();
+    read.release.notify_one();
+
+    let error = harness
+        .events_until(|event| matches!(event, AgentEvent::Error(_)))
+        .await;
+    assert!(matches!(error, AgentEvent::Error(_)));
+    // Only the first failure is reported; the 1s retry stays silent.
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(1100),
+            harness.events_until(|_| true)
+        )
+        .await
+        .is_err(),
+        "no repeated errors or success snapshot before commit"
+    );
+
+    std::fs::remove_file(&directory).unwrap();
+    std::fs::rename(&backup, &directory).unwrap();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if user_read_status(&harness.record(harness.id)) == Some(ToolItemStatus::Completed) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "checkpoint retry never completed"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        read.executions(),
+        1,
+        "a retried checkpoint must not re-execute the read"
+    );
+}
+
+/// Provider-owned variant of the completed-outcome retry-checkpoint scenario;
+/// the user-owned (materialization-read) counterpart is
+/// `completed_user_owned_outcomes_retry_checkpoint_without_losing_results`.
 #[tokio::test]
 async fn completed_outcomes_retry_checkpoint_without_losing_results() {
     let hold = Arc::new(HoldTool::new("hold"));
@@ -954,6 +1049,10 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
     );
 }
 
+/// Stays a direct reducer test: the failure it forces (the `Started` checkpoint)
+/// precedes any externally observable pause, since `write` is not approval-gated
+/// and `Prepared`/`Started` arrive back-to-back, so the harness cannot reach it
+/// without a fault-injecting store or a production hook.
 #[tokio::test]
 async fn failed_running_checkpoint_never_releases_the_registered_execution_gate() {
     let workspace = tempfile::tempdir().unwrap();
