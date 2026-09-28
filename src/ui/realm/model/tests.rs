@@ -154,30 +154,36 @@ fn test_skills(root: &Path) -> Arc<crate::skills::SkillCatalog> {
 fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
     let root = tempfile::tempdir().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut opts = ModelOpts::test(crate::ui::theme::default_theme());
+    let mut opts = ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
     opts.command_sink = Some(tx);
     opts.selection_metadata.skills = test_skills(root.path());
-    let mut model = Model::<RealmTerminal>::new_test(opts).unwrap();
+    let mut model = Model::new_test(opts).unwrap();
     model.open_picker(PickerKind::Commands);
-    let items = model.picker.as_ref().unwrap().visible_items();
-    assert!(items.iter().any(|i| i.value == "skill:help"));
+    let rows = rendered_picker(&mut model);
+    let text = rows.join("\n");
+    assert!(text.contains("/skill:help"), "{text}");
     assert!(
-        !items
-            .iter()
-            .any(|i| i.value == "hidden" || i.value == "broken")
+        !text.contains("hidden") && !text.contains("broken"),
+        "{text}"
     );
-    let review = items
+    let review_row = rows
         .iter()
-        .find(|i| i.value == "review")
+        .find(|row| row.contains("/review"))
         .expect("skill in picker");
-    assert!(review.description.contains("Review code"));
-    assert!(review.label.contains("<path>"));
+    assert!(review_row.contains("Review code"), "{review_row}");
+    assert!(review_row.contains("<path>"), "{review_row}");
     for ch in "<path>".chars() {
-        model.picker.as_mut().unwrap().append_query(ch);
+        model.update(UiMsg::PickerAppend(ch));
     }
-    model.picker_select();
+    model.update(UiMsg::PickerSelect);
     assert_eq!(model.composer_text(), "/review ");
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("/skill:help"),
+        "selecting must close the picker"
+    );
     assert!(model.pending_submission.is_none());
     assert!(rx.try_recv().is_err());
     let banner = line_texts(&Model::<RealmTerminal>::startup_banner_lines(
@@ -216,11 +222,14 @@ fn skill_submission_retains_text_and_rejects_disabled_without_enqueue() {
     );
 }
 
-fn model_with_cwd(cwd: &Path) -> Model<RealmTerminal> {
-    Model::<RealmTerminal>::new_test(ModelOpts {
+fn model_with_cwd(cwd: &Path) -> Model<FakeTerminal> {
+    Model::new_test(ModelOpts {
         command_sink: None,
         agent_events: None,
-        terminal: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
             skills: Arc::default(),
@@ -326,6 +335,38 @@ fn frame_text(model: &mut Model<FakeTerminal>) -> String {
         .map(|row| buffer_row_string(buffer, row))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Renders one frame and returns the picker's status-area rows as plain
+/// text, one row per line — the same area `render_picker_inline` draws to,
+/// and no more (the composer gutter and transcript print similar text
+/// elsewhere in the frame, so a whole-frame check would be ambiguous).
+/// Reuses `Model::todo_layout_metrics`/`layout_areas`, the same layout math
+/// `Model::view` itself uses, instead of reimplementing it. A picker's kind
+/// is identified from its rows' content (`picker_title` is test-only and
+/// never rendered): `/help` for Commands, `? for help menu` for Help, file
+/// rows or `scanning files` for Files, a model-name row for Models, a theme
+/// name like `catppuccin` for Themes, a mode row for Modes, `Enter inspect`
+/// for Agents. The selected row is prefixed with
+/// `crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL`.
+fn rendered_picker(model: &mut Model<FakeTerminal>) -> Vec<String> {
+    model.view().unwrap();
+    // `terminal.size()` is the full terminal size `Model::view` itself feeds
+    // into `todo_layout_metrics` (here always the fixed `screen_height` a
+    // `FakeTerminal` is built with). The drawn buffer's own area is smaller
+    // — it's sized to the *computed* `viewport_height` — so using it as the
+    // height input here would feed a shrunk height back into the same
+    // metrics call and compute the wrong areas.
+    let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
+    let metrics = model.todo_layout_metrics(width, height, model.stream_line_count);
+    let areas = Model::<FakeTerminal>::layout_areas(
+        ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
+        metrics,
+    );
+    let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    (areas.status.y..areas.status.y + areas.status.height)
+        .map(|row| buffer_row_string(buffer, row))
+        .collect()
 }
 
 fn scoped(root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) -> UiMsg {
@@ -475,6 +516,13 @@ impl UiHarness {
             .map(|row| buffer_row_string(buffer, row))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The picker's status-area rows, reusing `rendered_picker`'s layout
+    /// math. See `rendered_picker` for how a picker's kind and selection
+    /// are identified from this text.
+    fn picker(&mut self) -> Vec<String> {
+        rendered_picker(&mut self.model)
     }
 
     fn focus(&self) -> Option<Id> {
@@ -1058,17 +1106,22 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     for ch in "Reviewer".chars() {
         send_focused_key(&mut model, Key::Char(ch));
     }
-    assert_eq!(model.picker.as_ref().unwrap().visible_items().len(), 1);
+    let narrowed = rendered_picker(&mut model);
+    assert_eq!(
+        narrowed
+            .iter()
+            .filter(|row| row.contains("Reviewer"))
+            .count(),
+        1,
+        "querying \"Reviewer\" must narrow the picker to exactly one row:\n{narrowed:?}"
+    );
     send_focused_key(&mut model, Key::Char(' '));
+    let toggled = rendered_picker(&mut model);
     assert!(
-        model
-            .picker
-            .as_ref()
-            .unwrap()
-            .selected_item()
-            .unwrap()
-            .description
-            .contains("hidden")
+        toggled
+            .iter()
+            .any(|row| row.contains("Reviewer") && row.contains("hidden")),
+        "Space must toggle the selected Reviewer row to hidden:\n{toggled:?}"
     );
     assert!(model.agent_viewport_lines(80, 10).is_empty());
     send_focused_key(&mut model, Key::Enter);
@@ -1645,16 +1698,31 @@ fn agents_sort_by_launch_order_not_uuid() {
     let mut harness = UiHarness::new();
     let root = Session::default();
     let root_id = harness.root(root.clone());
+    // Fixed, deliberately-unsorted ids rather than `Uuid::new_v4()`: random
+    // ids only caught a uuid-order regression when they happened not to
+    // already be sorted, which is a ~23/24 chance with 4 draws — the other
+    // ~1/24 of runs the "must not already be UUID-sorted" sanity check below
+    // itself failed regardless of the code under test (miso-c3o). These four
+    // are fixed and, by construction, never in launch order when sorted by
+    // value.
+    let ids = [
+        uuid::Uuid::from_u128(0x40),
+        uuid::Uuid::from_u128(0x10),
+        uuid::Uuid::from_u128(0x30),
+        uuid::Uuid::from_u128(0x20),
+    ];
+    let names = ["Agent-D", "Agent-A", "Agent-C", "Agent-B"];
     let mut children = Vec::new();
-    for _ in 0..4 {
-        let child = viewport_child(&root, "general");
+    for (id, name) in ids.into_iter().zip(names) {
+        let mut child = viewport_child(&root, name);
+        child.id = id;
         harness.child(root_id, child.clone());
         children.push(child);
     }
-    // Sanity: UUIDs are not already in launch order, so a naive UUID sort
-    // would not coincidentally match — otherwise this test proves nothing.
+    // Sanity: launch order isn't UUID order, so a badge sorted by uuid
+    // (instead of launch order) wouldn't coincidentally match either.
     let mut by_uuid = children.clone();
-    by_uuid.sort_by_key(|s| s.id());
+    by_uuid.sort_by_key(Session::id);
     assert_ne!(
         by_uuid.iter().map(Session::id).collect::<Vec<_>>(),
         children.iter().map(Session::id).collect::<Vec<_>>(),
@@ -1662,29 +1730,42 @@ fn agents_sort_by_launch_order_not_uuid() {
     );
 
     harness.send(UiMsg::OpenPicker(PickerKind::Agents));
-    let ids: Vec<_> = harness
-        .model
-        .picker
-        .as_ref()
-        .unwrap()
-        .visible_items()
+    let rows = harness.picker();
+    let positions: Vec<_> = names
         .iter()
-        .map(|item| item.value.clone())
+        .map(|name| {
+            rows.iter()
+                .position(|row| row.contains(name))
+                .unwrap_or_else(|| panic!("{name} row visible in picker:\n{rows:?}"))
+        })
         .collect();
-    let expected: Vec<_> = children.iter().map(|s| s.id().to_string()).collect();
-    assert_eq!(ids, expected);
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "the picker must list agents in launch order, not uuid order:\n{rows:?}"
+    );
 }
 
 #[test]
 fn empty_agents_picker_does_not_open() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     model.update(UiMsg::Agent(
         AgentEvent::SessionSnapshot(Session::default()),
     ));
+    let before = frame_text(&mut model);
+
     model.update(UiMsg::OpenPicker(PickerKind::Agents));
-    assert!(model.picker.is_none());
+
+    assert_eq!(
+        frame_text(&mut model),
+        before,
+        "opening the agent picker with no children must be a no-op"
+    );
 }
 
 #[test]
@@ -4100,15 +4181,16 @@ fn opening_file_picker_builds_results_from_current_working_directory() {
     model.update(UiMsg::OpenPicker(PickerKind::Files));
     finish_file_search(&mut model, &["README.md", "src/main.rs"]);
 
-    let picker = model.picker.as_ref().unwrap();
-    assert_eq!(picker.kind(), PickerKind::Files);
-    assert_eq!(
-        picker
-            .visible_items()
-            .into_iter()
-            .map(|item| item.value.as_str())
-            .collect::<Vec<_>>(),
-        ["README.md", "src/main.rs"]
+    let rows = rendered_picker(&mut model);
+    let readme = rows.iter().position(|row| row.contains("README.md"));
+    let main_rs = rows.iter().position(|row| row.contains("src/main.rs"));
+    assert!(
+        readme.is_some() && main_rs.is_some() && readme < main_rs,
+        "the file picker must list ranked results in order:\n{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains(".hidden.rs")),
+        "only the finished search's results must be listed:\n{rows:?}"
     );
 }
 
@@ -4120,9 +4202,11 @@ fn opening_file_picker_shows_loading_without_scan_completion() {
 
     model.update(UiMsg::OpenPicker(PickerKind::Files));
 
-    let picker = model.picker.as_ref().unwrap();
-    assert_eq!(picker.kind(), PickerKind::Files);
-    assert_eq!(picker.visible_items()[0].label, "scanning files");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| row.contains("scanning files")),
+        "the file picker must show a loading row before the scan completes:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4131,14 +4215,18 @@ fn selecting_loading_file_picker_row_closes_without_inserting() {
     let mut model = model_with_cwd(temp.path());
 
     type_text(&mut model, "@");
-    assert_eq!(
-        model.picker.as_ref().unwrap().visible_items()[0].label,
-        "scanning files"
+    let loading = rendered_picker(&mut model);
+    assert!(
+        loading.iter().any(|row| row.contains("scanning files")),
+        "{loading:?}"
     );
     model.update(UiMsg::PickerSelect);
 
     assert_eq!(model.composer_text(), "@");
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("scanning files"),
+        "selecting the loading row must close the picker without inserting"
+    );
 }
 
 #[test]
@@ -4152,8 +4240,14 @@ fn file_reference_search_completion_populates_results() {
         files: vec![FileReference::from_path("src/main.rs")],
     });
 
-    let picker = model.picker.as_ref().unwrap();
-    assert_eq!(picker.selected_item().unwrap().value, "src/main.rs");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("src/main.rs")
+        }),
+        "the completed search result must be selected:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4174,7 +4268,10 @@ fn closing_file_picker_ignores_late_search_completion() {
         files: vec![FileReference::from_path("src/main.rs")],
     });
 
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("src/main.rs"),
+        "a late search completion after close must not reopen the picker"
+    );
 }
 
 #[test]
@@ -4195,9 +4292,14 @@ fn search_completion_preserves_current_file_query() {
         ],
     });
 
-    let picker = model.picker.as_ref().unwrap();
-    assert_eq!(picker.query(), "t");
-    assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "the query typed before the search finished must still rank tests/main.rs first:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4215,9 +4317,11 @@ fn stale_file_reference_search_generation_is_ignored() {
         files: vec![FileReference::from_path("tests/main.rs")],
     });
 
-    let picker = model.picker.as_ref().unwrap();
-    assert_eq!(picker.query(), "t");
-    assert!(picker.selected_item().is_none());
+    let rows = rendered_picker(&mut model);
+    assert!(
+        !rows.iter().any(|row| row.contains("tests/main.rs")),
+        "a stale generation's results must be ignored:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4229,9 +4333,14 @@ fn bare_file_picker_query_shows_results_after_scan_completion() {
     model.update(UiMsg::OpenPicker(PickerKind::Files));
     finish_file_search(&mut model, &["src/main.rs"]);
 
-    let picker = model.picker.as_ref().unwrap();
-    assert_eq!(picker.query(), "");
-    assert_eq!(picker.selected_item().unwrap().value, "src/main.rs");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("src/main.rs")
+        }),
+        "the only scan result must start selected:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4247,9 +4356,14 @@ fn file_picker_query_updates_ranked_results() {
         model.update(UiMsg::PickerAppend(ch));
     }
 
-    let picker = model.picker.as_ref().unwrap();
-    assert_eq!(picker.query(), "tests main");
-    assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "the query must rank tests/main.rs first:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4263,10 +4377,15 @@ fn pasting_file_reference_query_updates_picker_query_and_results() {
     finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
     paste_text(&mut model, "tests main");
 
-    let picker = model.picker.as_ref().unwrap();
     assert_eq!(model.composer_text(), "@tests main");
-    assert_eq!(picker.query(), "tests main");
-    assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "pasting the query must rank tests/main.rs first:\n{rows:?}"
+    );
 
     model.update(UiMsg::PickerSelect);
 
@@ -4287,10 +4406,15 @@ fn file_picker_append_message_updates_query_and_composer_line_count() {
         line_count: 2,
     });
 
-    let picker = model.picker.as_ref().unwrap();
     assert_eq!(model.composer_line_count(), 2);
-    assert_eq!(picker.query(), "t");
-    assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "the appended query must rank tests/main.rs first:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4311,10 +4435,15 @@ fn file_picker_backspace_message_updates_query_and_composer_line_count() {
         query_changed: true,
     });
 
-    let picker = model.picker.as_ref().unwrap();
     assert_eq!(model.composer_line_count(), 1);
-    assert_eq!(picker.query(), "");
-    assert_eq!(picker.selected_item().unwrap().value, "src/main.rs");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("src/main.rs")
+        }),
+        "backspacing the query must re-select src/main.rs:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4324,15 +4453,20 @@ fn deleting_bare_file_reference_trigger_closes_picker() {
     let mut model = model_with_cwd(temp.path());
 
     type_text(&mut model, "@");
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Files)
+    assert!(
+        rendered_picker(&mut model)
+            .iter()
+            .any(|row| row.contains("scanning files")),
+        "the file picker must be open before Backspace closes it"
     );
 
     send_key(&mut model, tuirealm::event::Key::Backspace);
 
     assert_eq!(model.composer_text(), "");
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("scanning files"),
+        "deleting the bare @ trigger must close the picker"
+    );
 }
 
 #[test]
@@ -4352,9 +4486,11 @@ fn deleting_newline_after_bare_file_reference_keeps_picker_open() {
     send_key(&mut model, tuirealm::event::Key::Backspace);
 
     assert_eq!(model.composer_text(), "@");
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Files)
+    assert!(
+        rendered_picker(&mut model)
+            .iter()
+            .any(|row| row.contains("scanning files")),
+        "the file picker must remain open after deleting only the newline"
     );
 }
 
@@ -4375,10 +4511,15 @@ fn deleting_newline_after_file_reference_query_preserves_picker_query() {
 
     send_key(&mut model, tuirealm::event::Key::Backspace);
 
-    let picker = model.picker.as_ref().unwrap();
     assert_eq!(model.composer_text(), "@foo");
-    assert_eq!(picker.query(), "foo");
-    assert_eq!(picker.selected_item().unwrap().value, "src/foo.rs");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("src/foo.rs")
+        }),
+        "the query must survive deleting only the newline:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4392,10 +4533,15 @@ fn backspacing_file_reference_query_with_spaces_updates_query_without_closing() 
 
     send_key(&mut model, tuirealm::event::Key::Backspace);
 
-    let picker = model.picker.as_ref().unwrap();
     assert_eq!(model.composer_text(), "@tests mai");
-    assert_eq!(picker.query(), "tests mai");
-    assert_eq!(picker.selected_item().unwrap().value, "tests/main.rs");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "backspacing a space within the query must not close the picker:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -4403,10 +4549,13 @@ fn file_picker_enter_with_no_match_closes_without_submit() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
-    let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+    let mut model = Model::new_test(ModelOpts {
         command_sink: Some(tx),
         agent_events: None,
-        terminal: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
             skills: Arc::default(),
@@ -4420,11 +4569,22 @@ fn file_picker_enter_with_no_match_closes_without_submit() {
     for ch in "zzzz".chars() {
         model.update(UiMsg::PickerAppend(ch));
     }
-    assert!(model.picker.as_ref().unwrap().selected_item().is_none());
+    assert!(
+        !rendered_picker(&mut model)
+            .iter()
+            .any(|row| row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)),
+        "no row must be selected when the query has no match"
+    );
 
     model.update(UiMsg::PickerSelect);
 
-    assert!(model.picker.is_none());
+    assert_eq!(
+        model
+            .active_file_reference_search_generation
+            .load(Ordering::Acquire),
+        0,
+        "PickerSelect with no match must close the Files picker"
+    );
     assert!(rx.try_recv().is_err());
 }
 
@@ -4544,7 +4704,13 @@ fn selecting_file_reference_replaces_active_token_without_submitting() {
     assert_eq!(model.cursor_tick, 0);
 
     assert_eq!(model.composer_text(), "@src/main.rs ");
-    assert!(model.picker.is_none());
+    assert_eq!(
+        model
+            .active_file_reference_search_generation
+            .load(Ordering::Acquire),
+        0,
+        "selecting a file reference must close the Files picker"
+    );
     assert!(
         model
             .app
@@ -4590,27 +4756,15 @@ fn closing_file_reference_picker_without_selection_leaves_query_unchanged() {
     let mut model = model_with_cwd(temp.path());
 
     type_text(&mut model, "@zzzz");
-    assert!(model.picker.as_ref().unwrap().selected_item().is_none());
+    assert!(
+        !rendered_picker(&mut model)
+            .iter()
+            .any(|row| row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)),
+        "no row must be selected when the query has no match"
+    );
     model.update(UiMsg::PickerClose);
 
     assert_eq!(model.composer_text(), "@zzzz");
-}
-
-#[test]
-fn closing_file_picker_preserves_non_file_picker_behavior() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
-    model.update(UiMsg::OpenPicker(PickerKind::Commands));
-    for ch in ['m', 'o', 'd'] {
-        model.update(UiMsg::PickerAppend(ch));
-    }
-    model.update(UiMsg::PickerSelect);
-
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Models)
-    );
 }
 
 #[test]
@@ -4714,34 +4868,36 @@ fn quit_and_exit_submission_set_quit_without_enqueueing() {
 
 #[test]
 fn model_theme_and_mode_submissions_open_secondary_pickers() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
 
     model.update(UiMsg::SubmitComposer("/model".to_string()));
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Models)
-    );
+    let models = rendered_picker(&mut model).join("\n");
+    assert!(models.contains("openai/gpt-5.5"), "{models}");
 
     model.update(UiMsg::SubmitComposer("/theme".to_string()));
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Themes)
-    );
+    let themes = rendered_picker(&mut model).join("\n");
+    assert!(themes.contains("Catppuccin Mocha theme"), "{themes}");
 
     model.update(UiMsg::SubmitComposer("/mode".to_string()));
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Modes)
-    );
+    let modes = rendered_picker(&mut model).join("\n");
+    assert!(modes.contains("prompt mode"), "{modes}");
 }
 
 #[test]
 fn mode_picker_includes_modes_and_starts_on_current_mode() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     model
         .selection_metadata
         .modes
@@ -4750,23 +4906,35 @@ fn mode_picker_includes_modes_and_starts_on_current_mode() {
 
     model.update(UiMsg::OpenPicker(PickerKind::Modes));
 
-    let picker = model.picker.as_ref().unwrap();
-    let visible = picker.visible_items();
-    assert_eq!(
-        visible
-            .iter()
-            .map(|item| item.value.as_str())
-            .collect::<Vec<_>>(),
-        ["code", "plan", "review"]
+    let rows = rendered_picker(&mut model);
+    let positions: Vec<_> = ["Code", "Plan", "Review"]
+        .iter()
+        .map(|label| {
+            rows.iter()
+                .position(|row| row.contains(label))
+                .unwrap_or_else(|| panic!("{label} row visible in picker:\n{rows:?}"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "modes must list in catalog order:\n{rows:?}"
     );
-    assert_eq!(picker.selected_item().unwrap().value, "plan");
+    assert!(
+        rows[positions[1]].starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL),
+        "the current mode (plan) must start selected:\n{rows:?}"
+    );
 }
 
 #[test]
 fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
     )
     .unwrap();
     model.update(UiMsg::OpenPicker(PickerKind::Modes));
@@ -4775,7 +4943,10 @@ fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
     model.update(UiMsg::PickerSelect);
 
     assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("prompt mode"),
+        "PickerSelect must close the mode picker"
+    );
     assert_eq!(model.selection_metadata.current_mode, "code");
 
     model.update(UiMsg::Agent(AgentEvent::ModeChanged("plan".to_string())));
@@ -4815,26 +4986,37 @@ fn cycle_mode_wraps_around_to_first_mode() {
 #[test]
 fn cycle_mode_is_ignored_while_picker_is_open() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
     )
     .unwrap();
     model.update(UiMsg::OpenPicker(PickerKind::Modes));
+    let before = frame_text(&mut model);
 
     model.update(UiMsg::CycleMode);
 
     assert!(rx.try_recv().is_err());
     assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Modes)
+        frame_text(&mut model),
+        before,
+        "CycleMode must be a no-op while the mode picker is open"
     );
 }
 
 #[test]
 fn command_picker_selection_opens_model_picker_immediately() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
 
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
     for ch in ['m', 'o', 'd'] {
@@ -4842,10 +5024,8 @@ fn command_picker_selection_opens_model_picker_immediately() {
     }
     model.update(UiMsg::PickerSelect);
 
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Models)
-    );
+    let models = rendered_picker(&mut model).join("\n");
+    assert!(models.contains("openai/gpt-5.5"), "{models}");
 }
 
 #[test]
@@ -4885,9 +5065,13 @@ fn file_reference_search_worker_releases_liveness_after_panic() {
 
 #[test]
 fn command_picker_selection_opens_theme_picker_immediately() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
 
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
     for ch in ['t', 'h', 'e', 'm', 'e'] {
@@ -4895,38 +5079,43 @@ fn command_picker_selection_opens_theme_picker_immediately() {
     }
     model.update(UiMsg::PickerSelect);
 
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Themes)
-    );
+    let themes = rendered_picker(&mut model).join("\n");
+    assert!(themes.contains("Catppuccin Mocha theme"), "{themes}");
 }
 
 #[test]
 fn command_picker_selection_transitions_to_read_only_help_picker() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
 
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
     model.update(UiMsg::PickerSelect);
 
-    let picker = model.picker.as_ref().unwrap();
-    assert_eq!(picker.kind(), PickerKind::Help);
-    assert_eq!(picker.selected(), 0);
-    assert_eq!(picker.query(), "");
-    assert!(picker.visible_items().is_empty());
+    let help = rendered_picker(&mut model);
+    assert!(
+        help.iter().any(|row| row.contains("? for help menu")),
+        "selecting /help must open the read-only Help picker:\n{help:?}"
+    );
 
     model.update(UiMsg::PickerMoveNext);
     model.update(UiMsg::PickerAppend('m'));
 
-    let picker = model.picker.as_ref().unwrap();
-    assert_eq!(picker.kind(), PickerKind::Help);
-    assert_eq!(picker.selected(), 0);
-    assert_eq!(picker.query(), "");
-    assert!(picker.visible_items().is_empty());
+    assert_eq!(
+        rendered_picker(&mut model),
+        help,
+        "the Help picker ignores navigation and query input"
+    );
 
     model.update(UiMsg::PickerSelect);
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("? for help menu"),
+        "PickerSelect must close the Help picker"
+    );
 }
 
 #[test]
@@ -4975,8 +5164,13 @@ fn unknown_slash_submission_enqueues_as_ordinary_user_text() {
 #[test]
 fn command_picker_unknown_query_falls_through_to_ordinary_enqueue() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
     )
     .unwrap();
 
@@ -4990,16 +5184,22 @@ fn command_picker_unknown_query_falls_through_to_ordinary_enqueue() {
         rx.try_recv().unwrap(),
         Command::Enqueue { message, .. } if message == UserMessage::new("/unknown")
     ));
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("/help"),
+        "falling through to enqueue must close the picker"
+    );
 }
 
 #[test]
 fn model_selection_sends_set_model() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+    let mut model = Model::new_test(ModelOpts {
         command_sink: Some(tx),
         agent_events: None,
-        terminal: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
             skills: Arc::default(),
@@ -5025,50 +5225,64 @@ fn model_selection_sends_set_model() {
         rx.try_recv().unwrap(),
         Command::SetModel("openai/gpt-5.5".to_string())
     );
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("openai/gpt-5.5"),
+        "PickerSelect must close the model picker"
+    );
 }
 
 #[test]
 fn theme_selection_changes_live_theme_state() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
 
     model.update(UiMsg::OpenPicker(PickerKind::Themes));
     model.update(UiMsg::PickerMoveNext);
     model.update(UiMsg::PickerSelect);
 
     assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("Catppuccin Mocha theme"),
+        "PickerSelect must close the theme picker"
+    );
 }
 
 #[test]
 fn current_selection_marker_appears_in_model_and_theme_row_data() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     model.apply_session_snapshot(Session::with_settings(CallSettings::with_model(
         "custom/model",
     )));
 
     model.update(UiMsg::OpenPicker(PickerKind::Models));
-    let model_picker = model.picker.as_ref().unwrap();
-    let current_model = model_picker
-        .visible_items()
-        .into_iter()
-        .find(|item| item.current)
-        .unwrap();
-    assert_eq!(current_model.value, "custom/model");
+    let models = rendered_picker(&mut model);
+    assert!(
+        models
+            .iter()
+            .any(|row| row.contains("custom/model") && row.contains("[current]")),
+        "the current model row must be marked [current]:\n{models:?}"
+    );
 
     model.apply_theme("catppuccin");
     model.update(UiMsg::OpenPicker(PickerKind::Themes));
-    let theme_picker = model.picker.as_ref().unwrap();
-    let current_theme = theme_picker
-        .visible_items()
-        .into_iter()
-        .find(|item| item.current)
-        .unwrap();
-    assert_eq!(current_theme.value, "catppuccin");
+    let themes = rendered_picker(&mut model);
+    assert!(
+        themes
+            .iter()
+            .any(|row| row.contains("Catppuccin Mocha theme") && row.contains("[current]")),
+        "the current theme row must be marked [current]:\n{themes:?}"
+    );
 }
 
 #[test]
@@ -5172,10 +5386,13 @@ fn theme_picker_select_preserves_current_selection_by_default() {
 #[test]
 fn reopening_model_picker_before_snapshot_uses_pending_selection() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+    let mut model = Model::new_test(ModelOpts {
         command_sink: Some(tx),
         agent_events: None,
-        terminal: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
             skills: Arc::default(),
@@ -5198,23 +5415,18 @@ fn reopening_model_picker_before_snapshot_uses_pending_selection() {
     model.update(UiMsg::PickerSelect);
     model.update(UiMsg::OpenPicker(PickerKind::Models));
 
-    let current = model
-        .picker
-        .as_ref()
-        .unwrap()
-        .visible_items()
-        .into_iter()
-        .find(|item| item.current)
-        .unwrap();
-    assert_eq!(current.value, "openai/gpt-5.5");
-    assert_eq!(
-        model
-            .picker
-            .as_ref()
-            .and_then(PickerState::selected_item)
-            .unwrap()
-            .value,
-        "openai/gpt-5.5"
+    let rows = rendered_picker(&mut model);
+    let current_row = rows
+        .iter()
+        .find(|row| row.contains("[current]"))
+        .expect("a current row is shown");
+    assert!(
+        current_row.contains("openai/gpt-5.5"),
+        "the pending selection must be marked current before any snapshot arrives:\n{rows:?}"
+    );
+    assert!(
+        current_row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL),
+        "the picker must reopen with the pending selection highlighted:\n{rows:?}"
     );
 }
 
@@ -5222,10 +5434,13 @@ fn reopening_model_picker_before_snapshot_uses_pending_selection() {
 fn failed_model_send_does_not_set_pending_selection() {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     drop(rx);
-    let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+    let mut model = Model::new_test(ModelOpts {
         command_sink: Some(tx),
         agent_events: None,
-        terminal: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
             skills: Arc::default(),
@@ -5248,15 +5463,12 @@ fn failed_model_send_does_not_set_pending_selection() {
     model.update(UiMsg::PickerSelect);
     model.update(UiMsg::OpenPicker(PickerKind::Models));
 
-    let current = model
-        .picker
-        .as_ref()
-        .unwrap()
-        .visible_items()
-        .into_iter()
-        .find(|item| item.current)
-        .unwrap();
-    assert_eq!(current.value, "custom/model");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("custom/model") && row.contains("[current]")),
+        "a failed send must not change which model is marked current:\n{rows:?}"
+    );
 }
 #[test]
 fn shell_approval_replaces_composer_and_sends_only_approval_commands() {

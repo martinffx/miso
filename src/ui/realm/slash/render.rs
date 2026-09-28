@@ -15,6 +15,11 @@ pub struct PickerRow {
     pub secondary: String,
 }
 
+/// The symbol `render_picker_inline` prefixes the selected row with. Shared
+/// with tests so frame-based assertions identify a picker's selected row
+/// without hard-coding the literal in two places.
+pub(crate) const PICKER_HIGHLIGHT_SYMBOL: &str = "> ";
+
 #[cfg(test)]
 pub fn picker_title(kind: PickerKind) -> &'static str {
     match kind {
@@ -90,7 +95,7 @@ pub fn render_picker_inline(
                 theme.accent_bold.reversed()
             },
         )
-        .highlight_symbol("> ")
+        .highlight_symbol(PICKER_HIGHLIGHT_SYMBOL)
         .style(Style::default());
 
     frame.render_stateful_widget(list, area, &mut state);
