@@ -365,10 +365,12 @@ async fn refresh_oauth_record_updates_expiring_tokens() {
 
     let refreshed = refresh_oauth_record_if_needed(
         &path,
-        secret("old-access"),
-        secret("old-refresh"),
-        1_000,
-        Some("acct-1".to_string()),
+        OAuthCredentials {
+            access: secret("old-access"),
+            refresh: secret("old-refresh"),
+            expires: 1_000,
+            account_id: "acct-1".to_string(),
+        },
         1_000,
         |_refresh| async {
             Ok(RefreshTokenResponse {
@@ -384,7 +386,7 @@ async fn refresh_oauth_record_updates_expiring_tokens() {
 
     assert_eq!(
         refreshed,
-        RefreshedOAuthRecord {
+        OAuthCredentials {
             access: secret("new-access"),
             refresh: secret("new-refresh"),
             expires: 3_601_000,

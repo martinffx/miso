@@ -247,20 +247,55 @@ impl AuthStore {
     }
 }
 
+/// A fully parsed OpenAI OAuth credential bundle: parsed once from a stored
+/// `AuthRecord::OAuth` (`OAuthCredentials::try_new`, the only place that
+/// turns `account_id: Option<String>` into a required field), rather than
+/// re-checked at every place that later needs it. `auth.json`'s on-disk
+/// shape is unaffected — a legacy record predating `chatgpt_account_id`
+/// still loads into an `AuthRecord`; it just cannot become an
+/// `OAuthCredentials` bundle until re-authenticated.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResolvedAuth {
-    OpenAiApiKey {
-        key: SecretValue,
-    },
-    OpenAiOAuth {
+pub struct OAuthCredentials {
+    pub access: SecretValue,
+    pub refresh: SecretValue,
+    pub expires: u64,
+    pub account_id: String,
+}
+
+impl OAuthCredentials {
+    fn try_new(
         access: SecretValue,
         refresh: SecretValue,
         expires: u64,
-        account_id: String,
-    },
-    OpenRouterApiKey {
-        key: SecretValue,
-    },
+        account_id: Option<String>,
+    ) -> Result<Self, AuthError> {
+        let account_id = account_id.ok_or_else(|| {
+            AuthError::MissingCredentials(
+                "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
+                    .to_string(),
+            )
+        })?;
+        Ok(Self {
+            access,
+            refresh,
+            expires,
+            account_id,
+        })
+    }
+
+    /// Whether this bundle is due for a refresh, per the shared OpenAI OAuth
+    /// refresh window. The single source of truth for that comparison lives
+    /// in `openai_oauth::should_refresh`; callers must not recompute it.
+    pub fn needs_refresh(&self, now_ms: u64) -> bool {
+        openai_oauth::should_refresh(self.expires, now_ms)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedAuth {
+    OpenAiApiKey { key: SecretValue },
+    OpenAiOAuth(OAuthCredentials),
+    OpenRouterApiKey { key: SecretValue },
 }
 
 pub(crate) fn auth_store_path_from(base_dir: Option<PathBuf>) -> Result<PathBuf, AuthError> {
@@ -322,36 +357,19 @@ where
 {
     let resolved = resolve_credentials_for_provider(config, store, get_env)?;
     match resolved {
-        ResolvedAuth::OpenAiOAuth {
-            access,
-            refresh,
-            expires,
-            account_id,
-        } => {
+        ResolvedAuth::OpenAiOAuth(credentials) => {
             let now_ms = now_ms()?;
+            let expires = credentials.expires;
             let refreshed = openai_oauth::refresh_oauth_record_if_needed(
                 auth_path,
-                access.clone(),
-                refresh.clone(),
-                expires,
-                Some(account_id.clone()),
+                credentials.clone(),
                 now_ms,
                 refresh_tokens,
             )
             .await;
             match refreshed {
-                Ok(refreshed) => Ok(ResolvedAuth::OpenAiOAuth {
-                    access: refreshed.access,
-                    refresh: refreshed.refresh,
-                    expires: refreshed.expires,
-                    account_id: refreshed.account_id,
-                }),
-                Err(_) if expires > now_ms => Ok(ResolvedAuth::OpenAiOAuth {
-                    access,
-                    refresh,
-                    expires,
-                    account_id,
-                }),
+                Ok(refreshed) => Ok(ResolvedAuth::OpenAiOAuth(refreshed)),
+                Err(_) if expires > now_ms => Ok(ResolvedAuth::OpenAiOAuth(credentials)),
                 Err(err) => Err(err),
             }
         }
@@ -383,12 +401,12 @@ where
                 refresh,
                 expires,
                 account_id,
-            }) => Ok(ResolvedAuth::OpenAiOAuth {
-                access: access.clone(),
-                refresh: refresh.clone(),
-                expires: *expires,
-                account_id: required_openai_account_id(account_id.clone())?,
-            }),
+            }) => Ok(ResolvedAuth::OpenAiOAuth(OAuthCredentials::try_new(
+                access.clone(),
+                refresh.clone(),
+                *expires,
+                account_id.clone(),
+            )?)),
             _ => Err(AuthError::MissingCredentials(
                 "OpenAI OAuth credentials not found; run 'miso auth openai'".to_string(),
             )),
@@ -420,15 +438,6 @@ fn usable_secret(value: Option<String>) -> Option<SecretValue> {
         } else {
             Some(SecretValue::from(trimmed.to_string()))
         }
-    })
-}
-
-fn required_openai_account_id(account_id: Option<String>) -> Result<String, AuthError> {
-    account_id.ok_or_else(|| {
-        AuthError::MissingCredentials(
-            "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
-                .to_string(),
-        )
     })
 }
 

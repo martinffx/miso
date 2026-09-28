@@ -131,21 +131,12 @@ pub fn build_provider(
         (ProviderKind::OpenAiApiKey, _) => Err(ProviderError::Configuration(
             "OpenAI credentials must be an API key".to_string(),
         )),
-        (
-            ProviderKind::OpenAiOAuth,
-            ResolvedAuth::OpenAiOAuth {
-                access,
-                refresh,
-                expires,
-                account_id,
-            },
-        ) => Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
-            access.clone(),
-            refresh.clone(),
-            *expires,
-            account_id.clone(),
-            auth_path.to_path_buf(),
-        )?)),
+        (ProviderKind::OpenAiOAuth, ResolvedAuth::OpenAiOAuth(credentials)) => {
+            Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
+                credentials.clone(),
+                auth_path.to_path_buf(),
+            )?))
+        }
         (ProviderKind::OpenAiOAuth, _) => Err(ProviderError::Configuration(
             "OpenAI credentials must be an OAuth session".to_string(),
         )),
@@ -494,12 +485,12 @@ mod tests {
             provider: crate::config::ProviderKind::OpenAiOAuth,
             ..Config::default()
         };
-        let auth = ResolvedAuth::OpenAiOAuth {
+        let auth = ResolvedAuth::OpenAiOAuth(crate::auth::OAuthCredentials {
             access: SecretValue::from("access"),
             refresh: SecretValue::from("refresh"),
             expires: 42,
             account_id: "acct-123".to_string(),
-        };
+        });
 
         let provider = build_provider(&config, &auth, Path::new("auth.json")).unwrap();
 

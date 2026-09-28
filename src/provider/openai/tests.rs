@@ -145,10 +145,12 @@ async fn stale_unauthorized_streams_reuse_new_credentials_and_retry_only_once() 
             .await;
         let dir = tempfile::tempdir().unwrap();
         let mut provider = OpenAiProvider::for_oauth(
-            secret("access"),
-            secret("refresh"),
-            u64::MAX,
-            "acct".into(),
+            OAuthCredentials {
+                access: secret("access"),
+                refresh: secret("refresh"),
+                expires: u64::MAX,
+                account_id: "acct".to_string(),
+            },
             dir.path().join("auth.json"),
         )
         .unwrap();
@@ -216,10 +218,12 @@ async fn stale_unauthorized_streams_reuse_new_credentials_and_retry_only_once() 
 async fn concurrent_unauthorized_requests_refresh_each_generation_only_once() {
     let dir = tempfile::tempdir().unwrap();
     let provider = OpenAiProvider::for_oauth(
-        secret("access"),
-        secret("refresh"),
-        u64::MAX,
-        "acct".into(),
+        OAuthCredentials {
+            access: secret("access"),
+            refresh: secret("refresh"),
+            expires: u64::MAX,
+            account_id: "acct".to_string(),
+        },
         dir.path().join("auth.json"),
     )
     .unwrap();
@@ -257,10 +261,12 @@ async fn oauth_session_refresh_updates_credentials_before_requests() {
     let mut session = OAuthSession {
         generation: 0,
         auth_path: path,
-        access: secret("old-access"),
-        refresh: secret("old-refresh"),
-        expires: 1_000,
-        account_id: "acct-1".to_string(),
+        credentials: OAuthCredentials {
+            access: secret("old-access"),
+            refresh: secret("old-refresh"),
+            expires: 1_000,
+            account_id: "acct-1".to_string(),
+        },
         client: initial_client,
     };
 
@@ -282,10 +288,10 @@ async fn oauth_session_refresh_updates_credentials_before_requests() {
         .await
         .unwrap();
 
-    assert_eq!(session.access.expose_secret(), "new-access");
-    assert_eq!(session.refresh.expose_secret(), "new-refresh");
-    assert_eq!(session.expires, 3_601_000);
-    assert_eq!(session.account_id, "acct-1");
+    assert_eq!(session.credentials.access.expose_secret(), "new-access");
+    assert_eq!(session.credentials.refresh.expose_secret(), "new-refresh");
+    assert_eq!(session.credentials.expires, 3_601_000);
+    assert_eq!(session.credentials.account_id, "acct-1");
 }
 
 #[tokio::test]
@@ -296,18 +302,20 @@ async fn oauth_session_refresh_if_needed_skips_when_token_is_fresh() {
     let mut session = OAuthSession {
         generation: 0,
         auth_path: path,
-        access: secret("fresh-access"),
-        refresh: secret("fresh-refresh"),
-        expires: u64::MAX,
-        account_id: "acct-1".to_string(),
+        credentials: OAuthCredentials {
+            access: secret("fresh-access"),
+            refresh: secret("fresh-refresh"),
+            expires: u64::MAX,
+            account_id: "acct-1".to_string(),
+        },
         client: initial_client,
     };
 
     session.refresh_if_needed().await.unwrap();
 
-    assert_eq!(session.access.expose_secret(), "fresh-access");
-    assert_eq!(session.refresh.expose_secret(), "fresh-refresh");
-    assert_eq!(session.account_id, "acct-1");
+    assert_eq!(session.credentials.access.expose_secret(), "fresh-access");
+    assert_eq!(session.credentials.refresh.expose_secret(), "fresh-refresh");
+    assert_eq!(session.credentials.account_id, "acct-1");
 }
 
 #[test]
@@ -653,21 +661,18 @@ fn non_success_error_falls_back_to_plain_text_body_preview() {
     );
 }
 
-#[tokio::test]
-async fn oauth_provider_requires_account_id_for_construction() {
-    let err = OpenAiProvider::new(
-        secret("access"),
-        OpenAiBackend::ChatGptCodex,
-        OpenAiAuthMode::OAuth,
-        Some(secret("refresh")),
-        Some(1_000),
-        None,
-        Some(std::path::PathBuf::from("auth.json")),
+#[test]
+fn oauth_provider_construction_rejects_blank_access_token() {
+    let err = OpenAiProvider::for_oauth(
+        OAuthCredentials {
+            access: secret(""),
+            refresh: secret("refresh"),
+            expires: 1_000,
+            account_id: "acct".to_string(),
+        },
+        std::path::PathBuf::from("auth.json"),
     )
     .unwrap_err();
 
-    assert_eq!(
-        err.to_string(),
-        "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
-    );
+    assert_eq!(err.to_string(), "OpenAI credentials must not be empty");
 }

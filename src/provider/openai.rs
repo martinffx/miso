@@ -2,6 +2,7 @@ use crate::agent::projection::PromptProjection;
 #[cfg(test)]
 use crate::agent::projection::PromptTurn;
 use crate::agent::types::CallSettings;
+use crate::auth::OAuthCredentials;
 use crate::auth::SecretValue;
 use crate::auth::openai_oauth;
 #[cfg(test)]
@@ -131,13 +132,19 @@ enum OpenAiCredentials {
     OAuth(Arc<Mutex<OAuthSession>>),
 }
 
+/// What `OpenAiProvider::new` needs beyond the shared `bearer_token`: the
+/// OAuth-only fields, bundled so they arrive already valid (parsed once by
+/// `OAuthCredentials::try_new` in `auth.rs`) instead of as four separate
+/// `Option`s that each have to be unwrapped here.
+struct OAuthProviderContext {
+    credentials: OAuthCredentials,
+    auth_path: PathBuf,
+}
+
 struct OAuthSession {
     generation: u64,
     auth_path: PathBuf,
-    access: SecretValue,
-    refresh: SecretValue,
-    expires: u64,
-    account_id: String,
+    credentials: OAuthCredentials,
     client: ClientWithMiddleware,
 }
 
@@ -147,9 +154,6 @@ impl OpenAiProvider {
             api_key,
             OpenAiBackend::PublicApi,
             OpenAiAuthMode::ApiKey,
-            None,
-            None,
-            None,
             None,
         )
     }
@@ -167,20 +171,18 @@ impl OpenAiProvider {
     }
 
     pub fn for_oauth(
-        access_token: SecretValue,
-        refresh_token: SecretValue,
-        expires: u64,
-        account_id: String,
+        credentials: OAuthCredentials,
         auth_path: PathBuf,
     ) -> Result<Self, ProviderError> {
+        let bearer_token = credentials.access.clone();
         Self::new(
-            access_token,
+            bearer_token,
             OpenAiBackend::ChatGptCodex,
             OpenAiAuthMode::OAuth,
-            Some(refresh_token),
-            Some(expires),
-            Some(account_id),
-            Some(auth_path),
+            Some(OAuthProviderContext {
+                credentials,
+                auth_path,
+            }),
         )
     }
 
@@ -188,10 +190,7 @@ impl OpenAiProvider {
         bearer_token: SecretValue,
         backend: OpenAiBackend,
         auth_mode: OpenAiAuthMode,
-        refresh_token: Option<SecretValue>,
-        expires: Option<u64>,
-        account_id: Option<String>,
-        auth_path: Option<PathBuf>,
+        oauth: Option<OAuthProviderContext>,
     ) -> Result<Self, ProviderError> {
         if bearer_token.expose_secret().trim().is_empty() {
             return Err(ProviderError::Credential(
@@ -199,43 +198,32 @@ impl OpenAiProvider {
             ));
         }
 
-        let credentials = match auth_mode {
-            OpenAiAuthMode::ApiKey => {
+        let credentials = match (auth_mode, oauth) {
+            (OpenAiAuthMode::ApiKey, _) => {
                 OpenAiCredentials::ApiKey(build_client(bearer_token.expose_secret(), None)?)
             }
-            OpenAiAuthMode::OAuth => {
-                let refresh = refresh_token.ok_or_else(|| {
-                    ProviderError::Credential(
-                        "OpenAI OAuth refresh token missing; run 'miso auth openai'".to_string(),
-                    )
-                })?;
-                let expires = expires.ok_or_else(|| {
-                    ProviderError::Credential(
-                        "OpenAI OAuth expiry missing; run 'miso auth openai'".to_string(),
-                    )
-                })?;
-                let account_id = account_id.ok_or_else(|| {
-                    ProviderError::Credential(
-                        "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
-                            .to_string(),
-                    )
-                })?;
-                let auth_path = auth_path.ok_or_else(|| {
-                    ProviderError::Configuration(
-                        "OpenAI OAuth auth store path missing during provider construction"
-                            .to_string(),
-                    )
-                })?;
-                let client = build_client(bearer_token.expose_secret(), Some(&account_id))?;
+            (
+                OpenAiAuthMode::OAuth,
+                Some(OAuthProviderContext {
+                    credentials,
+                    auth_path,
+                }),
+            ) => {
+                let client = build_client(
+                    credentials.access.expose_secret(),
+                    Some(&credentials.account_id),
+                )?;
                 OpenAiCredentials::OAuth(Arc::new(Mutex::new(OAuthSession {
                     generation: 0,
                     auth_path,
-                    access: bearer_token,
-                    refresh,
-                    expires,
-                    account_id,
+                    credentials,
                     client,
                 })))
+            }
+            (OpenAiAuthMode::OAuth, None) => {
+                return Err(ProviderError::Configuration(
+                    "OpenAI OAuth context missing during provider construction".to_string(),
+                ));
             }
         };
 
@@ -257,7 +245,7 @@ impl OAuthSession {
         let now_ms = openai_oauth::current_time_ms().map_err(|err| {
             ProviderError::Credential(format!("OpenAI OAuth refresh failed: {err}"))
         })?;
-        if self.expires > now_ms.saturating_add(openai_oauth::REFRESH_WINDOW_MS) {
+        if !self.credentials.needs_refresh(now_ms) {
             return Ok(());
         }
 
@@ -314,10 +302,8 @@ impl OAuthSession {
     {
         let refreshed = openai_oauth::refresh_oauth_record(
             &self.auth_path,
-            self.access.clone(),
-            self.refresh.clone(),
-            self.expires,
-            Some(self.account_id.clone()),
+            self.credentials.refresh.clone(),
+            self.credentials.account_id.clone(),
             now_ms,
             refresh_tokens,
         )
@@ -328,10 +314,7 @@ impl OAuthSession {
             refreshed.access.expose_secret(),
             Some(&refreshed.account_id),
         )?;
-        self.access = refreshed.access;
-        self.refresh = refreshed.refresh;
-        self.expires = refreshed.expires;
-        self.account_id = refreshed.account_id;
+        self.credentials = refreshed;
         self.generation += 1;
         Ok(())
     }

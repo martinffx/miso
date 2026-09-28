@@ -248,6 +248,32 @@ fn missing_openai_oauth_credentials_produce_setup_instructions() {
 }
 
 #[test]
+fn legacy_oauth_record_missing_account_id_requires_reauth() {
+    // A record stored before `chatgpt_account_id` was tracked loads fine
+    // (auth.json's shape is untouched), but parsing it into the credential
+    // bundle used to build a provider fails with a typed "needs re-auth"
+    // error rather than silently omitting the header downstream.
+    let mut store = AuthStore::default();
+    store.insert(
+        OPENAI_OAUTH_PROVIDER,
+        AuthRecord::OAuth {
+            access: secret("access"),
+            refresh: secret("refresh"),
+            expires: u64::MAX,
+            account_id: None,
+        },
+    );
+    let config = crate::config::Config::default();
+
+    let err = resolve_credentials_for_provider(&config, &store, |_| None).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
+    );
+}
+
+#[test]
 fn missing_openrouter_credentials_produce_setup_instructions() {
     let config = crate::config::Config {
         provider: crate::config::ProviderKind::OpenRouter,
@@ -420,12 +446,12 @@ async fn startup_credential_resolution_refreshes_expiring_oauth_records() {
 
     assert_eq!(
         resolved,
-        ResolvedAuth::OpenAiOAuth {
+        ResolvedAuth::OpenAiOAuth(OAuthCredentials {
             access: secret("new-access"),
             refresh: secret("new-refresh"),
             expires: 3_601_000,
             account_id: "acct-1".to_string(),
-        }
+        })
     );
 }
 
@@ -458,11 +484,11 @@ async fn startup_uses_still_valid_oauth_token_when_refresh_fails() {
 
     assert_eq!(
         resolved,
-        ResolvedAuth::OpenAiOAuth {
+        ResolvedAuth::OpenAiOAuth(OAuthCredentials {
             access: secret("old-access"),
             refresh: secret("old-refresh"),
             expires: 1_200,
             account_id: "acct-1".to_string(),
-        }
+        })
     );
 }

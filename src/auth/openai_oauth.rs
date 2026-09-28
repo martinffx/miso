@@ -1,4 +1,4 @@
-use crate::auth::{AuthError, SecretValue, store_openai_oauth_record};
+use crate::auth::{AuthError, OAuthCredentials, SecretValue, store_openai_oauth_record};
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
@@ -43,14 +43,6 @@ pub struct RefreshTokenResponse {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_in: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RefreshedOAuthRecord {
-    pub access: SecretValue,
-    pub refresh: SecretValue,
-    pub expires: u64,
-    pub account_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -350,13 +342,11 @@ pub fn authorize_and_store<P: AsRef<Path>>(auth_path: P) -> Result<(), AuthError
 
 pub async fn refresh_oauth_record<P, F, Fut>(
     auth_path: P,
-    _access: SecretValue,
     refresh: SecretValue,
-    _expires: u64,
-    account_id: Option<String>,
+    account_id: String,
     now_ms: u64,
     refresh_tokens: F,
-) -> Result<RefreshedOAuthRecord, AuthError>
+) -> Result<OAuthCredentials, AuthError>
 where
     P: AsRef<Path>,
     F: FnOnce(&str) -> Fut,
@@ -379,53 +369,43 @@ where
     // Keep the previously verified account_id during refresh. The token
     // endpoint response is trusted over HTTPS, but we do not re-run JWKS
     // verification here before considering claim-derived account changes.
-    let next_account_id = required_account_id(account_id)?;
+    // `account_id` is already required by this point (parsed once into
+    // `OAuthCredentials` by the caller), so there is nothing left to check.
     store_openai_oauth_record(
         auth_path,
         tokens.access_token.clone(),
         next_refresh.expose_secret().to_string(),
         next_expires,
-        Some(next_account_id.clone()),
+        Some(account_id.clone()),
     )?;
 
-    Ok(RefreshedOAuthRecord {
+    Ok(OAuthCredentials {
         access: SecretValue::from(tokens.access_token),
         refresh: next_refresh,
         expires: next_expires,
-        account_id: next_account_id,
+        account_id,
     })
 }
 
 pub async fn refresh_oauth_record_if_needed<P, F, Fut>(
     auth_path: P,
-    access: SecretValue,
-    refresh: SecretValue,
-    expires: u64,
-    account_id: Option<String>,
+    credentials: OAuthCredentials,
     now_ms: u64,
     refresh_tokens: F,
-) -> Result<RefreshedOAuthRecord, AuthError>
+) -> Result<OAuthCredentials, AuthError>
 where
     P: AsRef<Path>,
     F: FnOnce(&str) -> Fut,
     Fut: Future<Output = Result<RefreshTokenResponse, AuthError>>,
 {
-    if !should_refresh(expires, now_ms) {
-        let account_id = required_account_id(account_id)?;
-        return Ok(RefreshedOAuthRecord {
-            access,
-            refresh,
-            expires,
-            account_id,
-        });
+    if !credentials.needs_refresh(now_ms) {
+        return Ok(credentials);
     }
 
     refresh_oauth_record(
         auth_path,
-        access,
-        refresh,
-        expires,
-        account_id,
+        credentials.refresh,
+        credentials.account_id,
         now_ms,
         refresh_tokens,
     )
@@ -546,7 +526,7 @@ fn extract_account_id_from_claims(claims: serde_json::Value) -> Option<String> {
         })
 }
 
-fn should_refresh(expires: u64, now_ms: u64) -> bool {
+pub(crate) fn should_refresh(expires: u64, now_ms: u64) -> bool {
     expires <= now_ms.saturating_add(REFRESH_WINDOW_MS)
 }
 
