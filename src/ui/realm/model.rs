@@ -2486,13 +2486,11 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn agent_viewport_lines(&self, width: u16, height: u16) -> Vec<ratatui::text::Line<'static>> {
-        match self.latest_session.as_ref() {
-            Some(root) => {
-                self.agents
-                    .viewport_lines(root, &self.theme, self.status_tick, width, height)
-            }
-            None => Vec::new(),
+        if self.latest_session.is_none() {
+            return Vec::new();
         }
+        self.agents
+            .viewport_lines(&self.theme, self.status_tick, width, height)
     }
 
     fn activity_visible(&self) -> bool {
