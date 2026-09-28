@@ -2468,7 +2468,7 @@ async fn handle_scheduler_event(
                 // A checklist and its terminal result must become live together, after saving.
                 let mut candidate = is_todo.then(|| session.clone());
                 let settling = candidate.as_mut().unwrap_or(session);
-                if is_todo && result.status == crate::tool::ToolStatus::Completed {
+                if is_todo && result.status() == crate::tool::ToolStatus::Completed {
                     match crate::agent::todo::TodoUpdate::from_result(&result) {
                         Ok(update) => settling.todos = update.todos,
                         Err(message) => {

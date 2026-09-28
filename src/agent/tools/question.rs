@@ -168,7 +168,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                ToolResult::from_execution(result, true).status,
+                ToolResult::from_execution(result, true).status(),
                 if cancel {
                     ToolStatus::Interrupted
                 } else {

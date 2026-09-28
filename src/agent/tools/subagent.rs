@@ -536,8 +536,8 @@ mod tests {
             let SchedulerEvent::Finished { result, .. } = next(&mut scheduled).await else {
                 panic!("delegation result")
             };
-            assert_eq!(result.status, ToolStatus::Completed);
-            let data = result.output.unwrap().data.unwrap();
+            assert_eq!(result.status(), ToolStatus::Completed);
+            let data = result.output().unwrap().data.clone().unwrap();
             if name == "spawn_agent" {
                 child = Some(Uuid::parse_str(data["agent_id"].as_str().unwrap()).unwrap());
             } else {

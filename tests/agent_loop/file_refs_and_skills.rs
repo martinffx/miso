@@ -277,12 +277,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
                 .collect::<Vec<_>>(),
             ["skill", "read"]
         );
-        let result = user.tool_items()[0]
-            .result()
-            .unwrap()
-            .output
-            .as_ref()
-            .unwrap();
+        let result = user.tool_items()[0].result().unwrap().output().unwrap();
         assert_eq!(result.text, body);
         assert_eq!(result.data.as_ref().unwrap()["arguments"], arguments);
         assert_eq!(
@@ -301,8 +296,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
         provider_tool_items(&stored.turns()[1])[0]
             .result()
             .unwrap()
-            .output
-            .as_ref()
+            .output()
             .unwrap()
             .text,
         "UNIQUE BODY A"
@@ -419,7 +413,7 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
     let tool = provider_tool_items(&stored.turns()[1])[0];
     assert_eq!(tool.status(), ToolItemStatus::Failed);
     assert_eq!(
-        tool.result().unwrap().code.as_deref(),
+        tool.result().unwrap().code(),
         Some("skill_invocation_disabled")
     );
     {
@@ -604,8 +598,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
         user.tool_items()[0]
             .result()
             .unwrap()
-            .output
-            .as_ref()
+            .output()
             .unwrap()
             .text,
         "STEERING INSTRUCTIONS"

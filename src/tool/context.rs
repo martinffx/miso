@@ -274,7 +274,7 @@ mod tests {
         runtime.cancellation.cancel();
         assert!(context.cancellation.check().is_ok());
         let result = ToolResult::from_execution(Ok(ToolOutput::from("committed")), true);
-        assert_eq!(result.status, ToolStatus::Completed);
+        assert_eq!(result.status(), ToolStatus::Completed);
     }
 
     #[tokio::test]

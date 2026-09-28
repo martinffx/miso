@@ -380,7 +380,7 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
         let tools = provider_tool_items(&finished.turns()[1]);
         assert_eq!(tools[1].status(), ToolItemStatus::Denied);
         assert_eq!(
-            tools[4].result().unwrap().code.as_deref(),
+            tools[4].result().unwrap().code(),
             Some("runtime_validation")
         );
         let mut executed = executions.lock().unwrap().clone();
@@ -448,14 +448,9 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
     let Turn::User(user) = &first.turns()[0] else {
         panic!("expected user");
     };
-    let before = user.tool_items()[0]
-        .result()
-        .unwrap()
-        .output
-        .as_ref()
-        .unwrap();
+    let before = user.tool_items()[0].result().unwrap().output().unwrap();
     let tools = provider_tool_items(&first.turns()[1]);
-    let after = tools[1].result().unwrap().output.as_ref().unwrap();
+    let after = tools[1].result().unwrap().output().unwrap();
     assert_eq!(before.text, "1: before");
     assert_eq!(after.text, "1: after");
     assert!(before.source_sha256.is_some());
@@ -476,12 +471,7 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
         panic!("expected user");
     };
     assert_eq!(
-        user.tool_items()[0]
-            .result()
-            .unwrap()
-            .output
-            .as_ref()
-            .unwrap(),
+        user.tool_items()[0].result().unwrap().output().unwrap(),
         after
     );
     assert_eq!(store.read(second.id()).unwrap().session, second);

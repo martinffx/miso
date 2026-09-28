@@ -144,7 +144,7 @@ fn todo_history_shows_acknowledgements_and_errors_without_checklist_bodies() {
             )
             .unwrap();
         session.start_provider_tool_item(id).unwrap();
-        let expected = if result.status == crate::tool::ToolStatus::Completed {
+        let expected = if result.status() == crate::tool::ToolStatus::Completed {
             "Checklist updated"
         } else {
             "invalid_arguments"
@@ -1843,7 +1843,7 @@ fn question_history(result: Result<serde_json::Value, crate::tool::ToolError>) -
         }),
         true,
     );
-    let status = match common.status {
+    let status = match common.status() {
         crate::tool::ToolStatus::Completed => ToolItemStatus::Completed,
         crate::tool::ToolStatus::Interrupted => ToolItemStatus::Interrupted,
         _ => ToolItemStatus::Failed,

@@ -189,19 +189,9 @@ async fn todo_provider_context_tracks_replacement_invalid_input_and_clearing() {
         .iter()
         .flat_map(provider_tool_items)
         .collect();
+    assert_eq!(tools[1].result().unwrap().code(), Some("invalid_arguments"));
     assert_eq!(
-        tools[1].result().unwrap().code.as_deref(),
-        Some("invalid_arguments")
-    );
-    assert_eq!(
-        tools[0]
-            .result()
-            .unwrap()
-            .output
-            .as_ref()
-            .unwrap()
-            .data
-            .as_deref(),
+        tools[0].result().unwrap().output().unwrap().data.as_deref(),
         Some(&accepted)
     );
     agent.shutdown().await;

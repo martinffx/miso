@@ -346,8 +346,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     assert_eq!(
         tool.result()
             .unwrap()
-            .output
-            .as_ref()
+            .output()
             .unwrap()
             .data
             .as_ref()
@@ -483,8 +482,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         tools[1]
             .result()
             .unwrap()
-            .output
-            .as_ref()
+            .output()
             .unwrap()
             .data
             .as_ref()
@@ -507,7 +505,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         })
         .collect::<Vec<_>>();
     assert_eq!(outputs, ["call_first", "call_valid"]);
-    let result = tools[1].result().unwrap().output.as_ref().unwrap();
+    let result = tools[1].result().unwrap().output().unwrap();
     let data = result.data.as_ref().unwrap();
     assert_eq!(data["stderr"], "shell-error");
     assert_eq!(data["exit_code"], 7);
@@ -833,7 +831,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
             .result()
             .unwrap();
         assert_eq!(
-            result.status,
+            result.status(),
             if status == ToolItemStatus::Running {
                 miso::tool::ToolStatus::Interrupted
             } else {
@@ -951,8 +949,7 @@ async fn shell_batch_continues_once_after_denial_failure_and_gated_success_settl
     let failed = tools[1]
         .result()
         .unwrap()
-        .output
-        .as_ref()
+        .output()
         .unwrap()
         .data
         .as_ref()
@@ -1077,7 +1074,7 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     let tool = &provider_tool_items(&session.turns()[1])[0];
     assert_eq!(tool.status(), ToolItemStatus::Denied);
     assert_eq!(
-        tool.result().unwrap().status,
+        tool.result().unwrap().status(),
         miso::tool::ToolStatus::Denied
     );
     assert!(!marker.exists());
@@ -1200,8 +1197,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     let output = provider_tool_items(&session.turns()[1])[0]
         .result()
         .unwrap()
-        .output
-        .as_ref()
+        .output()
         .unwrap()
         .data
         .as_ref()
@@ -1342,10 +1338,7 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     );
     assert_eq!(tools[0].output(), Some("1: original"));
     assert_eq!(tools[3].status(), ToolItemStatus::Failed);
-    assert_eq!(
-        tools[3].result().unwrap().code.as_deref(),
-        Some("outside_workspace")
-    );
+    assert_eq!(tools[3].result().unwrap().code(), Some("outside_workspace"));
     assert!(matches!(
         observations.prompts.lock().unwrap()[1].as_slice(),
         [

@@ -179,9 +179,9 @@ mod tests {
                     )
                     .await;
                     let allowed = if user { user_allowed } else { !model_disabled };
-                    assert_eq!(result.status == ToolStatus::Completed, allowed);
+                    assert_eq!(result.status() == ToolStatus::Completed, allowed);
                     if allowed {
-                        let output = result.output.unwrap();
+                        let output = result.output().unwrap().clone();
                         assert_eq!(output.text, "Original body\n");
                         assert_eq!(
                             output.data.as_ref().unwrap()["arguments"],
@@ -192,7 +192,7 @@ mod tests {
                             Some(format!("{:x}", Sha256::digest(b"Original body\n")))
                         );
                     } else {
-                        assert_eq!(result.code.as_deref(), Some("skill_invocation_disabled"));
+                        assert_eq!(result.code(), Some("skill_invocation_disabled"));
                     }
                 }
             }
@@ -245,7 +245,7 @@ mod tests {
                 &ToolLimits::default(),
             );
             let result = run(tool, args, false).await;
-            assert_eq!(result.status, ToolStatus::Failed);
+            assert_eq!(result.status(), ToolStatus::Failed);
         }
         let root = tempdir().unwrap();
         let (_, file) = setup(root.path(), "", &ToolLimits::default());
@@ -262,7 +262,7 @@ mod tests {
             true,
         )
         .await;
-        assert_eq!(result.code.as_deref(), Some("invalid_skill"));
+        assert_eq!(result.code(), Some("invalid_skill"));
     }
 
     #[tokio::test]
@@ -285,7 +285,7 @@ mod tests {
                 fs::remove_file(file).unwrap();
             }
             let result = run(tool, json!({"name":"review"}), false).await;
-            assert_eq!(result.code.as_deref(), Some(code));
+            assert_eq!(result.code(), Some(code));
         }
     }
 

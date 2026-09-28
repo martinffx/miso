@@ -372,10 +372,7 @@ fn projected_skill_output(
     if tool.kind() != ToolKind::Skill || tool.status != ToolItemStatus::Completed {
         return original;
     }
-    let Some(result) = tool.result() else {
-        return original;
-    };
-    let Some(output) = result.output.as_ref() else {
+    let Some(crate::tool::ToolResult::Completed { output }) = tool.result() else {
         return original;
     };
     let Some(data) = output.data.as_ref() else {
@@ -395,10 +392,13 @@ fn projected_skill_output(
     if bodies.insert(identity, hash.clone()).as_ref() != Some(hash) {
         return original;
     }
-    let mut reference = result.clone();
-    reference.output.as_mut().unwrap().text =
+    let mut reference_output = output.clone();
+    reference_output.text =
         "Use the previously loaded instructions for this skill; the body is unchanged.".into();
-    reference.model_content()
+    crate::tool::ToolResult::Completed {
+        output: reference_output,
+    }
+    .model_content()
 }
 
 fn prompt_tool_item_text(tool: &ToolItem, limits: &ToolLimits) -> Option<String> {

@@ -126,8 +126,7 @@ async fn question_queues_correlates_and_continues_after_durable_answers() {
             .unwrap()
             .result()
             .unwrap()
-            .output
-            .as_ref()
+            .output()
             .unwrap()
             .data
             .as_deref()
@@ -321,8 +320,7 @@ async fn question_persistence_retries_before_acknowledging_and_continuing_once()
             .unwrap()
             .result()
             .unwrap()
-            .output
-            .as_ref()
+            .output()
             .unwrap()
             .data
             .as_deref(),
@@ -692,10 +690,7 @@ async fn question_respects_common_argument_limits() {
         .flat_map(provider_tool_items)
         .find(|tool| tool.name() == "question")
         .unwrap();
-    assert_eq!(
-        tool.result().unwrap().code.as_deref(),
-        Some("invalid_arguments")
-    );
+    assert_eq!(tool.result().unwrap().code(), Some("invalid_arguments"));
     agent.shutdown().await;
 }
 
@@ -869,8 +864,7 @@ async fn question_complete_results_continue_once_and_replay_without_registration
             .unwrap()
             .result()
             .unwrap()
-            .output
-            .as_ref()
+            .output()
             .unwrap();
         assert!(output.text.is_empty());
         assert_eq!(output.data.as_deref(), Some(&expected));

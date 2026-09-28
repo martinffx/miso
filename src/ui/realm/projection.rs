@@ -255,7 +255,7 @@ impl SkillFields {
         let input: serde_json::Value = serde_json::from_str(&tool.input).unwrap_or_default();
         let data = tool
             .result()
-            .and_then(|r| r.output.as_ref())
+            .and_then(|r| r.output())
             .and_then(|o| o.data.as_deref());
         let field = |key| {
             data.and_then(|v| v.get(key))
@@ -475,18 +475,16 @@ fn project_assistant_item_block(
                         None
                     } else {
                         match tool_kind {
-                            ToolKind::Todo => tool.result().map(|result| match result.status {
-                                crate::tool::ToolStatus::Completed => result
-                                    .output
-                                    .as_ref()
-                                    .map(|output| output.text.clone())
-                                    .unwrap_or_default(),
-                                crate::tool::ToolStatus::Failed
-                                | crate::tool::ToolStatus::Denied => result.model_content(),
-                                crate::tool::ToolStatus::Cancelled => {
+                            ToolKind::Todo => tool.result().map(|result| match result {
+                                crate::tool::ToolResult::Completed { output } => {
+                                    output.text.clone()
+                                }
+                                crate::tool::ToolResult::Failed { .. }
+                                | crate::tool::ToolResult::Denied { .. } => result.model_content(),
+                                crate::tool::ToolResult::Cancelled { .. } => {
                                     "Checklist update cancelled.".into()
                                 }
-                                crate::tool::ToolStatus::Interrupted => {
+                                crate::tool::ToolResult::Interrupted { .. } => {
                                     "Checklist update interrupted.".into()
                                 }
                             }),
@@ -526,7 +524,7 @@ impl QuestionPayload {
         request.validate_structure().ok()?;
         let result = tool.result();
         let batch = if tool.status == ToolItemStatus::Completed {
-            let data = result?.output.as_ref()?.data.as_deref()?;
+            let data = result?.output()?.data.as_deref()?;
             Some(serde_json::from_value::<QuestionResult>(data.clone()).ok()?)
         } else {
             None
@@ -571,8 +569,7 @@ fn question_body(tool: &crate::agent::types::ToolItem) -> Option<Vec<RenderedCon
 /// instead of inline at the point where the summary line is built.
 fn parsed_shell_result(result: &crate::tool::ToolResult) -> Option<ShellResult> {
     result
-        .output
-        .as_ref()
+        .output()
         .and_then(|output| output.data.as_ref())
         .and_then(|data| serde_json::from_value::<ShellResult>((**data).clone()).ok())
 }

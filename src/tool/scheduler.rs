@@ -482,7 +482,7 @@ impl Scheduler {
         };
         self.ready.retain(|id| *id != completion.item_id);
         let mut result = completion.result;
-        if !state.admitted.load(Ordering::Acquire) && result.status == ToolStatus::Completed {
+        if !state.admitted.load(Ordering::Acquire) && result.status() == ToolStatus::Completed {
             result = shared_failure(
                 ToolError::failure(
                     "protocol_error",

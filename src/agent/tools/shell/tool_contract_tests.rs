@@ -42,8 +42,8 @@ async fn completed_nonzero_exit_keeps_structured_process_facts() {
     assert_eq!(gate.request.arguments["timeout_ms"], 120000);
     gate.decision.send(Ok(())).unwrap();
     let result = ToolResult::from_execution(task.await.unwrap(), true);
-    assert_eq!(result.status, ToolStatus::Completed);
-    let data = result.output.unwrap().data.unwrap();
+    assert_eq!(result.status(), ToolStatus::Completed);
+    let data = result.output().unwrap().data.clone().unwrap();
     assert_eq!(data["exit_code"], 7);
     assert_eq!(data["stdout"], "out");
     assert_eq!(data["stderr"], "err");
@@ -74,8 +74,11 @@ async fn cancellation_keeps_partial_output_and_structured_progress() {
     assert!(progress.data.is_some());
     runtime.cancellation.cancel();
     let result = ToolResult::from_execution(task.await.unwrap(), true);
-    assert_eq!(result.status, ToolStatus::Interrupted);
-    assert_eq!(result.output.unwrap().data.unwrap()["stdout"], "partial");
+    assert_eq!(result.status(), ToolStatus::Interrupted);
+    assert_eq!(
+        result.output().unwrap().data.clone().unwrap()["stdout"],
+        "partial"
+    );
 }
 #[cfg(unix)]
 #[tokio::test]

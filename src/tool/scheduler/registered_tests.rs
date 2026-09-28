@@ -99,7 +99,7 @@ async fn shared_capacity_limits_and_cancellation_wake_other_schedulers() {
             };
             assert!(second.acknowledge_started(item_id));
             assert!(
-                matches!(event(&mut second).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Completed)
+                matches!(event(&mut second).await, SchedulerEvent::Finished { result, .. } if result.status() == ToolStatus::Completed)
             );
         };
         tokio::join!(drain, resume);
@@ -137,7 +137,7 @@ async fn shared_resources_exclude_matches_but_not_approval_waiters() {
                 result,
                 ..
             } => {
-                assert_eq!(result.status, ToolStatus::Completed);
+                assert_eq!(result.status(), ToolStatus::Completed);
                 break;
             }
             _ => {}
@@ -146,7 +146,7 @@ async fn shared_resources_exclude_matches_but_not_approval_waiters() {
     second.cancel();
     while let Some(event) = second.next_event().await {
         if let SchedulerEvent::Finished { result, .. } = event {
-            assert_eq!(result.status, ToolStatus::Cancelled);
+            assert_eq!(result.status(), ToolStatus::Cancelled);
         }
     }
     first.cancel();
@@ -274,7 +274,7 @@ async fn dropping_scheduler_releases_admission_after_task_cleanup() {
     };
     second.acknowledge_started(item_id);
     assert!(
-        matches!(event(&mut second).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Completed)
+        matches!(event(&mut second).await, SchedulerEvent::Finished { result, .. } if result.status() == ToolStatus::Completed)
     );
     let state = admission.state.lock().unwrap();
     assert!(state.active.is_empty() && state.waiting.is_empty());
@@ -365,7 +365,7 @@ async fn dropped_scheduler_keeps_blocking_commit_reserved_until_cleanup() {
     };
     second.acknowledge_started(item_id);
     assert!(
-        matches!(event(&mut second).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Completed)
+        matches!(event(&mut second).await, SchedulerEvent::Finished { result, .. } if result.status() == ToolStatus::Completed)
     );
     let state = admission.state.lock().unwrap();
     assert!(state.active.is_empty() && state.waiting.is_empty());
@@ -444,7 +444,7 @@ async fn configured_single_slot_signals_settle_every_invocation() {
             SchedulerEvent::Finished {
                 item_id, result, ..
             } => {
-                assert_eq!(result.status, ToolStatus::Completed);
+                assert_eq!(result.status(), ToolStatus::Completed);
                 assert!(finished.insert(item_id));
             }
             _ => {}
@@ -489,7 +489,7 @@ async fn approval_waiters_reserve_neither_capacity_nor_same_target() {
     );
     assert!(s.acknowledge_started(id));
     assert!(
-        matches!(event(&mut s).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Completed)
+        matches!(event(&mut s).await, SchedulerEvent::Finished { result, .. } if result.status() == ToolStatus::Completed)
     );
     let approved = ids.remove(0);
     assert!(s.release_approval(approved, true));
@@ -498,14 +498,14 @@ async fn approval_waiters_reserve_neither_capacity_nor_same_target() {
     );
     assert!(s.acknowledge_started(approved));
     assert!(
-        matches!(event(&mut s).await, SchedulerEvent::Finished { item_id, result, .. } if item_id == approved && result.status == ToolStatus::Completed)
+        matches!(event(&mut s).await, SchedulerEvent::Finished { item_id, result, .. } if item_id == approved && result.status() == ToolStatus::Completed)
     );
     for id in ids {
         assert!(s.release_approval(id, false));
     }
     for _ in 0..5 {
         assert!(
-            matches!(event(&mut s).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Denied)
+            matches!(event(&mut s).await, SchedulerEvent::Finished { result, .. } if result.status() == ToolStatus::Denied)
         );
     }
     assert!(s.is_idle());
@@ -542,9 +542,9 @@ async fn active_resource_excludes_only_matching_calls_and_cancellation_drains() 
             sequence, result, ..
         } = event
         {
-            statuses.push((sequence, result.status));
+            statuses.push((sequence, result.status()));
             if sequence == 0 {
-                assert_eq!(result.output.unwrap().text, "partial");
+                assert_eq!(result.output().unwrap().text, "partial");
             }
         }
     }
@@ -584,10 +584,10 @@ async fn panics_and_protocol_failures_release_capacity_and_settle_once() {
     }
     settled.sort_by_key(|v| v.0);
     assert_eq!(settled.len(), 4);
-    assert_eq!(settled[0].1.status, ToolStatus::Failed);
-    assert_eq!(settled[1].1.status, ToolStatus::Failed);
-    assert_eq!(settled[2].1.code.as_deref(), Some("protocol_error"));
-    assert_eq!(settled[3].1.status, ToolStatus::Completed);
+    assert_eq!(settled[0].1.status(), ToolStatus::Failed);
+    assert_eq!(settled[1].1.status(), ToolStatus::Failed);
+    assert_eq!(settled[2].1.code(), Some("protocol_error"));
+    assert_eq!(settled[3].1.status(), ToolStatus::Completed);
     assert!(s.is_idle());
 }
 
@@ -632,14 +632,14 @@ async fn registered_write_and_edit_aliases_share_exclusion() {
     );
     assert!(s.acknowledge_started(first));
     assert!(
-        matches!(event(&mut s).await, SchedulerEvent::Finished { item_id, result, .. } if item_id == first && result.status == ToolStatus::Completed)
+        matches!(event(&mut s).await, SchedulerEvent::Finished { item_id, result, .. } if item_id == first && result.status() == ToolStatus::Completed)
     );
     assert!(
         matches!(event(&mut s).await, SchedulerEvent::Started { item_id, .. } if item_id == second)
     );
     assert!(s.acknowledge_started(second));
     assert!(
-        matches!(event(&mut s).await, SchedulerEvent::Finished { item_id, result, .. } if item_id == second && result.status == ToolStatus::Completed)
+        matches!(event(&mut s).await, SchedulerEvent::Finished { item_id, result, .. } if item_id == second && result.status() == ToolStatus::Completed)
     );
     assert_eq!(
         std::fs::read_to_string(root.path().join("target")).unwrap(),
@@ -699,9 +699,9 @@ async fn user_reads_share_shell_capacity_and_take_priority_without_preemption() 
             SchedulerEvent::Finished {
                 sequence, result, ..
             } => {
-                assert_eq!(result.status, ToolStatus::Completed);
+                assert_eq!(result.status(), ToolStatus::Completed);
                 if sequence == 2 {
-                    let output = result.output.unwrap();
+                    let output = result.output().unwrap();
                     assert!(output.text.contains("fresh"));
                     assert!(output.source_sha256.is_some());
                 }
@@ -735,7 +735,7 @@ async fn provider_cancellation_preserves_running_user_work_and_scheduler_reuse()
             sequence, result, ..
         } = event(&mut s).await
         {
-            settled.push((sequence, result.status));
+            settled.push((sequence, result.status()));
         }
     }
     settled.sort_by_key(|entry| entry.0);
@@ -760,7 +760,7 @@ async fn provider_cancellation_preserves_running_user_work_and_scheduler_reuse()
                 result,
                 ..
             } => {
-                assert_eq!(result.status, ToolStatus::Completed);
+                assert_eq!(result.status(), ToolStatus::Completed);
                 break;
             }
             _ => {}
@@ -773,7 +773,7 @@ async fn provider_cancellation_preserves_running_user_work_and_scheduler_reuse()
         } = event(&mut s).await
         {
             assert_eq!(sequence, 0);
-            assert_eq!(result.status, ToolStatus::Interrupted);
+            assert_eq!(result.status(), ToolStatus::Interrupted);
             break;
         }
     }
@@ -803,7 +803,7 @@ async fn aborted_task_settles_its_identity_and_releases_capacity() {
         } = event(&mut s).await
         {
             assert_eq!((item_id, sequence), (id, 3));
-            assert_eq!(result.status, ToolStatus::Failed);
+            assert_eq!(result.status(), ToolStatus::Failed);
             break;
         }
     }
@@ -829,7 +829,7 @@ async fn cancellation_before_checkpoint_prevents_action_and_settles_once() {
             SchedulerEvent::Finished {
                 sequence, result, ..
             } => {
-                assert_eq!(result.status, ToolStatus::Cancelled);
+                assert_eq!(result.status(), ToolStatus::Cancelled);
                 settled.push(sequence);
             }
             SchedulerEvent::Started { .. } => panic!("cancelled work must not start"),
@@ -855,11 +855,11 @@ async fn ready_calls_bypass_earlier_calls_that_have_not_reached_the_gate() {
     );
     assert!(s.acknowledge_started(id));
     assert!(
-        matches!(event(&mut s).await, SchedulerEvent::Finished { sequence:1, result, .. } if result.status == ToolStatus::Completed)
+        matches!(event(&mut s).await, SchedulerEvent::Finished { sequence:1, result, .. } if result.status() == ToolStatus::Completed)
     );
     s.cancel();
     assert!(
-        matches!(event(&mut s).await, SchedulerEvent::Finished { sequence:0, result, .. } if result.status == ToolStatus::Cancelled)
+        matches!(event(&mut s).await, SchedulerEvent::Finished { sequence:0, result, .. } if result.status() == ToolStatus::Cancelled)
     );
     assert!(s.is_idle());
 }
@@ -940,7 +940,7 @@ async fn cancellation_drains_committing_registered_tools_and_keeps_success() {
             panic!("expected completion")
         };
         assert_eq!(
-            result.status,
+            result.status(),
             if committing {
                 ToolStatus::Completed
             } else {
@@ -948,7 +948,7 @@ async fn cancellation_drains_committing_registered_tools_and_keeps_success() {
             }
         );
         if committing {
-            assert_eq!(result.output.unwrap().text, "committed result");
+            assert_eq!(result.output().unwrap().text, "committed result");
         }
         assert!(s.is_idle());
         assert_eq!(s.next_event().await, None);
@@ -957,7 +957,7 @@ async fn cancellation_drains_committing_registered_tools_and_keeps_success() {
         };
         waiting.acknowledge_started(item_id);
         assert!(
-            matches!(event(&mut waiting).await, SchedulerEvent::Finished { result, .. } if result.status == ToolStatus::Completed)
+            matches!(event(&mut waiting).await, SchedulerEvent::Finished { result, .. } if result.status() == ToolStatus::Completed)
         );
     }
 }

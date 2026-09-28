@@ -480,27 +480,15 @@ impl ToolItem {
             ToolItemStatus::Cancelled => Some(ToolStatus::Cancelled),
             ToolItemStatus::Interrupted => Some(ToolStatus::Interrupted),
         };
+        // `ToolResult` is an outcome enum: each variant can only carry the
+        // fields that are actually valid for it (miso-0ff.20), so the only
+        // thing left to check here is that the terminal status the tool
+        // item claims agrees with the variant its result actually is. The
+        // old field-combination re-check (output/code/message agreeing with
+        // status) is now enforced by the type itself and can't drift.
         match (expected, &self.output) {
             (None, None) => {}
-            (Some(expected), Some(result)) => {
-                let valid_fields = match result.status {
-                    ToolStatus::Completed => {
-                        result.output.is_some() && result.code.is_none() && result.message.is_none()
-                    }
-                    ToolStatus::Failed => {
-                        result.output.is_none() && result.code.is_some() && result.message.is_some()
-                    }
-                    ToolStatus::Denied => {
-                        result.output.is_none() && result.code.is_none() && result.message.is_some()
-                    }
-                    ToolStatus::Cancelled | ToolStatus::Interrupted => {
-                        result.code.is_none() && result.message.is_none()
-                    }
-                };
-                if result.status != expected || !valid_fields {
-                    return Err(SessionValidationError::InvalidToolLifecycle);
-                }
-            }
+            (Some(expected), Some(result)) if result.status() == expected => {}
             _ => return Err(SessionValidationError::InvalidToolLifecycle),
         }
         Ok(())
@@ -548,10 +536,9 @@ impl ToolItem {
     pub fn output(&self) -> Option<&str> {
         self.output.as_ref().and_then(|result| {
             result
-                .output
-                .as_ref()
+                .output()
                 .map(|output| output.text.as_str())
-                .or(result.message.as_deref())
+                .or(result.message())
         })
     }
 }
@@ -1511,7 +1498,7 @@ impl Session {
         if !tool.status.is_open() {
             return Err(ToolItemUpdateError::TerminalToolItem);
         }
-        let allowed = match result.status {
+        let allowed = match result.status() {
             ToolStatus::Completed | ToolStatus::Interrupted => {
                 tool.status == ToolItemStatus::Running
             }
@@ -1525,7 +1512,7 @@ impl Session {
             return Err(ToolItemUpdateError::InvalidToolStatus);
         }
         let mut settled = tool.clone();
-        settled.status = match result.status {
+        settled.status = match result.status() {
             ToolStatus::Completed => ToolItemStatus::Completed,
             ToolStatus::Failed => ToolItemStatus::Failed,
             ToolStatus::Denied => ToolItemStatus::Denied,
@@ -1533,8 +1520,7 @@ impl Session {
             ToolStatus::Interrupted => ToolItemStatus::Interrupted,
         };
         settled.source_sha256 = result
-            .output
-            .as_ref()
+            .output()
             .and_then(|output| output.source_sha256.clone());
         settled.output = Some(result);
         settled

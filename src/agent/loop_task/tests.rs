@@ -547,7 +547,7 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
     ];
     for (index, result) in cases.into_iter().enumerate() {
         let id = running_todo(&mut session, &format!("call_{index}"));
-        if result.status == crate::tool::ToolStatus::Cancelled {
+        if result.status() == crate::tool::ToolStatus::Cancelled {
             // Cancellation before admission has a pending Tool Item.
             for turn in &mut session.turns {
                 if let Turn::Assistant(assistant) = turn {
@@ -572,8 +572,7 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
                     .unwrap()
                     .result()
                     .unwrap()
-                    .code
-                    .as_deref(),
+                    .code(),
                 Some("protocol_error")
             );
         }
@@ -623,8 +622,7 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
             .unwrap()
             .result()
             .unwrap()
-            .output
-            .as_ref()
+            .output()
             .unwrap()
             .data
             .as_deref(),
@@ -1008,7 +1006,7 @@ async fn failed_running_checkpoint_never_releases_the_registered_execution_gate(
     scheduler.cancel();
     while let Some(event) = scheduler.next_event().await {
         if let SchedulerEvent::Finished { result, .. } = event {
-            assert_eq!(result.status, crate::tool::ToolStatus::Cancelled);
+            assert_eq!(result.status(), crate::tool::ToolStatus::Cancelled);
         }
     }
     assert!(!workspace.path().join("marker").exists());
@@ -1453,7 +1451,7 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
                 .unwrap()
                 .result()
                 .unwrap()
-                .status,
+                .status(),
             crate::tool::ToolStatus::Cancelled
         ));
         assert!(
@@ -1542,10 +1540,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     assert!(matches!(
         &late_success,
         Some(SchedulerEvent::Finished {
-            result: crate::tool::ToolResult {
-                status: crate::tool::ToolStatus::Completed,
-                ..
-            },
+            result: crate::tool::ToolResult::Completed { .. },
             ..
         })
     ));

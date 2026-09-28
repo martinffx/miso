@@ -2,9 +2,7 @@ use crate::agent::file_reference::{ParsedFileReference, parse_file_references_wi
 use crate::agent::protocol::{PreparationFailure as ProtocolFailure, PreparationFailureReason};
 use crate::agent::types::{ItemId, ToolItem, ToolItemStatus, TurnId, UserTurn};
 use crate::config::ToolLimits;
-use crate::tool::{
-    ReadArguments, ToolInvocation, ToolOutput, ToolRegistry, ToolResult, ToolStatus,
-};
+use crate::tool::{ReadArguments, ToolInvocation, ToolOutput, ToolRegistry, ToolResult};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -210,29 +208,25 @@ impl MaterializationCoordinator {
         result: ToolResult,
     ) -> Option<MaterializationOutcome> {
         let pending = self.in_flight.remove(&item_id)?;
-        match result.status {
-            ToolStatus::Completed => {
-                if let Some(output) = result.output {
-                    self.settled.push(SettledLoad { pending, output });
-                } else {
-                    self.failures.push(OrderedFailure {
-                        sequence: pending.sequence,
-                        failure: ProtocolFailure {
-                            token: pending.token,
-                            reason: failure_reason(pending.kind.label(), ""),
-                        },
-                    });
-                }
+        match result {
+            ToolResult::Completed { output } => {
+                self.settled.push(SettledLoad { pending, output });
             }
-            ToolStatus::Cancelled | ToolStatus::Interrupted => self.cancelled = true,
-            _ => self.failures.push(OrderedFailure {
+            ToolResult::Cancelled { .. } | ToolResult::Interrupted { .. } => {
+                self.cancelled = true;
+            }
+            ToolResult::Failed { code, .. } => self.failures.push(OrderedFailure {
                 sequence: pending.sequence,
                 failure: ProtocolFailure {
                     token: pending.token,
-                    reason: failure_reason(
-                        pending.kind.label(),
-                        result.code.as_deref().unwrap_or(""),
-                    ),
+                    reason: failure_reason(pending.kind.label(), &code),
+                },
+            }),
+            ToolResult::Denied { .. } => self.failures.push(OrderedFailure {
+                sequence: pending.sequence,
+                failure: ProtocolFailure {
+                    token: pending.token,
+                    reason: failure_reason(pending.kind.label(), ""),
                 },
             }),
         }

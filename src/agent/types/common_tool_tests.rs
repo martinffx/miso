@@ -46,9 +46,6 @@ fn generic_settlement_rejects_invalid_transitions_and_payloads_atomically() {
     assert_eq!(session, before);
     session.start_provider_tool_item(id).unwrap();
     let before = session.clone();
-    let mut result = ToolResult::from_execution(Ok("done".into()), true);
-    result.output = None;
-    assert!(session.settle_provider_tool(id, result).is_err());
     assert!(
         session
             .settle_provider_tool(
@@ -98,47 +95,14 @@ fn malformed_approval_facts_are_rejected() {
     }
 }
 
-#[test]
-fn contradictory_terminal_result_fields_are_rejected_atomically() {
-    for status in [
-        crate::tool::ToolStatus::Completed,
-        crate::tool::ToolStatus::Failed,
-        crate::tool::ToolStatus::Denied,
-        crate::tool::ToolStatus::Cancelled,
-        crate::tool::ToolStatus::Interrupted,
-    ] {
-        let mut session = Session::default();
-        session.start_assistant_turn();
-        let id = session
-            .append_provider_tool_call("p", "c", "runtime", "{}")
-            .unwrap();
-        let mut request = GateRequest::new(json!({}));
-        request.approval = Some(ToolApproval {
-            title: "approve".into(),
-            details: json!({}),
-        });
-        session.prepare_provider_tool(id, request).unwrap();
-        if !matches!(
-            status,
-            crate::tool::ToolStatus::Denied | crate::tool::ToolStatus::Cancelled
-        ) {
-            session.approve_provider_tool(id).unwrap();
-            session.start_provider_tool_item(id).unwrap();
-        }
-        let before = session.clone();
-        let result = ToolResult {
-            status,
-            output: Some("misleading success".into()),
-            code: Some("failure".into()),
-            message: Some("failed".into()),
-        };
-        assert!(
-            session.settle_provider_tool(id, result).is_err(),
-            "{status:?}"
-        );
-        assert_eq!(session, before);
-    }
-}
+// `contradictory_terminal_result_fields_are_rejected_atomically` used to
+// construct a `ToolResult { status, output, code, message }` with a status
+// that disagreed with its output/code/message combination and assert that
+// `settle_provider_tool` rejected it. `ToolResult` becoming an outcome enum
+// (miso-0ff.20) makes that combination impossible to construct in the first
+// place — there is no longer a struct literal with independently settable
+// fields. The equivalent coverage now lives at the parse boundary:
+// `tool::protocol::tests::malformed_raw_shapes_are_rejected_at_the_parse_boundary`.
 
 #[test]
 fn tool_records_require_the_new_format_even_when_unfinished() {

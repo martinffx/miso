@@ -147,10 +147,7 @@ async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan
     assert_eq!(tools.len(), 8);
     assert_eq!(tools[0].status(), ToolItemStatus::Pending);
     assert_eq!(tools[1].status(), ToolItemStatus::Failed);
-    assert_eq!(
-        tools[1].result().unwrap().code.as_deref(),
-        Some("unknown_tool")
-    );
+    assert_eq!(tools[1].result().unwrap().code(), Some("unknown_tool"));
     assert_eq!(tools[2].status(), ToolItemStatus::Failed);
     assert_eq!(tools[3].status(), ToolItemStatus::Failed);
     assert_eq!(tools[4].status(), ToolItemStatus::Failed);

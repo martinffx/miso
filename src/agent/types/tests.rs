@@ -1600,7 +1600,7 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
                 .unwrap()
                 .result()
                 .unwrap()
-                .status,
+                .status(),
             if running {
                 crate::tool::ToolStatus::Interrupted
             } else {
