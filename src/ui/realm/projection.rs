@@ -1298,7 +1298,7 @@ pub(crate) fn render_session_content(
                     let lines =
                         prepend_blank_lines(lines, block_separator_count, Style::default(), width);
 
-                    match assistant.status {
+                    match assistant.status() {
                         TurnStatus::Finalized | TurnStatus::Interrupted => {
                             let stable_until = if stable_prefix_open {
                                 Some(rendered.lines.len() + lines.len())
@@ -1362,7 +1362,7 @@ pub(crate) fn render_session_content(
                 }
 
                 if matches!(
-                    assistant.status,
+                    assistant.status(),
                     TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
                 ) && assistant.items.iter().any(
                     |item| matches!(item, Item::Response(response) if response.text.is_empty()),

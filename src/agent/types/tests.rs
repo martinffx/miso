@@ -48,10 +48,8 @@ fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
     Turn::Assistant(AssistantTurn {
         id: Uuid::new_v4(),
         started_at,
-        ended_at: matches!(status, TurnStatus::Finalized | TurnStatus::Interrupted)
-            .then_some(started_at),
         items,
-        status,
+        status: status.at(started_at),
     })
 }
 
@@ -265,9 +263,10 @@ fn session_serde_omits_runtime_settings() {
             Turn::Assistant(AssistantTurn {
                 id: Uuid::new_v4(),
                 started_at: base,
-                ended_at: Some(base + Duration::seconds(1)),
                 items: vec![response_item("world")],
-                status: TurnStatus::Finalized,
+                status: AssistantTurnStatus::Finalized {
+                    ended_at: base + Duration::seconds(1),
+                },
             }),
         ],
         settings: CallSettings::with_model("openai/gpt-5.5"),
@@ -923,6 +922,43 @@ fn validate_accepts_denial_for_any_tool() {
     assert!(session.validate().is_ok());
 }
 
+/// A raw assistant-turn shape whose `status` disagrees with whether
+/// `ended_at` is set is rejected at the parse boundary instead of loading
+/// successfully and only failing later when `Session::validate()` happens to
+/// run. This is the type-level replacement for the runtime "assistant turn
+/// status and ended_at do not agree" check `Session::validate()` used to
+/// perform (miso-0ff.21).
+#[test]
+fn malformed_assistant_turn_raw_shapes_are_rejected_at_the_parse_boundary() {
+    let base = serde_json::json!({
+        "id": Uuid::new_v4(),
+        "started_at": Utc::now(),
+        "items": [],
+    });
+    let malformed = ["Streaming", "AwaitingToolResponse"]
+        .into_iter()
+        .map(|status| {
+            let mut raw = base.clone();
+            raw["status"] = serde_json::json!(status);
+            raw["ended_at"] = serde_json::json!(Utc::now());
+            raw
+        })
+        .chain(["Finalized", "Interrupted"].into_iter().map(|status| {
+            let mut raw = base.clone();
+            raw["status"] = serde_json::json!(status);
+            raw["ended_at"] = serde_json::Value::Null;
+            raw
+        }));
+    for raw in malformed {
+        let error = serde_json::from_value::<AssistantTurn>(raw.clone())
+            .expect_err(&format!("expected {raw} to be rejected"));
+        assert!(
+            error.to_string().contains("disagrees with ended_at"),
+            "unexpected error for {raw}: {error}"
+        );
+    }
+}
+
 #[test]
 fn assistant_turn_start_append_finalize_and_in_flight_detection() {
     let mut session = Session::default();
@@ -934,7 +970,7 @@ fn assistant_turn_start_append_finalize_and_in_flight_detection() {
     let Turn::Assistant(assistant) = &session.turns[0] else {
         panic!("expected assistant turn");
     };
-    assert_eq!(assistant.status, TurnStatus::Streaming);
+    assert_eq!(assistant.status(), TurnStatus::Streaming);
     assert_eq!(assistant.response_text(), "");
     assert!(assistant.ended_at().is_none());
 
@@ -946,7 +982,7 @@ fn assistant_turn_start_append_finalize_and_in_flight_detection() {
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.response_text(), "hello world");
-    assert_eq!(assistant.status, TurnStatus::Finalized);
+    assert_eq!(assistant.status(), TurnStatus::Finalized);
     assert!(assistant.ended_at().is_some());
     assert!(!session.is_in_flight());
 }
@@ -964,7 +1000,7 @@ fn interrupt_keeps_partial_text_even_when_pending_user_turns_follow() {
         panic!("expected assistant turn");
     };
     assert_eq!(assistant.response_text(), "partial");
-    assert_eq!(assistant.status, TurnStatus::Interrupted);
+    assert_eq!(assistant.status(), TurnStatus::Interrupted);
     assert!(assistant.ended_at().is_some());
     assert!(session.last_turn_interrupted());
     assert_eq!(session.pending_user_turn_id(), Some(user_turn_id));
@@ -975,9 +1011,10 @@ fn multiple_response_items_concatenate_without_separator() {
     let assistant = AssistantTurn {
         id: Uuid::new_v4(),
         started_at: Utc::now(),
-        ended_at: Some(Utc::now()),
         items: vec![response_item("hello"), response_item(" world")],
-        status: TurnStatus::Finalized,
+        status: AssistantTurnStatus::Finalized {
+            ended_at: Utc::now(),
+        },
     };
 
     assert_eq!(assistant.response_text(), "hello world");
@@ -1245,7 +1282,7 @@ fn recover_awaiting_tool_response_turns_interrupts_and_cancels_open_tools_only()
     let Turn::Assistant(assistant) = &session.turns[0] else {
         panic!("expected assistant turn");
     };
-    assert_eq!(assistant.status, TurnStatus::Interrupted);
+    assert_eq!(assistant.status(), TurnStatus::Interrupted);
     assert!(assistant.ended_at().is_some());
     assert_eq!(
         session.tool_item_status(pending_id),

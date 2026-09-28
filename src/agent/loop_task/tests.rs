@@ -7,8 +7,8 @@ use std::num::NonZeroUsize;
 #[test]
 fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
     use crate::agent::types::{
-        AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, ToolRecordFormat,
-        fixture_tool_result,
+        AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemStatus,
+        ToolRecordFormat, fixture_tool_result,
     };
     let now = chrono::Utc::now();
     let tool = ToolItem {
@@ -30,7 +30,6 @@ fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
     let turn = AssistantTurn {
         id: uuid::Uuid::new_v4(),
         started_at: now,
-        ended_at: Some(now),
         items: vec![
             Item::Response(ResponseItem {
                 id: uuid::Uuid::new_v4(),
@@ -42,7 +41,7 @@ fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
                 text: "Based on that, the answer is 42.".into(),
             }),
         ],
-        status: crate::agent::types::TurnStatus::Finalized,
+        status: AssistantTurnStatus::Finalized { ended_at: now },
     };
     let session = Session {
         turns: vec![Turn::Assistant(turn)],
@@ -64,8 +63,8 @@ fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
 #[test]
 fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_call() {
     use crate::agent::types::{
-        AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, ToolRecordFormat,
-        fixture_tool_result,
+        AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemStatus,
+        ToolRecordFormat, fixture_tool_result,
     };
     let now = chrono::Utc::now();
     let tool = ToolItem {
@@ -87,7 +86,6 @@ fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_ca
     let turn = AssistantTurn {
         id: uuid::Uuid::new_v4(),
         started_at: now,
-        ended_at: Some(now),
         items: vec![
             Item::Response(ResponseItem {
                 id: uuid::Uuid::new_v4(),
@@ -95,7 +93,7 @@ fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_ca
             }),
             Item::Tool(tool),
         ],
-        status: crate::agent::types::TurnStatus::Finalized,
+        status: AssistantTurnStatus::Finalized { ended_at: now },
     };
     let session = Session {
         turns: vec![Turn::Assistant(turn)],

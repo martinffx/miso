@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::types::{
-    AssistantTurn, Item, RestoredUserTurn, ToolItem, ToolItemStatus, Turn, UserMessage,
-    UserTurnStatus,
+    AssistantTurn, AssistantTurnStatus, Item, RestoredUserTurn, ToolItem, ToolItemStatus, Turn,
+    UserMessage, UserTurnStatus,
 };
 use crate::project::Project;
 use chrono::Duration;
@@ -29,7 +29,6 @@ fn awaiting_tool_response_session() -> (Session, crate::agent::types::ItemId) {
     session.turns.push(Turn::Assistant(AssistantTurn {
         id: Uuid::new_v4(),
         started_at: Utc::now(),
-        ended_at: None,
         items: vec![Item::Tool(ToolItem {
             format: crate::agent::types::ToolRecordFormat::V1,
             canonical_arguments: None,
@@ -43,7 +42,7 @@ fn awaiting_tool_response_session() -> (Session, crate::agent::types::ItemId) {
             input: "Need approval?".to_string(),
             output: None,
         })],
-        status: TurnStatus::AwaitingToolResponse,
+        status: AssistantTurnStatus::AwaitingToolResponse,
     }));
     (session, tool_id)
 }
@@ -727,7 +726,6 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
         turns: vec![Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
             started_at: Utc::now(),
-            ended_at: None,
             items: vec![
                 Item::Tool(ToolItem {
                     format: crate::agent::types::ToolRecordFormat::V1,
@@ -759,7 +757,7 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
                     output: None,
                 }),
             ],
-            status: TurnStatus::AwaitingToolResponse,
+            status: AssistantTurnStatus::AwaitingToolResponse,
         })],
         ..Session::default()
     };
@@ -788,7 +786,6 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
         turns: vec![Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
             started_at: Utc::now(),
-            ended_at: None,
             items: [
                 ToolItemStatus::AwaitingApproval,
                 ToolItemStatus::Approved,
@@ -816,7 +813,7 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
                 })
             })
             .collect(),
-            status: TurnStatus::AwaitingToolResponse,
+            status: AssistantTurnStatus::AwaitingToolResponse,
         })],
         ..Session::default()
     };

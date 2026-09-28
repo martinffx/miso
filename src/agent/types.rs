@@ -294,13 +294,112 @@ pub struct UserTurn {
     pub(crate) status: UserTurnStatus,
 }
 
+/// Mirrors `AssistantTurn`'s on-disk shape exactly: a `status` discriminant
+/// plus the `ended_at` field that used to vary independently of it. Parsing
+/// happens once, here, at the storage boundary — `TryFrom` rejects any
+/// combination where "status is terminal" and "ended_at is set" disagree,
+/// the same mismatch `Session::validate()` used to catch later.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RawAssistantTurn {
+    id: TurnId,
+    started_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+    items: Vec<Item>,
+    status: TurnStatus,
+}
+
+impl TryFrom<RawAssistantTurn> for AssistantTurn {
+    type Error = String;
+
+    fn try_from(raw: RawAssistantTurn) -> Result<Self, Self::Error> {
+        let RawAssistantTurn {
+            id,
+            started_at,
+            ended_at,
+            items,
+            status,
+        } = raw;
+        let status = match (status, ended_at) {
+            (TurnStatus::Streaming, None) => AssistantTurnStatus::Streaming,
+            (TurnStatus::AwaitingToolResponse, None) => AssistantTurnStatus::AwaitingToolResponse,
+            (TurnStatus::Finalized, Some(ended_at)) => AssistantTurnStatus::Finalized { ended_at },
+            (TurnStatus::Interrupted, Some(ended_at)) => {
+                AssistantTurnStatus::Interrupted { ended_at }
+            }
+            (status, ended_at) => {
+                return Err(format!(
+                    "assistant turn status {status:?} disagrees with ended_at {ended_at:?}: \
+                     terminal statuses (Finalized, Interrupted) require ended_at set, \
+                     non-terminal statuses (Streaming, AwaitingToolResponse) require it absent"
+                ));
+            }
+        };
+        Ok(Self {
+            id,
+            started_at,
+            items,
+            status,
+        })
+    }
+}
+
+impl From<AssistantTurn> for RawAssistantTurn {
+    fn from(turn: AssistantTurn) -> Self {
+        let ended_at = turn.status.ended_at();
+        let status = turn.status.tag();
+        Self {
+            id: turn.id,
+            started_at: turn.started_at,
+            ended_at,
+            items: turn.items,
+            status,
+        }
+    }
+}
+
+/// An assistant turn's lifecycle state, replacing a `status: TurnStatus`
+/// field plus an independently-optional `ended_at: Option<DateTime<Utc>>`
+/// field whose agreement ("terminal status iff ended_at set") was kept only
+/// by `Session::validate()` (miso-0ff.21). The terminal variants now carry
+/// their `ended_at` directly, so the two can no longer drift out of sync —
+/// there is no separate field to drift from. The on-disk shape (a `status`
+/// tag plus a separate `ended_at` key) is preserved exactly via
+/// `RawAssistantTurn` above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AssistantTurnStatus {
+    Streaming,
+    AwaitingToolResponse,
+    Finalized { ended_at: DateTime<Utc> },
+    Interrupted { ended_at: DateTime<Utc> },
+}
+
+impl AssistantTurnStatus {
+    /// The wire/public status tag, derived from the variant rather than
+    /// stored redundantly alongside it.
+    pub(crate) fn tag(&self) -> TurnStatus {
+        match self {
+            Self::Streaming => TurnStatus::Streaming,
+            Self::AwaitingToolResponse => TurnStatus::AwaitingToolResponse,
+            Self::Finalized { .. } => TurnStatus::Finalized,
+            Self::Interrupted { .. } => TurnStatus::Interrupted,
+        }
+    }
+
+    pub(crate) fn ended_at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Finalized { ended_at } | Self::Interrupted { ended_at } => Some(*ended_at),
+            Self::Streaming | Self::AwaitingToolResponse => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawAssistantTurn", into = "RawAssistantTurn")]
 pub struct AssistantTurn {
     pub(crate) id: TurnId,
     pub(crate) started_at: DateTime<Utc>,
-    pub(crate) ended_at: Option<DateTime<Utc>>,
     pub(crate) items: Vec<Item>,
-    pub(crate) status: TurnStatus,
+    pub(crate) status: AssistantTurnStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -624,7 +723,7 @@ impl AssistantTurn {
     }
 
     pub fn status(&self) -> TurnStatus {
-        self.status
+        self.status.tag()
     }
 
     pub fn started_at(&self) -> DateTime<Utc> {
@@ -632,7 +731,7 @@ impl AssistantTurn {
     }
 
     pub fn ended_at(&self) -> Option<DateTime<Utc>> {
-        self.ended_at
+        self.status.ended_at()
     }
 
     pub fn response_text(&self) -> String {
@@ -1240,9 +1339,8 @@ impl Session {
         self.turns.push(Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
             started_at: Utc::now(),
-            ended_at: None,
             items: Vec::new(),
-            status: TurnStatus::Streaming,
+            status: AssistantTurnStatus::Streaming,
         }));
     }
 
@@ -1658,7 +1756,7 @@ impl Session {
         let Some(assistant) = self.streaming_assistant_turn_mut() else {
             return false;
         };
-        assistant.status = TurnStatus::AwaitingToolResponse;
+        assistant.status = AssistantTurnStatus::AwaitingToolResponse;
         true
     }
 
@@ -1666,7 +1764,7 @@ impl Session {
         let Some(assistant) = self.awaiting_assistant_turn_mut() else {
             return false;
         };
-        assistant.status = TurnStatus::Streaming;
+        assistant.status = AssistantTurnStatus::Streaming;
         true
     }
 
@@ -1719,15 +1817,17 @@ impl Session {
         let assistant = self
             .streaming_assistant_turn_mut()
             .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
-        assistant.status = TurnStatus::Finalized;
-        assistant.ended_at = Some(Utc::now());
+        assistant.status = AssistantTurnStatus::Finalized {
+            ended_at: Utc::now(),
+        };
         Ok(())
     }
 
     pub fn interrupt_assistant_turn(&mut self) {
         if let Some(assistant) = self.open_assistant_turn_mut() {
-            assistant.status = TurnStatus::Interrupted;
-            assistant.ended_at = Some(Utc::now());
+            assistant.status = AssistantTurnStatus::Interrupted {
+                ended_at: Utc::now(),
+            };
         }
     }
 
@@ -1739,7 +1839,7 @@ impl Session {
             };
             if !matches!(
                 assistant.status,
-                TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
             ) {
                 continue;
             }
@@ -1751,8 +1851,9 @@ impl Session {
                     tool.cancel();
                 }
             }
-            assistant.status = TurnStatus::Interrupted;
-            assistant.ended_at = Some(Utc::now());
+            assistant.status = AssistantTurnStatus::Interrupted {
+                ended_at: Utc::now(),
+            };
             recovered_any = true;
         }
         recovered_any
@@ -1765,7 +1866,7 @@ impl Session {
     pub fn is_in_flight(&self) -> bool {
         self.turns.iter().rev().any(|turn| {
             turn.as_assistant()
-                .is_some_and(|assistant| assistant.status == TurnStatus::Streaming)
+                .is_some_and(|assistant| assistant.status == AssistantTurnStatus::Streaming)
         })
     }
 
@@ -1774,8 +1875,9 @@ impl Session {
             .iter()
             .rev()
             .find_map(|turn| {
-                turn.as_assistant()
-                    .map(|assistant| assistant.status == TurnStatus::Interrupted)
+                turn.as_assistant().map(|assistant| {
+                    matches!(assistant.status, AssistantTurnStatus::Interrupted { .. })
+                })
             })
             .unwrap_or(false)
     }
@@ -1804,24 +1906,26 @@ impl Session {
     }
 
     fn streaming_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
-        self.last_assistant_turn_mut(|assistant| assistant.status == TurnStatus::Streaming)
+        self.last_assistant_turn_mut(|assistant| assistant.status == AssistantTurnStatus::Streaming)
     }
 
     fn awaiting_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
         self.last_assistant_turn_mut(|assistant| {
-            assistant.status == TurnStatus::AwaitingToolResponse
+            assistant.status == AssistantTurnStatus::AwaitingToolResponse
         })
     }
 
     fn awaiting_assistant_turn(&self) -> Option<&AssistantTurn> {
-        self.last_assistant_turn(|assistant| assistant.status == TurnStatus::AwaitingToolResponse)
+        self.last_assistant_turn(|assistant| {
+            assistant.status == AssistantTurnStatus::AwaitingToolResponse
+        })
     }
 
     fn open_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
         self.last_assistant_turn_mut(|assistant| {
             matches!(
                 assistant.status,
-                TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
             )
         })
     }
@@ -1830,7 +1934,7 @@ impl Session {
         self.last_assistant_turn(|assistant| {
             matches!(
                 assistant.status,
-                TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
             )
         })
     }
@@ -1936,25 +2040,15 @@ impl Session {
                 Turn::Assistant(assistant) => {
                     if matches!(
                         assistant.status,
-                        TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
+                        AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
                     ) {
                         active_assistant_turns += 1;
                     }
-                    match assistant.status {
-                        TurnStatus::Streaming if assistant.ended_at.is_some() => {
-                            return Err(SessionValidationError::InvalidAssistantLifecycle);
-                        }
-                        TurnStatus::AwaitingToolResponse if assistant.ended_at.is_some() => {
-                            return Err(SessionValidationError::InvalidAssistantLifecycle);
-                        }
-                        TurnStatus::Finalized | TurnStatus::Interrupted
-                            if assistant.ended_at.is_none() =>
-                        {
-                            return Err(SessionValidationError::InvalidAssistantLifecycle);
-                        }
-                        _ => {}
-                    }
-                    if let Some(ended_at) = assistant.ended_at
+                    // The old "status is terminal iff ended_at is set" check
+                    // lived here; `AssistantTurnStatus` (miso-0ff.21) now
+                    // guarantees it structurally, via `RawAssistantTurn`'s
+                    // `TryFrom` at the parse boundary.
+                    if let Some(ended_at) = assistant.ended_at()
                         && assistant.started_at > ended_at
                     {
                         return Err(SessionValidationError::InvalidTurnTimestamps);
@@ -1984,7 +2078,8 @@ impl Session {
                         if tool.status.is_open()
                             && matches!(
                                 assistant.status,
-                                TurnStatus::Finalized | TurnStatus::Interrupted
+                                AssistantTurnStatus::Finalized { .. }
+                                    | AssistantTurnStatus::Interrupted { .. }
                             )
                         {
                             return Err(SessionValidationError::InvalidToolLifecycle);
@@ -2043,8 +2138,6 @@ pub enum UserTurnUpdateError {
 pub enum SessionValidationError {
     #[error("invalid checklist: {0}")]
     InvalidTodos(&'static str),
-    #[error("assistant turn status and ended_at do not agree")]
-    InvalidAssistantLifecycle,
     #[error("turn timestamps are invalid")]
     InvalidTurnTimestamps,
     #[error("session contains multiple pending user turns")]
@@ -2079,6 +2172,24 @@ pub(crate) fn fixture_tool_result(status: ToolItemStatus, text: String) -> crate
         _ => Ok(ToolOutput::from(text)),
     };
     ToolResult::from_execution(execution, status != ToolItemStatus::Cancelled)
+}
+
+#[cfg(test)]
+impl TurnStatus {
+    /// Builds the lifecycle state this status represents, pairing a
+    /// terminal status with the `ended_at` it now carries. Test helpers
+    /// across the crate used to compute "does this status carry an
+    /// ended_at" by hand (`matches!(status, Finalized | Interrupted)
+    /// .then_some(...)`) when constructing fixture turns; this is the one
+    /// place that pairing logic lives now.
+    pub(crate) fn at(self, ended_at: DateTime<Utc>) -> AssistantTurnStatus {
+        match self {
+            TurnStatus::Streaming => AssistantTurnStatus::Streaming,
+            TurnStatus::AwaitingToolResponse => AssistantTurnStatus::AwaitingToolResponse,
+            TurnStatus::Finalized => AssistantTurnStatus::Finalized { ended_at },
+            TurnStatus::Interrupted => AssistantTurnStatus::Interrupted { ended_at },
+        }
+    }
 }
 
 #[cfg(test)]

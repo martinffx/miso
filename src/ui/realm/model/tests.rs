@@ -1,8 +1,9 @@
 use super::*;
 use crate::agent::protocol::Command;
 use crate::agent::types::{
-    AssistantTurn, CallSettings, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Session,
-    ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage, UserTurn, UserTurnStatus,
+    AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
+    ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage,
+    UserTurn, UserTurnStatus,
 };
 use crate::ui::realm::projection::render_session_lines_with_style;
 use crate::ui::realm::types::{Id, UiMsg};
@@ -1114,7 +1115,9 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     model.view().unwrap();
     assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
     if let Turn::Assistant(turn) = &mut root.turns[0] {
-        turn.status = TurnStatus::Finalized;
+        turn.status = AssistantTurnStatus::Finalized {
+            ended_at: chrono::Utc::now(),
+        };
     }
     model.apply_session_snapshot(root.clone());
     let history = model.terminal.as_ref().unwrap().inserted.clone();
@@ -2219,13 +2222,11 @@ fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
     Turn::Assistant(AssistantTurn {
         id: uuid::Uuid::new_v4(),
         started_at: timestamp(),
-        ended_at: matches!(status, TurnStatus::Finalized | TurnStatus::Interrupted)
-            .then_some(timestamp()),
         items: vec![Item::Response(ResponseItem {
             id: uuid::Uuid::new_v4(),
             text: text.to_string(),
         })],
-        status,
+        status: status.at(timestamp()),
     })
 }
 
@@ -2233,9 +2234,8 @@ fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
     Turn::Assistant(AssistantTurn {
         id: uuid::Uuid::new_v4(),
         started_at: timestamp(),
-        ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
         items,
-        status,
+        status: status.at(timestamp()),
     })
 }
 

@@ -217,7 +217,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                     });
                 }
             }
-            Turn::Assistant(assistant) if assistant.status == TurnStatus::Streaming => {}
+            Turn::Assistant(assistant) if assistant.status() == TurnStatus::Streaming => {}
             Turn::Assistant(assistant) => {
                 prompt.extend(prompt_assistant_turns(assistant, limits, &mut skill_bodies));
                 for item in &assistant.items {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::types::{
-    AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, SummaryTurn, ToolItem,
-    ToolItemStatus, TurnId, UserItem, UserTurnStatus,
+    AssistantTurn, AssistantTurnStatus, Item, ReasoningItem, ReasoningItemStatus, ResponseItem,
+    SummaryTurn, ToolItem, ToolItemStatus, TurnId, UserItem, UserTurnStatus,
 };
 use crate::ui::theme::default_theme;
 use chrono::{DateTime, Utc};
@@ -213,9 +213,8 @@ fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
     Turn::Assistant(AssistantTurn {
         id: Uuid::new_v4(),
         started_at: timestamp(),
-        ended_at: (status != TurnStatus::Streaming).then_some(timestamp()),
         items,
-        status,
+        status: status.at(timestamp()),
     })
 }
 
@@ -538,7 +537,6 @@ fn interrupted_assistant_tool_output_renders_with_assistant_history() {
     session.turns.push(Turn::Assistant(AssistantTurn {
         id: Uuid::new_v4(),
         started_at: timestamp(),
-        ended_at: Some(timestamp()),
         items: vec![
             Item::Response(ResponseItem {
                 id: Uuid::new_v4(),
@@ -560,7 +558,9 @@ fn interrupted_assistant_tool_output_renders_with_assistant_history() {
                 }),
             }),
         ],
-        status: TurnStatus::Interrupted,
+        status: AssistantTurnStatus::Interrupted {
+            ended_at: timestamp(),
+        },
     }));
 
     let rendered = render_session_lines(&session);
