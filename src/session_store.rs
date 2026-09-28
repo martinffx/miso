@@ -366,3 +366,6 @@ fn validate_record(record: &SessionRecord) -> Result<(), SessionStoreError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod golden_tests;
