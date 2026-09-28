@@ -1,4 +1,5 @@
 use super::*;
+use super::harness::{HoldTool, LoopHarness};
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::session_runtime::StartupSessionMode;
 use crate::agent::types::RunOutcome;
@@ -1213,4 +1214,260 @@ async fn production_forwarder_preserves_activation_and_late_child_ownership() {
     assert!(
         matches!(events.recv().await, Some(AgentEvent::SessionEvent {root_session_id, session_id, ..}) if root_session_id == second.id() && session_id == second.id())
     );
+}
+
+/// The root's first call always spawns a child and (for the `idle` case)
+/// also calls `root_hold`, which keeps the turn `AwaitingToolResponse`. The
+/// second call, when reached, is either stalled inside `stream()` itself
+/// (`startup`) or handed to the test as a live channel (`stream`).
+struct RootScript {
+    calls: AtomicUsize,
+    hold_root: bool,
+    stall_second_call: bool,
+    second_call_started: Arc<tokio::sync::Notify>,
+    continuations: mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>,
+}
+impl Provider for RootScript {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 1 && self.stall_second_call {
+            self.second_call_started.notify_one();
+            return futures::future::pending().await;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        if call == 0 {
+            let _ = tx.send(ProviderEvent::ToolCallStarted {
+                item_id: "spawn-item".into(),
+                call_id: "spawn-call".into(),
+                name: "spawn_agent".into(),
+            });
+            let _ = tx.send(ProviderEvent::ToolCallArgumentsDone {
+                item_id: "spawn-item".into(),
+                arguments: r#"{"description":"inspection","prompt":"inspect"}"#.into(),
+            });
+            if self.hold_root {
+                let _ = tx.send(ProviderEvent::ToolCallStarted {
+                    item_id: "root-hold-item".into(),
+                    call_id: "root-hold-call".into(),
+                    name: "root_hold".into(),
+                });
+                let _ = tx.send(ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "root-hold-item".into(),
+                    arguments: "{}".into(),
+                });
+            }
+            let _ = tx.send(ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            });
+        } else {
+            let _ = self.continuations.send(tx.clone());
+        }
+        Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        }))
+    }
+}
+
+/// The child's only call starts `child_hold` and then leaves the turn open.
+struct ChildScript {
+    calls: AtomicUsize,
+    launched: mpsc::UnboundedSender<uuid::Uuid>,
+}
+impl Provider for ChildScript {
+    async fn stream(
+        &self,
+        id: uuid::Uuid,
+        _: &PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = self.launched.send(id);
+            return Box::pin(
+                futures::stream::iter(vec![
+                    ProviderEvent::ToolCallStarted {
+                        item_id: "child-hold-item".into(),
+                        call_id: "child-hold-call".into(),
+                        name: "child_hold".into(),
+                    },
+                    ProviderEvent::ToolCallArgumentsDone {
+                        item_id: "child-hold-item".into(),
+                        arguments: "{}".into(),
+                    },
+                ])
+                .chain(futures::stream::pending()),
+            );
+        }
+        Box::pin(futures::stream::pending())
+    }
+}
+
+/// `Command::NewSession` (`/clear`) must, at each of the 3 sites it's handled
+/// (startup, idle and mid-stream), signal children, drain the root's own
+/// scheduler, persist the root, and only then drain the children — in that
+/// order. `SwitchSession` no longer exists (deleted in miso-0ff.26), so
+/// `NewSession` is the only command that takes this path.
+#[tokio::test]
+async fn new_session_signals_drains_persists_then_drains_children() {
+    for case in ["idle", "startup", "stream"] {
+        let root_hold = Arc::new(HoldTool::new("root_hold"));
+        let child_hold = Arc::new(HoldTool::new("child_hold"));
+        let (continuations_tx, mut continuations) = mpsc::unbounded_channel();
+        let second_call_started = Arc::new(tokio::sync::Notify::new());
+        let root_provider = RootScript {
+            calls: AtomicUsize::new(0),
+            hold_root: case == "idle",
+            stall_second_call: case == "startup",
+            second_call_started: second_call_started.clone(),
+            continuations: continuations_tx,
+        };
+        let (launched_tx, mut launched) = mpsc::unbounded_channel();
+        let child_provider = Arc::new(ChildScript {
+            calls: AtomicUsize::new(0),
+            launched: launched_tx,
+        });
+
+        let tools: Vec<Arc<dyn crate::tool::Tool>> = vec![
+            root_hold.clone() as Arc<dyn crate::tool::Tool>,
+            child_hold.clone() as Arc<dyn crate::tool::Tool>,
+        ];
+        let mut harness = LoopHarness::root(root_provider, child_provider, tools);
+        let root = harness.root;
+
+        harness.send(Command::Enqueue {
+            submission_id: uuid::Uuid::new_v4(),
+            message: UserMessage::new("delegate"),
+        });
+
+        let child = tokio::time::timeout(std::time::Duration::from_secs(2), launched.recv())
+            .await
+            .unwrap()
+            .expect("child provider must be invoked");
+        tokio::time::timeout(std::time::Duration::from_secs(2), child_hold.entered.notified())
+            .await
+            .unwrap();
+
+        // Establish the code site this case targets before sending NewSession,
+        // so the command can't race an earlier or later site into handling it.
+        match case {
+            "idle" => {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    root_hold.entered.notified(),
+                )
+                .await
+                .unwrap();
+            }
+            "startup" => {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    second_call_started.notified(),
+                )
+                .await
+                .unwrap();
+            }
+            "stream" => {
+                let stream_tx = tokio::time::timeout(std::time::Duration::from_secs(2), continuations.recv())
+                    .await
+                    .unwrap()
+                    .expect("root must start a second call");
+                stream_tx
+                    .send(ProviderEvent::TextDelta("still working".into()))
+                    .unwrap();
+                harness
+                    .events_until(|event| {
+                        matches!(event, AgentEvent::SessionSnapshot(session)
+                            if session.id() == root
+                            && matches!(session.turns().last(), Some(Turn::Assistant(turn))
+                                if turn.status() == crate::agent::types::TurnStatus::Streaming))
+                    })
+                    .await;
+            }
+            _ => unreachable!(),
+        }
+
+        harness.send(Command::NewSession);
+
+        // Signal reaches the child regardless of whether the root's own
+        // scheduler drain has completed: for `idle`, `root_hold` is only
+        // released below, so if this resolves, `signal_child_cancellation`
+        // did not wait on `cancel_and_drain_scheduler` to finish first.
+        tokio::time::timeout(std::time::Duration::from_secs(2), child_hold.signalled.notified())
+            .await
+            .unwrap();
+        if case == "idle" {
+            root_hold.release.notify_one();
+        }
+
+        // Persist (root turn Interrupted) must land before `drain_children`
+        // completes (child still unsettled, no post-NewSession snapshot yet).
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let interrupted = matches!(
+                harness.record(root).turns().last(),
+                Some(Turn::Assistant(turn))
+                    if turn.status() == crate::agent::types::TurnStatus::Interrupted
+            );
+            if interrupted {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "root was never persisted as interrupted ({case})"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            harness
+                .record(child)
+                .delegation()
+                .unwrap()
+                .outcome
+                .is_none(),
+            "child settled before the root's persist ({case})"
+        );
+
+        if case == "idle" {
+            let root_hold_status = harness.record(root).turns().iter().find_map(|turn| match turn {
+                Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
+                    crate::agent::types::Item::Tool(tool) if tool.name() == "root_hold" => {
+                        Some(tool.status)
+                    }
+                    _ => None,
+                }),
+                _ => None,
+            });
+            assert_eq!(
+                root_hold_status,
+                Some(crate::agent::types::ToolItemStatus::Completed),
+                "a cooperative root tool settles Completed, not Interrupted"
+            );
+        }
+
+        child_hold.release.notify_one();
+
+        let new_session = harness
+            .events_until(|event| {
+                matches!(event, AgentEvent::SessionSnapshot(session) if session.id() != root)
+            })
+            .await;
+        assert!(
+            matches!(new_session, AgentEvent::SessionSnapshot(session) if session.turns().is_empty()),
+            "{case}"
+        );
+        assert!(
+            matches!(
+                harness.record(child).delegation().unwrap().outcome,
+                Some(RunOutcome::Cancelled { .. })
+            ),
+            "{case}"
+        );
+
+        harness.send(Command::Shutdown);
+        harness.finish().await.unwrap();
+    }
 }

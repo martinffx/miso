@@ -1,4 +1,5 @@
 use super::*;
+use super::harness::{ChannelProvider, HoldTool, LoopHarness};
 use crate::agent::session_runtime::StartupSessionMode;
 use crate::agent::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
@@ -561,4 +562,99 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
         expected
     );
     assert_eq!(prompts.lock().unwrap().len(), 1);
+}
+
+/// In delegated settlement, a loop error (here: a failed persist) must beat a
+/// recorded `provider_failure` (here: the tool-call-limit overflow), because
+/// the loop error is what's actually true about how the run ended.
+#[cfg(unix)]
+#[tokio::test]
+async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
+    let hold = Arc::new(HoldTool::new("hold"));
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let provider = ChannelProvider(calls_tx);
+    let limits = ToolLimits {
+        calls_per_turn: 2,
+        ..ToolLimits::default()
+    };
+    let mut harness = LoopHarness::child(
+        "inspect",
+        provider,
+        vec![hold.clone() as Arc<dyn crate::tool::Tool>],
+        limits,
+    );
+    let record_path = harness.child_record_path(harness.id);
+
+    let call = tokio::time::timeout(std::time::Duration::from_secs(2), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    call.send(ProviderEvent::ToolCallStarted {
+        item_id: "hold-item".into(),
+        call_id: "hold-call".into(),
+        name: "hold".into(),
+    })
+    .unwrap();
+    call.send(ProviderEvent::ToolCallArgumentsDone {
+        item_id: "hold-item".into(),
+        arguments: "{}".into(),
+    })
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
+        .await
+        .unwrap();
+
+    // Symlinks are rejected by `SessionStore::write`, so any persist from here
+    // on fails until the symlink is removed below.
+    std::fs::remove_file(&record_path).unwrap();
+    std::os::unix::fs::symlink(record_path.with_file_name("nonexistent.json"), &record_path)
+        .unwrap();
+
+    call.send(ProviderEvent::ToolCallStarted {
+        item_id: "b-item".into(),
+        call_id: "b-call".into(),
+        name: "b".into(),
+    })
+    .unwrap();
+    call.send(ProviderEvent::ToolCallStarted {
+        item_id: "c-item".into(),
+        call_id: "c-call".into(),
+        name: "c".into(),
+    })
+    .unwrap();
+    call.send(ProviderEvent::ToolCallArgumentsDone {
+        item_id: "b-item".into(),
+        arguments: "{}".into(),
+    })
+    .unwrap();
+
+    let error = harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::Error(err) if err.to_string().starts_with("session persistence failed"))
+        })
+        .await;
+    let AgentEvent::Error(loop_error) = error else {
+        unreachable!()
+    };
+
+    std::fs::remove_file(&record_path).unwrap();
+    hold.release.notify_one();
+
+    let final_session = harness.finish().await.unwrap();
+    let record_outcome = harness.record(harness.id).delegation().unwrap().outcome.clone();
+    assert_eq!(final_session.delegation().unwrap().outcome, record_outcome);
+
+    let Some(RunOutcome::Failed { error, .. }) = &final_session.delegation().unwrap().outcome
+    else {
+        panic!(
+            "expected a Failed outcome, got {:?}",
+            final_session.delegation().unwrap().outcome
+        );
+    };
+    assert!(
+        error.starts_with("session persistence failed"),
+        "loop error must win over the tool-call-limit provider failure, got: {error}"
+    );
+    assert_ne!(error, TOOL_CALL_LIMIT_ERROR);
+    assert_eq!(error, &loop_error.to_string());
 }

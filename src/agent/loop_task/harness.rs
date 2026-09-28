@@ -1,0 +1,286 @@
+//! Shared setup for loop-boundary characterization tests (`child_tests`,
+//! `root_subagent_tests`): a driver around `run_agent_loop`/`child_task`, plus
+//! test doubles that let a test hold a tool call open and observe exactly
+//! when it is entered, cancelled and released.
+use super::*;
+use crate::agent::session_runtime::StartupSessionMode;
+use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+use crate::project::Project;
+use crate::session_store::SessionStore;
+use crate::tool::{
+    GateRequest, SharedAdmission, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError,
+    ToolOutput, ToolScope,
+};
+use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Drives one `run_agent_loop` (`root`) or `child_task` (`child`) instance
+/// against a private store, without repeating their setup boilerplate at
+/// every call site.
+pub(super) struct LoopHarness {
+    _dir: tempfile::TempDir,
+    pub(super) store: SessionStore,
+    /// For `root`, the loop's own session id (same as `root`). For `child`,
+    /// the synthetic parent id the child session was delegated from.
+    pub(super) root: uuid::Uuid,
+    /// The loop's own session id: the root's id for `root`, the child's for `child`.
+    pub(super) id: uuid::Uuid,
+    commands: mpsc::UnboundedSender<Command>,
+    events: mpsc::Receiver<AgentEvent>,
+    run: JoinHandle<Result<Session, AgentError>>,
+}
+
+impl LoopHarness {
+    /// A root loop with its own subagent coordinator, wired to `child_provider`.
+    pub(super) fn root<P, C>(provider: P, child_provider: Arc<C>, tools: Vec<Arc<dyn Tool>>) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let root = session.id();
+        let catalog = Arc::new(AgentCatalog::default());
+        let factory_store = store.clone();
+        let factory_catalog = catalog.clone();
+        let children = RootSubagents::new(
+            root,
+            "test".into(),
+            Box::new(move |id| {
+                let child_provider = child_provider.clone();
+                SubagentCoordinator::start_with(
+                    CoordinatorConfig {
+                        delegating_session_id: id,
+                        store: factory_store.clone(),
+                        catalog: factory_catalog.clone(),
+                        limits: ToolLimits::default(),
+                        admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
+                        max_concurrent: 4,
+                    },
+                    move |_| {
+                        let provider = child_provider.clone();
+                        async move { Ok(provider) }
+                    },
+                )
+            }),
+        );
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(delegation_tools(&catalog, children.binding.clone()))
+            .unwrap();
+        registry.register_all(tools).unwrap();
+        let (commands, input) = mpsc::unbounded_channel();
+        let (output, events) = mpsc::channel(128);
+        let run = tokio::spawn(run_agent_loop(
+            input,
+            output,
+            provider,
+            CallSettings::default(),
+            session,
+            runtime,
+            PromptModeRegistry::built_in(),
+            "code".into(),
+            InstructionSet::default(),
+            Arc::new(registry),
+            ToolLimits::default(),
+            None,
+            Some(catalog),
+            Some(children),
+            None,
+        ));
+        Self {
+            _dir: dir,
+            store,
+            root,
+            id: root,
+            commands,
+            events,
+            run,
+        }
+    }
+
+    /// A fresh delegated child session, driven directly by `child_task`.
+    pub(super) fn child<P: Provider + Send + Sync + 'static>(
+        assignment: &str,
+        provider: P,
+        tools: Vec<Arc<dyn Tool>>,
+        limits: ToolLimits,
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (mut runtime, mut session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let parent = uuid::Uuid::new_v4();
+        let id = session.id();
+        session.delegation = Some(Box::new(DelegationMetadata {
+            delegating_session_id: parent,
+            spawn_tool_call_id: "spawn-1".into(),
+            definition: "general".into(),
+            color: None,
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: assignment.into(),
+            },
+            label: "inspection".into(),
+            outcome: None,
+        }));
+        runtime.persist(&session).unwrap();
+        let mut registry = ToolRegistry::default();
+        registry.register_all(tools).unwrap();
+        let settings = crate::agent::definitions::ChildSettings {
+            provider: "test".into(),
+            call_settings: CallSettings::default(),
+            mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
+            instructions: InstructionSet::default(),
+            tools: registry,
+        };
+        let (commands, input) = mpsc::unbounded_channel();
+        let (output, events) = mpsc::channel(128);
+        let run = tokio::spawn(child_task(
+            input,
+            output,
+            provider,
+            session,
+            runtime,
+            settings,
+            limits,
+            SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
+        ));
+        Self {
+            _dir: dir,
+            store,
+            root: parent,
+            id,
+            commands,
+            events,
+            run,
+        }
+    }
+
+    pub(super) fn send(&self, command: Command) {
+        self.commands.send(command).unwrap();
+    }
+
+    pub(super) async fn events_until(
+        &mut self,
+        mut pred: impl FnMut(&AgentEvent) -> bool,
+    ) -> AgentEvent {
+        tokio::time::timeout(TIMEOUT, async {
+            loop {
+                let event = self
+                    .events
+                    .recv()
+                    .await
+                    .expect("event stream closed before expected boundary");
+                if pred(&event) {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("runtime reached expected event boundary")
+    }
+
+    /// The durable record for `id`: the root's own record for a root harness,
+    /// or a child record (looked up under `root`, the synthetic parent) otherwise.
+    pub(super) fn record(&self, id: uuid::Uuid) -> Session {
+        self.store
+            .read(id)
+            .or_else(|_| self.store.read_child(self.root, id))
+            .expect("session record")
+            .session
+    }
+
+    /// On-disk path of a child record, for tests that corrupt it directly.
+    pub(super) fn child_record_path(&self, child_id: uuid::Uuid) -> std::path::PathBuf {
+        self.store.child_session_path(self.root, child_id)
+    }
+
+    /// Awaits the loop's terminal outcome, draining events concurrently so the
+    /// loop is never blocked on a full channel while the test isn't polling it.
+    pub(super) async fn finish(&mut self) -> Result<Session, AgentError> {
+        tokio::time::timeout(TIMEOUT, async {
+            loop {
+                tokio::select! {
+                    result = &mut self.run => return result.expect("loop task panicked"),
+                    event = self.events.recv() => { let _ = event; }
+                }
+            }
+        })
+        .await
+        .expect("loop did not finish in time")
+    }
+}
+
+/// Each `stream()` call hands the test a fresh event channel to drive, so a
+/// test can interleave other setup (corrupting a file, releasing a tool)
+/// between individual provider events within one call.
+pub(super) struct ChannelProvider(pub(super) mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>);
+impl Provider for ChannelProvider {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _ = self.0.send(tx);
+        Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        }))
+    }
+}
+
+/// A tool that blocks until released, notifying distinct signals for "entered"
+/// (permission granted, execution began) and "signalled" (cancellation was
+/// observed while still waiting to be released). It always finishes `Ok`,
+/// cancelled or not, so a cancelled-but-cooperative tool settles as `Completed`
+/// rather than `Interrupted` — matching a real commit-style tool.
+pub(super) struct HoldTool {
+    definition: ToolDefinition,
+    pub(super) entered: Arc<Notify>,
+    pub(super) signalled: Arc<Notify>,
+    pub(super) release: Arc<Notify>,
+}
+impl HoldTool {
+    pub(super) fn new(name: &str) -> Self {
+        Self {
+            definition: ToolDefinition {
+                name: name.into(),
+                description: "test".into(),
+                parameters: serde_json::json!({"type":"object"}),
+                eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
+            },
+            entered: Arc::new(Notify::new()),
+            signalled: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Tool for HoldTool {
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+    async fn execute(
+        &self,
+        args: serde_json::Value,
+        mut context: ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        context.permission(GateRequest::new(args)).await?;
+        self.entered.notify_one();
+        tokio::select! {
+            _ = context.cancelled() => {
+                self.signalled.notify_one();
+                self.release.notified().await;
+            }
+            _ = self.release.notified() => {}
+        }
+        Ok("held".into())
+    }
+}

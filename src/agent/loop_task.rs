@@ -3417,6 +3417,9 @@ async fn persist_required(
 }
 
 #[cfg(test)]
+mod harness;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
