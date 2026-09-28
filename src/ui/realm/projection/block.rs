@@ -1,0 +1,203 @@
+use crate::agent::types::ToolItemStatus;
+use ratatui::text::Line;
+
+pub(crate) type RenderedLine = Line<'static>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct RenderedSession {
+    pub(crate) lines: Vec<RenderedLine>,
+    pub(crate) stable_line_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct LineCommitPlan {
+    pub(crate) newly_committed: Vec<Line<'static>>,
+    pub(crate) next_committed_line_count: usize,
+    pub(crate) visible_tail: Vec<Line<'static>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct RenderedBlocks {
+    pub(crate) blocks: Vec<RenderBlock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RenderBlock {
+    UserBlock(UserBlock),
+    ItemCard(ItemCard),
+    AnswerBlock(AnswerBlock),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UserBlock {
+    pub(crate) text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ItemCard {
+    pub(crate) kind: ItemKind,
+    pub(crate) title: String,
+    pub(crate) summary: Option<String>,
+    pub(crate) badge: Option<BadgeRender>,
+    pub(crate) body: Vec<RenderedContentBlock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AnswerBlock {
+    pub(crate) blocks: Vec<RenderedContentBlock>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ItemKind {
+    Thinking,
+    Question,
+    Shell,
+    Search,
+    Read,
+    Write,
+    Edit,
+    Web,
+    Docs,
+    Git,
+    Permission,
+    Error,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BadgeTone {
+    Ok,
+    Warn,
+    Bad,
+    Info,
+    #[cfg(test)]
+    Edit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BadgeRender {
+    pub(crate) text: String,
+    pub(crate) tone: BadgeTone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RenderedContentBlock {
+    Paragraph(ParagraphBlock),
+    Pre(PreBlock),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParagraphBlock {
+    pub(crate) text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreBlock {
+    pub(crate) lines: Vec<RenderedPreLine>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RenderedPreLineKind {
+    Add,
+    Delete,
+    #[default]
+    Context,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RenderedPreLine {
+    pub(crate) text: String,
+    pub(crate) kind: RenderedPreLineKind,
+}
+
+/// A single projected assistant block, paired with how it behaves while its
+/// turn is still streaming. See [`AssistantBlockStreaming`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ProjectedAssistantBlock {
+    pub(super) block: RenderBlock,
+    pub(super) streaming: AssistantBlockStreaming,
+}
+
+/// How a projected assistant block behaves while its turn is still
+/// streaming. `Answer` (streamed model prose) carries its own text alongside
+/// the rendered block so the stable-prefix logic can measure completed lines
+/// directly, and is never judged by `stable_while_streaming` — only one of
+/// the two ever applied, so folding them into one field per variant removes
+/// the possibility of setting both (or neither).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AssistantBlockStreaming {
+    Answer { response_text: String },
+    ItemCard { stable_while_streaming: bool },
+}
+
+impl ItemKind {
+    pub(super) fn from_tool_name(name: &str) -> Self {
+        let normalized = name.trim().to_ascii_lowercase();
+
+        if normalized == "bash"
+            || normalized == "shell"
+            || normalized.starts_with("bash_")
+            || normalized.starts_with("shell_")
+        {
+            Self::Shell
+        } else if normalized.starts_with("search") || normalized.starts_with("grep") {
+            Self::Search
+        } else if normalized.starts_with("read") || normalized.starts_with("view") {
+            Self::Read
+        } else if normalized.starts_with("write") {
+            Self::Write
+        } else if normalized.starts_with("edit") || normalized.starts_with("apply_patch") {
+            Self::Edit
+        } else if normalized.starts_with("web") || normalized.starts_with("fetch") {
+            Self::Web
+        } else if normalized.starts_with("docs") || normalized.starts_with("context7") {
+            Self::Docs
+        } else if normalized.starts_with("git") {
+            Self::Git
+        } else if normalized.starts_with("permission") || normalized.starts_with("approve") {
+            Self::Permission
+        } else if normalized.starts_with("error") {
+            Self::Error
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+impl BadgeRender {
+    pub(super) fn new(text: impl Into<String>, tone: BadgeTone) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+        }
+    }
+
+    pub(super) fn from_status(status: ToolItemStatus) -> Self {
+        match status {
+            ToolItemStatus::Pending => Self::new("pending", BadgeTone::Warn),
+            ToolItemStatus::AwaitingApproval => Self::new("awaiting approval", BadgeTone::Warn),
+            ToolItemStatus::Approved => Self::new("approved", BadgeTone::Info),
+            ToolItemStatus::Running => Self::new("running", BadgeTone::Info),
+            ToolItemStatus::Completed => Self::new("completed", BadgeTone::Ok),
+            ToolItemStatus::Failed => Self::new("failed", BadgeTone::Bad),
+            ToolItemStatus::Cancelled => Self::new("cancelled", BadgeTone::Warn),
+            ToolItemStatus::Denied => Self::new("denied", BadgeTone::Warn),
+            ToolItemStatus::Interrupted => Self::new("interrupted", BadgeTone::Warn),
+        }
+    }
+}
+
+impl RenderedPreLineKind {
+    pub(super) fn from_line(line: &str, classify_diff_lines: bool) -> Self {
+        if !classify_diff_lines {
+            Self::Context
+        } else if line.starts_with('+') {
+            Self::Add
+        } else if line.starts_with('-') {
+            Self::Delete
+        } else {
+            Self::Context
+        }
+    }
+}

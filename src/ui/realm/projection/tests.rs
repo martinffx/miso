@@ -1,10 +1,17 @@
-use super::*;
+use super::block::*;
+use super::commit::*;
+use super::item::*;
+use super::render::*;
+use crate::agent::shell::{ShellOutputChunk, ShellResult};
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, Item, ReasoningItem, ReasoningItemStatus, ResponseItem,
-    SummaryTurn, ToolItem, ToolItemOrigin, ToolItemStatus, TurnId, UserItem, UserTurnStatus,
+    Session, SummaryTurn, ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnId, TurnStatus,
+    UserItem, UserTurn, UserTurnStatus,
 };
 use crate::ui::theme::default_theme;
 use chrono::{DateTime, Utc};
+use ratatui::text::Line;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 #[test]
