@@ -677,7 +677,7 @@ impl<T: MisoTerminal> Model<T> {
             latest.todos() != session.todos()
                 || completed_todos(latest) != completed_todos(&session)
         }) {
-            self.todo_view.scroll = 0;
+            self.todo_view.reset_scroll();
         }
 
         if is_new_session {
@@ -908,13 +908,12 @@ impl<T: MisoTerminal> Model<T> {
                         .as_ref()
                         .is_some_and(|session| !session.todos().is_empty())
                 {
-                    self.todo_view.full = !self.todo_view.full;
-                    self.todo_view.scroll = 0;
+                    self.todo_view.toggle();
                     self.redraw = true;
                 }
             }
             UiMsg::PageTodos(down) => {
-                if self.todo_view.full
+                if self.todo_view.is_full()
                     && self.active_question.is_none()
                     && !self.approval_active()
                     && self.picker.is_none()

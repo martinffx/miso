@@ -2518,10 +2518,10 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
 
     // An incoming approval interrupts and force-collapses the todo view. It
     // takes over the whole frame while active (see `rendered_todos`'s doc
-    // comment), so there is nothing rendered there to read back — these two
-    // checks read the private field directly.
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
-        ApprovalBatch {
+    // comment), but nothing resets the view when the approval ends, so the
+    // collapsed state is observable right after clearing it.
+    let approval_batch = || {
+        UiMsg::Agent(AgentEvent::ApprovalBatch(Some(ApprovalBatch {
             calls: vec![ApprovalCall {
                 tool_item_id: uuid::Uuid::new_v4(),
                 name: "shell".into(),
@@ -2531,17 +2531,25 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
                 },
                 decision: ApprovalDecision::Awaiting,
             }],
-        },
-    ))));
-    assert!(!model.todo_view.full);
+        })))
+    };
+    model.update(approval_batch());
     assert_eq!(model.app.focus(), Some(&Id::Approval));
-    model.update(UiMsg::ToggleTodos);
-    assert!(
-        !model.todo_view.full,
-        "ToggleTodos must be ignored while approval is active"
-    );
     model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
+    assert!(
+        !rendered_todos(&mut model)[0].contains("Full"),
+        "an incoming approval must force-collapse the todo view"
+    );
+
+    // Compact now: a toggle sent during an approval must be ignored.
+    model.update(approval_batch());
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+    assert!(
+        !rendered_todos(&mut model)[0].contains("Full"),
+        "ToggleTodos must be ignored while approval is active"
+    );
 
     model.update(UiMsg::ToggleTodos);
     session.todos.clear();
