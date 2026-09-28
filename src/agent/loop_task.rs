@@ -7,14 +7,14 @@ use crate::agent::protocol::{
 };
 use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
 use crate::agent::root_subagents::{
-    RootSubagents, drain_children, events_send_child_snapshot, forward_child_event, route_command,
-    signal_child_cancellation,
+    ChildSignal, RootSubagents, drain_children, events_send_child_snapshot, forward_child_event,
+    route_command, signal_child_cancellation,
 };
 use crate::agent::session_runtime::SessionRuntime;
 #[cfg(test)]
 use crate::agent::shell::ShellResult;
 use crate::agent::shell::resolved_shell;
-use crate::agent::subagents::{CoordinatorConfig, LaunchContext, SubagentCoordinator};
+use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
     CallSettings, ItemId, Session, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
@@ -477,6 +477,43 @@ pub(crate) async fn child_task<P: Provider>(
     .await
 }
 
+/// Accessor for the next child event, usable directly as a `tokio::select!` arm.
+///
+/// Re-reads `self` on every call rather than capturing a receiver up front, so it
+/// stays correct across `RootSubagents::refresh` swapping in a new receiver (and
+/// across tests that overwrite `.events` directly). When there are no children,
+/// the returned future never resolves, so the arm is naturally excluded from a
+/// `select!` without an `if subagents.is_some()` guard.
+trait NextChildEvent {
+    fn next_event(&mut self) -> impl std::future::Future<Output = Option<ChildEvent>> + '_;
+}
+
+impl NextChildEvent for Option<RootSubagents> {
+    async fn next_event(&mut self) -> Option<ChildEvent> {
+        match self {
+            Some(children) => children.events.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// Forwards a child event to the parent's event channel and, if the child
+/// completed or failed, raises the coordinator's Wake signal (a pending Cancel
+/// still wins). Shared by every `select!` arm that awaits `next_event()`.
+async fn forward_and_wake(
+    subagents: &mut Option<RootSubagents>,
+    event: ChildEvent,
+    events: &mpsc::Sender<AgentEvent>,
+    session: &mut Session,
+    runtime: &mut SessionRuntime,
+) -> Result<(), AgentError> {
+    let wake = forward_child_event(event, events, session, runtime).await?;
+    if wake && let Some(children) = subagents.as_mut() {
+        children.signal.raise_wake();
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_agent_loop<P: Provider>(
     mut command_rx: mpsc::UnboundedReceiver<Command>,
@@ -576,11 +613,14 @@ async fn run_agent_loop<P: Provider>(
     // set on every token for no reason.
     let mut last_launch_generation: Option<(uuid::Uuid, String, String, usize)> = None;
     loop {
-        if subagents.as_ref().is_some_and(|children| children.cancel_pending) {
-            drain_children(&mut subagents, session, &mut session_runtime, &event_tx).await?;
-        }
-        if subagents.as_ref().is_some_and(|children| children.wake_pending) {
-            allow_startup_call = true;
+        match subagents.as_ref().map(|children| children.signal) {
+            Some(ChildSignal::Cancel) => {
+                drain_children(&mut subagents, session, &mut session_runtime, &event_tx).await?;
+            }
+            Some(ChildSignal::Wake) => {
+                allow_startup_call = true;
+            }
+            Some(ChildSignal::Idle) | None => {}
         }
         if let Some(children) = subagents.as_mut() {
             let call_ids_len = tool_calls
@@ -768,10 +808,9 @@ async fn run_agent_loop<P: Provider>(
                             interrupt_after_tools_settle = false;
                         }
                     }
-            child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
+            child_event = subagents.next_event() => {
                 if let Some(event) = child_event {
-                    let wake = forward_child_event(event, &event_tx, session, &mut session_runtime).await?;
-                    subagents.as_mut().expect("child coordinator").wake_pending |= wake;
+                    forward_and_wake(&mut subagents, event, &event_tx, session, &mut session_runtime).await?;
                 }
                 continue;
             }
@@ -835,10 +874,9 @@ async fn run_agent_loop<P: Provider>(
                     ).await?;
                     return Ok(());
                 }
-            child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
+            child_event = subagents.next_event() => {
                 if let Some(event) = child_event {
-                    let wake = forward_child_event(event, &event_tx, session, &mut session_runtime).await?;
-                    subagents.as_mut().expect("child coordinator").wake_pending |= wake;
+                    forward_and_wake(&mut subagents, event, &event_tx, session, &mut session_runtime).await?;
                 }
                 continue;
             }
@@ -1008,10 +1046,9 @@ async fn run_agent_loop<P: Provider>(
                     },
                 }
             }
-            child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
+            child_event = subagents.next_event() => {
                 if let Some(event) = child_event {
-                    let wake = forward_child_event(event, &event_tx, session, &mut session_runtime).await?;
-                    subagents.as_mut().expect("child coordinator").wake_pending |= wake;
+                    forward_and_wake(&mut subagents, event, &event_tx, session, &mut session_runtime).await?;
                 }
                 continue;
             }
@@ -1513,13 +1550,13 @@ async fn wait_for_stream_start<P: Provider>(
     }
     // A continuation reopens the earlier turn awaiting a tool response and streams
     // the model's reaction into it. Selecting a pending child result here would let
-    // it jump ahead of that reaction in every later prompt, so leave it Pending and
-    // keep `wake_pending` set: `can_start_provider_call` still starts a fresh call
-    // for it once the continuation's turn finalizes.
+    // it jump ahead of that reaction in every later prompt, so leave the signal
+    // alone (a pending Wake stays set): `can_start_provider_call` still starts a
+    // fresh call for it once the continuation's turn finalizes.
     if !continuation_start {
         session.select_child_results(session.has_submitting_user_turn());
         if let Some(children) = subagents {
-            children.wake_pending = false;
+            children.signal.clear_wake();
         }
     }
     persist_required(session_runtime, session, event_tx).await?;
@@ -1680,10 +1717,9 @@ async fn wait_for_stream_start<P: Provider>(
                     None => return Ok(StartupAction::Shutdown),
                 }
             }
-            child_event = async { subagents.as_mut().expect("child coordinator").events.recv().await }, if subagents.is_some() => {
+            child_event = subagents.next_event() => {
                 if let Some(event) = child_event {
-                    let wake = forward_child_event(event, event_tx, session, session_runtime).await?;
-                    subagents.as_mut().expect("child coordinator").wake_pending |= wake;
+                    forward_and_wake(subagents, event, event_tx, session, session_runtime).await?;
                 }
             }
             stream = &mut startup => {

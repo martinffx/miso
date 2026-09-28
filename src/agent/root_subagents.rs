@@ -12,14 +12,55 @@ pub(super) type CoordinatorFactory = Box<
     dyn Fn(uuid::Uuid) -> (SubagentCoordinator, mpsc::UnboundedReceiver<ChildEvent>) + Send + Sync,
 >;
 
+/// A pending signal for the root loop to act on once it next has a chance.
+///
+/// `Cancel` always wins over `Wake`: once a cancellation has been requested,
+/// a later child completion/failure must not resurrect a fresh provider call
+/// before the cancellation drain has run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ChildSignal {
+    #[default]
+    Idle,
+    Wake,
+    Cancel,
+}
+
+impl ChildSignal {
+    /// Requests a wake-up (a child produced a result worth resuming for).
+    /// A pending `Cancel` is not downgraded.
+    pub(super) fn raise_wake(&mut self) {
+        if *self != ChildSignal::Cancel {
+            *self = ChildSignal::Wake;
+        }
+    }
+
+    /// Requests a cancellation. Always wins over a pending `Wake`.
+    pub(super) fn raise_cancel(&mut self) {
+        *self = ChildSignal::Cancel;
+    }
+
+    /// Clears a pending `Wake`, leaving `Cancel` (or `Idle`) untouched.
+    pub(super) fn clear_wake(&mut self) {
+        if *self == ChildSignal::Wake {
+            *self = ChildSignal::Idle;
+        }
+    }
+
+    /// Clears a pending `Cancel`, leaving `Wake` (or `Idle`) untouched.
+    pub(super) fn clear_cancel(&mut self) {
+        if *self == ChildSignal::Cancel {
+            *self = ChildSignal::Idle;
+        }
+    }
+}
+
 pub(super) struct RootSubagents {
     pub(super) owner: SubagentCoordinator,
     pub(super) events: mpsc::UnboundedReceiver<ChildEvent>,
     factory: CoordinatorFactory,
     pub(super) binding: SharedSpawnBinding,
     pub(super) provider: String,
-    pub(super) cancel_pending: bool,
-    pub(super) wake_pending: bool,
+    pub(super) signal: ChildSignal,
     #[cfg(test)]
     pub(super) refresh_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -32,8 +73,7 @@ impl RootSubagents {
             factory,
             binding: Arc::new(RwLock::new(None)),
             provider,
-            cancel_pending: false,
-            wake_pending: false,
+            signal: ChildSignal::Idle,
             #[cfg(test)]
             refresh_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -75,7 +115,7 @@ impl RootSubagents {
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = None;
         self.owner.cancel_all().await?;
-        self.cancel_pending = false;
+        self.signal.clear_cancel();
         Ok(())
     }
     pub(super) async fn shutdown(self) -> Result<(), AgentError> {
@@ -91,8 +131,7 @@ pub(super) fn signal_child_cancellation(
     subagents: &mut Option<RootSubagents>,
 ) -> Result<(), AgentError> {
     if let Some(children) = subagents {
-        children.cancel_pending = true;
-        children.wake_pending = false;
+        children.signal.raise_cancel();
         children.owner.request_cancel_all()?;
     }
     Ok(())
@@ -106,8 +145,15 @@ pub(super) async fn drain_children(
 ) -> Result<(), AgentError> {
     if let Some(children) = subagents {
         children.drain().await?;
-        children.wake_pending = false;
+        children.signal.clear_wake();
         while let Ok(event) = children.events.try_recv() {
+            // The Wake signal `forward_child_event` reports here is intentionally
+            // discarded: the signal was just reset above as part of quiescing
+            // after a cancellation, and re-raising Wake for an event flushed
+            // during that drain would immediately resurrect a startup call right
+            // after the caller asked to tear things down. Not a type migration
+            // concern — this mirrors the original bool code, which also never
+            // re-set `wake_pending` from events drained here.
             forward_child_event(event, events, session, runtime).await?;
         }
     }
@@ -155,8 +201,7 @@ pub(super) async fn route_command(
     if matches!(command, Command::Cancel | Command::Shutdown)
         && let Some(children) = subagents
     {
-        children.cancel_pending = true;
-        children.wake_pending = false;
+        children.signal.raise_cancel();
         if let Err(error) = children.owner.request_cancel_all() {
             let _ = send_error(events, error).await;
         }
@@ -234,4 +279,52 @@ pub(super) async fn events_send_child_snapshot(
         })
         .await
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ChildSignal;
+
+    #[test]
+    fn cancel_absorbs_a_later_wake() {
+        let mut signal = ChildSignal::Idle;
+        signal.raise_cancel();
+        signal.raise_wake();
+        assert_eq!(signal, ChildSignal::Cancel);
+    }
+
+    #[test]
+    fn wake_then_cancel_becomes_cancel() {
+        let mut signal = ChildSignal::Idle;
+        signal.raise_wake();
+        assert_eq!(signal, ChildSignal::Wake);
+        signal.raise_cancel();
+        assert_eq!(signal, ChildSignal::Cancel);
+    }
+
+    #[test]
+    fn clear_wake_resets_to_idle_but_leaves_cancel_alone() {
+        let mut signal = ChildSignal::Idle;
+        signal.raise_wake();
+        signal.clear_wake();
+        assert_eq!(signal, ChildSignal::Idle);
+
+        let mut signal = ChildSignal::Idle;
+        signal.raise_cancel();
+        signal.clear_wake();
+        assert_eq!(signal, ChildSignal::Cancel);
+    }
+
+    #[test]
+    fn clear_cancel_resets_to_idle_but_leaves_wake_alone() {
+        let mut signal = ChildSignal::Idle;
+        signal.raise_cancel();
+        signal.clear_cancel();
+        assert_eq!(signal, ChildSignal::Idle);
+
+        let mut signal = ChildSignal::Idle;
+        signal.raise_wake();
+        signal.clear_cancel();
+        assert_eq!(signal, ChildSignal::Wake);
+    }
 }
