@@ -471,7 +471,7 @@ async fn approval_waiters_reserve_neither_capacity_nor_same_target() {
     assert!(
         s.invocations
             .values()
-            .all(|state| state.stage == Stage::AwaitingApproval)
+            .all(|state| matches!(state.stage, Stage::AwaitingApproval { .. }))
     );
     let ready = invocation(6, json!({"resource":"same"}));
     let id = ready.item_id();

@@ -97,12 +97,25 @@ impl SchedulerEvent {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A scheduled tool's lifecycle. `AwaitingApproval`, `Ready` and `Starting` each carry the
+/// `GateMessage` whose `decision` channel a later stage must resolve (send an approval/denial,
+/// or simply drop it on cancellation) — a value can only exist in one of these stages holding a
+/// real gate, so callers no longer need to guard against a missing one. `AwaitingApproval` also
+/// carries the `exclusive_resource` extracted from the gate's request: it has to survive an
+/// unbounded wait for the caller's approval decision before `SharedAdmission::queue` needs it,
+/// once approval clears the item into `Ready`.
 enum Stage {
     Preparing,
-    AwaitingApproval,
-    Ready,
-    Starting,
+    AwaitingApproval {
+        gate: GateMessage,
+        resource: Option<PathBuf>,
+    },
+    Ready {
+        gate: GateMessage,
+    },
+    Starting {
+        gate: GateMessage,
+    },
     Running,
     Cancelled,
 }
@@ -112,8 +125,6 @@ struct InvocationState {
     work: SchedulerWork,
     stage: Stage,
     cancellation: ToolCancellation,
-    gate: Option<GateMessage>,
-    resource: Option<PathBuf>,
     admitted: Arc<AtomicBool>,
     task_id: tokio::task::Id,
     _registration: Arc<AdmissionRegistration>,
@@ -327,8 +338,6 @@ impl Scheduler {
                     Stage::Preparing
                 },
                 cancellation,
-                gate: None,
-                resource: None,
                 admitted,
                 task_id,
                 _registration: registration,
@@ -341,21 +350,26 @@ impl Scheduler {
         let Some(state) = self.invocations.get_mut(&item_id) else {
             return false;
         };
-        if state.stage != Stage::AwaitingApproval {
+        // A release for an item that isn't (or is no longer) awaiting approval is a stale or
+        // duplicate call, not an illegal state to construct; it stays a runtime check.
+        if !matches!(state.stage, Stage::AwaitingApproval { .. }) {
             return false;
         }
+        let Stage::AwaitingApproval { gate, resource } =
+            std::mem::replace(&mut state.stage, Stage::Cancelled)
+        else {
+            unreachable!("checked AwaitingApproval above")
+        };
         if approved {
-            state.stage = Stage::Ready;
-            self.admission
-                .queue(item_id, state.work, state.resource.clone());
+            self.admission.queue(item_id, state.work, resource);
+            state.stage = Stage::Ready { gate };
             self.ready.push_back(item_id);
         } else {
-            state.stage = Stage::Cancelled;
-            if let Some(gate) = state.gate.take() {
-                let _ = gate
-                    .decision
-                    .send(Err(ToolError::denied("tool execution denied")));
-            }
+            // Stage is already Cancelled from the replace above; only the decision send
+            // still needs to happen before `gate` is dropped.
+            let _ = gate
+                .decision
+                .send(Err(ToolError::denied("tool execution denied")));
         }
         self.start_ready();
         true
@@ -380,10 +394,11 @@ impl Scheduler {
                 continue;
             }
             state.cancellation.cancel();
-            if state.stage != Stage::Running {
+            if !matches!(state.stage, Stage::Running) {
                 self.admission.remove_waiter(*id);
+                // Reassigning drops whatever gate the previous stage held, resolving its
+                // oneshot the same way the old explicit `.take()` did: no response sent.
                 state.stage = Stage::Cancelled;
-                state.gate.take();
                 self.ready.retain(|queued| queued != id);
                 self.events.retain(|event| !matches!(event, SchedulerEvent::Started { item_id, .. } | SchedulerEvent::Prepared { item_id, .. } if item_id == id));
             }
@@ -490,25 +505,24 @@ impl Scheduler {
                 let Some(state) = self.invocations.get_mut(&item_id) else {
                     return;
                 };
-                if state.stage != Stage::Preparing {
+                // Guards against a duplicate Gate signal for an item that already left
+                // Preparing: without it, a second signal would clobber the live gate that an
+                // AwaitingApproval/Ready/Starting stage already owns.
+                if !matches!(state.stage, Stage::Preparing) {
                     return;
                 }
-                state.resource = gate.request.exclusive_resource.clone();
-                state.stage = if gate.request.approval.is_some() {
-                    Stage::AwaitingApproval
-                } else {
-                    Stage::Ready
-                };
+                let resource = gate.request.exclusive_resource.clone();
                 self.events.push_back(SchedulerEvent::Prepared {
                     sequence: state.sequence,
                     item_id,
                     request: gate.request.clone(),
                     work: state.work,
                 });
-                state.gate = Some(gate);
-                if state.stage == Stage::Ready {
-                    self.admission
-                        .queue(item_id, state.work, state.resource.clone());
+                if gate.request.approval.is_some() {
+                    state.stage = Stage::AwaitingApproval { gate, resource };
+                } else {
+                    state.stage = Stage::Ready { gate };
+                    self.admission.queue(item_id, state.work, resource);
                     self.ready.push_back(item_id);
                 }
             }
@@ -528,7 +542,8 @@ impl Scheduler {
         loop {
             let available = |id: &ItemId| {
                 self.invocations.get(id).is_some_and(|candidate| {
-                    candidate.stage == Stage::Ready && self.admission.try_acquire(*id)
+                    matches!(candidate.stage, Stage::Ready { .. })
+                        && self.admission.try_acquire(*id)
                 })
             };
             let next = self
@@ -541,14 +556,20 @@ impl Scheduler {
             let Some(item_id) = next.and_then(|index| self.ready.remove(index)) else {
                 break;
             };
-            if let Some(state) = self.invocations.get_mut(&item_id) {
-                state.stage = Stage::Starting;
-                self.events.push_back(SchedulerEvent::Started {
-                    sequence: state.sequence,
-                    item_id,
-                    work: state.work,
-                });
-            }
+            let Some(state) = self.invocations.get_mut(&item_id) else {
+                continue;
+            };
+            // `available` only ever selects ids still in `Stage::Ready`, so this always matches.
+            let Stage::Ready { gate } = std::mem::replace(&mut state.stage, Stage::Cancelled)
+            else {
+                unreachable!("start_ready only selects ids in Stage::Ready")
+            };
+            state.stage = Stage::Starting { gate };
+            self.events.push_back(SchedulerEvent::Started {
+                sequence: state.sequence,
+                item_id,
+                work: state.work,
+            });
         }
     }
 
@@ -556,14 +577,15 @@ impl Scheduler {
         let Some(state) = self.invocations.get_mut(&item_id) else {
             return self.cancelled;
         };
-        if state.stage != Stage::Starting {
-            return self.cancelled || state.stage == Stage::Cancelled;
+        if !matches!(state.stage, Stage::Starting { .. }) {
+            return self.cancelled || matches!(state.stage, Stage::Cancelled);
         }
-        let Some(gate) = state.gate.take() else {
-            return false;
+        // `Stage::Starting` is only ever constructed with a real gate, so extracting it here
+        // can't fail the way the old `Option::take()` could.
+        let Stage::Starting { gate } = std::mem::replace(&mut state.stage, Stage::Running) else {
+            unreachable!("checked Starting above")
         };
         state.admitted.store(true, Ordering::Release);
-        state.stage = Stage::Running;
         gate.decision.send(Ok(())).is_ok()
     }
 }
