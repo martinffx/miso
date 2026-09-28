@@ -1,3 +1,4 @@
+use super::cursor::move_cursor_by_word;
 use super::*;
 
 #[test]
