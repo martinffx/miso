@@ -106,9 +106,7 @@ impl ResponsesClient {
 #[cfg(test)]
 pub(super) fn assert_file_reference_serialization(policy: ResponsesBackendPolicy) {
     use crate::agent::projection::prompt_turns_for_pending_call;
-    use crate::agent::types::{
-        Session, ToolItem, ToolItemOrigin, ToolItemStatus, ToolRecordFormat, UserMessage,
-    };
+    use crate::agent::types::{Session, ToolItem, ToolItemOrigin, ToolItemStatus, UserMessage};
     use crate::prompt::SystemContext;
     use crate::tool::{GateRequest, ToolResult};
     use serde_json::json;
@@ -126,12 +124,13 @@ pub(super) fn assert_file_reference_serialization(policy: ResponsesBackendPolicy
             let output = format!("stored snapshot {index}: café\n{}", "x".repeat(25_000));
             expected.push(json!({"type":"function_call","call_id":call_id,"name":"read","arguments":arguments}));
             expected.push(json!({"type":"function_call_output","call_id":call_id,"output":output}));
-            ToolItem {
-                format: ToolRecordFormat::V1, canonical_arguments: None, approval: None,
-                id: Uuid::new_v4(), origin: ToolItemOrigin::user_context(call_id), name: "read".into(),
-                status: ToolItemStatus::Completed, input: arguments,
-                output: Some(ToolResult::from_execution(Ok(output.into()), true)), source_sha256: None,
-            }
+            ToolItem::fixture(
+                "read",
+                arguments,
+                ToolItemStatus::Completed,
+                Some(ToolResult::from_execution(Ok(output.into()), true)),
+            )
+            .with_origin(ToolItemOrigin::user_context(call_id))
         }).collect();
         session.attach_user_turn_snapshots(turn, snapshots).unwrap();
         let batch = session.select_ready_user_turns();

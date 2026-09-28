@@ -1775,11 +1775,6 @@ fn question_history(result: Result<serde_json::Value, crate::tool::ToolError>) -
         }),
         true,
     );
-    let status = match common.status() {
-        crate::tool::ToolStatus::Completed => ToolItemStatus::Completed,
-        crate::tool::ToolStatus::Interrupted => ToolItemStatus::Interrupted,
-        _ => ToolItemStatus::Failed,
-    };
     let input = serde_json::json!({"questions": [
         {"id":"a", "question":"Which language?", "options":[{"label":"Rust"}]},
         {"id":"b", "question":"Which café?", "options":[{"label":"Near"}]},
@@ -1789,12 +1784,9 @@ fn question_history(result: Result<serde_json::Value, crate::tool::ToolError>) -
     let mut session = Session::default();
     session.turns.push(assistant_turn_with_items(
         TurnStatus::Finalized,
-        vec![Item::Tool(ToolItem::fixture(
-            "question",
-            input,
-            status,
-            Some(common),
-        ))],
+        vec![Item::Tool(
+            ToolItem::fixture("question", input, ToolItemStatus::Pending, None).with_result(common),
+        )],
     ));
     session
 }

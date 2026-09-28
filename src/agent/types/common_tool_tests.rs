@@ -75,18 +75,20 @@ fn malformed_approval_facts_are_rejected() {
                 .append_provider_tool_call("p", "c", "runtime", "{}")
                 .unwrap();
             let tool = session.provider_tool_item_mut(id).unwrap();
-            tool.status = status;
+            tool.lifecycle = match status {
+                ToolItemStatus::AwaitingApproval => ToolItemLifecycle::AwaitingApproval,
+                ToolItemStatus::Approved => ToolItemLifecycle::Approved,
+                ToolItemStatus::Running => ToolItemLifecycle::Running,
+                ToolItemStatus::Denied => {
+                    ToolResult::from_execution(Err(ToolError::denied("no")), false).into()
+                }
+                _ => unreachable!("status is one of the four cases listed above"),
+            };
             tool.canonical_arguments = (!missing_approval).then(|| json!({}));
             tool.approval = missing_approval.then(|| ToolApproval {
                 title: "approve".into(),
                 details: json!({}),
             });
-            if status == ToolItemStatus::Denied {
-                tool.output = Some(ToolResult::from_execution(
-                    Err(ToolError::denied("no")),
-                    false,
-                ));
-            }
             assert!(
                 session.validate().is_err(),
                 "{status:?}, missing canonical: {missing_approval}"

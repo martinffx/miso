@@ -376,10 +376,29 @@ pub(crate) fn paused_tool_session(
     let _ = session.mark_submitting_user_turns_done(&turn_ids);
     session.start_assistant_turn();
     session.append_response_text(assistant_text);
+    // A terminal status can no longer be constructed directly through
+    // `append_tool_call` (miso-0ff.27: `ToolItemLifecycle` requires a real
+    // `ToolResult` for any terminal status) -- reach `Completed` through the
+    // same Pending -> AwaitingToolResponse -> Completed transition the
+    // runtime itself uses, rather than constructing an already-terminal
+    // state directly.
     let tool_item_id = session
-        .append_tool_call("approval", "Need approval?", tool_status)
+        .append_tool_call(
+            "approval",
+            "Need approval?",
+            if tool_status == ToolItemStatus::Completed {
+                ToolItemStatus::Pending
+            } else {
+                tool_status
+            },
+        )
         .expect("streaming assistant turn should accept tool items");
     let _ = session.await_tool_response();
+    if tool_status == ToolItemStatus::Completed {
+        session
+            .complete_tool_item(tool_item_id, UserMessage::new("approved"))
+            .expect("pending tool item should accept completion");
+    }
     (session, tool_item_id)
 }
 

@@ -138,8 +138,23 @@ fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
         match variant {
             0 => tool.origin = ToolItemOrigin::provider("provider", "skill_1"),
             1 => tool.origin = ToolItemOrigin::Legacy,
-            2 => tool.status = ToolItemStatus::Failed,
-            _ => tool.output = None,
+            // A settled-but-not-Completed result: `ToolItemLifecycle`
+            // (miso-0ff.27) no longer lets a `status` tag disagree with the
+            // actual result it carries, so "Failed instead of Completed" is
+            // now exercised via a genuine `Failed` result rather than a
+            // status field poked independently of its output.
+            2 => {
+                tool.lifecycle = crate::tool::ToolResult::from_execution(
+                    Err(crate::tool::ToolError::failure("test_failure", "boom")),
+                    true,
+                )
+                .into();
+            }
+            // A still-open lifecycle (no result yet) is likewise invalid for
+            // a user-owned snapshot, for the same reason `output = None`
+            // used to be: `is_user_context_result` requires a settled
+            // `Completed` result.
+            _ => tool.lifecycle = ToolItemLifecycle::Pending,
         }
         assert_eq!(
             session.attach_user_turn_snapshots(turn, vec![tool]),
@@ -426,7 +441,10 @@ fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
     let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
     session.start_user_turn_materialization(turn_id).unwrap();
     let mut invalid = user_read_tool_item("read_2");
-    invalid.output = None;
+    // A still-open lifecycle (no result yet) is invalid for a user-owned
+    // snapshot, the same as the pre-lifecycle `output = None` it replaces:
+    // `is_user_context_result` requires a settled `Completed` result.
+    invalid.lifecycle = ToolItemLifecycle::Pending;
 
     let result =
         session.attach_user_turn_snapshots(turn_id, vec![user_read_tool_item("read_1"), invalid]);
@@ -732,7 +750,13 @@ fn validate_rejects_invalid_user_owned_tool_items() {
     for tool_item in [
         serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "write", "status": "Completed", "input": "{}", "output": "done" }),
         serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Pending", "input": "{}", "output": null }),
-        serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Completed", "input": "{}", "output": null }),
+        // A terminal status other than Completed -- covers the "not
+        // Completed" case a status of `Completed` with `output: null` used
+        // to cover before `ToolItemLifecycle` made that combination
+        // unconstructable (parse now rejects it before `Session::validate`
+        // ever runs; see `malformed_tool_item_lifecycle_raw_shapes_are_
+        // rejected_at_the_parse_boundary`).
+        serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Failed", "input": "{}", "output": "done" }),
         serde_json::json!({ "provider_item_id": "fc_1", "call_id": "user_read_1", "name": "read", "status": "Completed", "input": "{}", "output": "done" }),
     ] {
         assert!(session_with_user_tool_item(tool_item).validate().is_err());
@@ -850,32 +874,65 @@ fn validate_rejects_mixed_active_assistant_turns() {
     ));
 }
 
+/// A raw tool-item shape whose `status` disagrees with its `output` -- an
+/// open status carrying a result, a terminal status carrying none, or a
+/// terminal status wrapping a mismatched `ToolResult` variant (e.g.
+/// `Completed` wrapping a `Denied` result) -- is rejected at the parse
+/// boundary instead of loading successfully and only failing later when
+/// `Session::validate()` happens to run. This is the type-level replacement
+/// for the runtime "tool status and output do not agree" check
+/// `ToolItem::validate_result` used to perform, mirroring the
+/// `ToolItemOrigin` precedent (miso-0ff.22, b6a486c).
 #[test]
-fn validate_rejects_result_that_disagrees_with_tool_status() {
-    let (_, item) = tool_item(
-        ToolItemStatus::Completed,
-        Some(r#"{"status":"denied","message":"denied by user"}"#),
-    );
-    let Item::Tool(mut tool) = item else {
-        panic!("expected tool item");
-    };
-    tool.name = "runtime_tool".to_string();
-    tool.output = Some(crate::tool::ToolResult::from_execution(
-        Err(crate::tool::ToolError::denied("denied by user")),
-        false,
-    ));
-    let session = Session {
-        turns: vec![assistant_turn(
-            TurnStatus::Finalized,
-            vec![Item::Tool(tool)],
-        )],
-        ..Session::default()
-    };
-
-    assert!(matches!(
-        session.validate(),
-        Err(SessionValidationError::InvalidToolLifecycle)
-    ));
+fn malformed_tool_item_lifecycle_raw_shapes_are_rejected_at_the_parse_boundary() {
+    let base = serde_json::json!({
+        "format": "miso-tool-v1",
+        "canonical_arguments": null,
+        "approval": null,
+        "id": Uuid::new_v4(),
+        "provider_item_id": null,
+        "call_id": null,
+        "name": "runtime_tool",
+        "input": "{}",
+    });
+    let completed_output =
+        serde_json::json!({"status":"completed","output":{"text":"ok"},"code":null,"message":null});
+    let denied_output = serde_json::json!({
+        "status":"denied","output":null,"code":null,"message":"denied by user"
+    });
+    let malformed = [
+        // Open status (Pending) carrying a result.
+        {
+            let mut raw = base.clone();
+            raw["status"] = serde_json::json!("Pending");
+            raw["output"] = completed_output.clone();
+            raw
+        },
+        // Terminal status (Completed) carrying no result.
+        {
+            let mut raw = base.clone();
+            raw["status"] = serde_json::json!("Completed");
+            raw["output"] = serde_json::Value::Null;
+            raw
+        },
+        // Terminal status (Completed) wrapping a mismatched result variant
+        // (Denied) -- the exact contradiction this test used to construct by
+        // hand before `ToolItemLifecycle` made it unconstructable.
+        {
+            let mut raw = base.clone();
+            raw["status"] = serde_json::json!("Completed");
+            raw["output"] = denied_output.clone();
+            raw
+        },
+    ];
+    for raw in malformed {
+        let error = serde_json::from_value::<ToolItem>(raw.clone())
+            .expect_err(&format!("expected {raw} to be rejected"));
+        assert!(
+            error.to_string().contains("disagrees with its output"),
+            "unexpected error for {raw}: {error}"
+        );
+    }
 }
 
 #[test]

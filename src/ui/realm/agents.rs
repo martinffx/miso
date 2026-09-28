@@ -782,7 +782,7 @@ mod tests {
     use crate::agent::protocol::AgentError;
     use crate::agent::types::{
         AssignmentProvenance, AssistantTurn, AssistantTurnStatus, DelegatedAssignment,
-        DelegationMetadata, ToolItem, ToolItemOrigin, ToolRecordFormat,
+        DelegationMetadata, ToolItem,
     };
     use tuirealm::event::{Key, KeyModifiers};
 
@@ -841,18 +841,9 @@ mod tests {
         Turn::Assistant(AssistantTurn {
             id: uuid::Uuid::new_v4(),
             started_at: timestamp(),
-            items: vec![Item::Tool(ToolItem {
-                format: ToolRecordFormat::V1,
-                canonical_arguments: None,
-                approval: None,
-                id: item_id,
-                source_sha256: None,
-                origin: ToolItemOrigin::Legacy,
-                name: "shell".into(),
-                status,
-                input: "{}".into(),
-                output: None,
-            })],
+            items: vec![Item::Tool(
+                ToolItem::fixture("shell", "{}", status, None).with_id(item_id),
+            )],
             status: AssistantTurnStatus::Streaming,
         })
     }

@@ -145,6 +145,229 @@ impl ToolItemOrigin {
     }
 }
 
+/// A tool item's lifecycle state, replacing a `status: ToolItemStatus` field
+/// plus an independently-optional `output: Option<ToolResult>` field whose
+/// agreement (terminal status iff output present, and the output's own
+/// status matching) was re-checked by `ToolItem::validate_result` on every
+/// load (miso-0ff.27, the same shape `AssistantTurnStatus`/`ended_at`
+/// removed for assistant turns in 69c510b). The terminal variant now carries
+/// its `ToolResult` directly, so the two can no longer drift out of sync —
+/// there is no separate field to drift from.
+///
+/// A single `Settled(ToolResult)` variant (not one variant per terminal
+/// status) is correct here: `ToolResult` (miso-0ff.20) already has one
+/// variant per terminal status with `status()` computed from it, so
+/// per-status variants would let e.g. a `Completed` tag wrap a `Denied`
+/// result — reintroducing the exact mismatch being removed. The on-disk
+/// shape (a `status` tag plus a separate `output` key) is preserved exactly
+/// via `RawToolItem` below.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ToolItemLifecycle {
+    Pending,
+    AwaitingApproval,
+    Approved,
+    Running,
+    Settled(crate::tool::ToolResult),
+}
+
+impl ToolItemLifecycle {
+    /// The wire/public status tag, derived from the variant rather than
+    /// stored redundantly alongside it.
+    pub(crate) fn status(&self) -> ToolItemStatus {
+        match self {
+            Self::Pending => ToolItemStatus::Pending,
+            Self::AwaitingApproval => ToolItemStatus::AwaitingApproval,
+            Self::Approved => ToolItemStatus::Approved,
+            Self::Running => ToolItemStatus::Running,
+            Self::Settled(result) => match result.status() {
+                crate::tool::ToolStatus::Completed => ToolItemStatus::Completed,
+                crate::tool::ToolStatus::Failed => ToolItemStatus::Failed,
+                crate::tool::ToolStatus::Denied => ToolItemStatus::Denied,
+                crate::tool::ToolStatus::Cancelled => ToolItemStatus::Cancelled,
+                crate::tool::ToolStatus::Interrupted => ToolItemStatus::Interrupted,
+            },
+        }
+    }
+
+    /// The settled result, when this lifecycle has reached a terminal state.
+    pub(crate) fn result(&self) -> Option<&crate::tool::ToolResult> {
+        match self {
+            Self::Settled(result) => Some(result),
+            Self::Pending | Self::AwaitingApproval | Self::Approved | Self::Running => None,
+        }
+    }
+
+    /// True while the lifecycle hasn't reached a terminal state: it can
+    /// still be approved, start running, or be cancelled. Mirrors
+    /// `ToolItemStatus::is_open`.
+    pub(crate) fn is_open(&self) -> bool {
+        !matches!(self, Self::Settled(_))
+    }
+
+    /// Parses the raw on-disk `(status, output)` pair, rejecting any
+    /// combination that doesn't match a known lifecycle shape — the same
+    /// mismatch `ToolItem::validate_result` used to reject later, now caught
+    /// once at the parse boundary. `pub(crate)` (unlike `ToolItemOrigin::
+    /// parse`) because `Session::append_tool_call` also needs it, to reject
+    /// a terminal status at that boundary rather than the type disallowing
+    /// it structurally.
+    pub(crate) fn parse(
+        status: ToolItemStatus,
+        output: Option<crate::tool::ToolResult>,
+    ) -> Result<Self, String> {
+        fn terminal_tag(status: ToolItemStatus) -> Option<crate::tool::ToolStatus> {
+            match status {
+                ToolItemStatus::Completed => Some(crate::tool::ToolStatus::Completed),
+                ToolItemStatus::Failed => Some(crate::tool::ToolStatus::Failed),
+                ToolItemStatus::Denied => Some(crate::tool::ToolStatus::Denied),
+                ToolItemStatus::Cancelled => Some(crate::tool::ToolStatus::Cancelled),
+                ToolItemStatus::Interrupted => Some(crate::tool::ToolStatus::Interrupted),
+                ToolItemStatus::Pending
+                | ToolItemStatus::AwaitingApproval
+                | ToolItemStatus::Approved
+                | ToolItemStatus::Running => None,
+            }
+        }
+        match (terminal_tag(status), output) {
+            (None, None) => Ok(match status {
+                ToolItemStatus::Pending => Self::Pending,
+                ToolItemStatus::AwaitingApproval => Self::AwaitingApproval,
+                ToolItemStatus::Approved => Self::Approved,
+                ToolItemStatus::Running => Self::Running,
+                ToolItemStatus::Completed
+                | ToolItemStatus::Failed
+                | ToolItemStatus::Denied
+                | ToolItemStatus::Cancelled
+                | ToolItemStatus::Interrupted => {
+                    unreachable!("terminal_tag returned None only for non-terminal statuses")
+                }
+            }),
+            (Some(expected), Some(result)) if result.status() == expected => {
+                Ok(Self::Settled(result))
+            }
+            (terminal, output) => Err(format!(
+                "tool item status {status:?} disagrees with its output {output:?} \
+                 (terminal tag: {terminal:?}): non-terminal statuses (Pending, \
+                 AwaitingApproval, Approved, Running) require no output, and each terminal \
+                 status requires output whose own status matches"
+            )),
+        }
+    }
+
+    fn into_raw(self) -> (ToolItemStatus, Option<crate::tool::ToolResult>) {
+        let status = self.status();
+        match self {
+            Self::Settled(result) => (status, Some(result)),
+            Self::Pending | Self::AwaitingApproval | Self::Approved | Self::Running => {
+                (status, None)
+            }
+        }
+    }
+}
+
+impl From<crate::tool::ToolResult> for ToolItemLifecycle {
+    fn from(result: crate::tool::ToolResult) -> Self {
+        Self::Settled(result)
+    }
+}
+
+/// Test-only fixture construction, mirroring `ToolItem::fixture` below.
+#[cfg(test)]
+impl ToolItemLifecycle {
+    /// Builds a lifecycle value directly from a `(status, output)` pair,
+    /// panicking if the pairing isn't valid. Convenience for tests that want
+    /// a `ToolItemLifecycle` without handling `parse`'s `Result` themselves.
+    pub(crate) fn fixture_lifecycle(
+        status: ToolItemStatus,
+        output: Option<crate::tool::ToolResult>,
+    ) -> Self {
+        Self::parse(status, output)
+            .expect("fixture status/output must be a valid lifecycle pairing")
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_into_raw_round_trip_every_valid_pairing() {
+        let cases = [
+            (ToolItemStatus::Pending, None),
+            (ToolItemStatus::AwaitingApproval, None),
+            (ToolItemStatus::Approved, None),
+            (ToolItemStatus::Running, None),
+            (
+                ToolItemStatus::Completed,
+                Some(crate::tool::ToolResult::Completed {
+                    output: crate::tool::ToolOutput::from("done"),
+                }),
+            ),
+            (
+                ToolItemStatus::Failed,
+                Some(crate::tool::ToolResult::Failed {
+                    code: "e".into(),
+                    message: "bad".into(),
+                }),
+            ),
+            (
+                ToolItemStatus::Denied,
+                Some(crate::tool::ToolResult::Denied {
+                    message: "no".into(),
+                }),
+            ),
+            (
+                ToolItemStatus::Cancelled,
+                Some(crate::tool::ToolResult::Cancelled { output: None }),
+            ),
+            (
+                ToolItemStatus::Interrupted,
+                Some(crate::tool::ToolResult::Interrupted {
+                    output: Some(crate::tool::ToolOutput::from("partial")),
+                }),
+            ),
+        ];
+        for (status, output) in cases {
+            let lifecycle = ToolItemLifecycle::parse(status, output.clone())
+                .unwrap_or_else(|error| panic!("expected {status:?}/{output:?} to parse: {error}"));
+            assert_eq!(lifecycle.status(), status);
+            assert_eq!(lifecycle.into_raw(), (status, output));
+        }
+    }
+
+    #[test]
+    fn parse_rejects_mismatched_status_and_output_pairings() {
+        let malformed = [
+            (ToolItemStatus::Pending, {
+                Some(crate::tool::ToolResult::Completed {
+                    output: crate::tool::ToolOutput::from("done"),
+                })
+            }),
+            (ToolItemStatus::Running, {
+                Some(crate::tool::ToolResult::Completed {
+                    output: crate::tool::ToolOutput::from("done"),
+                })
+            }),
+            (ToolItemStatus::Completed, None),
+            (ToolItemStatus::Failed, None),
+            (
+                ToolItemStatus::Completed,
+                Some(crate::tool::ToolResult::Denied {
+                    message: "no".into(),
+                }),
+            ),
+        ];
+        for (status, output) in malformed {
+            let error = ToolItemLifecycle::parse(status, output.clone())
+                .expect_err(&format!("expected {status:?}/{output:?} to be rejected"));
+            assert!(
+                error.contains("disagrees with its output"),
+                "unexpected error for {status:?}/{output:?}: {error}"
+            );
+        }
+    }
+}
+
 /// Mirrors `ToolItem`'s on-disk shape exactly: separate `provider_item_id`
 /// and `call_id` fields, parsed once at the storage boundary into
 /// `ToolItemOrigin` via `TryFrom` rather than re-derived at every call site
@@ -186,6 +409,7 @@ impl TryFrom<RawToolItem> for ToolItem {
             source_sha256,
         } = raw;
         let origin = ToolItemOrigin::parse(provider_item_id, call_id)?;
+        let lifecycle = ToolItemLifecycle::parse(status, output)?;
         Ok(Self {
             format,
             canonical_arguments,
@@ -193,9 +417,8 @@ impl TryFrom<RawToolItem> for ToolItem {
             id,
             origin,
             name,
-            status,
+            lifecycle,
             input,
-            output,
             source_sha256,
         })
     }
@@ -204,6 +427,7 @@ impl TryFrom<RawToolItem> for ToolItem {
 impl From<ToolItem> for RawToolItem {
     fn from(item: ToolItem) -> Self {
         let (provider_item_id, call_id) = item.origin.into_raw();
+        let (status, output) = item.lifecycle.into_raw();
         Self {
             format: item.format,
             canonical_arguments: item.canonical_arguments,
@@ -212,9 +436,9 @@ impl From<ToolItem> for RawToolItem {
             provider_item_id,
             call_id,
             name: item.name,
-            status: item.status,
+            status,
             input: item.input,
-            output: item.output,
+            output,
             source_sha256: item.source_sha256,
         }
     }
@@ -229,9 +453,8 @@ pub struct ToolItem {
     pub(crate) id: ItemId,
     pub(crate) origin: ToolItemOrigin,
     pub(crate) name: String,
-    pub(crate) status: ToolItemStatus,
+    pub(crate) lifecycle: ToolItemLifecycle,
     pub(crate) input: String,
-    pub(crate) output: Option<crate::tool::ToolResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_sha256: Option<String>,
 }
@@ -278,31 +501,33 @@ impl ToolItem {
     pub(crate) fn cancel(&mut self) {
         let result = crate::tool::ToolResult::from_execution(
             Err(crate::tool::ToolError::cancelled()),
-            self.status == ToolItemStatus::Running,
+            self.lifecycle.status() == ToolItemStatus::Running,
         );
-        self.status = if self.status == ToolItemStatus::Running {
-            ToolItemStatus::Interrupted
-        } else {
-            ToolItemStatus::Cancelled
-        };
-        self.output = Some(result);
+        self.lifecycle = result.into();
     }
 
     pub fn model_output(&self) -> Option<String> {
         self.result().map(|result| result.model_content())
     }
 
-    pub(crate) fn validate_result(&self) -> Result<(), super::SessionValidationError> {
-        use crate::tool::ToolStatus;
+    /// Checks that `approval`/`canonical_arguments` agree with this item's
+    /// status and origin. Renamed from `validate_result`: the terminal-
+    /// status/output agreement half of that check is gone now that
+    /// `ToolItemLifecycle` (miso-0ff.27) guarantees it structurally, so all
+    /// that's left to check here is these two genuinely-cross-field facts
+    /// (`canonical_arguments` depends jointly on status AND origin, `approval`
+    /// depends on status alone) that the type can't express on its own.
+    pub(crate) fn validate_approval_facts(&self) -> Result<(), super::SessionValidationError> {
+        let status = self.lifecycle.status();
         let approval_required = matches!(
-            self.status,
+            status,
             ToolItemStatus::AwaitingApproval | ToolItemStatus::Approved | ToolItemStatus::Denied
         );
         let canonical_required = approval_required
             || self.approval.is_some()
             || (self.origin.is_provider()
                 && matches!(
-                    self.status,
+                    status,
                     ToolItemStatus::Running
                         | ToolItemStatus::Completed
                         | ToolItemStatus::Interrupted
@@ -312,33 +537,11 @@ impl ToolItem {
         {
             return Err(super::SessionValidationError::InvalidToolLifecycle);
         }
-        let expected = match self.status {
-            ToolItemStatus::Pending
-            | ToolItemStatus::AwaitingApproval
-            | ToolItemStatus::Approved
-            | ToolItemStatus::Running => None,
-            ToolItemStatus::Completed => Some(ToolStatus::Completed),
-            ToolItemStatus::Failed => Some(ToolStatus::Failed),
-            ToolItemStatus::Denied => Some(ToolStatus::Denied),
-            ToolItemStatus::Cancelled => Some(ToolStatus::Cancelled),
-            ToolItemStatus::Interrupted => Some(ToolStatus::Interrupted),
-        };
-        // `ToolResult` is an outcome enum: each variant can only carry the
-        // fields that are actually valid for it (miso-0ff.20), so the only
-        // thing left to check here is that the terminal status the tool
-        // item claims agrees with the variant its result actually is. The
-        // old field-combination re-check (output/code/message agreeing with
-        // status) is now enforced by the type itself and can't drift.
-        match (expected, &self.output) {
-            (None, None) => {}
-            (Some(expected), Some(result)) if result.status() == expected => {}
-            _ => return Err(super::SessionValidationError::InvalidToolLifecycle),
-        }
         Ok(())
     }
 
     pub fn result(&self) -> Option<&crate::tool::ToolResult> {
-        self.output.as_ref()
+        self.lifecycle.result()
     }
 
     pub fn approval(&self) -> Option<&crate::tool::ToolApproval> {
@@ -369,7 +572,7 @@ impl ToolItem {
     }
 
     pub fn status(&self) -> ToolItemStatus {
-        self.status
+        self.lifecycle.status()
     }
 
     pub fn input(&self) -> &str {
@@ -377,7 +580,7 @@ impl ToolItem {
     }
 
     pub fn output(&self) -> Option<&str> {
-        self.output.as_ref().and_then(|result| {
+        self.result().and_then(|result| {
             result
                 .output()
                 .map(|output| output.text.as_str())
@@ -439,9 +642,8 @@ impl ToolItem {
             id: uuid::Uuid::new_v4(),
             origin: ToolItemOrigin::Legacy,
             name: name.into(),
-            status,
+            lifecycle: ToolItemLifecycle::fixture_lifecycle(status, output),
             input: input.into(),
-            output,
             source_sha256: None,
         }
     }
@@ -468,6 +670,15 @@ impl ToolItem {
 
     pub(crate) fn with_source_sha256(mut self, source_sha256: impl Into<String>) -> Self {
         self.source_sha256 = Some(source_sha256.into());
+        self
+    }
+
+    /// Overrides the fixture's lifecycle with an already-built `ToolResult`,
+    /// settling it directly. Useful when the caller already has a
+    /// `ToolResult` in hand (e.g. from `ToolResult::from_execution`) rather
+    /// than a bare status/output pair.
+    pub(crate) fn with_result(mut self, result: crate::tool::ToolResult) -> Self {
+        self.lifecycle = result.into();
         self
     }
 }
