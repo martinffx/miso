@@ -29,18 +29,10 @@ fn awaiting_tool_response_session() -> (Session, crate::agent::types::ItemId) {
     session.turns.push(Turn::Assistant(AssistantTurn {
         id: Uuid::new_v4(),
         started_at: Utc::now(),
-        items: vec![Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id: tool_id,
-            source_sha256: None,
-            origin: ToolItemOrigin::Legacy,
-            name: "approval".to_string(),
-            status: ToolItemStatus::Pending,
-            input: "Need approval?".to_string(),
-            output: None,
-        })],
+        items: vec![Item::Tool(
+            ToolItem::fixture("approval", "Need approval?", ToolItemStatus::Pending, None)
+                .with_id(tool_id),
+        )],
         status: AssistantTurnStatus::AwaitingToolResponse,
     }));
     (session, tool_id)
@@ -617,20 +609,18 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
     session
         .attach_user_turn_snapshots(
             snapshotted,
-            vec![ToolItem {
-                format: crate::agent::types::ToolRecordFormat::V1,
-                canonical_arguments: None,
-                approval: None,
-                id: Uuid::new_v4(),
-                source_sha256: None,
-                origin: ToolItemOrigin::user_context("user_read_1"),
-                name: "read".to_string(),
-                status: ToolItemStatus::Completed,
-                input: r#"{"path":"notes.txt","offset":1,"limit":2000}"#.to_string(),
-                output: (Some("1:durable".to_string())).map(|text| {
-                    crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
-                }),
-            }],
+            vec![
+                ToolItem::fixture(
+                    "read",
+                    r#"{"path":"notes.txt","offset":1,"limit":2000}"#,
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
+                        ToolItemStatus::Completed,
+                        "1:durable".to_string(),
+                    )),
+                )
+                .with_origin(ToolItemOrigin::user_context("user_read_1")),
+            ],
         )
         .unwrap();
     let ready_before = serde_json::to_vec(&session.turns()[2]).unwrap();
@@ -725,33 +715,20 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
             id: Uuid::new_v4(),
             started_at: Utc::now(),
             items: vec![
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: Some(serde_json::json!({"command":"pwd"})),
-                    approval: Some(crate::tool::ToolApproval {
-                        title: "Run shell command".into(),
-                        details: serde_json::json!({}),
-                    }),
-                    id: shell_id,
-                    source_sha256: None,
-                    origin: ToolItemOrigin::provider("fc_shell", "call_shell"),
-                    name: "shell".to_string(),
-                    status: ToolItemStatus::AwaitingApproval,
-                    input: "pwd".to_string(),
-                    output: None,
-                }),
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: other_id,
-                    source_sha256: None,
-                    origin: ToolItemOrigin::Legacy,
-                    name: "approval".to_string(),
-                    status: ToolItemStatus::Pending,
-                    input: "Need approval?".to_string(),
-                    output: None,
-                }),
+                Item::Tool(
+                    ToolItem::fixture("shell", "pwd", ToolItemStatus::AwaitingApproval, None)
+                        .with_id(shell_id)
+                        .with_origin(ToolItemOrigin::provider("fc_shell", "call_shell"))
+                        .with_canonical_arguments(serde_json::json!({"command":"pwd"}))
+                        .with_approval(crate::tool::ToolApproval {
+                            title: "Run shell command".into(),
+                            details: serde_json::json!({}),
+                        }),
+                ),
+                Item::Tool(
+                    ToolItem::fixture("approval", "Need approval?", ToolItemStatus::Pending, None)
+                        .with_id(other_id),
+                ),
             ],
             status: AssistantTurnStatus::AwaitingToolResponse,
         })],
@@ -791,24 +768,19 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
             .zip(shell_ids)
             .enumerate()
             .map(|(index, (status, id))| {
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: Some(serde_json::json!({"command":"pwd"})),
-                    approval: Some(crate::tool::ToolApproval {
-                        title: "Run shell command".into(),
-                        details: serde_json::json!({}),
-                    }),
-                    id,
-                    source_sha256: None,
-                    origin: ToolItemOrigin::provider(
-                        format!("fc_shell_{index}"),
-                        format!("call_shell_{index}"),
-                    ),
-                    name: "shell".to_string(),
-                    status,
-                    input: r#"{"command":"pwd"}"#.to_string(),
-                    output: None,
-                })
+                Item::Tool(
+                    ToolItem::fixture("shell", r#"{"command":"pwd"}"#, status, None)
+                        .with_id(id)
+                        .with_origin(ToolItemOrigin::provider(
+                            format!("fc_shell_{index}"),
+                            format!("call_shell_{index}"),
+                        ))
+                        .with_canonical_arguments(serde_json::json!({"command":"pwd"}))
+                        .with_approval(crate::tool::ToolApproval {
+                            title: "Run shell command".into(),
+                            details: serde_json::json!({}),
+                        }),
+                )
             })
             .collect(),
             status: AssistantTurnStatus::AwaitingToolResponse,

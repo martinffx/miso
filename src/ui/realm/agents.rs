@@ -594,7 +594,7 @@ fn tool_is_running(session: &Session, item_id: uuid::Uuid) -> bool {
     session.turns().iter().any(|turn| {
         matches!(turn,
             Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
-                Item::Tool(tool) if tool.id() == item_id && tool.status == ToolItemStatus::Running
+                Item::Tool(tool) if tool.id() == item_id && tool.status() == ToolItemStatus::Running
             ))
         )
     })

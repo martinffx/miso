@@ -129,6 +129,62 @@
                 "input": "{\"command\":\"cargo test agents_sort\"}",
                 "output": null
               }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": null,
+                "approval": null,
+                "id": "00000000-0000-0000-0000-000000000018",
+                "provider_item_id": "fc_shell_pending",
+                "call_id": "call_shell_pending",
+                "name": "shell",
+                "status": "Pending",
+                "input": "{\"command\":\"cargo test agents_sort_again\"}",
+                "output": null
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "command": "rm -rf target"
+                },
+                "approval": {
+                  "title": "Run shell command",
+                  "details": {
+                    "command": "rm -rf target"
+                  }
+                },
+                "id": "00000000-0000-0000-0000-000000000019",
+                "provider_item_id": "fc_shell_awaiting_approval",
+                "call_id": "call_shell_awaiting_approval",
+                "name": "shell",
+                "status": "AwaitingApproval",
+                "input": "{\"command\":\"rm -rf target\"}",
+                "output": null
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "command": "cargo clean"
+                },
+                "approval": {
+                  "title": "Run shell command",
+                  "details": {
+                    "command": "cargo clean"
+                  }
+                },
+                "id": "00000000-0000-0000-0000-00000000001a",
+                "provider_item_id": "fc_shell_approved",
+                "call_id": "call_shell_approved",
+                "name": "shell",
+                "status": "Approved",
+                "input": "{\"command\":\"cargo clean\"}",
+                "output": null
+              }
             }
           ],
           "status": "Streaming"

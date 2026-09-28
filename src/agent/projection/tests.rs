@@ -365,19 +365,20 @@ fn snapshot_turn(path: &str, hash: Option<&str>, output: &str, status: UserTurnS
     let Turn::User(mut user) = user_turn(&format!("use @{path}"), status) else {
         unreachable!()
     };
-    user.tool_items.push(ToolItem {
-        format: crate::agent::types::ToolRecordFormat::V1,
-        canonical_arguments: None,
-        approval: None,
-        id: Uuid::new_v4(),
-        origin: ToolItemOrigin::user_context(Uuid::new_v4().to_string()),
-        name: "read".to_string(),
-        input: serde_json::to_string(&crate::tool::ReadArguments::new(path)).unwrap(),
-        output: (Some(output.to_string()))
-            .map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)),
-        source_sha256: hash.map(str::to_string),
-        status: ToolItemStatus::Completed,
-    });
+    let mut tool = ToolItem::fixture(
+        "read",
+        serde_json::to_string(&crate::tool::ReadArguments::new(path)).unwrap(),
+        ToolItemStatus::Completed,
+        Some(crate::agent::types::fixture_tool_result(
+            ToolItemStatus::Completed,
+            output.to_string(),
+        )),
+    )
+    .with_origin(ToolItemOrigin::user_context(Uuid::new_v4().to_string()));
+    if let Some(hash) = hash {
+        tool = tool.with_source_sha256(hash);
+    }
+    user.tool_items.push(tool);
     Turn::User(user)
 }
 
@@ -517,20 +518,18 @@ fn provider_mutations_invalidate_only_identifiable_paths() {
         ),
         ("write", "invalid", vec!["A", "B", "written", "A", "B"]),
     ] {
-        let mutation = Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id: Uuid::new_v4(),
-            origin: ToolItemOrigin::user_context("mutation"),
-            source_sha256: None,
-            name: name.to_string(),
-            input: input.to_string(),
-            output: (Some("written".to_string())).map(|text| {
-                crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
-            }),
-            status: ToolItemStatus::Completed,
-        });
+        let mutation = Item::Tool(
+            ToolItem::fixture(
+                name,
+                input,
+                ToolItemStatus::Completed,
+                Some(crate::agent::types::fixture_tool_result(
+                    ToolItemStatus::Completed,
+                    "written".to_string(),
+                )),
+            )
+            .with_origin(ToolItemOrigin::user_context("mutation")),
+        );
         assert_eq!(
             projected_outputs(vec![
                 snapshot_turn("file", Some("a"), "A", UserTurnStatus::Done),
@@ -572,20 +571,18 @@ fn user_snapshots_project_as_ordered_native_pairs_without_rereading() {
             let input =
                 format!(r#"{{"path":"missing-{index}-{sequence}.txt","offset":1,"limit":2000}}"#);
             let output = format!("stored snapshot {index}-{sequence}\n{}", "x".repeat(25_000));
-            user.tool_items.push(ToolItem {
-                format: crate::agent::types::ToolRecordFormat::V1,
-                canonical_arguments: None,
-                approval: None,
-                id: Uuid::new_v4(),
-                origin: ToolItemOrigin::user_context(call_id.clone()),
-                source_sha256: None,
-                name: "read".to_string(),
-                input: input.clone(),
-                output: (Some(output.clone())).map(|text| {
-                    crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
-                }),
-                status: ToolItemStatus::Completed,
-            });
+            user.tool_items.push(
+                ToolItem::fixture(
+                    "read",
+                    input.clone(),
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
+                        ToolItemStatus::Completed,
+                        output.clone(),
+                    )),
+                )
+                .with_origin(ToolItemOrigin::user_context(call_id.clone())),
+            );
             if matches!(status, UserTurnStatus::Done | UserTurnStatus::Submitting) {
                 expected.push(PromptTurn::ToolCall {
                     call_id: call_id.clone(),
@@ -715,23 +712,15 @@ fn interrupted_assistant_history_stays_visible_before_promoted_steering_turn() {
                 TurnStatus::Interrupted,
                 vec![
                     response_item("assistant asks: "),
-                    Item::Tool(ToolItem {
-                        format: crate::agent::types::ToolRecordFormat::V1,
-                        canonical_arguments: None,
-                        approval: None,
-                        id: Uuid::new_v4(),
-                        origin: ToolItemOrigin::Legacy,
-                        source_sha256: None,
-                        name: "approval".to_string(),
-                        status: ToolItemStatus::Completed,
-                        input: "Need approval?".to_string(),
-                        output: (Some("approved".to_string())).map(|text| {
-                            crate::agent::types::fixture_tool_result(
-                                ToolItemStatus::Completed,
-                                text,
-                            )
-                        }),
-                    }),
+                    Item::Tool(ToolItem::fixture(
+                        "approval",
+                        "Need approval?",
+                        ToolItemStatus::Completed,
+                        Some(crate::agent::types::fixture_tool_result(
+                            ToolItemStatus::Completed,
+                            "approved".to_string(),
+                        )),
+                    )),
                 ],
             ),
             user_turn_with_items(&["follow up", "with detail"], UserTurnStatus::Submitting),
@@ -790,18 +779,12 @@ fn summary_and_non_terminal_tool_placeholders_are_excluded() {
                 TurnStatus::Finalized,
                 vec![
                     reasoning_item("hidden", Some("encrypted")),
-                    Item::Tool(ToolItem {
-                        format: crate::agent::types::ToolRecordFormat::V1,
-                        canonical_arguments: None,
-                        approval: None,
-                        id: Uuid::new_v4(),
-                        origin: ToolItemOrigin::Legacy,
-                        source_sha256: None,
-                        name: "bash".to_string(),
-                        status: ToolItemStatus::Running,
-                        input: "pwd".to_string(),
-                        output: None,
-                    }),
+                    Item::Tool(ToolItem::fixture(
+                        "bash",
+                        "pwd",
+                        ToolItemStatus::Running,
+                        None,
+                    )),
                 ],
             ),
         ],
@@ -821,19 +804,16 @@ fn summary_and_non_terminal_tool_placeholders_are_excluded() {
 
 #[test]
 fn denied_tool_items_project_their_denial_status() {
-    let tool = ToolItem {
-        format: crate::agent::types::ToolRecordFormat::V1,
-        canonical_arguments: None,
-        approval: None,
-        id: Uuid::nil(),
-        source_sha256: None,
-        origin: ToolItemOrigin::Legacy,
-        name: "shell".to_string(),
-        status: ToolItemStatus::Denied,
-        input: "pwd".to_string(),
-        output: (Some("denied by user".to_string()))
-            .map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Denied, text)),
-    };
+    let tool = ToolItem::fixture(
+        "shell",
+        "pwd",
+        ToolItemStatus::Denied,
+        Some(crate::agent::types::fixture_tool_result(
+            ToolItemStatus::Denied,
+            "denied by user".to_string(),
+        )),
+    )
+    .with_id(Uuid::nil());
 
     assert_eq!(
         prompt_tool_item_text(&tool, &ToolLimits::default()),
@@ -847,48 +827,42 @@ fn correlated_settled_tool_items_project_native_call_and_result_pairs() {
         turns: vec![assistant_turn(
             TurnStatus::Finalized,
             vec![
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: Uuid::new_v4(),
-                    source_sha256: None,
-                    origin: ToolItemOrigin::user_context("call_completed".to_string()),
-                    name: "shell".to_string(),
-                    status: ToolItemStatus::Completed,
-                    input: r#"{"command":"pwd"}"#.to_string(),
-                    output: (Some(r#"{"status":"completed"}"#.to_string())).map(|text| {
-                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
-                    }),
-                }),
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: Uuid::new_v4(),
-                    source_sha256: None,
-                    origin: ToolItemOrigin::user_context("call_denied".to_string()),
-                    name: "shell".to_string(),
-                    status: ToolItemStatus::Denied,
-                    input: r#"{"command":"rm -rf /"}"#.to_string(),
-                    output: (Some("denied by user".to_string())).map(|text| {
-                        crate::agent::types::fixture_tool_result(ToolItemStatus::Denied, text)
-                    }),
-                }),
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: Uuid::new_v4(),
-                    source_sha256: None,
-                    origin: ToolItemOrigin::user_context("call_failed".to_string()),
-                    name: "shell".to_string(),
-                    status: ToolItemStatus::Failed,
-                    input: "invalid json".to_string(),
-                    output: (Some(r#"{"status":"error"}"#.to_string())).map(|text| {
-                        crate::agent::types::fixture_tool_result(ToolItemStatus::Failed, text)
-                    }),
-                }),
+                Item::Tool(
+                    ToolItem::fixture(
+                        "shell",
+                        r#"{"command":"pwd"}"#,
+                        ToolItemStatus::Completed,
+                        Some(crate::agent::types::fixture_tool_result(
+                            ToolItemStatus::Completed,
+                            r#"{"status":"completed"}"#.to_string(),
+                        )),
+                    )
+                    .with_origin(ToolItemOrigin::user_context("call_completed".to_string())),
+                ),
+                Item::Tool(
+                    ToolItem::fixture(
+                        "shell",
+                        r#"{"command":"rm -rf /"}"#,
+                        ToolItemStatus::Denied,
+                        Some(crate::agent::types::fixture_tool_result(
+                            ToolItemStatus::Denied,
+                            "denied by user".to_string(),
+                        )),
+                    )
+                    .with_origin(ToolItemOrigin::user_context("call_denied".to_string())),
+                ),
+                Item::Tool(
+                    ToolItem::fixture(
+                        "shell",
+                        "invalid json",
+                        ToolItemStatus::Failed,
+                        Some(crate::agent::types::fixture_tool_result(
+                            ToolItemStatus::Failed,
+                            r#"{"status":"error"}"#.to_string(),
+                        )),
+                    )
+                    .with_origin(ToolItemOrigin::user_context("call_failed".to_string())),
+                ),
             ],
         )],
         ..Session::default()
@@ -941,19 +915,21 @@ fn correlated_in_flight_and_interrupted_tool_items_are_excluded() {
             ]
             .into_iter()
             .map(|status| {
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: Uuid::new_v4(),
-                    source_sha256: None,
-                    origin: ToolItemOrigin::user_context("call_123".to_string()),
-                    name: "shell".to_string(),
+                // Only the terminal statuses here (Cancelled/Interrupted) can
+                // carry a result; the non-terminal ones (AwaitingApproval/
+                // Running) are exercised without one. Exclusion from the
+                // projection depends only on `status`, not on whether a
+                // result is present, so this preserves the test's intent
+                // exactly.
+                let output = matches!(
                     status,
-                    input: "pwd".to_string(),
-                    output: (Some("partial".to_string()))
-                        .map(|text| crate::agent::types::fixture_tool_result(status, text)),
-                })
+                    ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
+                )
+                .then(|| crate::agent::types::fixture_tool_result(status, "partial".to_string()));
+                Item::Tool(
+                    ToolItem::fixture("shell", "pwd", status, output)
+                        .with_origin(ToolItemOrigin::user_context("call_123".to_string())),
+                )
             })
             .collect(),
         )],
@@ -964,22 +940,19 @@ fn correlated_in_flight_and_interrupted_tool_items_are_excluded() {
 }
 
 #[test]
-fn correlated_settled_tool_items_without_results_are_excluded() {
+fn correlated_open_tool_items_without_results_are_excluded() {
     let session = Session {
         turns: vec![assistant_turn(
             TurnStatus::Finalized,
-            vec![Item::Tool(ToolItem {
-                format: crate::agent::types::ToolRecordFormat::V1,
-                canonical_arguments: None,
-                approval: None,
-                id: Uuid::new_v4(),
-                source_sha256: None,
-                origin: ToolItemOrigin::user_context("call_123".to_string()),
-                name: "shell".to_string(),
-                status: ToolItemStatus::Failed,
-                input: "invalid json".to_string(),
-                output: None,
-            })],
+            // A terminal status always carries a result once
+            // `ToolItemLifecycle` (miso-0ff.27) backs it, so "no result yet"
+            // is exercised here via a still-open status instead — the
+            // exclusion this test pins down (`model_output()` returning
+            // `None`) is the same either way.
+            vec![Item::Tool(
+                ToolItem::fixture("shell", "invalid json", ToolItemStatus::Running, None)
+                    .with_origin(ToolItemOrigin::user_context("call_123".to_string())),
+            )],
         )],
         ..Session::default()
     };
@@ -1112,23 +1085,15 @@ fn prompt_projection_preserves_turn_exclusion_rules() {
                 TurnStatus::Finalized,
                 vec![
                     reasoning_item("thinking", Some("encrypted")),
-                    Item::Tool(ToolItem {
-                        format: crate::agent::types::ToolRecordFormat::V1,
-                        canonical_arguments: None,
-                        approval: None,
-                        id: Uuid::new_v4(),
-                        origin: ToolItemOrigin::Legacy,
-                        source_sha256: None,
-                        name: "bash".to_string(),
-                        status: ToolItemStatus::Completed,
-                        input: "pwd".to_string(),
-                        output: (Some("/tmp".to_string())).map(|text| {
-                            crate::agent::types::fixture_tool_result(
-                                ToolItemStatus::Completed,
-                                text,
-                            )
-                        }),
-                    }),
+                    Item::Tool(ToolItem::fixture(
+                        "bash",
+                        "pwd",
+                        ToolItemStatus::Completed,
+                        Some(crate::agent::types::fixture_tool_result(
+                            ToolItemStatus::Completed,
+                            "/tmp".to_string(),
+                        )),
+                    )),
                 ],
             ),
         ],
@@ -1225,24 +1190,19 @@ fn configured_projection_limits_only_bound_text_fallback() {
         ..Default::default()
     };
     for call_id in [None, Some("call".to_string())] {
-        let tool = ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id: Uuid::new_v4(),
-            origin: match &call_id {
-                Some(call_id) => ToolItemOrigin::user_context(call_id.clone()),
-                None => ToolItemOrigin::Legacy,
-            },
-            source_sha256: None,
-            name: "read".into(),
-            status: ToolItemStatus::Completed,
-            input: "éééé".into(),
-            output: Some(crate::agent::types::fixture_tool_result(
+        let tool = ToolItem::fixture(
+            "read",
+            "éééé",
+            ToolItemStatus::Completed,
+            Some(crate::agent::types::fixture_tool_result(
                 ToolItemStatus::Completed,
                 "output".into(),
             )),
-        };
+        )
+        .with_origin(match &call_id {
+            Some(call_id) => ToolItemOrigin::user_context(call_id.clone()),
+            None => ToolItemOrigin::Legacy,
+        });
         let session = Session {
             turns: vec![assistant_turn(
                 TurnStatus::Finalized,
@@ -1271,20 +1231,15 @@ fn prompt_projection_bounds_large_tool_input_and_output() {
     let session = Session {
         turns: vec![assistant_turn(
             TurnStatus::Finalized,
-            vec![Item::Tool(ToolItem {
-                format: crate::agent::types::ToolRecordFormat::V1,
-                canonical_arguments: None,
-                approval: None,
-                id: Uuid::new_v4(),
-                origin: ToolItemOrigin::Legacy,
-                source_sha256: None,
-                name: "read".to_string(),
-                status: ToolItemStatus::Completed,
-                input: "i".repeat(MAX_TOOL_INPUT_CHARS + 2),
-                output: (Some("o".repeat(MAX_TOOL_OUTPUT_CHARS + 3))).map(|text| {
-                    crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
-                }),
-            })],
+            vec![Item::Tool(ToolItem::fixture(
+                "read",
+                "i".repeat(MAX_TOOL_INPUT_CHARS + 2),
+                ToolItemStatus::Completed,
+                Some(crate::agent::types::fixture_tool_result(
+                    ToolItemStatus::Completed,
+                    "o".repeat(MAX_TOOL_OUTPUT_CHARS + 3),
+                )),
+            ))],
         )],
         ..Session::default()
     };
@@ -1305,36 +1260,37 @@ fn provider_tool_items_project_native_call_and_output_in_item_order() {
             TurnStatus::Finalized,
             vec![
                 response_item("before"),
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: Uuid::new_v4(),
-                    origin: ToolItemOrigin::provider("fc_1".to_string(), "call_1".to_string()),
-                    source_sha256: None,
-                    name: "read".to_string(),
-                    status: ToolItemStatus::Completed,
-                    input: "{\"path\":\"src/lib.rs\"}".to_string(),
-                    output: (Some("Read lines 1-1 from src/lib.rs.".to_string())).map(|text| {
-                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
-                    }),
-                }),
-                response_item("after"),
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: Uuid::new_v4(),
-                    origin: ToolItemOrigin::provider("fc_2".to_string(), "call_2".to_string()),
-                    source_sha256: None,
-                    name: "write".to_string(),
-                    status: ToolItemStatus::Failed,
-                    input: "{\"path\":\"src/lib.rs\",\"content\":\"x\"}".to_string(),
-                    output: Some(crate::tool::ToolResult::from_execution(
-                        Err(crate::tool::ToolError::failure("io", "failed")),
-                        true,
+                Item::Tool(
+                    ToolItem::fixture(
+                        "read",
+                        "{\"path\":\"src/lib.rs\"}",
+                        ToolItemStatus::Completed,
+                        Some(crate::agent::types::fixture_tool_result(
+                            ToolItemStatus::Completed,
+                            "Read lines 1-1 from src/lib.rs.".to_string(),
+                        )),
+                    )
+                    .with_origin(ToolItemOrigin::provider(
+                        "fc_1".to_string(),
+                        "call_1".to_string(),
                     )),
-                }),
+                ),
+                response_item("after"),
+                Item::Tool(
+                    ToolItem::fixture(
+                        "write",
+                        "{\"path\":\"src/lib.rs\",\"content\":\"x\"}",
+                        ToolItemStatus::Failed,
+                        Some(crate::tool::ToolResult::from_execution(
+                            Err(crate::tool::ToolError::failure("io", "failed")),
+                            true,
+                        )),
+                    )
+                    .with_origin(ToolItemOrigin::provider(
+                        "fc_2".to_string(),
+                        "call_2".to_string(),
+                    )),
+                ),
             ],
         )],
         ..Session::default()

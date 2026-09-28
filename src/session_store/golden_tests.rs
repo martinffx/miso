@@ -95,7 +95,7 @@ fn root_session_with_turns_round_trips() {
     };
     assert_eq!(streaming.status(), TurnStatus::Streaming);
     assert_eq!(streaming.ended_at(), None);
-    assert_eq!(streaming.items().len(), 3);
+    assert_eq!(streaming.items().len(), 6);
     assert!(matches!(streaming.items()[0], Item::Response(_)));
     assert!(matches!(streaming.items()[1], Item::Reasoning(_)));
     let Item::Tool(running_shell) = &streaming.items()[2] else {
@@ -105,6 +105,45 @@ fn root_session_with_turns_round_trips() {
     assert_eq!(running_shell.provider_item_id(), Some("fc_shell_running"));
     assert_eq!(running_shell.call_id(), Some("call_shell_running"));
     assert!(running_shell.result().is_none());
+
+    // The three non-terminal, non-Running statuses `root_session_with_turns`
+    // didn't previously cover (Pending/AwaitingApproval/Approved) — the
+    // actual wire-format safety net for the `ToolItemLifecycle` fold
+    // (miso-0ff.27), since that's the part of the shape the swap touches.
+    let Item::Tool(pending_shell) = &streaming.items()[3] else {
+        panic!("expected a pending shell tool item");
+    };
+    assert_eq!(pending_shell.status(), ToolItemStatus::Pending);
+    assert_eq!(pending_shell.provider_item_id(), Some("fc_shell_pending"));
+    assert_eq!(pending_shell.call_id(), Some("call_shell_pending"));
+    assert!(pending_shell.result().is_none());
+
+    let Item::Tool(awaiting_approval_shell) = &streaming.items()[4] else {
+        panic!("expected an awaiting-approval shell tool item");
+    };
+    assert_eq!(
+        awaiting_approval_shell.status(),
+        ToolItemStatus::AwaitingApproval
+    );
+    assert_eq!(
+        awaiting_approval_shell.provider_item_id(),
+        Some("fc_shell_awaiting_approval")
+    );
+    assert_eq!(
+        awaiting_approval_shell.call_id(),
+        Some("call_shell_awaiting_approval")
+    );
+    assert!(awaiting_approval_shell.approval().is_some());
+    assert!(awaiting_approval_shell.result().is_none());
+
+    let Item::Tool(approved_shell) = &streaming.items()[5] else {
+        panic!("expected an approved shell tool item");
+    };
+    assert_eq!(approved_shell.status(), ToolItemStatus::Approved);
+    assert_eq!(approved_shell.provider_item_id(), Some("fc_shell_approved"));
+    assert_eq!(approved_shell.call_id(), Some("call_shell_approved"));
+    assert!(approved_shell.approval().is_some());
+    assert!(approved_shell.result().is_none());
 
     // Turn 2: a Finalized assistant turn (ended_at set) with five completed
     // provider-correlated tool items covering shell/read/write/edit/skill —

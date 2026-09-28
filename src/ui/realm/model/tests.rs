@@ -2,8 +2,8 @@ use super::*;
 use crate::agent::protocol::Command;
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
-    ResponseItem, Session, ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnStatus, UserItem,
-    UserMessage, UserTurn, UserTurnStatus,
+    ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage,
+    UserTurn, UserTurnStatus,
 };
 use crate::ui::realm::projection::render_session_lines_with_style;
 use crate::ui::realm::types::{Id, UiMsg};
@@ -524,18 +524,9 @@ fn tool_progress_refreshes_the_childs_viewport_block() {
     let item = uuid::Uuid::new_v4();
     child.turns.push(assistant_turn_with_items(
         TurnStatus::Streaming,
-        vec![Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id: item,
-            source_sha256: None,
-            origin: ToolItemOrigin::Legacy,
-            name: "shell".into(),
-            status: ToolItemStatus::Running,
-            input: "{}".into(),
-            output: None,
-        })],
+        vec![Item::Tool(
+            ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item),
+        )],
     ));
     let child_id = harness.child(root_id, child);
 
@@ -852,18 +843,9 @@ fn child_inspector_renders_owned_live_tool_progress() {
     let item = uuid::Uuid::new_v4();
     child.turns.push(assistant_turn_with_items(
         TurnStatus::Streaming,
-        vec![Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id: item,
-            source_sha256: None,
-            origin: ToolItemOrigin::Legacy,
-            name: "shell".into(),
-            status: ToolItemStatus::Running,
-            input: "{}".into(),
-            output: None,
-        })],
+        vec![Item::Tool(
+            ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item),
+        )],
     ));
     let child_id = harness.child(root_id, child);
 
@@ -1563,18 +1545,9 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
     let mut child = viewport_child(&root, "general");
     child.turns.push(assistant_turn_with_items(
         TurnStatus::Streaming,
-        vec![Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id: item,
-            source_sha256: None,
-            origin: ToolItemOrigin::Legacy,
-            name: "shell".into(),
-            status: ToolItemStatus::Running,
-            input: "{}".into(),
-            output: None,
-        })],
+        vec![Item::Tool(
+            ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item),
+        )],
     ));
     let child_id = harness.child(root_id, child.clone());
 
@@ -2954,28 +2927,24 @@ fn representative_session_history_matches_previously_streamed_stable_lines() {
                 "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix",
                 ReasoningItemStatus::Completed,
             )),
-            Item::Tool(ToolItem {
-                                    format: crate::agent::types::ToolRecordFormat::V1,
-                canonical_arguments: None,
-                approval: None,
-                source_sha256: None,                    id: uuid::Uuid::new_v4(),
-                origin: ToolItemOrigin::Legacy,
-                name: "bash".to_string(),
-                status: ToolItemStatus::Failed,
-                input: "pnpm test auth".to_string(),
-                output: (Some("FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string())).map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Failed, text)),
-            }),
-            Item::Tool(ToolItem {
-                                    format: crate::agent::types::ToolRecordFormat::V1,
-                canonical_arguments: None,
-                approval: None,
-                source_sha256: None,                    id: uuid::Uuid::new_v4(),
-                origin: ToolItemOrigin::Legacy,
-                name: "apply_patch".to_string(),
-                status: ToolItemStatus::Completed,
-                input: "session guard".to_string(),
-                output: (Some("- reject before optional auth\n+ allow optional auth routes\n context line".to_string())).map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)),
-            }),
+            Item::Tool(ToolItem::fixture(
+                "bash",
+                "pnpm test auth",
+                ToolItemStatus::Failed,
+                Some(crate::agent::types::fixture_tool_result(
+                    ToolItemStatus::Failed,
+                    "FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string(),
+                )),
+            )),
+            Item::Tool(ToolItem::fixture(
+                "apply_patch",
+                "session guard",
+                ToolItemStatus::Completed,
+                Some(crate::agent::types::fixture_tool_result(
+                    ToolItemStatus::Completed,
+                    "- reject before optional auth\n+ allow optional auth routes\n context line".to_string(),
+                )),
+            )),
             Item::Response(ResponseItem {
                 id: uuid::Uuid::new_v4(),
                 text: "Fixed. Optional-session routes no longer reject requests before checking auth.".to_string(),
@@ -5298,30 +5267,24 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
     session.turns.push(assistant_turn_with_items(
         TurnStatus::AwaitingToolResponse,
         vec![
-            Item::Tool(ToolItem {
-                format: crate::agent::types::ToolRecordFormat::V1,
-                canonical_arguments: None,
-                approval: None,
-                id: first_id,
-                source_sha256: None,
-                origin: ToolItemOrigin::Legacy,
-                name: "shell".to_string(),
-                status: ToolItemStatus::AwaitingApproval,
-                input: r#"{"command":"printf first","timeout_ms":50}"#.to_string(),
-                output: None,
-            }),
-            Item::Tool(ToolItem {
-                format: crate::agent::types::ToolRecordFormat::V1,
-                canonical_arguments: None,
-                approval: None,
-                id: second_id,
-                source_sha256: None,
-                origin: ToolItemOrigin::Legacy,
-                name: "shell".to_string(),
-                status: ToolItemStatus::AwaitingApproval,
-                input: r#"{"command":"printf second"}"#.to_string(),
-                output: None,
-            }),
+            Item::Tool(
+                ToolItem::fixture(
+                    "shell",
+                    r#"{"command":"printf first","timeout_ms":50}"#,
+                    ToolItemStatus::AwaitingApproval,
+                    None,
+                )
+                .with_id(first_id),
+            ),
+            Item::Tool(
+                ToolItem::fixture(
+                    "shell",
+                    r#"{"command":"printf second"}"#,
+                    ToolItemStatus::AwaitingApproval,
+                    None,
+                )
+                .with_id(second_id),
+            ),
         ],
     ));
     let mut model = Model::<RealmTerminal>::new_test(
@@ -5401,18 +5364,15 @@ fn shell_approval_surface_renders_agent_context_and_warns_once() {
     let mut session = Session::default();
     session.turns.push(assistant_turn_with_items(
         TurnStatus::AwaitingToolResponse,
-        vec![Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id: tool_item_id,
-            source_sha256: None,
-            origin: ToolItemOrigin::Legacy,
-            name: "shell".to_string(),
-            status: ToolItemStatus::AwaitingApproval,
-            input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
-            output: None,
-        })],
+        vec![Item::Tool(
+            ToolItem::fixture(
+                "shell",
+                r#"{"command":"printf hello","timeout_ms":50}"#,
+                ToolItemStatus::AwaitingApproval,
+                None,
+            )
+            .with_id(tool_item_id),
+        )],
     ));
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
@@ -5488,18 +5448,16 @@ fn shell_approval_surface_renders_agent_context_and_warns_once() {
 fn shell_output_is_ignored_after_the_tool_settles() {
     let tool_id = uuid::Uuid::new_v4();
     let shell_item = |status, output: Option<String>| {
-        Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id: tool_id,
-            source_sha256: None,
-            origin: ToolItemOrigin::Legacy,
-            name: "shell".to_string(),
-            status,
-            input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
-            output: output.map(|text| crate::agent::types::fixture_tool_result(status, text)),
-        })
+        let output = output.map(|text| crate::agent::types::fixture_tool_result(status, text));
+        Item::Tool(
+            ToolItem::fixture(
+                "shell",
+                r#"{"command":"printf hello","timeout_ms":50}"#,
+                status,
+                output,
+            )
+            .with_id(tool_id),
+        )
     };
     let mut running = Session::default();
     running.turns.push(assistant_turn_with_items(
@@ -5554,18 +5512,16 @@ fn shell_output_is_ignored_after_the_tool_settles() {
 fn generic_progress_is_coalesced_and_ignored_after_settlement() {
     let tool_id = uuid::Uuid::new_v4();
     let shell_item = |status, output: Option<String>| {
-        Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id: tool_id,
-            source_sha256: None,
-            origin: ToolItemOrigin::Legacy,
-            name: "remote_action".to_string(),
-            status,
-            input: r#"{"command":"printf hello","timeout_ms":50}"#.to_string(),
-            output: output.map(|text| crate::agent::types::fixture_tool_result(status, text)),
-        })
+        let output = output.map(|text| crate::agent::types::fixture_tool_result(status, text));
+        Item::Tool(
+            ToolItem::fixture(
+                "remote_action",
+                r#"{"command":"printf hello","timeout_ms":50}"#,
+                status,
+                output,
+            )
+            .with_id(tool_id),
+        )
     };
     let mut running = Session::default();
     running.turns.push(assistant_turn_with_items(

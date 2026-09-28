@@ -224,7 +224,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                     let Item::Tool(tool) = item else { continue };
                     if !matches!(tool.kind(), ToolKind::Write | ToolKind::Edit)
                         || matches!(
-                            tool.status,
+                            tool.status(),
                             ToolItemStatus::Pending | ToolItemStatus::Running
                         )
                     {
@@ -329,7 +329,7 @@ fn prompt_tool_item_call_and_result(
 ) -> Option<(PromptTurn, PromptTurn)> {
     let call_id = tool.call_id()?;
     let output = tool.model_output()?;
-    match tool.status {
+    match tool.status() {
         ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed => Some((
             PromptTurn::ToolCall {
                 call_id: call_id.to_string(),
@@ -369,7 +369,7 @@ fn projected_skill_output(
     original: String,
     bodies: &mut HashMap<(String, String), String>,
 ) -> String {
-    if tool.kind() != ToolKind::Skill || tool.status != ToolItemStatus::Completed {
+    if tool.kind() != ToolKind::Skill || tool.status() != ToolItemStatus::Completed {
         return original;
     }
     let Some(crate::tool::ToolResult::Completed { output }) = tool.result() else {
@@ -406,7 +406,7 @@ fn prompt_tool_item_text(tool: &ToolItem, limits: &ToolLimits) -> Option<String>
         return None;
     }
 
-    match tool.status {
+    match tool.status() {
         ToolItemStatus::Completed => Some(format!(
             "[tool: {}]\ninput: {}\noutput: {}",
             tool.name,

@@ -95,10 +95,10 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
     if !fields.base_directory.is_empty() {
         lines.push(format!("source: {}", fields.base_directory));
     }
-    if tool.status != ToolItemStatus::Completed {
+    if tool.status() != ToolItemStatus::Completed {
         lines.push(format!(
             "status: {}",
-            BadgeRender::from_status(tool.status).text
+            BadgeRender::from_status(tool.status()).text
         ));
         if let Some(result) = tool.result() {
             lines.push(result.model_content());
@@ -108,7 +108,7 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
         kind: ItemKind::Docs,
         title: format!("Skill {}", fields.name),
         summary: Some(fields.arguments),
-        badge: Some(BadgeRender::from_status(tool.status)),
+        badge: Some(BadgeRender::from_status(tool.status())),
         body: if lines.is_empty() {
             Vec::new()
         } else {
@@ -230,7 +230,7 @@ fn project_assistant_item_block(
                     streaming: AssistantBlockStreaming::ItemCard {
                         stable_while_streaming: !state.empty_response_before
                             && matches!(
-                                tool.status,
+                                tool.status(),
                                 ToolItemStatus::Completed | ToolItemStatus::Failed
                             ),
                     },
@@ -259,7 +259,7 @@ fn project_assistant_item_block(
             if !specialized_question
                 && tool_kind != ToolKind::Shell
                 && tool_kind != ToolKind::Todo
-                && tool.status == ToolItemStatus::Running
+                && tool.status() == ToolItemStatus::Running
                 && let Some(chunks) = live_shell_output.get(&tool.id())
             {
                 let text = chunks
@@ -311,13 +311,13 @@ fn project_assistant_item_block(
                             _ => summarize_tool_input(&tool.input),
                         }
                     },
-                    badge: Some(BadgeRender::from_status(tool.status)),
+                    badge: Some(BadgeRender::from_status(tool.status())),
                     body,
                 }),
                 streaming: AssistantBlockStreaming::ItemCard {
                     stable_while_streaming: !state.empty_response_before
                         && matches!(
-                            tool.status,
+                            tool.status(),
                             ToolItemStatus::Completed | ToolItemStatus::Failed
                         ),
                 },
@@ -340,7 +340,7 @@ impl QuestionPayload {
         let request: QuestionRequest = serde_json::from_str(&tool.input).ok()?;
         request.validate_structure().ok()?;
         let result = tool.result();
-        let batch = if tool.status == ToolItemStatus::Completed {
+        let batch = if tool.status() == ToolItemStatus::Completed {
             let data = result?.output()?.data.as_deref()?;
             Some(serde_json::from_value::<QuestionResult>(data.clone()).ok()?)
         } else {
@@ -410,7 +410,7 @@ fn shell_body(
                     .collect::<String>();
                 vec![RenderedContentBlock::Pre(pre_block(&text, false))]
             });
-    if tool.status == ToolItemStatus::Running {
+    if tool.status() == ToolItemStatus::Running {
         return body;
     }
 

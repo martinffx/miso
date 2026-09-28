@@ -710,7 +710,7 @@ impl<T: MisoTerminal> Model<T> {
         self.shell_output.retain(|tool_item_id, _| {
             session.turns().iter().any(|turn| matches!(turn,
                 Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
-                    Item::Tool(tool) if tool.id() == *tool_item_id && tool.status == ToolItemStatus::Running
+                    Item::Tool(tool) if tool.id() == *tool_item_id && tool.status() == ToolItemStatus::Running
                 ))
             ))
         });
@@ -997,7 +997,7 @@ impl<T: MisoTerminal> Model<T> {
                             assistant.items.iter().find_map(|item| match item {
                                 Item::Tool(tool)
                                     if tool.id() == tool_item_id
-                                        && tool.status == ToolItemStatus::Running =>
+                                        && tool.status() == ToolItemStatus::Running =>
                                 {
                                     Some(tool)
                                 }

@@ -8,24 +8,19 @@ use std::num::NonZeroUsize;
 fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
     use crate::agent::types::{
         AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemOrigin,
-        ToolItemStatus, ToolRecordFormat, fixture_tool_result,
+        ToolItemStatus, fixture_tool_result,
     };
     let now = chrono::Utc::now();
-    let tool = ToolItem {
-        format: ToolRecordFormat::V1,
-        canonical_arguments: None,
-        approval: None,
-        id: uuid::Uuid::new_v4(),
-        origin: ToolItemOrigin::user_context("call-1"),
-        name: "read".into(),
-        status: ToolItemStatus::Completed,
-        input: "{}".into(),
-        output: Some(fixture_tool_result(
+    let tool = ToolItem::fixture(
+        "read",
+        "{}",
+        ToolItemStatus::Completed,
+        Some(fixture_tool_result(
             ToolItemStatus::Completed,
             "file contents".into(),
         )),
-        source_sha256: None,
-    };
+    )
+    .with_origin(ToolItemOrigin::user_context("call-1"));
     let turn = AssistantTurn {
         id: uuid::Uuid::new_v4(),
         started_at: now,
@@ -63,24 +58,19 @@ fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
 fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_call() {
     use crate::agent::types::{
         AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemOrigin,
-        ToolItemStatus, ToolRecordFormat, fixture_tool_result,
+        ToolItemStatus, fixture_tool_result,
     };
     let now = chrono::Utc::now();
-    let tool = ToolItem {
-        format: ToolRecordFormat::V1,
-        canonical_arguments: None,
-        approval: None,
-        id: uuid::Uuid::new_v4(),
-        origin: ToolItemOrigin::user_context("call-1"),
-        name: "read".into(),
-        status: ToolItemStatus::Completed,
-        input: "{}".into(),
-        output: Some(fixture_tool_result(
+    let tool = ToolItem::fixture(
+        "read",
+        "{}",
+        ToolItemStatus::Completed,
+        Some(fixture_tool_result(
             ToolItemStatus::Completed,
             "file contents".into(),
         )),
-        source_sha256: None,
-    };
+    )
+    .with_origin(ToolItemOrigin::user_context("call-1"));
     let turn = AssistantTurn {
         id: uuid::Uuid::new_v4(),
         started_at: now,
@@ -365,6 +355,24 @@ fn running_todo(session: &mut Session, call: &str) -> ItemId {
     id
 }
 
+/// Appends a provider tool call and moves the turn to `AwaitingToolResponse`
+/// without preparing or starting it, so the tool item is left genuinely
+/// `Pending` (no `canonical_arguments`, no gate). Replaces two call sites
+/// that used to construct a `Running` item via `running_todo` and then poke
+/// its private `status`/`canonical_arguments` fields back to a pending
+/// shape -- equivalent to what it replaces, but reachable through the public
+/// `Session` API alone.
+fn pending_todo(session: &mut Session, call: &str) -> ItemId {
+    if !session.resume_assistant_continuation() && !session.has_active_assistant_turn() {
+        session.start_assistant_turn();
+    }
+    let id = session
+        .append_provider_tool_call(call, call, "todo", r#"{"todos":[]}"#)
+        .unwrap();
+    session.await_tool_response();
+    id
+}
+
 async fn finish_todo(
     session: &mut Session,
     runtime: &mut SessionRuntime,
@@ -542,21 +550,12 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         ),
     ];
     for (index, result) in cases.into_iter().enumerate() {
-        let id = running_todo(&mut session, &format!("call_{index}"));
-        if result.status() == crate::tool::ToolStatus::Cancelled {
+        let id = if result.status() == crate::tool::ToolStatus::Cancelled {
             // Cancellation before admission has a pending Tool Item.
-            for turn in &mut session.turns {
-                if let Turn::Assistant(assistant) = turn {
-                    for item in &mut assistant.items {
-                        if let crate::agent::types::Item::Tool(tool) = item
-                            && tool.id == id
-                        {
-                            tool.status = ToolItemStatus::Pending;
-                        }
-                    }
-                }
-            }
-        }
+            pending_todo(&mut session, &format!("call_{index}"))
+        } else {
+            running_todo(&mut session, &format!("call_{index}"))
+        };
         finish_todo(&mut session, &mut runtime, &tx, &mut false, id, result)
             .await
             .unwrap();
@@ -672,16 +671,8 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
         let (mut runtime, mut session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let original_id = session.id();
-        let id = running_todo(&mut session, "drained");
         // The scheduler must perform the pending -> running transition itself.
-        let Turn::Assistant(assistant) = &mut session.turns[0] else {
-            unreachable!()
-        };
-        let crate::agent::types::Item::Tool(item) = &mut assistant.items[0] else {
-            unreachable!()
-        };
-        item.status = ToolItemStatus::Pending;
-        item.canonical_arguments = None;
+        let id = pending_todo(&mut session, "drained");
         let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
         let expected = todo_snapshot("completed before interruption", "done");
         let mut scheduler = Scheduler::new();

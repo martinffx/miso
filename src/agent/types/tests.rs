@@ -61,55 +61,39 @@ fn response_item(text: &str) -> Item {
 }
 
 fn tool_item(status: ToolItemStatus, output: Option<&str>) -> (ItemId, Item) {
-    let id = Uuid::new_v4();
-    (
-        id,
-        Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
-            id,
-            source_sha256: None,
-            origin: ToolItemOrigin::Legacy,
-            name: "approval".to_string(),
-            status,
-            input: "Need approval?".to_string(),
-            output: (output.map(str::to_string))
-                .map(|text| crate::agent::types::fixture_tool_result(status, text)),
-        }),
-    )
+    let output = output
+        .map(str::to_string)
+        .map(|text| crate::agent::types::fixture_tool_result(status, text));
+    let tool = ToolItem::fixture("approval", "Need approval?", status, output);
+    (tool.id, Item::Tool(tool))
 }
 
 fn user_read_tool_item(call_id: &str) -> ToolItem {
-    ToolItem {
-        format: crate::agent::types::ToolRecordFormat::V1,
-        canonical_arguments: None,
-        approval: None,
-        id: Uuid::new_v4(),
-        source_sha256: None,
-        origin: ToolItemOrigin::user_context(call_id.to_string()),
-        name: "read".to_string(),
-        status: ToolItemStatus::Completed,
-        input: "{}".to_string(),
-        output: (Some("done".to_string()))
-            .map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)),
-    }
+    ToolItem::fixture(
+        "read",
+        "{}",
+        ToolItemStatus::Completed,
+        Some(crate::agent::types::fixture_tool_result(
+            ToolItemStatus::Completed,
+            "done".to_string(),
+        )),
+    )
+    .with_origin(ToolItemOrigin::user_context(call_id.to_string()))
 }
 
 fn provider_tool_item(call_id: &str) -> Item {
-    Item::Tool(ToolItem {
-        format: crate::agent::types::ToolRecordFormat::V1,
-        canonical_arguments: None,
-        approval: None,
-        id: Uuid::new_v4(),
-        source_sha256: None,
-        origin: ToolItemOrigin::provider("fc_1", call_id.to_string()),
-        name: "read".to_string(),
-        status: ToolItemStatus::Completed,
-        input: "{}".to_string(),
-        output: (Some("done".to_string()))
-            .map(|text| crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)),
-    })
+    Item::Tool(
+        ToolItem::fixture(
+            "read",
+            "{}",
+            ToolItemStatus::Completed,
+            Some(crate::agent::types::fixture_tool_result(
+                ToolItemStatus::Completed,
+                "done".to_string(),
+            )),
+        )
+        .with_origin(ToolItemOrigin::provider("fc_1", call_id.to_string())),
+    )
 }
 
 fn reasoning_item(text: &str) -> Item {
@@ -656,34 +640,26 @@ fn validate_rejects_duplicate_user_owned_tool_call_ids() {
                 text: "hello".to_string(),
             }],
             tool_items: vec![
-                ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: Uuid::new_v4(),
-                    source_sha256: None,
-                    origin: ToolItemOrigin::user_context("user_read_1"),
-                    name: "read".to_string(),
-                    status: ToolItemStatus::Completed,
-                    input: "{}".to_string(),
-                    output: (Some("first".to_string())).map(|text| {
-                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
-                    }),
-                },
-                ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: Uuid::new_v4(),
-                    source_sha256: None,
-                    origin: ToolItemOrigin::user_context("user_read_1"),
-                    name: "read".to_string(),
-                    status: ToolItemStatus::Completed,
-                    input: "{}".to_string(),
-                    output: (Some("second".to_string())).map(|text| {
-                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
-                    }),
-                },
+                ToolItem::fixture(
+                    "read",
+                    "{}",
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
+                        ToolItemStatus::Completed,
+                        "first".to_string(),
+                    )),
+                )
+                .with_origin(ToolItemOrigin::user_context("user_read_1")),
+                ToolItem::fixture(
+                    "read",
+                    "{}",
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
+                        ToolItemStatus::Completed,
+                        "second".to_string(),
+                    )),
+                )
+                .with_origin(ToolItemOrigin::user_context("user_read_1")),
             ],
             status: UserTurnStatus::Ready,
         })],
@@ -1109,7 +1085,7 @@ fn provider_tool_items_retain_correlation_and_lifecycle() {
     let tool = session.provider_tool_item(tool_id).unwrap();
     assert_eq!(tool.provider_item_id(), Some("fc_1"));
     assert_eq!(tool.call_id(), Some("call_1"));
-    assert_eq!(tool.status, ToolItemStatus::Completed);
+    assert_eq!(tool.status(), ToolItemStatus::Completed);
     assert_eq!(tool.output(), Some("Read lines 1-1."));
 }
 
@@ -1392,20 +1368,15 @@ fn append_response_text_creates_new_response_after_non_response_items() {
             TurnStatus::Streaming,
             vec![
                 response_item("hello"),
-                Item::Tool(ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
-                    id: Uuid::new_v4(),
-                    source_sha256: None,
-                    origin: ToolItemOrigin::Legacy,
-                    name: "bash".to_string(),
-                    status: ToolItemStatus::Completed,
-                    input: "pwd".to_string(),
-                    output: (Some("/tmp".to_string())).map(|text| {
-                        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, text)
-                    }),
-                }),
+                Item::Tool(ToolItem::fixture(
+                    "bash",
+                    "pwd",
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
+                        ToolItemStatus::Completed,
+                        "/tmp".to_string(),
+                    )),
+                )),
             ],
         )],
         ..Session::default()
@@ -1568,18 +1539,9 @@ fn user_turn_status(turn: &Turn) -> Option<UserTurnStatus> {
 }
 #[test]
 fn tool_items_serialize_provider_call_ids_and_shell_lifecycle_states() {
-    let item = ToolItem {
-        format: crate::agent::types::ToolRecordFormat::V1,
-        canonical_arguments: None,
-        approval: None,
-        id: Uuid::nil(),
-        source_sha256: None,
-        origin: ToolItemOrigin::user_context("call_123"),
-        name: "shell".to_string(),
-        status: ToolItemStatus::AwaitingApproval,
-        input: "pwd".to_string(),
-        output: None,
-    };
+    let item = ToolItem::fixture("shell", "pwd", ToolItemStatus::AwaitingApproval, None)
+        .with_id(Uuid::nil())
+        .with_origin(ToolItemOrigin::user_context("call_123"));
 
     let json = serde_json::to_string(&item).unwrap();
     let round_trip: ToolItem = serde_json::from_str(&json).unwrap();

@@ -1457,7 +1457,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
                                 crate::agent::types::Item::Tool(tool)
                                     if tool.name() == "root_hold" =>
                                 {
-                                    Some(tool.status)
+                                    Some(tool.status())
                                 }
                                 _ => None,
                             })

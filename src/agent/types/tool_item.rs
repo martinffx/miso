@@ -415,6 +415,63 @@ impl ToolItemStatus {
     }
 }
 
+/// Test-only fixture construction. Call sites across the crate used to write
+/// out `ToolItem`'s full nine-field struct literal by hand at every fixture
+/// site; this is the one place that boilerplate lives now, ahead of the
+/// `ToolItemLifecycle` fold (miso-0ff.27) collapsing `status`/`output` into a
+/// single field the way `ToolItemOrigin` already collapsed
+/// `provider_item_id`/`call_id` (miso-0ff.22).
+#[cfg(test)]
+impl ToolItem {
+    /// Builds a fixture with Legacy origin and no canonical_arguments/
+    /// approval/source_sha256 — the common case at most call sites. Use the
+    /// `with_*` builders below to override any of those.
+    pub(crate) fn fixture(
+        name: impl Into<String>,
+        input: impl Into<String>,
+        status: ToolItemStatus,
+        output: Option<crate::tool::ToolResult>,
+    ) -> Self {
+        Self {
+            format: ToolRecordFormat::V1,
+            canonical_arguments: None,
+            approval: None,
+            id: uuid::Uuid::new_v4(),
+            origin: ToolItemOrigin::Legacy,
+            name: name.into(),
+            status,
+            input: input.into(),
+            output,
+            source_sha256: None,
+        }
+    }
+
+    pub(crate) fn with_id(mut self, id: ItemId) -> Self {
+        self.id = id;
+        self
+    }
+
+    pub(crate) fn with_origin(mut self, origin: ToolItemOrigin) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    pub(crate) fn with_approval(mut self, approval: crate::tool::ToolApproval) -> Self {
+        self.approval = Some(approval);
+        self
+    }
+
+    pub(crate) fn with_canonical_arguments(mut self, arguments: serde_json::Value) -> Self {
+        self.canonical_arguments = Some(arguments);
+        self
+    }
+
+    pub(crate) fn with_source_sha256(mut self, source_sha256: impl Into<String>) -> Self {
+        self.source_sha256 = Some(source_sha256.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolItemUpdateError {
     NoActiveAssistantTurn,
