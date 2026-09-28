@@ -1,6 +1,6 @@
 use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
 use crate::agent::types::{
-    Item, ReasoningItemStatus, Session, ToolItemStatus, Turn, TurnStatus, UserTurn,
+    Item, ReasoningItemStatus, Session, ToolItemStatus, ToolKind, Turn, TurnStatus, UserTurn,
 };
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
@@ -233,28 +233,50 @@ fn project_user_blocks(user: &UserTurn) -> Vec<RenderBlock> {
     blocks.extend(
         user.tool_items()
             .iter()
-            .filter(|tool| tool.name == "skill")
+            .filter(|tool| tool.kind() == ToolKind::Skill)
             .map(|tool| RenderBlock::ItemCard(skill_receipt(tool))),
     );
     blocks
 }
 
+/// A skill call's identifying fields, read preferentially from its output
+/// payload (present once the load completes) and falling back to its input
+/// arguments (present from the moment the call is made). Parsed once here
+/// instead of probing `tool.input`/the output `Value` ad hoc at each field
+/// lookup.
+struct SkillFields {
+    base_directory: String,
+    name: String,
+    arguments: String,
+}
+
+impl SkillFields {
+    fn from_tool(tool: &crate::agent::types::ToolItem) -> Self {
+        let input: serde_json::Value = serde_json::from_str(&tool.input).unwrap_or_default();
+        let data = tool
+            .result()
+            .and_then(|r| r.output.as_ref())
+            .and_then(|o| o.data.as_deref());
+        let field = |key| {
+            data.and_then(|v| v.get(key))
+                .or_else(|| input.get(key))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        Self {
+            base_directory: field("base_directory"),
+            name: field("name"),
+            arguments: field("arguments"),
+        }
+    }
+}
+
 fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
-    let input: serde_json::Value = serde_json::from_str(&tool.input).unwrap_or_default();
-    let data = tool
-        .result()
-        .and_then(|r| r.output.as_ref())
-        .and_then(|o| o.data.as_deref());
-    let field = |key| {
-        data.and_then(|v| v.get(key))
-            .or_else(|| input.get(key))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-    };
+    let fields = SkillFields::from_tool(tool);
     let mut lines = Vec::new();
-    let directory = field("base_directory");
-    if !directory.is_empty() {
-        lines.push(format!("source: {directory}"));
+    if !fields.base_directory.is_empty() {
+        lines.push(format!("source: {}", fields.base_directory));
     }
     if tool.status != ToolItemStatus::Completed {
         lines.push(format!(
@@ -267,8 +289,8 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
     }
     ItemCard {
         kind: ItemKind::Docs,
-        title: format!("Skill {}", field("name")),
-        summary: Some(field("arguments").to_string()),
+        title: format!("Skill {}", fields.name),
+        summary: Some(fields.arguments),
         badge: Some(BadgeRender::from_status(tool.status)),
         body: if lines.is_empty() {
             Vec::new()
@@ -384,7 +406,8 @@ fn project_assistant_item_block(
             })
         }
         Item::Tool(tool) => {
-            if tool.name == "skill" {
+            let tool_kind = tool.kind();
+            if tool_kind == ToolKind::Skill {
                 return Some(ProjectedAssistantBlock {
                     block: RenderBlock::ItemCard(skill_receipt(tool)),
                     streaming: AssistantBlockStreaming::ItemCard {
@@ -398,7 +421,7 @@ fn project_assistant_item_block(
             }
             let mut kind = ItemKind::from_tool_name(&tool.name);
             let classify_diff_lines = kind == ItemKind::Edit;
-            let question = (tool.name == "question")
+            let question = (tool_kind == ToolKind::Question)
                 .then(|| question_body(tool))
                 .flatten();
             let specialized_question = question.is_some();
@@ -408,17 +431,17 @@ fn project_assistant_item_block(
             let mut body = Vec::new();
             if let Some(question) = question {
                 body = question;
-            } else if tool.name == "shell" {
+            } else if tool_kind == ToolKind::Shell {
                 body = shell_body(tool, live_shell_output.get(&tool.id()));
-            } else if tool.name != "todo" && !tool.input.is_empty() {
+            } else if tool_kind != ToolKind::Todo && !tool.input.is_empty() {
                 body.push(RenderedContentBlock::Pre(pre_block(
                     &tool.input,
                     classify_diff_lines,
                 )));
             }
             if !specialized_question
-                && tool.name != "shell"
-                && tool.name != "todo"
+                && tool_kind != ToolKind::Shell
+                && tool_kind != ToolKind::Todo
                 && tool.status == ToolItemStatus::Running
                 && let Some(chunks) = live_shell_output.get(&tool.id())
             {
@@ -434,8 +457,8 @@ fn project_assistant_item_block(
                 body.push(RenderedContentBlock::Pre(pre_block(&text, false)));
             }
             if !specialized_question
-                && tool.name != "shell"
-                && tool.name != "todo"
+                && tool_kind != ToolKind::Shell
+                && tool_kind != ToolKind::Todo
                 && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
             {
                 body.push(RenderedContentBlock::Pre(pre_block(
@@ -450,29 +473,28 @@ fn project_assistant_item_block(
                     title: tool_title(&tool.name, kind),
                     summary: if specialized_question {
                         None
-                    } else if tool.name == "todo" {
-                        tool.result().map(|result| match result.status {
-                            crate::tool::ToolStatus::Completed => result
-                                .output
-                                .as_ref()
-                                .map(|output| output.text.clone())
-                                .unwrap_or_default(),
-                            crate::tool::ToolStatus::Failed | crate::tool::ToolStatus::Denied => {
-                                result.model_content()
-                            }
-                            crate::tool::ToolStatus::Cancelled => {
-                                "Checklist update cancelled.".into()
-                            }
-                            crate::tool::ToolStatus::Interrupted => {
-                                "Checklist update interrupted.".into()
-                            }
-                        })
-                    } else if tool.name == "shell" {
-                        parse_shell_input(&tool.input)
-                            .ok()
-                            .map(|input| input.command)
                     } else {
-                        summarize_tool_input(&tool.input)
+                        match tool_kind {
+                            ToolKind::Todo => tool.result().map(|result| match result.status {
+                                crate::tool::ToolStatus::Completed => result
+                                    .output
+                                    .as_ref()
+                                    .map(|output| output.text.clone())
+                                    .unwrap_or_default(),
+                                crate::tool::ToolStatus::Failed
+                                | crate::tool::ToolStatus::Denied => result.model_content(),
+                                crate::tool::ToolStatus::Cancelled => {
+                                    "Checklist update cancelled.".into()
+                                }
+                                crate::tool::ToolStatus::Interrupted => {
+                                    "Checklist update interrupted.".into()
+                                }
+                            }),
+                            ToolKind::Shell => parse_shell_input(&tool.input)
+                                .ok()
+                                .map(|input| input.command),
+                            _ => summarize_tool_input(&tool.input),
+                        }
                     },
                     badge: Some(BadgeRender::from_status(tool.status)),
                     body,
@@ -489,17 +511,34 @@ fn project_assistant_item_block(
     }
 }
 
+/// A question tool call's request and (once answered) result, parsed once
+/// from `tool.input`/the output payload instead of at each field the
+/// renderer needs.
+struct QuestionPayload {
+    request: crate::agent::question::QuestionRequest,
+    batch: Option<crate::agent::question::QuestionResult>,
+}
+
+impl QuestionPayload {
+    fn from_tool(tool: &crate::agent::types::ToolItem) -> Option<Self> {
+        use crate::agent::question::{QuestionRequest, QuestionResult};
+        let request: QuestionRequest = serde_json::from_str(&tool.input).ok()?;
+        request.validate_structure().ok()?;
+        let result = tool.result();
+        let batch = if tool.status == ToolItemStatus::Completed {
+            let data = result?.output.as_ref()?.data.as_deref()?;
+            Some(serde_json::from_value::<QuestionResult>(data.clone()).ok()?)
+        } else {
+            None
+        };
+        Some(Self { request, batch })
+    }
+}
+
 fn question_body(tool: &crate::agent::types::ToolItem) -> Option<Vec<RenderedContentBlock>> {
-    use crate::agent::question::{QuestionAnswer, QuestionRequest, QuestionResult};
-    let request: QuestionRequest = serde_json::from_str(&tool.input).ok()?;
-    request.validate_structure().ok()?;
+    use crate::agent::question::{QuestionAnswer, QuestionResult};
+    let QuestionPayload { request, batch } = QuestionPayload::from_tool(tool)?;
     let result = tool.result();
-    let batch = if tool.status == ToolItemStatus::Completed {
-        let data = result?.output.as_ref()?.data.as_deref()?;
-        Some(serde_json::from_value::<QuestionResult>(data.clone()).ok()?)
-    } else {
-        None
-    };
     let mut lines = Vec::new();
     for question in &request.questions {
         lines.push(question.question.clone());
@@ -528,6 +567,16 @@ fn question_body(tool: &crate::agent::types::ToolItem) -> Option<Vec<RenderedCon
     ))])
 }
 
+/// The shell tool's structured result, parsed once from its output payload
+/// instead of inline at the point where the summary line is built.
+fn parsed_shell_result(result: &crate::tool::ToolResult) -> Option<ShellResult> {
+    result
+        .output
+        .as_ref()
+        .and_then(|output| output.data.as_ref())
+        .and_then(|data| serde_json::from_value::<ShellResult>((**data).clone()).ok())
+}
+
 fn shell_body(
     tool: &crate::agent::types::ToolItem,
     live_output: Option<&Vec<ShellOutputChunk>>,
@@ -552,12 +601,7 @@ fn shell_body(
     let Some(common) = tool.result() else {
         return body;
     };
-    let process = common
-        .output
-        .as_ref()
-        .and_then(|output| output.data.as_ref())
-        .and_then(|data| serde_json::from_value::<ShellResult>((**data).clone()).ok());
-    let Some(result) = process else {
+    let Some(result) = parsed_shell_result(common) else {
         body.push(RenderedContentBlock::Pre(pre_block(
             &common.model_content(),
             false,

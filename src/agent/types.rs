@@ -399,6 +399,38 @@ pub enum ToolRecordFormat {
     V1,
 }
 
+/// The tool names that receive bespoke projection or prompt handling.
+/// Everything else falls back to `Other`, which also covers MCP/plugin
+/// tools registered under names this crate never special-cases — the
+/// generic rendering and prompt paths already handle those correctly, so
+/// `Other` preserves that fallback exactly rather than being a parse error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    Read,
+    Write,
+    Edit,
+    Shell,
+    Todo,
+    Skill,
+    Question,
+    Other,
+}
+
+impl ToolKind {
+    fn from_name(name: &str) -> Self {
+        match name {
+            "read" => Self::Read,
+            "write" => Self::Write,
+            "edit" => Self::Edit,
+            "shell" => Self::Shell,
+            "todo" => Self::Todo,
+            "skill" => Self::Skill,
+            "question" => Self::Question,
+            _ => Self::Other,
+        }
+    }
+}
+
 impl ToolItem {
     fn cancel(&mut self) {
         let result = crate::tool::ToolResult::from_execution(
@@ -488,6 +520,13 @@ impl ToolItem {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The tool's kind, parsed once from its name. Replaces `tool.name ==
+    /// "…"` comparisons scattered across the UI and prompt projections with
+    /// a typed, exhaustively-matchable value.
+    pub fn kind(&self) -> ToolKind {
+        ToolKind::from_name(&self.name)
     }
 
     pub fn provider_item_id(&self) -> Option<&str> {

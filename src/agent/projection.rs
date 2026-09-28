@@ -3,7 +3,8 @@ use std::collections::HashMap;
 
 use crate::agent::file_reference::normalize_path;
 use crate::agent::types::{
-    AssistantTurn, Item, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurnStatus,
+    AssistantTurn, Item, Session, ToolItem, ToolItemStatus, ToolKind, Turn, TurnStatus,
+    UserTurnStatus,
 };
 use crate::instructions::InstructionSet;
 use crate::prompt::{PromptMode, SystemContext};
@@ -161,9 +162,8 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                 for tool in user.tool_items() {
                     if let (Some(call_id), Some(output)) = (&tool.call_id, tool.model_output()) {
                         let output = projected_skill_output(tool, output, &mut skill_bodies);
-                        if tool.name == "read"
-                            && let Ok(arguments) =
-                                serde_json::from_str::<ReadArguments>(&tool.input)
+                        if tool.kind() == ToolKind::Read
+                            && let Some(arguments) = read_arguments(tool)
                             && let Ok(path) = normalize_path(&arguments.path)
                         {
                             if let Some(hash) = tool.source_sha256.as_deref() {
@@ -222,7 +222,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                 prompt.extend(prompt_assistant_turns(assistant, limits, &mut skill_bodies));
                 for item in &assistant.items {
                     let Item::Tool(tool) = item else { continue };
-                    if !matches!(tool.name.as_str(), "write" | "edit")
+                    if !matches!(tool.kind(), ToolKind::Write | ToolKind::Edit)
                         || matches!(
                             tool.status,
                             ToolItemStatus::Pending | ToolItemStatus::Running
@@ -232,14 +232,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                     }
                     // Failed or cancelled mutations may still have changed a file before
                     // their outcome became durable; conservatively invalidate reuse.
-                    let path = serde_json::from_str::<serde_json::Value>(&tool.input)
-                        .ok()
-                        .and_then(|arguments| {
-                            arguments
-                                .get("path")?
-                                .as_str()
-                                .and_then(|path| normalize_path(path).ok())
-                        });
+                    let path = mutation_path(tool);
                     if let Some(path) = path {
                         snapshots.remove(&path);
                     } else {
@@ -252,6 +245,26 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
     }
 
     prompt
+}
+
+/// A read call's arguments, parsed once from its input instead of inline at
+/// the snapshot-dedup check.
+fn read_arguments(tool: &ToolItem) -> Option<ReadArguments> {
+    serde_json::from_str(&tool.input).ok()
+}
+
+/// A write/edit call's target path, parsed once from its input instead of
+/// probing a generic `Value` inline. Only the `path` field is required, so
+/// this stays as lenient as the raw-`Value` lookup it replaces: it doesn't
+/// also require the tool's other, kind-specific arguments (write's
+/// `content`, edit's `old_string`/`new_string`) to be present.
+fn mutation_path(tool: &ToolItem) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct PathArgument {
+        path: String,
+    }
+    let arguments: PathArgument = serde_json::from_str(&tool.input).ok()?;
+    normalize_path(&arguments.path).ok()
 }
 
 fn prompt_assistant_turns(
@@ -337,13 +350,26 @@ fn prompt_tool_item_call_and_result(
     }
 }
 
+/// A completed skill call's identity (name + source directory), parsed once
+/// from its output payload instead of probing two `Value` fields inline.
+/// Both fields are required, matching the two-field guard this replaces.
+fn skill_output_identity(data: &serde_json::Value) -> Option<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct SkillOutputIdentity {
+        name: String,
+        base_directory: String,
+    }
+    let identity: SkillOutputIdentity = serde_json::from_value(data.clone()).ok()?;
+    Some((identity.name, identity.base_directory))
+}
+
 // This state is local to the projected history, shared by both invocation origins.
 fn projected_skill_output(
     tool: &ToolItem,
     original: String,
     bodies: &mut HashMap<(String, String), String>,
 ) -> String {
-    if tool.name != "skill" || tool.status != ToolItemStatus::Completed {
+    if tool.kind() != ToolKind::Skill || tool.status != ToolItemStatus::Completed {
         return original;
     }
     let Some(result) = tool.result() else {
@@ -355,13 +381,9 @@ fn projected_skill_output(
     let Some(data) = output.data.as_ref() else {
         return original;
     };
-    let (Some(name), Some(directory)) = (
-        data.get("name").and_then(|v| v.as_str()),
-        data.get("base_directory").and_then(|v| v.as_str()),
-    ) else {
+    let Some(identity) = skill_output_identity(data) else {
         return original;
     };
-    let identity = (name.to_string(), directory.to_string());
     let Some(hash) = output
         .source_sha256
         .as_ref()
