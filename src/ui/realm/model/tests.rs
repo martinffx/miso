@@ -316,6 +316,18 @@ fn buffer_row_string(buffer: &ratatui::buffer::Buffer, row: u16) -> String {
         .collect::<String>()
 }
 
+/// Renders one frame of a `Model<FakeTerminal>` and returns it as plain
+/// text, one row per line — the same view `UiHarness::frame` gives, for the
+/// tests in this file that build a bare `Model` instead of a full harness.
+fn frame_text(model: &mut Model<FakeTerminal>) -> String {
+    model.view().unwrap();
+    let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    (0..buffer.area.height)
+        .map(|row| buffer_row_string(buffer, row))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn scoped(root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) -> UiMsg {
     UiMsg::Agent(AgentEvent::SessionEvent {
         root_session_id: root,
@@ -1472,9 +1484,10 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     let child_id = harness.child(root_id, child);
 
     harness.key(Key::Down);
-    assert_eq!(
-        harness.model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Agents)
+    let picker_frame = harness.frame();
+    assert!(
+        picker_frame.contains("Inspect") && picker_frame.contains("Space toggle · Enter inspect"),
+        "Down must open the agent picker listing the child:\n{picker_frame}"
     );
     harness.key(Key::Enter);
     let inspecting = harness.frame();
@@ -1613,10 +1626,12 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
         child_id,
         AgentEvent::SessionSnapshot(child),
     ));
+    let before_reopen = harness.frame();
     harness.send(UiMsg::OpenPicker(PickerKind::Agents));
-    assert!(
-        harness.model.picker.is_none(),
-        "no children must remain after the root changed"
+    assert_eq!(
+        harness.frame(),
+        before_reopen,
+        "no children must remain after the root changed, so opening the agent picker is a no-op"
     );
 }
 
@@ -4023,10 +4038,13 @@ fn startup_selection_metadata_is_stored_in_ui_model_state() {
 
 #[test]
 fn model_catalog_includes_the_current_configured_model() {
-    let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+    let mut model = Model::new_test(ModelOpts {
         command_sink: None,
         agent_events: None,
-        terminal: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
         theme: crate::ui::theme::default_theme(),
         selection_metadata: StartupSelectionMetadata {
             skills: Arc::default(),
@@ -4045,47 +4063,49 @@ fn model_catalog_includes_the_current_configured_model() {
     .unwrap();
     model.update(UiMsg::OpenPicker(PickerKind::Models));
 
+    let frame = frame_text(&mut model);
     assert!(
-        model
-            .picker
-            .as_ref()
-            .unwrap()
-            .visible_items()
-            .into_iter()
-            .any(|item| item.value == "custom/model" && item.current)
+        frame.contains("custom/model - Current session model [current]"),
+        "the current model must appear in the picker, marked current:\n{frame}"
     );
 }
 
 #[test]
 fn opening_command_picker_updates_model_state_and_redraws() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     model.redraw = false;
 
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
 
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Commands)
-    );
     assert!(model.redraw);
+    // "/help" is a permanent builtin command, always present in the Commands
+    // picker's catalog.
+    assert!(frame_text(&mut model).contains("/help"));
 }
 
 #[test]
 fn opening_help_picker_updates_model_state_and_redraws() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     model.redraw = false;
 
     model.update(UiMsg::OpenPicker(PickerKind::Help));
 
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Help)
-    );
     assert!(model.redraw);
+    // The Help picker's render path shows its fixed hint lines instead of a
+    // catalog (see `render_picker_inline`'s `PickerKind::Help` special case).
+    assert!(frame_text(&mut model).contains("? for help menu"));
 }
 
 #[test]
@@ -4614,16 +4634,27 @@ fn closing_file_picker_preserves_non_file_picker_behavior() {
 
 #[test]
 fn closing_picker_clears_picker_state_and_redraws() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    assert!(
+        frame_text(&mut model).contains("/help"),
+        "the Commands picker must be showing before it is closed"
+    );
     model.redraw = false;
 
     model.update(UiMsg::PickerClose);
 
-    assert!(model.picker.is_none());
     assert!(model.redraw);
+    assert!(
+        !frame_text(&mut model).contains("/help"),
+        "PickerClose must clear the picker"
+    );
 }
 
 #[test]
@@ -4647,18 +4678,20 @@ fn picker_state_changes_do_not_affect_projection_state() {
 #[test]
 fn help_submission_opens_help_without_enqueueing() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
     )
     .unwrap();
 
     model.update(UiMsg::SubmitComposer("/help".to_string()));
 
     assert!(rx.try_recv().is_err());
-    assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
-        Some(PickerKind::Help)
-    );
+    assert!(frame_text(&mut model).contains("? for help menu"));
 }
 
 #[test]
@@ -5637,18 +5670,28 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
 
 #[test]
 fn closing_picker_preserves_question_focus_and_resets_cursor() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     present_question(&mut model);
     model.open_picker(PickerKind::Commands);
-    assert!(model.picker.is_some());
+    assert!(
+        frame_text(&mut model).contains("/help"),
+        "the Commands picker must be showing before it is closed"
+    );
     model.cursor_visible = false;
     model.cursor_tick = 3;
 
     model.close_picker();
 
-    assert!(model.picker.is_none());
+    assert!(
+        !frame_text(&mut model).contains("/help"),
+        "close_picker must clear the picker"
+    );
     assert_eq!(model.app.focus(), Some(&Id::Question));
     assert!(model.cursor_visible);
     assert_eq!(model.cursor_tick, 0);
