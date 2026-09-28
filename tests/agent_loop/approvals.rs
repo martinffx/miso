@@ -7,6 +7,7 @@ use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::PromptModeRegistry;
 use miso::provider::types::{ProviderEvent, StopReason};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::{fs, path::PathBuf};
 use tokio::sync::Notify;
@@ -300,7 +301,7 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
             InstructionSet::default(),
             Arc::new(registry),
             ToolLimits {
-                concurrent_tools: 1,
+                concurrent_tools: NonZeroUsize::new(1).unwrap(),
                 ..ToolLimits::default()
             },
         ));

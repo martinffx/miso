@@ -42,7 +42,7 @@ impl SkillTool {
                 }, "required":["name"]}),
             },
             catalog,
-            source_bytes: limits.skill_source_bytes,
+            source_bytes: limits.skill_source_bytes.get(),
         }
     }
 }
@@ -113,6 +113,7 @@ mod tests {
     use super::*;
     use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolResult, ToolStatus};
     use std::fs;
+    use std::num::NonZeroUsize;
     use tempfile::tempdir;
 
     fn setup(
@@ -274,7 +275,7 @@ mod tests {
         ] {
             let root = tempdir().unwrap();
             let limits = ToolLimits {
-                skill_source_bytes: 512,
+                skill_source_bytes: NonZeroUsize::new(512).unwrap(),
                 ..Default::default()
             };
             let (tool, file) = setup(root.path(), "", &limits);

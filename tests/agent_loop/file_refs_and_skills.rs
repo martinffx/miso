@@ -447,11 +447,11 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
         fs::write(workspace.path().join("context.txt"), "abcdefgh").unwrap();
         let mut limits = ToolLimits::default();
         if scenario == "call_limit" {
-            limits.calls_per_turn = 1;
+            limits.calls_per_turn = std::num::NonZeroUsize::new(1).unwrap();
         }
         // Each output fits alone, but their combined text exceeds this budget.
         if scenario == "output_limit" {
-            limits.materialization_output_bytes = 12;
+            limits.materialization_output_bytes = std::num::NonZeroUsize::new(12).unwrap();
         }
         let catalog = Arc::new(miso::skills::SkillCatalog::discover(
             None,

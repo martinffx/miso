@@ -28,7 +28,6 @@ use crate::provider::types::ProviderEvent;
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -352,9 +351,7 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
     max_children: usize,
     question_requests: Option<mpsc::Receiver<QuestionMessage>>,
 ) -> Result<(), AgentError> {
-    let capacity = NonZeroUsize::new(tool_limits.concurrent_tools)
-        .ok_or_else(|| AgentError::Config("tool concurrency must be positive".into()))?;
-    let admission = crate::tool::SharedAdmission::new(capacity);
+    let admission = crate::tool::SharedAdmission::new(tool_limits.concurrent_tools);
     let store = session_runtime.store().clone();
     let child_catalog = catalog.clone();
     let child_limits = tool_limits.clone();
@@ -615,11 +612,8 @@ async fn run_agent_loop<P: Provider>(
         )));
     }
     let mut tool_calls = None;
-    let max_concurrency = NonZeroUsize::new(tool_limits.concurrent_tools).ok_or_else(|| {
-        AgentError::Config("tools.limits.concurrent_tools must be greater than zero".to_string())
-    })?;
     let mut scheduler = shared_admission.map_or_else(
-        || Scheduler::with_limits(max_concurrency, &tool_limits),
+        || Scheduler::with_limits(tool_limits.concurrent_tools, &tool_limits),
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
     let mut materialization = None;
@@ -2944,7 +2938,7 @@ impl ToolCallAssembly {
             }
             return Err("provider protocol error: duplicate provider tool correlation".into());
         }
-        if self.calls_seen >= self.limits.calls_per_turn {
+        if self.calls_seen >= self.limits.calls_per_turn.get() {
             self.overflowed = true;
             return Err(TOOL_CALL_LIMIT_ERROR.into());
         }
@@ -2970,7 +2964,7 @@ impl ToolCallAssembly {
             return Ok(());
         }
         let arguments = self.arguments.entry(item_id.into()).or_default();
-        if arguments.len().saturating_add(delta.len()) > self.limits.arguments_bytes {
+        if arguments.len().saturating_add(delta.len()) > self.limits.arguments_bytes.get() {
             self.completed.insert(item_id.into());
             self.arguments.insert(item_id.into(), "{}".into());
             let _ = session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}");
@@ -3002,7 +2996,7 @@ impl ToolCallAssembly {
             }
             return Ok(());
         }
-        if arguments.len() > self.limits.arguments_bytes {
+        if arguments.len() > self.limits.arguments_bytes.get() {
             self.arguments.insert(item_id.into(), "{}".into());
             let _ = session.set_provider_tool_item_input_by_provider_item_id(item_id, "{}");
             self.fail(

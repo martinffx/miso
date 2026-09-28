@@ -8,6 +8,7 @@ use miso::instructions::InstructionSet;
 use miso::prompt::PromptModeRegistry;
 use miso::provider::types::{ProviderEvent, StopReason};
 use std::fs;
+use std::num::NonZeroUsize;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -119,7 +120,7 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
         InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits {
-            concurrent_tools: 1,
+            concurrent_tools: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         },
     ));

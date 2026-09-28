@@ -5,6 +5,7 @@ use crate::agent::types::{
 };
 use crate::prompt::PromptMode;
 use chrono::{DateTime, Utc};
+use std::num::NonZeroUsize;
 use uuid::Uuid;
 
 fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant: bool) -> Turn {
@@ -237,7 +238,7 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
         ..Session::default()
     };
     let limits = crate::config::ToolLimits {
-        projection_tool_output_chars: 10,
+        projection_tool_output_chars: NonZeroUsize::new(10).unwrap(),
         ..Default::default()
     };
     let projected = prompt_turns_with_limits(&session, &limits);
@@ -1206,8 +1207,8 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
     };
     let before = session.clone();
     let limits = ToolLimits {
-        projection_tool_input_chars: 2,
-        projection_tool_output_chars: 3,
+        projection_tool_input_chars: NonZeroUsize::new(2).unwrap(),
+        projection_tool_output_chars: NonZeroUsize::new(3).unwrap(),
         ..Default::default()
     };
     let projection = prompt_projection_with_limits(
@@ -1233,8 +1234,8 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
 #[test]
 fn configured_projection_limits_only_bound_text_fallback() {
     let limits = crate::config::ToolLimits {
-        projection_tool_input_chars: 2,
-        projection_tool_output_chars: 3,
+        projection_tool_input_chars: NonZeroUsize::new(2).unwrap(),
+        projection_tool_output_chars: NonZeroUsize::new(3).unwrap(),
         ..Default::default()
     };
     for call_id in [None, Some("call".to_string())] {

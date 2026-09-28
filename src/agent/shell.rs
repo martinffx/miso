@@ -135,7 +135,7 @@ pub fn parse_shell_input_with_limits(
             "missing required field: command",
         )
     })?);
-    if command.len() > limits.shell_command_bytes {
+    if command.len() > limits.shell_command_bytes.get() {
         return Err(ShellResult::error(
             ShellErrorCode::InvalidArguments,
             format!(
@@ -147,8 +147,8 @@ pub fn parse_shell_input_with_limits(
 
     let timeout_ms = raw
         .timeout_ms
-        .unwrap_or(limits.shell_default_timeout_ms as u64);
-    if !(1..=limits.shell_max_timeout_ms as u64).contains(&timeout_ms) {
+        .unwrap_or(limits.shell_default_timeout_ms.get() as u64);
+    if !(1..=limits.shell_max_timeout_ms.get() as u64).contains(&timeout_ms) {
         return Err(ShellResult::error(
             ShellErrorCode::InvalidArguments,
             format!(

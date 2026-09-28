@@ -8,6 +8,7 @@ use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::PromptModeRegistry;
 use miso::provider::types::{ProviderEvent, StopReason};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -509,7 +510,7 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
         InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits {
-            concurrent_tools: 1,
+            concurrent_tools: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         },
     ));
@@ -566,7 +567,7 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
         InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits {
-            concurrent_tools: 1,
+            concurrent_tools: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         },
     ));

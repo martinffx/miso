@@ -48,8 +48,8 @@ impl EditTool {
         Ok(Self {
             definition: edit_definition(limits),
             resolver: WorkspaceResolver::new(root)?,
-            source_bytes: limits.edit_source_bytes,
-            result_bytes: limits.edit_result_bytes,
+            source_bytes: limits.edit_source_bytes.get(),
+            result_bytes: limits.edit_result_bytes.get(),
         })
     }
 }
@@ -124,8 +124,8 @@ pub(crate) fn edit_file(
         arguments,
         path,
         &ToolCancellation::new(),
-        limits.edit_source_bytes,
-        limits.edit_result_bytes,
+        limits.edit_source_bytes.get(),
+        limits.edit_result_bytes.get(),
     )
 }
 
@@ -328,7 +328,7 @@ mod tests {
                 &path,
                 b"before",
                 &ToolCancellation::new(),
-                ToolLimits::default().edit_source_bytes,
+                ToolLimits::default().edit_source_bytes.get(),
             ),
             Err(ToolFailure::StaleFile)
         );
@@ -348,7 +348,7 @@ mod tests {
                 &path,
                 b"before",
                 &ToolCancellation::new(),
-                ToolLimits::default().edit_source_bytes,
+                ToolLimits::default().edit_source_bytes.get(),
             ),
             Err(ToolFailure::TooLarge)
         );

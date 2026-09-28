@@ -1,17 +1,18 @@
 use super::*;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 #[tokio::test]
 async fn configured_shell_limits_control_schema_gate_and_output() {
     let root = tempfile::tempdir().unwrap();
     let limits = crate::config::ToolLimits {
-        shell_command_bytes: 32,
-        shell_default_timeout_ms: 1000,
-        shell_max_timeout_ms: 2000,
-        shell_output_bytes: 7,
-        shell_live_output_bytes: 3,
-        shell_live_output_lines: 1,
-        shell_drain_timeout_ms: 500,
+        shell_command_bytes: NonZeroUsize::new(32).unwrap(),
+        shell_default_timeout_ms: NonZeroUsize::new(1000).unwrap(),
+        shell_max_timeout_ms: NonZeroUsize::new(2000).unwrap(),
+        shell_output_bytes: NonZeroUsize::new(7).unwrap(),
+        shell_live_output_bytes: NonZeroUsize::new(3).unwrap(),
+        shell_live_output_lines: NonZeroUsize::new(1).unwrap(),
+        shell_drain_timeout_ms: NonZeroUsize::new(500).unwrap(),
         ..Default::default()
     };
     let tool = ShellTool::with_limits(root.path().to_path_buf(), "/bin/sh".into(), &limits);
@@ -48,8 +49,8 @@ async fn configured_shell_limits_control_schema_gate_and_output() {
 async fn configured_shell_default_timeout_terminates_the_command() {
     let root = tempfile::tempdir().unwrap();
     let limits = ToolLimits {
-        shell_default_timeout_ms: 10,
-        shell_drain_timeout_ms: 500,
+        shell_default_timeout_ms: NonZeroUsize::new(10).unwrap(),
+        shell_drain_timeout_ms: NonZeroUsize::new(500).unwrap(),
         ..Default::default()
     };
     let tool = ShellTool::with_limits(root.path().to_path_buf(), "/bin/sh".into(), &limits);
@@ -108,8 +109,8 @@ fn configured_retained_output_supports_tiny_odd_and_lossy_budgets() {
 #[test]
 fn configured_live_output_bounds_utf8_and_lines() {
     let limits = crate::config::ToolLimits {
-        shell_live_output_bytes: 7,
-        shell_live_output_lines: 1,
+        shell_live_output_bytes: NonZeroUsize::new(7).unwrap(),
+        shell_live_output_lines: NonZeroUsize::new(1).unwrap(),
         ..Default::default()
     };
     let (sink, monitor) = shell_output_state_with_limits(Arc::new(Notify::new()), &limits);
@@ -583,7 +584,8 @@ async fn shell_execution_cancellation_kills_term_ignoring_descendant() {
 
 #[tokio::test]
 async fn cancelled_stream_drain_keeps_partial_capture_when_a_reader_fails() {
-    let drain_timeout = Duration::from_millis(ToolLimits::default().shell_drain_timeout_ms as u64);
+    let drain_timeout =
+        Duration::from_millis(ToolLimits::default().shell_drain_timeout_ms.get() as u64);
     let stdout_capture = Arc::new(Mutex::new(StreamCapture::default()));
     stdout_capture.lock().unwrap().append(b"partial stdout");
     let stderr_capture = Arc::new(Mutex::new(StreamCapture::default()));

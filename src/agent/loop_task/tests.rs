@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::session_runtime::StartupSessionMode;
 use crate::project::Project;
 use crate::session_store::SessionStore;
+use std::num::NonZeroUsize;
 
 #[test]
 fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
@@ -1666,7 +1667,7 @@ fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
     let mut oversized = shell_assembly(
         vec!["shell".to_string()],
         ToolLimits {
-            arguments_bytes: 1,
+            arguments_bytes: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         },
     );

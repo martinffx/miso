@@ -52,7 +52,7 @@ fn user_turn(texts: &[&str]) -> UserTurn {
 
 fn limits(calls_per_turn: usize) -> ToolLimits {
     ToolLimits {
-        calls_per_turn,
+        calls_per_turn: std::num::NonZeroUsize::new(calls_per_turn).unwrap(),
         ..ToolLimits::default()
     }
 }
@@ -218,7 +218,7 @@ fn skills_share_call_and_output_limits_and_failure_order_with_reads() {
 
     let mut coordinator = MaterializationCoordinator::new(turn.id);
     let small = ToolLimits {
-        materialization_output_bytes: 5,
+        materialization_output_bytes: NonZeroUsize::new(5).unwrap(),
         ..limits(2)
     };
     let started = started_items(coordinator.prepare(&turn, &registry, &small).invocations);
@@ -263,8 +263,8 @@ fn skills_share_call_and_output_limits_and_failure_order_with_reads() {
 fn configured_preparation_uses_read_defaults_and_shared_output_budget() {
     let workspace = tempdir().unwrap();
     let limits = ToolLimits {
-        read_lines: 1,
-        materialization_output_bytes: 5,
+        read_lines: NonZeroUsize::new(1).unwrap(),
+        materialization_output_bytes: NonZeroUsize::new(5).unwrap(),
         ..Default::default()
     };
     let mut registry = ToolRegistry::default();

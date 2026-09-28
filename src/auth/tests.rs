@@ -174,7 +174,7 @@ fn load_auth_store_migrates_legacy_openai_oauth_record() {
 #[test]
 fn openai_api_key_env_resolves_for_openai_api_key_provider() {
     let config = crate::config::Config {
-        provider: OPENAI_API_KEY_PROVIDER.to_string(),
+        provider: crate::config::ProviderKind::OpenAiApiKey,
         ..crate::config::Config::default()
     };
 
@@ -202,7 +202,7 @@ fn openrouter_api_key_env_wins_over_stored_api_key() {
     );
 
     let config = crate::config::Config {
-        provider: OPENROUTER_PROVIDER.to_string(),
+        provider: crate::config::ProviderKind::OpenRouter,
         ..crate::config::Config::default()
     };
     let resolved = resolve_credentials_for_provider(&config, &store, |key| {
@@ -221,7 +221,7 @@ fn openrouter_api_key_env_wins_over_stored_api_key() {
 #[test]
 fn missing_openai_api_key_credentials_produce_setup_instructions() {
     let config = crate::config::Config {
-        provider: OPENAI_API_KEY_PROVIDER.to_string(),
+        provider: crate::config::ProviderKind::OpenAiApiKey,
         ..crate::config::Config::default()
     };
 
@@ -250,7 +250,7 @@ fn missing_openai_oauth_credentials_produce_setup_instructions() {
 #[test]
 fn missing_openrouter_credentials_produce_setup_instructions() {
     let config = crate::config::Config {
-        provider: OPENROUTER_PROVIDER.to_string(),
+        provider: crate::config::ProviderKind::OpenRouter,
         ..crate::config::Config::default()
     };
     let err =
@@ -367,7 +367,7 @@ fn blank_env_values_do_not_override_stored_credentials() {
         },
     );
     let config = crate::config::Config {
-        provider: OPENROUTER_PROVIDER.to_string(),
+        provider: crate::config::ProviderKind::OpenRouter,
         ..crate::config::Config::default()
     };
 

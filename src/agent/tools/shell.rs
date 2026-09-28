@@ -214,9 +214,10 @@ fn append_live_output_with_limits(
 }
 
 fn trim_live_output(chunks: &mut Vec<ShellOutputChunk>, limits: &ToolLimits) {
+    let max_lines = limits.shell_live_output_lines.get();
     let mut lines = chunks.iter().map(chunk_line_count).sum::<usize>();
-    while lines > limits.shell_live_output_lines {
-        let excess = lines - limits.shell_live_output_lines;
+    while lines > max_lines {
+        let excess = lines - max_lines;
         let removed = trim_oldest_lines(chunks, excess);
         if removed == 0 {
             break;
@@ -224,9 +225,10 @@ fn trim_live_output(chunks: &mut Vec<ShellOutputChunk>, limits: &ToolLimits) {
         lines = lines.saturating_sub(removed);
     }
 
+    let max_bytes = limits.shell_live_output_bytes.get();
     let mut bytes = chunks.iter().map(chunk_text).map(str::len).sum::<usize>();
-    while bytes > limits.shell_live_output_bytes {
-        let removed = trim_oldest_bytes(chunks, bytes - limits.shell_live_output_bytes);
+    while bytes > max_bytes {
+        let removed = trim_oldest_bytes(chunks, bytes - max_bytes);
         if removed == 0 {
             break;
         }
@@ -345,7 +347,7 @@ impl Drop for ShellProcess {
 
 impl Default for StreamCapture {
     fn default() -> Self {
-        Self::new(ToolLimits::default().shell_output_bytes)
+        Self::new(ToolLimits::default().shell_output_bytes.get())
     }
 }
 
@@ -422,15 +424,19 @@ async fn execute_spawned_shell(
     output: Option<ShellOutputSink>,
     limits: &ToolLimits,
 ) -> ShellResult {
-    let drain_timeout = Duration::from_millis(limits.shell_drain_timeout_ms as u64);
+    let drain_timeout = Duration::from_millis(limits.shell_drain_timeout_ms.get() as u64);
     let Some(stdout) = process.child.stdout().take() else {
         return ShellResult::error(ShellErrorCode::IoFailed, "shell stdout was not captured");
     };
     let Some(stderr) = process.child.stderr().take() else {
         return ShellResult::error(ShellErrorCode::IoFailed, "shell stderr was not captured");
     };
-    let stdout_capture = Arc::new(Mutex::new(StreamCapture::new(limits.shell_output_bytes)));
-    let stderr_capture = Arc::new(Mutex::new(StreamCapture::new(limits.shell_output_bytes)));
+    let stdout_capture = Arc::new(Mutex::new(StreamCapture::new(
+        limits.shell_output_bytes.get(),
+    )));
+    let stderr_capture = Arc::new(Mutex::new(StreamCapture::new(
+        limits.shell_output_bytes.get(),
+    )));
     let stdout_task = tokio::spawn(read_stream(
         stdout,
         output.clone(),

@@ -8,6 +8,7 @@ use crate::agent::types::RunOutcome;
 use crate::project::Project;
 use crate::provider::types::StopReason;
 use crate::session_store::SessionStore;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct RootProvider(AtomicUsize, bool);
@@ -620,7 +621,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         let root = session.id();
         let catalog = Arc::new(AgentCatalog::default());
         let limits = ToolLimits {
-            concurrent_tools: 1,
+            concurrent_tools: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         };
         let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());

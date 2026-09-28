@@ -7,6 +7,7 @@ use crate::agent::types::{
 use crate::project::Project;
 use crate::provider::types::{ProviderError, StopReason};
 use crate::session_store::SessionStore;
+use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
 struct Scripted {
@@ -536,7 +537,7 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
             runtime,
             child_settings(ToolRegistry::default()),
             ToolLimits {
-                calls_per_turn: 1,
+                calls_per_turn: NonZeroUsize::new(1).unwrap(),
                 ..ToolLimits::default()
             },
             crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
@@ -574,7 +575,7 @@ async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
     let provider = ChannelProvider(calls_tx);
     let limits = ToolLimits {
-        calls_per_turn: 2,
+        calls_per_turn: NonZeroUsize::new(2).unwrap(),
         ..ToolLimits::default()
     };
     let mut harness = LoopHarness::child(

@@ -9,6 +9,7 @@ use miso::instructions::InstructionSet;
 use miso::prompt::{PromptMode, PromptModeRegistry};
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -392,7 +393,7 @@ async fn question_progresses_with_one_slot_and_exhausted_capacity() {
                 }]),
             ],
             ToolLimits {
-                concurrent_tools,
+                concurrent_tools: NonZeroUsize::new(concurrent_tools).unwrap(),
                 ..ToolLimits::default()
             },
         );
@@ -457,7 +458,7 @@ async fn question_does_not_block_independent_tools_or_provider_events() {
         StartupSessionMode::New,
         vec![StreamScript::Hanging(events)],
         ToolLimits {
-            concurrent_tools: 2,
+            concurrent_tools: NonZeroUsize::new(2).unwrap(),
             ..ToolLimits::default()
         },
     );
@@ -666,7 +667,7 @@ async fn question_respects_common_argument_limits() {
         StartupSessionMode::New,
         vec![question_calls(1, true)],
         ToolLimits {
-            arguments_bytes: 1,
+            arguments_bytes: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         },
     );

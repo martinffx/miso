@@ -13,6 +13,7 @@ use miso::prompt::PromptModeRegistry;
 use miso::provider::trait_def::Provider;
 use miso::provider::types::{ProviderError, ProviderEvent, ProviderReasoningItem, StopReason};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
@@ -1223,7 +1224,7 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
         InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits {
-            concurrent_tools: 1,
+            concurrent_tools: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         },
     ));

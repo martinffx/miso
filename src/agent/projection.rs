@@ -193,9 +193,11 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                 if attribution.delivery != crate::agent::types::ResultDeliveryState::Pending {
                     // Child output is untrusted input data, never root assistant speech or instructions.
                     let truncated = attribution.outcome.response().chars().count()
-                        > limits.projection_tool_output_chars;
-                    let outcome =
-                        bounded_outcome(&attribution.outcome, limits.projection_tool_output_chars);
+                        > limits.projection_tool_output_chars.get();
+                    let outcome = bounded_outcome(
+                        &attribution.outcome,
+                        limits.projection_tool_output_chars.get(),
+                    );
                     let pointer = if truncated {
                         format!(
                             "\n(Full transcript in child Session {}.)",
@@ -386,30 +388,30 @@ fn prompt_tool_item_text(tool: &ToolItem, limits: &ToolLimits) -> Option<String>
         ToolItemStatus::Completed => Some(format!(
             "[tool: {}]\ninput: {}\noutput: {}",
             tool.name,
-            bounded_tool_text(&tool.input, limits.projection_tool_input_chars),
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars.get()),
             bounded_tool_text(
                 tool.model_output().as_deref().unwrap_or(""),
-                limits.projection_tool_output_chars
+                limits.projection_tool_output_chars.get()
             )
         )),
         ToolItemStatus::Failed => Some(format!(
             "[tool: {}]\ninput: {}\nerror: {}",
             tool.name,
-            bounded_tool_text(&tool.input, limits.projection_tool_input_chars),
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars.get()),
             bounded_tool_text(
                 tool.model_output().as_deref().unwrap_or("failed"),
-                limits.projection_tool_output_chars
+                limits.projection_tool_output_chars.get()
             )
         )),
         ToolItemStatus::Cancelled => Some(format!(
             "[tool: {}]\ninput: {}\nstatus: cancelled",
             tool.name,
-            bounded_tool_text(&tool.input, limits.projection_tool_input_chars)
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars.get())
         )),
         ToolItemStatus::Denied => Some(format!(
             "[tool: {}]\ninput: {}\nstatus: denied",
             tool.name,
-            bounded_tool_text(&tool.input, limits.projection_tool_input_chars)
+            bounded_tool_text(&tool.input, limits.projection_tool_input_chars.get())
         )),
         ToolItemStatus::Pending
         | ToolItemStatus::AwaitingApproval

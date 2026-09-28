@@ -48,7 +48,7 @@ impl MaterializationCoordinator {
             settled: Vec::new(),
             failures: Vec::new(),
             stored_output_bytes: 0,
-            max_output_bytes: ToolLimits::default().materialization_output_bytes,
+            max_output_bytes: ToolLimits::default().materialization_output_bytes.get(),
             cancelled: false,
         }
     }
@@ -75,7 +75,7 @@ impl MaterializationCoordinator {
         catalog: Option<&crate::agent::definitions::AgentCatalog>,
     ) -> MaterializationUpdate {
         debug_assert_eq!(turn.id, self.turn_id);
-        self.max_output_bytes = limits.materialization_output_bytes;
+        self.max_output_bytes = limits.materialization_output_bytes.get();
         let mut invocations = Vec::new();
         for item in turn.items.iter().skip(self.processed_items) {
             if let Some(request) = &item.skill_request {
@@ -83,7 +83,7 @@ impl MaterializationCoordinator {
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 self.observed_calls = self.observed_calls.saturating_add(1);
                 let token = format!("/{}", request.name);
-                if self.observed_calls > limits.calls_per_turn {
+                if self.observed_calls > limits.calls_per_turn.get() {
                     self.failures.push(OrderedFailure {
                         sequence,
                         failure: ProtocolFailure {
@@ -140,7 +140,7 @@ impl MaterializationCoordinator {
                             continue;
                         }
                         self.observed_calls = self.observed_calls.saturating_add(1);
-                        if self.observed_calls > limits.calls_per_turn {
+                        if self.observed_calls > limits.calls_per_turn.get() {
                             self.failures.push(OrderedFailure {
                                 sequence,
                                 failure: ProtocolFailure {
@@ -151,7 +151,7 @@ impl MaterializationCoordinator {
                             continue;
                         }
                         let mut arguments = ReadArguments::new(reference.path.clone());
-                        arguments.limit = limits.read_lines as u64;
+                        arguments.limit = limits.read_lines.get() as u64;
                         let input = match serde_json::to_string(&arguments) {
                             Ok(input) => input,
                             Err(_) => {

@@ -9,6 +9,7 @@ use miso::instructions::{InstructionFile, InstructionScope, InstructionSet};
 use miso::prompt::PromptModeRegistry;
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
 use std::fs;
+use std::num::NonZeroUsize;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -755,7 +756,7 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
         InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits {
-            arguments_bytes: 16,
+            arguments_bytes: NonZeroUsize::new(16).unwrap(),
             ..ToolLimits::default()
         },
     ));
@@ -830,7 +831,7 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
         InstructionSet::default(),
         workspace.path().to_path_buf(),
         ToolLimits {
-            calls_per_turn: 1,
+            calls_per_turn: NonZeroUsize::new(1).unwrap(),
             ..ToolLimits::default()
         },
     ));

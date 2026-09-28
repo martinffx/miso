@@ -2,6 +2,11 @@ use super::*;
 use std::io::Write;
 
 const OPERATIONAL_DEFAULTS: &[(&str, usize)] = &[
+    ("arguments_bytes", 1048576),
+    ("calls_per_turn", 32),
+    ("concurrent_tools", 128),
+    ("edit_source_bytes", 10485760),
+    ("edit_result_bytes", 10485760),
     ("skill_source_bytes", 51200),
     ("materialization_output_bytes", 262144),
     ("read_source_bytes", 10485760),
@@ -36,11 +41,15 @@ fn operational_limit_overrides_are_loaded() {
 
 #[test]
 fn operational_limits_reject_zero_with_setting_name() {
+    // A zero tool limit is now a parse-time `NonZeroUsize` rejection (via
+    // `RawToolLimits`'s `TryFrom`), not a runtime `validate()` check, so the
+    // TOML itself fails to deserialize into `Config`.
     for (name, _) in OPERATIONAL_DEFAULTS {
-        let config: Config = toml::from_str(&format!("[tools.limits]\n{name} = 0")).unwrap();
-        assert_eq!(
-            config.validate().unwrap_err().to_string(),
-            format!("tools.limits.{name} must be greater than zero")
+        let err = toml::from_str::<Config>(&format!("[tools.limits]\n{name} = 0")).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("tools.limits.{name} must be greater than zero")),
+            "{name}: {err}"
         );
     }
 }
@@ -74,16 +83,22 @@ fn default_config_has_all_sensible_defaults() {
     let config = Config::default();
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
-    assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
+    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
     assert_eq!(config.model, "openai/gpt-5.5");
     assert_eq!(config.mode, "code");
     assert_eq!(config.reasoning_effort, None);
     assert_eq!(config.file_reference_git_timeout_ms, 2_000);
-    assert_eq!(config.tools.limits.arguments_bytes, 1024 * 1024);
-    assert_eq!(config.tools.limits.calls_per_turn, 32);
-    assert_eq!(config.tools.limits.concurrent_tools, 128);
-    assert_eq!(config.tools.limits.edit_source_bytes, 10 * 1024 * 1024);
-    assert_eq!(config.tools.limits.edit_result_bytes, 10 * 1024 * 1024);
+    assert_eq!(config.tools.limits.arguments_bytes.get(), 1024 * 1024);
+    assert_eq!(config.tools.limits.calls_per_turn.get(), 32);
+    assert_eq!(config.tools.limits.concurrent_tools.get(), 128);
+    assert_eq!(
+        config.tools.limits.edit_source_bytes.get(),
+        10 * 1024 * 1024
+    );
+    assert_eq!(
+        config.tools.limits.edit_result_bytes.get(),
+        10 * 1024 * 1024
+    );
 }
 
 #[test]
@@ -124,7 +139,7 @@ fn load_from_missing_file_returns_defaults() {
 
     let config = Config::load_from(&path).unwrap();
 
-    assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
+    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
     assert_eq!(config.model, "openai/gpt-5.5");
     assert_eq!(config.mode, "code");
     assert!(path.exists());
@@ -147,7 +162,7 @@ file_reference_git_timeout_ms = 1500
     .unwrap();
 
     let config = Config::load_from(tmpfile.path()).unwrap();
-    assert_eq!(config.provider, OPENROUTER_PROVIDER);
+    assert_eq!(config.provider, ProviderKind::OpenRouter);
     assert_eq!(config.model, "moonshotai/kimi-k2.6");
     assert_eq!(config.theme, "catppuccin");
     assert_eq!(config.log_level, "debug");
@@ -173,11 +188,11 @@ fn load_from_parses_tool_limit_overrides() {
 
     let config = Config::load_from(tmpfile.path()).unwrap();
 
-    assert_eq!(config.tools.limits.arguments_bytes, 1024);
-    assert_eq!(config.tools.limits.calls_per_turn, 8);
-    assert_eq!(config.tools.limits.concurrent_tools, 2);
-    assert_eq!(config.tools.limits.edit_source_bytes, 2048);
-    assert_eq!(config.tools.limits.edit_result_bytes, 4096);
+    assert_eq!(config.tools.limits.arguments_bytes.get(), 1024);
+    assert_eq!(config.tools.limits.calls_per_turn.get(), 8);
+    assert_eq!(config.tools.limits.concurrent_tools.get(), 2);
+    assert_eq!(config.tools.limits.edit_source_bytes.get(), 2048);
+    assert_eq!(config.tools.limits.edit_result_bytes.get(), 4096);
 }
 
 #[test]
@@ -190,60 +205,32 @@ fn partial_tool_limit_overrides_preserve_defaults() {
     )
     .unwrap();
 
-    assert_eq!(config.tools.limits.arguments_bytes, 1024 * 1024);
-    assert_eq!(config.tools.limits.concurrent_tools, 2);
-    assert_eq!(config.tools.limits.edit_result_bytes, 10 * 1024 * 1024);
+    assert_eq!(config.tools.limits.arguments_bytes.get(), 1024 * 1024);
+    assert_eq!(config.tools.limits.concurrent_tools.get(), 2);
+    assert_eq!(
+        config.tools.limits.edit_result_bytes.get(),
+        10 * 1024 * 1024
+    );
 }
 
 #[test]
 fn tool_limits_must_be_positive() {
-    for (name, limits) in [
-        (
-            "arguments_bytes",
-            ToolLimits {
-                arguments_bytes: 0,
-                ..ToolLimits::default()
-            },
-        ),
-        (
-            "calls_per_turn",
-            ToolLimits {
-                calls_per_turn: 0,
-                ..ToolLimits::default()
-            },
-        ),
-        (
-            "concurrent_tools",
-            ToolLimits {
-                concurrent_tools: 0,
-                ..ToolLimits::default()
-            },
-        ),
-        (
-            "edit_source_bytes",
-            ToolLimits {
-                edit_source_bytes: 0,
-                ..ToolLimits::default()
-            },
-        ),
-        (
-            "edit_result_bytes",
-            ToolLimits {
-                edit_result_bytes: 0,
-                ..ToolLimits::default()
-            },
-        ),
+    // `NonZeroUsize` can no longer represent zero, so this is exercised via
+    // TOML parsing (a `RawToolLimits` -> `ToolLimits` `TryFrom` rejection)
+    // rather than a struct literal followed by a runtime `validate()` call.
+    for name in [
+        "arguments_bytes",
+        "calls_per_turn",
+        "concurrent_tools",
+        "edit_source_bytes",
+        "edit_result_bytes",
     ] {
-        let config = Config {
-            tools: ToolsConfig { limits },
-            ..Config::default()
-        };
+        let err = toml::from_str::<Config>(&format!("[tools.limits]\n{name} = 0")).unwrap_err();
 
-        let err = config.validate().unwrap_err();
-
-        assert_eq!(
-            err.to_string(),
-            format!("tools.limits.{name} must be greater than zero")
+        assert!(
+            err.to_string()
+                .contains(&format!("tools.limits.{name} must be greater than zero")),
+            "{name}: {err}"
         );
     }
 }
@@ -303,7 +290,7 @@ fn empty_config_returns_defaults() {
     let config: Config = toml::from_str(empty).unwrap_or_default();
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
-    assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
+    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
     assert_eq!(config.mode, "code");
 }
 
@@ -323,7 +310,7 @@ fn load_from_missing_file_creates_default_config() {
     assert!(contents.contains("[tools.limits]"));
     assert!(contents.contains("arguments_bytes = 1048576"));
     assert!(!contents.contains("[providers."));
-    assert_eq!(config.provider, OPENAI_OAUTH_PROVIDER);
+    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
     assert_eq!(config.model, "openai/gpt-5.5");
     assert_eq!(config.mode, "code");
 }
@@ -331,7 +318,7 @@ fn load_from_missing_file_creates_default_config() {
 #[test]
 fn env_values_override_file_values_for_supported_scalar_settings() {
     let mut config = Config {
-        provider: OPENAI_OAUTH_PROVIDER.to_string(),
+        provider: ProviderKind::OpenAiOAuth,
         model: "openai/gpt-5.5".to_string(),
         theme: "default".to_string(),
         log_level: "info".to_string(),
@@ -353,7 +340,7 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
         })
         .unwrap();
 
-    assert_eq!(config.provider, OPENROUTER_PROVIDER);
+    assert_eq!(config.provider, ProviderKind::OpenRouter);
     assert_eq!(config.model, "moonshotai/kimi-k2.6");
     assert_eq!(config.theme, "catppuccin");
     assert_eq!(config.log_level, "debug");
@@ -507,16 +494,16 @@ fn prompt_directory_must_not_be_a_symlink() {
 
 #[test]
 fn unsupported_provider_values_return_startup_errors() {
-    let config = Config {
-        provider: "anthropic".to_string(),
-        ..Config::default()
-    };
+    // `provider` is now a `ProviderKind`, parsed exhaustively at TOML
+    // deserialization time, so an unknown string is a parse-time error
+    // rather than a runtime `validate()` check.
+    let err = toml::from_str::<Config>(r#"provider = "anthropic""#).unwrap_err();
 
-    let err = config.validate().unwrap_err();
-
-    assert_eq!(
-        err.to_string(),
-        "unsupported provider 'anthropic'; supported providers: openai_oauth, openai_api_key, openrouter"
+    assert!(
+        err.to_string().contains(
+            "unsupported provider 'anthropic'; supported providers: openai_oauth, openai_api_key, openrouter"
+        ),
+        "{err}"
     );
 }
 

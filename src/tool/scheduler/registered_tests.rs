@@ -375,9 +375,9 @@ async fn dropped_scheduler_keeps_blocking_commit_reserved_until_cleanup() {
 async fn shared_schedulers_apply_configured_progress_and_signal_limits() {
     let admission = SharedAdmission::new(NonZeroUsize::new(1).unwrap());
     let limits = ToolLimits {
-        scheduler_signal_capacity: 1,
-        progress_queue_capacity: 1,
-        progress_text_bytes: 3,
+        scheduler_signal_capacity: NonZeroUsize::new(1).unwrap(),
+        progress_queue_capacity: NonZeroUsize::new(1).unwrap(),
+        progress_text_bytes: NonZeroUsize::new(3).unwrap(),
         ..Default::default()
     };
     let mut root = Scheduler::with_shared_admission_and_limits(admission.clone(), &limits);
@@ -427,8 +427,8 @@ async fn shared_schedulers_apply_configured_progress_and_signal_limits() {
 #[tokio::test]
 async fn configured_single_slot_signals_settle_every_invocation() {
     let limits = crate::config::ToolLimits {
-        scheduler_signal_capacity: 1,
-        progress_queue_capacity: 1,
+        scheduler_signal_capacity: NonZeroUsize::new(1).unwrap(),
+        progress_queue_capacity: NonZeroUsize::new(1).unwrap(),
         ..Default::default()
     };
     let mut scheduler = Scheduler::with_limits(NonZeroUsize::new(2).unwrap(), &limits);

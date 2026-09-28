@@ -11,6 +11,7 @@ use crate::tool::{
     GateRequest, SharedAdmission, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError,
     ToolOutput, ToolScope,
 };
+use std::num::NonZeroUsize;
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;

@@ -445,7 +445,7 @@ mod tests {
     #[tokio::test]
     async fn successful_startup_passes_resolved_active_model_into_call_settings() {
         let config = Config {
-            provider: "openrouter".to_string(),
+            provider: miso::config::ProviderKind::OpenRouter,
             model: "moonshotai/kimi-k2.6".to_string(),
             reasoning_effort: Some(Effort::High),
             ..Config::default()
@@ -472,7 +472,7 @@ mod tests {
     #[tokio::test]
     async fn fail_fast_config_and_auth_errors_stop_before_tui_initialization() {
         let config = Config {
-            provider: miso::config::OPENAI_OAUTH_PROVIDER.to_string(),
+            provider: miso::config::ProviderKind::OpenAiOAuth,
             ..Config::default()
         };
 

@@ -266,7 +266,7 @@ impl Scheduler {
         admission: SharedAdmission,
         limits: &ToolLimits,
     ) -> Self {
-        let (signal_tx, signals) = mpsc::channel(limits.scheduler_signal_capacity);
+        let (signal_tx, signals) = mpsc::channel(limits.scheduler_signal_capacity.get());
         let admission_changed = admission.changed.subscribe();
         Self {
             invocations: HashMap::new(),

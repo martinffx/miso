@@ -2,6 +2,7 @@ use crate::agent::types::Effort;
 use crate::prompt::{CODE_MODE_ID, PromptMode, PromptModeRegistry, label_from_prompt_body};
 use serde::Deserialize;
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
@@ -10,66 +11,279 @@ pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
 pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
 
+/// Which LLM provider profile is configured, parsed once from the TOML
+/// `provider` string at config-load time. Downstream code (auth resolution,
+/// provider construction) matches on this closed enum instead of
+/// re-checking or re-deriving validity from a string at every call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProviderKind {
+    #[default]
+    OpenAiOAuth,
+    OpenAiApiKey,
+    OpenRouter,
+}
+
+impl ProviderKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProviderKind::OpenAiOAuth => OPENAI_OAUTH_PROVIDER,
+            ProviderKind::OpenAiApiKey => OPENAI_API_KEY_PROVIDER,
+            ProviderKind::OpenRouter => OPENROUTER_PROVIDER,
+        }
+    }
+
+    /// Parses a raw provider string (e.g. from TOML or a runtime lookup key)
+    /// into the closed set of supported providers. Used both by `Config`'s
+    /// `Deserialize` impl and by call sites that resolve a provider identity
+    /// string at runtime (`ProviderPool::get`).
+    pub fn parse(raw: &str) -> Result<Self, UnsupportedProviderError> {
+        match raw {
+            OPENAI_OAUTH_PROVIDER => Ok(ProviderKind::OpenAiOAuth),
+            OPENAI_API_KEY_PROVIDER => Ok(ProviderKind::OpenAiApiKey),
+            OPENROUTER_PROVIDER => Ok(ProviderKind::OpenRouter),
+            other => Err(UnsupportedProviderError(other.to_string())),
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProviderKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        ProviderKind::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug)]
+pub struct UnsupportedProviderError(String);
+
+impl std::fmt::Display for UnsupportedProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "unsupported provider '{}'; supported providers: {}",
+            self.0,
+            SUPPORTED_PROVIDERS.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedProviderError {}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+#[serde(try_from = "RawToolLimits")]
 pub struct ToolLimits {
-    pub arguments_bytes: usize,
-    pub calls_per_turn: usize,
-    pub concurrent_tools: usize,
-    pub edit_source_bytes: usize,
-    pub edit_result_bytes: usize,
-    pub skill_source_bytes: usize,
-    pub materialization_output_bytes: usize,
-    pub read_source_bytes: usize,
-    pub read_output_bytes: usize,
-    pub read_lines: usize,
-    pub read_line_chars: usize,
-    pub write_content_bytes: usize,
-    pub shell_command_bytes: usize,
-    pub shell_default_timeout_ms: usize,
-    pub shell_max_timeout_ms: usize,
-    pub shell_drain_timeout_ms: usize,
-    pub shell_output_bytes: usize,
-    pub shell_live_output_bytes: usize,
-    pub shell_live_output_lines: usize,
-    pub progress_queue_capacity: usize,
-    pub progress_text_bytes: usize,
-    pub progress_data_bytes: usize,
-    pub scheduler_signal_capacity: usize,
-    pub projection_tool_input_chars: usize,
-    pub projection_tool_output_chars: usize,
+    pub arguments_bytes: NonZeroUsize,
+    pub calls_per_turn: NonZeroUsize,
+    pub concurrent_tools: NonZeroUsize,
+    pub edit_source_bytes: NonZeroUsize,
+    pub edit_result_bytes: NonZeroUsize,
+    pub skill_source_bytes: NonZeroUsize,
+    pub materialization_output_bytes: NonZeroUsize,
+    pub read_source_bytes: NonZeroUsize,
+    pub read_output_bytes: NonZeroUsize,
+    pub read_lines: NonZeroUsize,
+    pub read_line_chars: NonZeroUsize,
+    pub write_content_bytes: NonZeroUsize,
+    pub shell_command_bytes: NonZeroUsize,
+    pub shell_default_timeout_ms: NonZeroUsize,
+    pub shell_max_timeout_ms: NonZeroUsize,
+    pub shell_drain_timeout_ms: NonZeroUsize,
+    pub shell_output_bytes: NonZeroUsize,
+    pub shell_live_output_bytes: NonZeroUsize,
+    pub shell_live_output_lines: NonZeroUsize,
+    pub progress_queue_capacity: NonZeroUsize,
+    pub progress_text_bytes: NonZeroUsize,
+    pub progress_data_bytes: NonZeroUsize,
+    pub scheduler_signal_capacity: NonZeroUsize,
+    pub projection_tool_input_chars: NonZeroUsize,
+    pub projection_tool_output_chars: NonZeroUsize,
 }
 
 impl Default for ToolLimits {
     fn default() -> Self {
         Self {
-            arguments_bytes: 1024 * 1024,
-            calls_per_turn: 32,
-            concurrent_tools: 128,
-            edit_source_bytes: 10 * 1024 * 1024,
-            edit_result_bytes: 10 * 1024 * 1024,
-            skill_source_bytes: 51200,
-            materialization_output_bytes: 262144,
-            read_source_bytes: 10485760,
-            read_output_bytes: 51200,
-            read_lines: 2000,
-            read_line_chars: 2000,
-            write_content_bytes: 1048576,
-            shell_command_bytes: 4096,
-            shell_default_timeout_ms: 120000,
-            shell_max_timeout_ms: 600000,
-            shell_drain_timeout_ms: 2000,
-            shell_output_bytes: 4096,
-            shell_live_output_bytes: 2048,
-            shell_live_output_lines: 10,
-            progress_queue_capacity: 16,
-            progress_text_bytes: 2048,
-            progress_data_bytes: 16384,
-            scheduler_signal_capacity: 32,
-            projection_tool_input_chars: 8000,
-            projection_tool_output_chars: 24000,
+            arguments_bytes: nz(1024 * 1024),
+            calls_per_turn: nz(32),
+            concurrent_tools: nz(128),
+            edit_source_bytes: nz(10 * 1024 * 1024),
+            edit_result_bytes: nz(10 * 1024 * 1024),
+            skill_source_bytes: nz(51200),
+            materialization_output_bytes: nz(262144),
+            read_source_bytes: nz(10485760),
+            read_output_bytes: nz(51200),
+            read_lines: nz(2000),
+            read_line_chars: nz(2000),
+            write_content_bytes: nz(1048576),
+            shell_command_bytes: nz(4096),
+            shell_default_timeout_ms: nz(120000),
+            shell_max_timeout_ms: nz(600000),
+            shell_drain_timeout_ms: nz(2000),
+            shell_output_bytes: nz(4096),
+            shell_live_output_bytes: nz(2048),
+            shell_live_output_lines: nz(10),
+            progress_queue_capacity: nz(16),
+            progress_text_bytes: nz(2048),
+            progress_data_bytes: nz(16384),
+            scheduler_signal_capacity: nz(32),
+            projection_tool_input_chars: nz(8000),
+            projection_tool_output_chars: nz(24000),
         }
     }
+}
+
+/// Builds a `NonZeroUsize` from a literal known to be positive. Panics only
+/// if a call site passes zero, which would be a bug in this file, not
+/// something reachable from configuration input.
+const fn nz(value: usize) -> NonZeroUsize {
+    match NonZeroUsize::new(value) {
+        Some(value) => value,
+        None => panic!("tool limit default must be non-zero"),
+    }
+}
+
+/// Mirrors `ToolLimits` field-for-field as plain integers so `toml`/`serde`
+/// can deserialize partial overrides (missing keys fall back to
+/// `ToolLimits::default()`'s values) before each field is validated
+/// non-zero. This turns the old runtime "25-field zero-check loop" into a
+/// parse-time error raised once per offending field, with the same message
+/// the loop used to produce.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+struct RawToolLimits {
+    arguments_bytes: usize,
+    calls_per_turn: usize,
+    concurrent_tools: usize,
+    edit_source_bytes: usize,
+    edit_result_bytes: usize,
+    skill_source_bytes: usize,
+    materialization_output_bytes: usize,
+    read_source_bytes: usize,
+    read_output_bytes: usize,
+    read_lines: usize,
+    read_line_chars: usize,
+    write_content_bytes: usize,
+    shell_command_bytes: usize,
+    shell_default_timeout_ms: usize,
+    shell_max_timeout_ms: usize,
+    shell_drain_timeout_ms: usize,
+    shell_output_bytes: usize,
+    shell_live_output_bytes: usize,
+    shell_live_output_lines: usize,
+    progress_queue_capacity: usize,
+    progress_text_bytes: usize,
+    progress_data_bytes: usize,
+    scheduler_signal_capacity: usize,
+    projection_tool_input_chars: usize,
+    projection_tool_output_chars: usize,
+}
+
+impl Default for RawToolLimits {
+    fn default() -> Self {
+        Self::from(&ToolLimits::default())
+    }
+}
+
+impl From<&ToolLimits> for RawToolLimits {
+    fn from(limits: &ToolLimits) -> Self {
+        Self {
+            arguments_bytes: limits.arguments_bytes.get(),
+            calls_per_turn: limits.calls_per_turn.get(),
+            concurrent_tools: limits.concurrent_tools.get(),
+            edit_source_bytes: limits.edit_source_bytes.get(),
+            edit_result_bytes: limits.edit_result_bytes.get(),
+            skill_source_bytes: limits.skill_source_bytes.get(),
+            materialization_output_bytes: limits.materialization_output_bytes.get(),
+            read_source_bytes: limits.read_source_bytes.get(),
+            read_output_bytes: limits.read_output_bytes.get(),
+            read_lines: limits.read_lines.get(),
+            read_line_chars: limits.read_line_chars.get(),
+            write_content_bytes: limits.write_content_bytes.get(),
+            shell_command_bytes: limits.shell_command_bytes.get(),
+            shell_default_timeout_ms: limits.shell_default_timeout_ms.get(),
+            shell_max_timeout_ms: limits.shell_max_timeout_ms.get(),
+            shell_drain_timeout_ms: limits.shell_drain_timeout_ms.get(),
+            shell_output_bytes: limits.shell_output_bytes.get(),
+            shell_live_output_bytes: limits.shell_live_output_bytes.get(),
+            shell_live_output_lines: limits.shell_live_output_lines.get(),
+            progress_queue_capacity: limits.progress_queue_capacity.get(),
+            progress_text_bytes: limits.progress_text_bytes.get(),
+            progress_data_bytes: limits.progress_data_bytes.get(),
+            scheduler_signal_capacity: limits.scheduler_signal_capacity.get(),
+            projection_tool_input_chars: limits.projection_tool_input_chars.get(),
+            projection_tool_output_chars: limits.projection_tool_output_chars.get(),
+        }
+    }
+}
+
+impl TryFrom<RawToolLimits> for ToolLimits {
+    type Error = String;
+
+    fn try_from(raw: RawToolLimits) -> Result<Self, Self::Error> {
+        Ok(Self {
+            arguments_bytes: nonzero(raw.arguments_bytes, "arguments_bytes")?,
+            calls_per_turn: nonzero(raw.calls_per_turn, "calls_per_turn")?,
+            concurrent_tools: nonzero(raw.concurrent_tools, "concurrent_tools")?,
+            edit_source_bytes: nonzero(raw.edit_source_bytes, "edit_source_bytes")?,
+            edit_result_bytes: nonzero(raw.edit_result_bytes, "edit_result_bytes")?,
+            skill_source_bytes: nonzero(raw.skill_source_bytes, "skill_source_bytes")?,
+            materialization_output_bytes: nonzero(
+                raw.materialization_output_bytes,
+                "materialization_output_bytes",
+            )?,
+            read_source_bytes: nonzero(raw.read_source_bytes, "read_source_bytes")?,
+            read_output_bytes: nonzero(raw.read_output_bytes, "read_output_bytes")?,
+            read_lines: nonzero(raw.read_lines, "read_lines")?,
+            read_line_chars: nonzero(raw.read_line_chars, "read_line_chars")?,
+            write_content_bytes: nonzero(raw.write_content_bytes, "write_content_bytes")?,
+            shell_command_bytes: nonzero(raw.shell_command_bytes, "shell_command_bytes")?,
+            shell_default_timeout_ms: nonzero(
+                raw.shell_default_timeout_ms,
+                "shell_default_timeout_ms",
+            )?,
+            shell_max_timeout_ms: nonzero(raw.shell_max_timeout_ms, "shell_max_timeout_ms")?,
+            shell_drain_timeout_ms: nonzero(raw.shell_drain_timeout_ms, "shell_drain_timeout_ms")?,
+            shell_output_bytes: nonzero(raw.shell_output_bytes, "shell_output_bytes")?,
+            shell_live_output_bytes: nonzero(
+                raw.shell_live_output_bytes,
+                "shell_live_output_bytes",
+            )?,
+            shell_live_output_lines: nonzero(
+                raw.shell_live_output_lines,
+                "shell_live_output_lines",
+            )?,
+            progress_queue_capacity: nonzero(
+                raw.progress_queue_capacity,
+                "progress_queue_capacity",
+            )?,
+            progress_text_bytes: nonzero(raw.progress_text_bytes, "progress_text_bytes")?,
+            progress_data_bytes: nonzero(raw.progress_data_bytes, "progress_data_bytes")?,
+            scheduler_signal_capacity: nonzero(
+                raw.scheduler_signal_capacity,
+                "scheduler_signal_capacity",
+            )?,
+            projection_tool_input_chars: nonzero(
+                raw.projection_tool_input_chars,
+                "projection_tool_input_chars",
+            )?,
+            projection_tool_output_chars: nonzero(
+                raw.projection_tool_output_chars,
+                "projection_tool_output_chars",
+            )?,
+        })
+    }
+}
+
+fn nonzero(value: usize, name: &str) -> Result<NonZeroUsize, String> {
+    NonZeroUsize::new(value).ok_or_else(|| format!("tools.limits.{name} must be greater than zero"))
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -103,8 +317,8 @@ pub struct Config {
     pub theme: String,
     #[serde(default = "default_log_level")]
     pub log_level: String,
-    #[serde(default = "default_provider")]
-    pub provider: String,
+    #[serde(default)]
+    pub provider: ProviderKind,
     #[serde(default = "default_model")]
     pub model: String,
     #[serde(default = "default_mode")]
@@ -124,7 +338,7 @@ impl Default for Config {
         Self {
             theme: String::new(),
             log_level: default_log_level(),
-            provider: default_provider(),
+            provider: ProviderKind::default(),
             model: default_model(),
             mode: default_mode(),
             reasoning_effort: None,
@@ -137,10 +351,6 @@ impl Default for Config {
 
 fn default_log_level() -> String {
     "info".to_string()
-}
-
-fn default_provider() -> String {
-    OPENAI_OAUTH_PROVIDER.to_string()
 }
 
 fn default_model() -> String {
@@ -189,14 +399,20 @@ impl Config {
         }
         let contents = std::fs::read_to_string(path)
             .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))?;
-        reject_removed_keys_at_path(path, &contents)?;
-        let config: Config = toml::from_str(&contents)
+        let table = contents
+            .parse::<toml::Table>()
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
-        if config.provider == LEGACY_OPENAI_PROVIDER {
+        reject_removed_keys(&table)?;
+        // Checked against the raw TOML table, before the strongly typed
+        // `ProviderKind` parse below, since "openai" is no longer one of
+        // its valid values and would otherwise fail as an unsupported
+        // provider instead of triggering this migration.
+        if is_legacy_openai_provider(&table) {
             write_default_config(path)?;
             return Self::load_from(path);
         }
-        let mut config = config;
+        let mut config: Config = toml::from_str(&contents)
+            .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
         config.apply_env_overrides_from(|key| std::env::var(key).ok())?;
         config.validate()?;
         Ok(config)
@@ -207,7 +423,8 @@ impl Config {
         F: FnMut(&str) -> Option<String>,
     {
         if let Some(provider) = get_env("MISO_PROVIDER") {
-            self.provider = provider;
+            self.provider = ProviderKind::parse(&provider)
+                .map_err(|err| ConfigError::Validation(err.to_string()))?;
         }
         if let Some(model) = get_env("MISO_MODEL") {
             self.model = model;
@@ -225,27 +442,6 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        if self.provider.trim().is_empty() {
-            return Err(ConfigError::Validation(
-                "provider must not be empty".to_string(),
-            ));
-        }
-
-        if self.provider == LEGACY_OPENAI_PROVIDER {
-            return Err(ConfigError::Validation(
-                "unsupported provider 'openai'; use 'openai_oauth', 'openai_api_key', or 'openrouter'"
-                    .to_string(),
-            ));
-        }
-
-        if !SUPPORTED_PROVIDERS.contains(&self.provider.as_str()) {
-            return Err(ConfigError::Validation(format!(
-                "unsupported provider '{}'; supported providers: {}",
-                self.provider,
-                SUPPORTED_PROVIDERS.join(", ")
-            )));
-        }
-
         if self.model.trim().is_empty() {
             return Err(ConfigError::Validation(
                 "model must not be empty".to_string(),
@@ -268,70 +464,6 @@ impl Config {
             return Err(ConfigError::Validation(
                 "agents.max_concurrent must be greater than zero".to_string(),
             ));
-        }
-
-        for (name, value) in [
-            ("arguments_bytes", self.tools.limits.arguments_bytes),
-            ("calls_per_turn", self.tools.limits.calls_per_turn),
-            ("concurrent_tools", self.tools.limits.concurrent_tools),
-            ("edit_source_bytes", self.tools.limits.edit_source_bytes),
-            ("edit_result_bytes", self.tools.limits.edit_result_bytes),
-            ("skill_source_bytes", self.tools.limits.skill_source_bytes),
-            (
-                "materialization_output_bytes",
-                self.tools.limits.materialization_output_bytes,
-            ),
-            ("read_source_bytes", self.tools.limits.read_source_bytes),
-            ("read_output_bytes", self.tools.limits.read_output_bytes),
-            ("read_lines", self.tools.limits.read_lines),
-            ("read_line_chars", self.tools.limits.read_line_chars),
-            ("write_content_bytes", self.tools.limits.write_content_bytes),
-            ("shell_command_bytes", self.tools.limits.shell_command_bytes),
-            (
-                "shell_default_timeout_ms",
-                self.tools.limits.shell_default_timeout_ms,
-            ),
-            (
-                "shell_max_timeout_ms",
-                self.tools.limits.shell_max_timeout_ms,
-            ),
-            (
-                "shell_drain_timeout_ms",
-                self.tools.limits.shell_drain_timeout_ms,
-            ),
-            ("shell_output_bytes", self.tools.limits.shell_output_bytes),
-            (
-                "shell_live_output_bytes",
-                self.tools.limits.shell_live_output_bytes,
-            ),
-            (
-                "shell_live_output_lines",
-                self.tools.limits.shell_live_output_lines,
-            ),
-            (
-                "progress_queue_capacity",
-                self.tools.limits.progress_queue_capacity,
-            ),
-            ("progress_text_bytes", self.tools.limits.progress_text_bytes),
-            ("progress_data_bytes", self.tools.limits.progress_data_bytes),
-            (
-                "scheduler_signal_capacity",
-                self.tools.limits.scheduler_signal_capacity,
-            ),
-            (
-                "projection_tool_input_chars",
-                self.tools.limits.projection_tool_input_chars,
-            ),
-            (
-                "projection_tool_output_chars",
-                self.tools.limits.projection_tool_output_chars,
-            ),
-        ] {
-            if value == 0 {
-                return Err(ConfigError::Validation(format!(
-                    "tools.limits.{name} must be greater than zero"
-                )));
-            }
         }
 
         if self.tools.limits.shell_default_timeout_ms > self.tools.limits.shell_max_timeout_ms {
@@ -444,24 +576,30 @@ fn read_prompt_file(config_path: &Path, mode_id: &str, path: &Path) -> Result<St
         .map_err(|err| ConfigError::PromptReadError(path.to_path_buf(), err))
 }
 
-fn reject_removed_keys_at_path(path: &Path, contents: &str) -> Result<(), ConfigError> {
-    match contents.parse::<toml::Table>() {
-        Ok(parsed) => {
-            for key in ["api_key", "endpoint"] {
-                if parsed.contains_key(key) {
-                    return Err(removed_config_key_error(key));
-                }
-            }
-            if parsed.contains_key("modes") {
-                return Err(ConfigError::Validation(
-                    "config key 'modes' has been removed; add custom Modes as Markdown files under `prompts/<mode-id>.md` instead"
-                        .to_string(),
-                ));
-            }
-            Ok(())
+fn reject_removed_keys(table: &toml::Table) -> Result<(), ConfigError> {
+    for key in ["api_key", "endpoint"] {
+        if table.contains_key(key) {
+            return Err(removed_config_key_error(key));
         }
-        Err(err) => Err(ConfigError::ParseError(path.to_path_buf(), err)),
     }
+    if table.contains_key("modes") {
+        return Err(ConfigError::Validation(
+            "config key 'modes' has been removed; add custom Modes as Markdown files under `prompts/<mode-id>.md` instead"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Detected against the raw TOML table rather than the typed `Config`,
+/// since `ProviderKind` only accepts today's three supported provider
+/// strings and would otherwise reject "openai" as unsupported instead of
+/// triggering this migration.
+fn is_legacy_openai_provider(table: &toml::Table) -> bool {
+    matches!(
+        table.get("provider"),
+        Some(toml::Value::String(provider)) if provider == LEGACY_OPENAI_PROVIDER
+    )
 }
 
 fn parse_effort(value: &str) -> Result<Effort, ConfigError> {

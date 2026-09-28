@@ -51,14 +51,15 @@ pub fn file_tools_with_read_roots(
 mod builtin_tests {
     use super::*;
     use serde_json::json;
+    use std::num::NonZeroUsize;
 
     #[tokio::test]
     async fn configured_read_limits_control_schema_defaults_and_source() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("file"), "one\ntwo\nthree").unwrap();
         let limits = crate::config::ToolLimits {
-            read_lines: 1,
-            read_source_bytes: 13,
+            read_lines: NonZeroUsize::new(1).unwrap(),
+            read_source_bytes: NonZeroUsize::new(13).unwrap(),
             ..Default::default()
         };
         let mut registry = ToolRegistry::default();
@@ -107,8 +108,8 @@ mod builtin_tests {
         std::fs::write(root.path().join("file"), "éééé\nnext").unwrap();
         for budget in [1, 7, 40, 100] {
             let limits = crate::config::ToolLimits {
-                read_output_bytes: budget,
-                read_line_chars: 2,
+                read_output_bytes: NonZeroUsize::new(budget).unwrap(),
+                read_line_chars: NonZeroUsize::new(2).unwrap(),
                 ..Default::default()
             };
             let tool = file_tools(root.path(), &limits).unwrap().remove(0);
@@ -136,7 +137,7 @@ mod builtin_tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("file"), "old").unwrap();
         let limits = crate::config::ToolLimits {
-            write_content_bytes: 3,
+            write_content_bytes: NonZeroUsize::new(3).unwrap(),
             ..Default::default()
         };
         let tool = file_tools(root.path(), &limits).unwrap().remove(1);
