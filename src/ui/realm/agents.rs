@@ -1,6 +1,6 @@
 use super::slash::PickerItem;
 use super::text::sanitize_terminal_text;
-use crate::agent::types::{AgentColor, RunOutcome, Session};
+use crate::agent::types::{AgentColor, RunOutcome, Session, SessionKind};
 use crate::ui::theme::UiTheme;
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -28,7 +28,9 @@ pub(crate) fn picker_items<'a>(
     hidden: &std::collections::HashSet<uuid::Uuid>,
     launch_order: &std::collections::HashMap<uuid::Uuid, u64>,
 ) -> Vec<PickerItem> {
-    let mut children: Vec<_> = sessions.filter(|s| s.delegation().is_some()).collect();
+    let mut children: Vec<_> = sessions
+        .filter(|s| matches!(s.kind(), SessionKind::Delegated(_)))
+        .collect();
     children.sort_by_key(|s| {
         (
             launch_order.get(&s.id()).copied().unwrap_or(u64::MAX),
@@ -38,7 +40,10 @@ pub(crate) fn picker_items<'a>(
     children
         .into_iter()
         .map(|s| {
-            let d = s.delegation().unwrap();
+            let d = match s.kind() {
+                SessionKind::Delegated(metadata) => metadata,
+                SessionKind::Root => unreachable!("filtered to delegated sessions above"),
+            };
             let description = if d.outcome.is_none() {
                 format!(
                     "running · {} · Space toggle · Enter inspect",

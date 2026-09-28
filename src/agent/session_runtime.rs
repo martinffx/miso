@@ -1,4 +1,6 @@
-use crate::agent::types::{CallSettings, RunOutcome, Session, Turn, TurnId, TurnStatus};
+use crate::agent::types::{
+    CallSettings, RunOutcome, Session, SessionKind, Turn, TurnId, TurnStatus,
+};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -195,13 +197,13 @@ fn start_from_record(
 }
 
 fn ensure_root(session: &Session) -> Result<(), SessionRuntimeError> {
-    if session.delegation().is_some() {
-        return Err(SessionStoreError::Validation(
+    match session.kind() {
+        SessionKind::Root => Ok(()),
+        SessionKind::Delegated(_) => Err(SessionStoreError::Validation(
             "child Sessions are inspection-only and cannot be resumed or activated".into(),
         )
-        .into());
+        .into()),
     }
-    Ok(())
 }
 
 impl ActiveRecord {

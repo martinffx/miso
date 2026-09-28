@@ -13,8 +13,8 @@ pub type ItemId = Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) delegation: Option<Box<DelegationMetadata>>,
+    #[serde(default, skip_serializing_if = "SessionKind::is_root")]
+    pub(crate) delegation: SessionKind,
     pub(crate) id: Uuid,
     #[serde(default)]
     pub(crate) todos: Vec<super::todo::TodoItem>,
@@ -53,6 +53,54 @@ pub enum AgentColor {
     Orange,
     Pink,
     Cyan,
+}
+
+/// Whether a `Session` is a root (interactive, user-facing) session or a
+/// delegated child spawned to carry out an assignment on a root's behalf.
+/// Parsed once at the type boundary instead of re-derived from
+/// `Option<DelegationMetadata>` at every call site, so treating a root as a
+/// child (or vice versa) is a compile error rather than a runtime `.expect()`
+/// panic or a `.is_some()` check that can drift out of sync with reality.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum SessionKind {
+    #[default]
+    Root,
+    Delegated(Box<DelegationMetadata>),
+}
+
+impl SessionKind {
+    fn is_root(&self) -> bool {
+        matches!(self, SessionKind::Root)
+    }
+}
+
+/// Mirrors `Option<Box<DelegationMetadata>>` on the wire: a root session
+/// serializes with no `"delegation"` key at all, and a delegated session
+/// serializes `"delegation": { ...DelegationMetadata fields... }`, exactly as
+/// before this type existed.
+impl Serialize for SessionKind {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            SessionKind::Root => serializer.serialize_none(),
+            SessionKind::Delegated(metadata) => serializer.serialize_some(metadata),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let metadata = Option::<Box<DelegationMetadata>>::deserialize(deserializer)?;
+        Ok(match metadata {
+            Some(metadata) => SessionKind::Delegated(metadata),
+            None => SessionKind::Root,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -586,7 +634,7 @@ pub enum Effort {
 impl Default for Session {
     fn default() -> Self {
         Self {
-            delegation: None,
+            delegation: SessionKind::Root,
             id: Uuid::new_v4(),
             turns: Vec::new(),
             todos: Vec::new(),
@@ -599,12 +647,38 @@ impl Default for Session {
 }
 
 impl Session {
+    /// The exhaustive form: `SessionKind::Root` vs `SessionKind::Delegated`.
+    /// Prefer this over `delegation()`/`delegation_mut()` wherever the code
+    /// needs to branch on root-vs-child, so an unhandled state is a compile
+    /// error instead of a runtime `.expect()`/`.unwrap()`.
+    pub(crate) fn kind(&self) -> &SessionKind {
+        &self.delegation
+    }
+
+    /// Mutable counterpart to `kind()`, for the rare call site that needs to
+    /// update fields on a confirmed-delegated session's metadata in place.
+    pub(crate) fn kind_mut(&mut self) -> &mut SessionKind {
+        &mut self.delegation
+    }
+
+    /// Constructs a delegated child session in one step, so callers never
+    /// need to reach into `delegation` directly to go from root to child.
+    pub(crate) fn set_delegation(&mut self, metadata: Box<DelegationMetadata>) {
+        self.delegation = SessionKind::Delegated(metadata);
+    }
+
     pub fn delegation(&self) -> Option<&DelegationMetadata> {
-        self.delegation.as_deref()
+        match &self.delegation {
+            SessionKind::Root => None,
+            SessionKind::Delegated(metadata) => Some(metadata),
+        }
     }
 
     pub fn delegation_mut(&mut self) -> Option<&mut DelegationMetadata> {
-        self.delegation.as_deref_mut()
+        match &mut self.delegation {
+            SessionKind::Root => None,
+            SessionKind::Delegated(metadata) => Some(metadata),
+        }
     }
 
     /// Import a committed terminal child outcome once, only into its owner.

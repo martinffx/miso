@@ -42,7 +42,8 @@ impl LoopHarness {
     {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        let (runtime, session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let root = session.id();
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
@@ -116,7 +117,7 @@ impl LoopHarness {
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let parent = uuid::Uuid::new_v4();
         let id = session.id();
-        session.delegation = Some(Box::new(DelegationMetadata {
+        session.set_delegation(Box::new(DelegationMetadata {
             delegating_session_id: parent,
             spawn_tool_call_id: "spawn-1".into(),
             definition: "general".into(),
@@ -219,7 +220,9 @@ impl LoopHarness {
 /// Each `stream()` call hands the test a fresh event channel to drive, so a
 /// test can interleave other setup (corrupting a file, releasing a tool)
 /// between individual provider events within one call.
-pub(super) struct ChannelProvider(pub(super) mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>);
+pub(super) struct ChannelProvider(
+    pub(super) mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>,
+);
 impl Provider for ChannelProvider {
     async fn stream(
         &self,

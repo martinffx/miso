@@ -1,5 +1,5 @@
-use super::*;
 use super::harness::{HoldTool, LoopHarness};
+use super::*;
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::root_subagents::CoordinatorFactory;
 use crate::agent::session_runtime::StartupSessionMode;
@@ -86,7 +86,7 @@ impl Provider for DeliveryProvider {
 fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session {
     use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
     let mut child = Session::new();
-    child.delegation = Some(Box::new(DelegationMetadata {
+    child.set_delegation(Box::new(DelegationMetadata {
         delegating_session_id: parent,
         spawn_tool_call_id: "receipt-unchanged".into(),
         definition: "general".into(),
@@ -1355,9 +1355,12 @@ async fn new_session_signals_drains_persists_then_drains_children() {
             .await
             .unwrap()
             .expect("child provider must be invoked");
-        tokio::time::timeout(std::time::Duration::from_secs(2), child_hold.entered.notified())
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            child_hold.entered.notified(),
+        )
+        .await
+        .unwrap();
 
         // Establish the code site this case targets before sending NewSession,
         // so the command can't race an earlier or later site into handling it.
@@ -1379,10 +1382,11 @@ async fn new_session_signals_drains_persists_then_drains_children() {
                 .unwrap();
             }
             "stream" => {
-                let stream_tx = tokio::time::timeout(std::time::Duration::from_secs(2), continuations.recv())
-                    .await
-                    .unwrap()
-                    .expect("root must start a second call");
+                let stream_tx =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), continuations.recv())
+                        .await
+                        .unwrap()
+                        .expect("root must start a second call");
                 stream_tx
                     .send(ProviderEvent::TextDelta("still working".into()))
                     .unwrap();
@@ -1404,9 +1408,12 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         // scheduler drain has completed: for `idle`, `root_hold` is only
         // released below, so if this resolves, `signal_child_cancellation`
         // did not wait on `cancel_and_drain_scheduler` to finish first.
-        tokio::time::timeout(std::time::Duration::from_secs(2), child_hold.signalled.notified())
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            child_hold.signalled.notified(),
+        )
+        .await
+        .unwrap();
         if case == "idle" {
             root_hold.release.notify_one();
         }
@@ -1440,15 +1447,24 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         );
 
         if case == "idle" {
-            let root_hold_status = harness.record(root).turns().iter().find_map(|turn| match turn {
-                Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
-                    crate::agent::types::Item::Tool(tool) if tool.name() == "root_hold" => {
-                        Some(tool.status)
-                    }
-                    _ => None,
-                }),
-                _ => None,
-            });
+            let root_hold_status =
+                harness
+                    .record(root)
+                    .turns()
+                    .iter()
+                    .find_map(|turn| match turn {
+                        Turn::Assistant(assistant) => {
+                            assistant.items().iter().find_map(|item| match item {
+                                crate::agent::types::Item::Tool(tool)
+                                    if tool.name() == "root_hold" =>
+                                {
+                                    Some(tool.status)
+                                }
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    });
             assert_eq!(
                 root_hold_status,
                 Some(crate::agent::types::ToolItemStatus::Completed),

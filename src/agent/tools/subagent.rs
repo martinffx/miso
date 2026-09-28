@@ -175,7 +175,7 @@ mod tests {
     use super::*;
     use crate::agent::projection::PromptProjection;
     use crate::agent::subagents::{ChildEvent, CoordinatorConfig, SubagentCoordinator};
-    use crate::agent::types::CallSettings;
+    use crate::agent::types::{CallSettings, SessionKind};
     use crate::config::ToolLimits;
     use crate::instructions::InstructionSet;
     use crate::project::Project;
@@ -356,7 +356,10 @@ mod tests {
             .store
             .read_child(f.owner.delegating_session_id, id)
             .unwrap();
-        let metadata = record.session.delegation().unwrap();
+        let metadata = match record.session.kind() {
+            SessionKind::Delegated(metadata) => metadata,
+            SessionKind::Root => unreachable!("spawn_agent always creates a delegated child"),
+        };
         assert_eq!(metadata.spawn_tool_call_id, "provider-call-id");
         assert_eq!(metadata.assignment.text, "assignment @file");
         assert!(metadata.outcome.is_none());

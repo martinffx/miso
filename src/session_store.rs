@@ -1,4 +1,4 @@
-use crate::agent::types::Session;
+use crate::agent::types::{Session, SessionKind};
 use crate::project::Project;
 use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
@@ -59,9 +59,11 @@ impl SessionStore {
     }
 
     fn record_path(&self, record: &SessionRecord) -> PathBuf {
-        match record.session.delegation() {
-            Some(metadata) => self.child_session_path(metadata.delegating_session_id, record.id),
-            None => self.session_path(record.id),
+        match record.session.kind() {
+            SessionKind::Delegated(metadata) => {
+                self.child_session_path(metadata.delegating_session_id, record.id)
+            }
+            SessionKind::Root => self.session_path(record.id),
         }
     }
 
@@ -161,7 +163,7 @@ impl SessionStore {
     pub fn roots(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
         Ok(Self::scan_directory(&self.project_dir(), false)?
             .into_iter()
-            .filter(|record| record.session.delegation().is_none())
+            .filter(|record| matches!(record.session.kind(), SessionKind::Root))
             .collect())
     }
 
@@ -180,11 +182,11 @@ impl SessionStore {
             .join("children");
         Ok(Self::scan_directory(&dir, true)?
             .into_iter()
-            .filter(|record| {
-                record
-                    .session
-                    .delegation()
-                    .is_some_and(|metadata| metadata.delegating_session_id == delegating_session_id)
+            .filter(|record| match record.session.kind() {
+                SessionKind::Delegated(metadata) => {
+                    metadata.delegating_session_id == delegating_session_id
+                }
+                SessionKind::Root => false,
             })
             .collect())
     }

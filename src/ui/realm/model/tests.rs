@@ -371,7 +371,7 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
         ),
     ] {
         let mut child = Session::new();
-        child.delegation = Some(Box::new(DelegationMetadata {
+        child.set_delegation(Box::new(DelegationMetadata {
             color: None,
             delegating_session_id: root.id(),
             spawn_tool_call_id: "spawn".into(),
@@ -605,7 +605,7 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
 
 fn viewport_child(root: &Session, name: &str) -> Session {
     let mut child = Session::new();
-    child.delegation = Some(Box::new(crate::agent::types::DelegationMetadata {
+    child.set_delegation(Box::new(crate::agent::types::DelegationMetadata {
         color: Some(crate::agent::types::AgentColor::Purple),
         delegating_session_id: root.id(),
         spawn_tool_call_id: "spawn".into(),
@@ -799,7 +799,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     send_focused_key(&mut model, Key::Esc);
     assert!(rx.try_recv().is_err());
     // Hidden children still produce durable compact results.
-    child.delegation.as_mut().unwrap().outcome = Some(RunOutcome::Completed {
+    child.delegation_mut().unwrap().outcome = Some(RunOutcome::Completed {
         response: "Old line\nFirst finding\nSecond finding\nFinal finding".into(),
     });
     root.import_child_result(&child);
@@ -859,15 +859,15 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         let mut root = Session::new();
         model.apply_session_snapshot(root.clone());
         let mut child = viewport_child(&root, "検証ReviewerWithALongName");
-        child.delegation.as_mut().unwrap().color = None;
-        child.delegation.as_mut().unwrap().label =
+        child.delegation_mut().unwrap().color = None;
+        child.delegation_mut().unwrap().label =
             "検証 Authentication and session expiry handling ".repeat(5);
         model.update(scoped(
             root.id(),
             child.id(),
             AgentEvent::SessionSnapshot(child.clone()),
         ));
-        child.delegation.as_mut().unwrap().outcome = Some(RunOutcome::Completed {
+        child.delegation_mut().unwrap().outcome = Some(RunOutcome::Completed {
             response: "done".into(),
         });
         model.update(scoped(
@@ -971,7 +971,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
             child.id(),
             AgentEvent::SessionSnapshot(child.clone()),
         ));
-        child.delegation.as_mut().unwrap().outcome = Some(outcome);
+        child.delegation_mut().unwrap().outcome = Some(outcome);
         model.update(scoped(
             root.id(),
             child.id(),
@@ -986,7 +986,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         assert!(model.agent_viewport_lines(80, 10).is_empty());
         assert!(!model.pending_agent_results.contains(&child.id()));
         let mut stale = child.clone();
-        stale.delegation.as_mut().unwrap().outcome = None;
+        stale.delegation_mut().unwrap().outcome = None;
         model.update(scoped(
             root.id(),
             child.id(),
@@ -1081,7 +1081,7 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     let root = Session::new();
     model.apply_session_snapshot(root.clone());
     let mut child = Session::new();
-    child.delegation = Some(Box::new(crate::agent::types::DelegationMetadata {
+    child.set_delegation(Box::new(crate::agent::types::DelegationMetadata {
         color: None,
         delegating_session_id: root.id(),
         spawn_tool_call_id: "spawn".into(),
@@ -1151,7 +1151,7 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     let mut root = Session::new();
     model.apply_session_snapshot(root.clone());
     let mut child = Session::new();
-    child.delegation = Some(Box::new(crate::agent::types::DelegationMetadata {
+    child.set_delegation(Box::new(crate::agent::types::DelegationMetadata {
         color: None,
         delegating_session_id: root.id(),
         spawn_tool_call_id: "spawn".into(),

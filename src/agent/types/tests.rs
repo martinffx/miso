@@ -247,7 +247,7 @@ fn create_pending_user_turn_creates_pending_user_turn() {
 fn session_serde_omits_runtime_settings() {
     let base = Utc::now();
     let session = Session {
-        delegation: None,
+        delegation: SessionKind::Root,
         todos: Vec::new(),
         id: Uuid::new_v4(),
         turns: vec![

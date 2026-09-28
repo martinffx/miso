@@ -2,7 +2,7 @@ use super::*;
 
 fn child(parent: &Session, outcome: RunOutcome) -> Session {
     let mut child = Session::new();
-    child.delegation = Some(Box::new(DelegationMetadata {
+    child.set_delegation(Box::new(DelegationMetadata {
         delegating_session_id: parent.id(),
         spawn_tool_call_id: "spawn-1".into(),
         definition: "general".into(),
@@ -26,7 +26,7 @@ fn identity_color_survives_import_and_legacy_records_default_to_automatic() {
             response: "Full answer\nwith all details".into(),
         },
     );
-    child.delegation.as_mut().unwrap().color = Some(AgentColor::Purple);
+    child.delegation_mut().unwrap().color = Some(AgentColor::Purple);
     let encoded = serde_json::to_value(&child).unwrap();
     assert_eq!(encoded["delegation"]["color"], "purple");
     let restored: Session = serde_json::from_value(encoded).unwrap();

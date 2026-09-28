@@ -13,8 +13,8 @@ use crate::agent::protocol::{
 use crate::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
-    Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserMessage,
-    UserTurnStatus,
+    Item, ReasoningItemStatus, RestoredUserTurn, Session, SessionKind, ToolItemStatus, Turn,
+    UserMessage, UserTurnStatus,
 };
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_TEXT_ATTR};
@@ -753,7 +753,7 @@ impl<T: MisoTerminal> Model<T> {
                 // The durable result can beat the final scoped snapshot. Retain its
                 // terminal state even if a later root compaction removes the turn.
                 if let Some(child) = self.child_sessions.get_mut(&result.child_session_id)
-                    && let Some(delegation) = child.delegation.as_mut()
+                    && let Some(delegation) = child.delegation_mut()
                 {
                     delegation.outcome = Some(result.outcome.clone());
                 }
@@ -2777,7 +2777,10 @@ impl<T: MisoTerminal> Model<T> {
         let tail_budget = max_height.saturating_sub(visible + overflow);
         let mut blocks = Vec::new();
         for session in sessions.into_iter().take(visible) {
-            let d = session.delegation().unwrap();
+            let d = match session.kind() {
+                SessionKind::Delegated(metadata) => metadata,
+                SessionKind::Root => unreachable!("filtered to delegated sessions above"),
+            };
             let progress = self
                 .child_progress
                 .get(&session.id())

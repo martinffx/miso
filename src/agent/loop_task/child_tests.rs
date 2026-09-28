@@ -1,5 +1,5 @@
-use super::*;
 use super::harness::{ChannelProvider, HoldTool, LoopHarness};
+use super::*;
 use crate::agent::session_runtime::StartupSessionMode;
 use crate::agent::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
@@ -27,7 +27,7 @@ impl Provider for Scripted {
 
 fn child_session(session: &mut Session) -> uuid::Uuid {
     let parent = uuid::Uuid::new_v4();
-    session.delegation = Some(Box::new(DelegationMetadata {
+    session.set_delegation(Box::new(DelegationMetadata {
         delegating_session_id: parent,
         spawn_tool_call_id: "spawn-1".into(),
         definition: "general".into(),
@@ -641,7 +641,12 @@ async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
     hold.release.notify_one();
 
     let final_session = harness.finish().await.unwrap();
-    let record_outcome = harness.record(harness.id).delegation().unwrap().outcome.clone();
+    let record_outcome = harness
+        .record(harness.id)
+        .delegation()
+        .unwrap()
+        .outcome
+        .clone();
     assert_eq!(final_session.delegation().unwrap().outcome, record_outcome);
 
     let Some(RunOutcome::Failed { error, .. }) = &final_session.delegation().unwrap().outcome

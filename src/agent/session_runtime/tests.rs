@@ -77,7 +77,7 @@ fn record_for(session: Session, updated_at: DateTime<Utc>) -> SessionRecord {
 
 fn delegated(mut session: Session, parent: Uuid) -> Session {
     use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
-    session.delegation = Some(Box::new(DelegationMetadata {
+    session.set_delegation(Box::new(DelegationMetadata {
         delegating_session_id: parent,
         spawn_tool_call_id: "spawn-1".into(),
         definition: "general".into(),

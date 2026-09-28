@@ -261,7 +261,7 @@ fn delegated_assignment_and_imported_failure_show_their_origin() {
     };
     let mut root = Session::new();
     let mut child = Session::new();
-    child.delegation = Some(Box::new(DelegationMetadata {
+    child.set_delegation(Box::new(DelegationMetadata {
         color: None,
         delegating_session_id: root.id(),
         spawn_tool_call_id: "spawn".into(),

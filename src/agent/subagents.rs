@@ -3,7 +3,7 @@ use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
-    Session,
+    Session, SessionKind,
 };
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
@@ -297,7 +297,7 @@ async fn coordinate<P, F, Fut>(
                     }
                     let mut session = Session::with_settings(settings.call_settings.clone());
                     let id = session.id();
-                    session.delegation = Some(Box::new(DelegationMetadata {
+                    session.set_delegation(Box::new(DelegationMetadata {
                         delegating_session_id: config.delegating_session_id,
                         spawn_tool_call_id: request.spawn_tool_call_id,
                         definition: request.definition,
@@ -411,23 +411,31 @@ where
             return None;
         }
     };
-    let metadata = session
-        .delegation()
-        .expect("coordinator created child metadata");
-    let parent = metadata.delegating_session_id;
+    let (parent, definition, label) = match session.kind() {
+        SessionKind::Delegated(metadata) => (
+            metadata.delegating_session_id,
+            metadata.definition.clone(),
+            metadata.label.clone(),
+        ),
+        SessionKind::Root => unreachable!("coordinator only spawns delegated child sessions"),
+    };
     let id = session.id();
     if reply
         .send(Ok(SpawnReceipt {
             child_session_id: id,
-            definition: metadata.definition.clone(),
-            label: metadata.label.clone(),
+            definition,
+            label,
         }))
         .is_err()
     {
-        session.delegation_mut().expect("child metadata").outcome =
-            Some(crate::agent::types::RunOutcome::Cancelled {
-                incomplete_response: String::new(),
-            });
+        match session.kind_mut() {
+            SessionKind::Delegated(metadata) => {
+                metadata.outcome = Some(crate::agent::types::RunOutcome::Cancelled {
+                    incomplete_response: String::new(),
+                });
+            }
+            SessionKind::Root => unreachable!("coordinator only spawns delegated child sessions"),
+        }
         return Some(
             tokio::task::spawn_blocking(move || {
                 runtime
