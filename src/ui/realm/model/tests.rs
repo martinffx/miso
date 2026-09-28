@@ -2347,21 +2347,35 @@ fn todo_keys_keep_composer_focus_draft_and_cursor() {
     type_text(&mut model, "abc");
     send_key(&mut model, Key::Left);
     send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
-    assert!(model.todo_view.full);
-    model.view().unwrap();
+    let top_of_full_view = frame_text(&mut model);
+    assert!(
+        !top_of_full_view.contains("hidden"),
+        "Ctrl-T must expand the todo view past its compact \"N hidden\" summary:\n{top_of_full_view}"
+    );
     send_key(&mut model, Key::PageDown);
-    assert!(model.todo_view.scroll > 0);
+    let scrolled = frame_text(&mut model);
+    assert_ne!(
+        scrolled, top_of_full_view,
+        "PageDown must scroll the todo view"
+    );
     assert_eq!(model.composer_text(), "abc");
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     send_key(&mut model, Key::PageUp);
-    assert_eq!(model.todo_view.scroll, 0);
+    assert_eq!(
+        frame_text(&mut model),
+        top_of_full_view,
+        "PageUp must return to the top of the todo view"
+    );
     type_text(&mut model, "X");
     paste_text(&mut model, "Y");
     assert_eq!(model.composer_text(), "abXYc");
     send_key(&mut model, Key::Esc);
-    assert!(model.todo_view.full, "Esc retains Composer behavior");
+    assert!(
+        !frame_text(&mut model).contains("hidden"),
+        "Esc retains Composer behavior and leaves the todo view expanded"
+    );
     send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
-    assert!(!model.todo_view.full);
+    assert!(frame_text(&mut model).contains("hidden"));
     assert_eq!(model.composer_text(), "");
 }
 
@@ -2461,26 +2475,24 @@ fn todo_full_paging_reaches_last_description_and_focus_view_is_compact() {
     let mut model = todo_model();
     let session = todo_session(20);
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
-    model.view().unwrap();
-    let text = |model: &Model<FakeTerminal>| {
-        let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
-        (0..buffer.area.height)
-            .map(|y| buffer_row_string(buffer, y))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    assert!(text(&model).contains("15 hidden"));
-    assert!(!text(&model).contains("Task 05"));
+    let compact = frame_text(&mut model);
+    assert!(compact.contains("15 hidden"));
+    assert!(!compact.contains("Task 05"));
     send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
     let mut seen_last = false;
+    let mut frame = frame_text(&mut model);
+    // Page down until the rendered frame stops changing (the view has
+    // bottomed out), rather than reading the private scroll field: an
+    // unchanged frame after PageDown is exactly what "can't scroll further"
+    // looks like from outside the component.
     for _ in 0..100 {
-        model.view().unwrap();
-        seen_last |= text(&model).contains("Task 19");
-        let before = model.todo_view.scroll;
+        seen_last |= frame.contains("Task 19");
         send_key(&mut model, Key::PageDown);
-        if model.todo_view.scroll == before {
+        let next = frame_text(&mut model);
+        if next == frame {
             break;
         }
+        frame = next;
     }
     assert!(seen_last);
 }
