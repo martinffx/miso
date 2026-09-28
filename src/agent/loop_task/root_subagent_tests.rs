@@ -921,9 +921,19 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 
 /// The launch context used to be rebuilt, and the child binding refreshed,
 /// on every single provider stream event — once per streamed token, not just
-/// on a real change to session/model/mode/tool-calls.
+/// on a real change to session/model/mode/tool-calls. The skip-when-unchanged
+/// guarantee itself is now covered deterministically and directly by
+/// `launch_context_stale_first_call_and_on_any_generation_change` in
+/// `loop_task/tests.rs`, which exercises the pure gate function
+/// (`launch_context_stale`) that `run_agent_loop` calls before refreshing.
+/// This test no longer counts refreshes (the `#[cfg(test)]` `refresh_calls`
+/// counter on `RootSubagents` was deleted: a refresh that runs redundantly
+/// with unchanged inputs is not otherwise externally observable, since it
+/// writes back an equivalent `SpawnBinding`); it stays only to confirm that
+/// many rapid stream events still assemble into the correct finalized turn
+/// end to end with a subagent coordinator wired in.
 #[tokio::test]
-async fn launch_context_refresh_is_skipped_when_nothing_relevant_changed() {
+async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let (runtime, session) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
@@ -945,7 +955,6 @@ async fn launch_context_refresh_is_skipped_when_nothing_relevant_changed() {
             )
         }),
     );
-    let refresh_calls = children.refresh_calls.clone();
 
     let (calls, mut prompts) = mpsc::unbounded_channel();
     let (commands, input) = mpsc::unbounded_channel();
@@ -1018,17 +1027,6 @@ async fn launch_context_refresh_is_skipped_when_nothing_relevant_changed() {
         .unwrap()
         .unwrap()
         .unwrap();
-    while events.try_recv().is_ok() {}
-
-    // 20 deltas plus Done and Shutdown, none of which change session, model,
-    // mode or the (empty, no tool calls) generation. A handful of refreshes
-    // around startup/shutdown is expected; anywhere near DELTAS would mean
-    // the skip isn't working.
-    let count = refresh_calls.load(std::sync::atomic::Ordering::SeqCst);
-    assert!(
-        count < DELTAS,
-        "expected the refresh to be skipped for unrelated events, got {count} refreshes"
-    );
 }
 
 struct CommitTool {

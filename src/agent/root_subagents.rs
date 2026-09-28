@@ -61,8 +61,6 @@ pub(super) struct RootSubagents {
     pub(super) binding: SharedSpawnBinding,
     pub(super) provider: String,
     pub(super) signal: ChildSignal,
-    #[cfg(test)]
-    pub(super) refresh_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
 impl RootSubagents {
     pub(super) fn new(id: uuid::Uuid, provider: String, factory: CoordinatorFactory) -> Self {
@@ -74,8 +72,6 @@ impl RootSubagents {
             binding: Arc::new(RwLock::new(None)),
             provider,
             signal: ChildSignal::Idle,
-            #[cfg(test)]
-            refresh_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
     pub(super) async fn refresh(
@@ -84,9 +80,6 @@ impl RootSubagents {
         context: LaunchContext,
         tool_call_ids: HashMap<ItemId, String>,
     ) -> Result<(), AgentError> {
-        #[cfg(test)]
-        self.refresh_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.owner.delegating_session_id != session.id() {
             *self
                 .binding
@@ -128,7 +121,7 @@ impl RootSubagents {
 }
 
 pub(super) fn signal_child_cancellation(
-    subagents: &mut Option<RootSubagents>,
+    subagents: Option<&mut RootSubagents>,
 ) -> Result<(), AgentError> {
     if let Some(children) = subagents {
         children.signal.raise_cancel();
@@ -138,7 +131,7 @@ pub(super) fn signal_child_cancellation(
 }
 
 pub(super) async fn drain_children(
-    subagents: &mut Option<RootSubagents>,
+    subagents: Option<&mut RootSubagents>,
     session: &mut Session,
     runtime: &mut SessionRuntime,
     events: &mpsc::Sender<AgentEvent>,
@@ -161,7 +154,7 @@ pub(super) async fn drain_children(
 }
 
 pub(super) async fn route_command(
-    subagents: &mut Option<RootSubagents>,
+    subagents: Option<&mut RootSubagents>,
     root: uuid::Uuid,
     command: Command,
     events: &mpsc::Sender<AgentEvent>,
@@ -175,7 +168,7 @@ pub(super) async fn route_command(
             session_id,
             command,
         } => {
-            let result = if let Some(children) = subagents.as_ref() {
+            let result = if let Some(children) = subagents.as_deref() {
                 let owner = &children.owner;
                 if matches!(*command, Command::Cancel) {
                     owner.handle().stop(session_id).await.map(|_| ())

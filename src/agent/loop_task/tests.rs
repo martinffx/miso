@@ -104,6 +104,112 @@ fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_ca
     assert_eq!(child_response(&session, true), "Let me check the file.");
 }
 
+/// Table test for `settle_outcome`'s precedence: (loop error OR drain error)
+/// beats `provider_failure`, which beats `completed`, which beats the
+/// `Cancelled` default.
+#[test]
+fn settle_outcome_precedence_table() {
+    fn err(message: &str) -> AgentError {
+        AgentError::Other(message.to_string())
+    }
+
+    struct Case {
+        name: &'static str,
+        failure: Option<AgentError>,
+        provider_failure: Option<String>,
+        completed: bool,
+        expected: crate::agent::types::RunOutcome,
+    }
+    let cases = vec![
+        Case {
+            name: "loop/drain error wins over provider_failure and completed",
+            failure: Some(err("loop failed")),
+            provider_failure: Some("provider failed".into()),
+            completed: true,
+            expected: crate::agent::types::RunOutcome::Failed {
+                error: "loop failed".into(),
+                incomplete_response: "resp".into(),
+            },
+        },
+        Case {
+            name: "provider_failure wins over completed when there is no loop/drain error",
+            failure: None,
+            provider_failure: Some("provider failed".into()),
+            completed: true,
+            expected: crate::agent::types::RunOutcome::Failed {
+                error: "provider failed".into(),
+                incomplete_response: "resp".into(),
+            },
+        },
+        Case {
+            name: "completed with no errors is Completed",
+            failure: None,
+            provider_failure: None,
+            completed: true,
+            expected: crate::agent::types::RunOutcome::Completed {
+                response: "resp".into(),
+            },
+        },
+        Case {
+            name: "not completed with no errors is Cancelled",
+            failure: None,
+            provider_failure: None,
+            completed: false,
+            expected: crate::agent::types::RunOutcome::Cancelled {
+                incomplete_response: "resp".into(),
+            },
+        },
+    ];
+    for case in cases {
+        let outcome = settle_outcome(
+            case.failure.as_ref(),
+            case.provider_failure.clone(),
+            case.completed,
+            "resp".into(),
+        );
+        assert_eq!(outcome, case.expected, "case: {}", case.name);
+    }
+}
+
+/// `launch_context_stale` is the pure gate behind "rebuild and refresh the
+/// child launch context only when something it depends on actually changed"
+/// (see `run_agent_loop`'s use of it). Exercising it directly, rather than
+/// only by counting refreshes through a full loop run, is what lets
+/// `RootSubagents` drop its `#[cfg(test)]` `refresh_calls` counter: the
+/// skip-when-unchanged guarantee lives here, deterministically, instead of
+/// behind an internal call counter.
+#[test]
+fn launch_context_stale_first_call_and_on_any_generation_change() {
+    let session = uuid::Uuid::new_v4();
+    let other_session = uuid::Uuid::new_v4();
+    let base: LaunchGeneration = (session, "model-a".into(), "mode-a".into(), 0);
+
+    assert!(
+        launch_context_stale(None, &base),
+        "the first call always refreshes"
+    );
+    assert!(
+        !launch_context_stale(Some(&base), &base),
+        "an unchanged generation must not refresh"
+    );
+    assert!(launch_context_stale(
+        Some(&base),
+        &(other_session, "model-a".into(), "mode-a".into(), 0)
+    ));
+    assert!(launch_context_stale(
+        Some(&base),
+        &(session, "model-b".into(), "mode-a".into(), 0)
+    ));
+    assert!(launch_context_stale(
+        Some(&base),
+        &(session, "model-a".into(), "mode-b".into(), 0)
+    ));
+    assert!(launch_context_stale(
+        Some(&base),
+        &(session, "model-a".into(), "mode-a".into(), 1)
+    ));
+}
+
 #[tokio::test]
 async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
     for outcome in ["success", "missing", "cancel"] {
@@ -1735,7 +1841,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
             _ => Command::NewSession,
         };
         process_idle_command(
-            &mut None,
+            &mut LoopRole::Root(None),
             None,
             &mut session,
             &mut runtime,

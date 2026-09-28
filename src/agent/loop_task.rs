@@ -17,7 +17,7 @@ use crate::agent::shell::resolved_shell;
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
-    CallSettings, ItemId, Session, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
+    CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
 };
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
@@ -497,18 +497,80 @@ impl NextChildEvent for Option<RootSubagents> {
     }
 }
 
+impl NextChildEvent for LoopRole {
+    async fn next_event(&mut self) -> Option<ChildEvent> {
+        match self {
+            LoopRole::Root(subagents) => subagents.next_event().await,
+            LoopRole::Child(_) => std::future::pending().await,
+        }
+    }
+}
+
+/// Which side of a delegation a running loop is playing, built once at loop
+/// entry from `session.kind()` (see `SessionKind`) instead of re-derived from
+/// `session.delegation().is_some()`/`.is_none()` at every call site: treating
+/// a root loop as a child's (or vice versa) is then a compile error rather
+/// than a state that can drift out of sync with the session it is driving.
+enum LoopRole {
+    /// An interactive, user-facing loop. `None` when it has no subagent
+    /// coordinator wired in (the legacy/simple entry points); `Some` for the
+    /// production root runtime that can spawn and own children.
+    Root(Option<RootSubagents>),
+    /// A delegated child loop, carrying out one assignment on a root's behalf.
+    Child(ChildRun),
+}
+
+/// Per-run state that only makes sense for a delegated child loop.
+struct ChildRun {
+    /// The first provider-stream failure observed this run (stream error, an
+    /// unterminated stream, or a tool-call-limit overflow). Recorded here
+    /// rather than surfaced immediately so it can still lose to a later loop
+    /// or drain error at settlement, which is what actually happened.
+    provider_failure: Option<String>,
+}
+
+/// (session id, model, mode id, tool-call count) — the only inputs that
+/// actually change `LaunchContext` or the child binding's `tool_call_ids`
+/// during the loop. Rebuilding and refreshing on every stream/child event,
+/// rather than only when one of these changes, cloned the tool registry,
+/// prompt mode and instruction set on every token for no reason.
+type LaunchGeneration = (uuid::Uuid, String, String, usize);
+
+/// Whether the child launch context needs rebuilding and refreshing: true the
+/// first time (`previous` is `None`) and whenever any generation input
+/// changed since the last refresh, false otherwise.
+fn launch_context_stale(previous: Option<&LaunchGeneration>, current: &LaunchGeneration) -> bool {
+    previous != Some(current)
+}
+
+impl LoopRole {
+    fn root_subagents(&self) -> Option<&RootSubagents> {
+        match self {
+            LoopRole::Root(subagents) => subagents.as_ref(),
+            LoopRole::Child(_) => None,
+        }
+    }
+
+    fn root_subagents_mut(&mut self) -> Option<&mut RootSubagents> {
+        match self {
+            LoopRole::Root(subagents) => subagents.as_mut(),
+            LoopRole::Child(_) => None,
+        }
+    }
+}
+
 /// Forwards a child event to the parent's event channel and, if the child
 /// completed or failed, raises the coordinator's Wake signal (a pending Cancel
 /// still wins). Shared by every `select!` arm that awaits `next_event()`.
 async fn forward_and_wake(
-    subagents: &mut Option<RootSubagents>,
+    role: &mut LoopRole,
     event: ChildEvent,
     events: &mpsc::Sender<AgentEvent>,
     session: &mut Session,
     runtime: &mut SessionRuntime,
 ) -> Result<(), AgentError> {
     let wake = forward_child_event(event, events, session, runtime).await?;
-    if wake && let Some(children) = subagents.as_mut() {
+    if wake && let Some(children) = role.root_subagents_mut() {
         children.signal.raise_wake();
     }
     Ok(())
@@ -529,12 +591,21 @@ async fn run_agent_loop<P: Provider>(
     tool_limits: ToolLimits,
     shared_admission: Option<crate::tool::SharedAdmission>,
     agent_catalog: Option<Arc<AgentCatalog>>,
-    mut subagents: Option<RootSubagents>,
+    subagents: Option<RootSubagents>,
     question_requests: Option<mpsc::Receiver<QuestionMessage>>,
 ) -> Result<Session, AgentError> {
     let catalog = agent_catalog.as_deref();
     let mut owned_session = initial_session;
     let session = &mut owned_session;
+    // Built once from the session's own kind: a delegated child never receives
+    // a `RootSubagents` (see call sites of `run_agent_loop`/`child_task`), so
+    // `subagents` only ever makes sense to carry into the `Root` role.
+    let mut role = match session.kind() {
+        SessionKind::Root => LoopRole::Root(subagents),
+        SessionKind::Delegated(_) => LoopRole::Child(ChildRun {
+            provider_failure: None,
+        }),
+    };
     let mut owned_questions = QuestionService::new(question_requests);
     let questions = &mut owned_questions;
     let finished = async {
@@ -561,7 +632,6 @@ async fn run_agent_loop<P: Provider>(
     let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
         None;
 
-    let mut provider_failure = None;
     let result: Result<(), AgentError> = async {
     if (!session.turns().is_empty() || !session.pending_restorations().is_empty())
         && !send_snapshot(&event_tx, session).await
@@ -606,23 +676,24 @@ async fn run_agent_loop<P: Provider>(
     }
 
     let mut displayed_batch = None;
-    // (session id, model, mode id, tool-call count) — the only inputs that actually
-    // change `LaunchContext` or the child binding's tool_call_ids during the loop.
-    // Rebuilding and refreshing on every stream/child event, rather than only when
-    // one of these changes, cloned the tool registry, prompt mode and instruction
-    // set on every token for no reason.
-    let mut last_launch_generation: Option<(uuid::Uuid, String, String, usize)> = None;
+    let mut last_launch_generation: Option<LaunchGeneration> = None;
     loop {
-        match subagents.as_ref().map(|children| children.signal) {
+        match role.root_subagents().map(|children| children.signal) {
             Some(ChildSignal::Cancel) => {
-                drain_children(&mut subagents, session, &mut session_runtime, &event_tx).await?;
+                drain_children(
+                    role.root_subagents_mut(),
+                    session,
+                    &mut session_runtime,
+                    &event_tx,
+                )
+                .await?;
             }
             Some(ChildSignal::Wake) => {
                 allow_startup_call = true;
             }
             Some(ChildSignal::Idle) | None => {}
         }
-        if let Some(children) = subagents.as_mut() {
+        if let Some(children) = role.root_subagents_mut() {
             let call_ids_len = tool_calls
                 .as_ref()
                 .map_or(0, |calls: &ToolCallAssembly| calls.call_ids.len());
@@ -632,7 +703,7 @@ async fn run_agent_loop<P: Provider>(
                 active_mode_id.clone(),
                 call_ids_len,
             );
-            if last_launch_generation.as_ref() != Some(&generation) {
+            if launch_context_stale(last_launch_generation.as_ref(), &generation) {
                 let mode = prompt_modes.get(&active_mode_id).expect("validated prompt mode").clone();
                 let context = LaunchContext {
                     provider: children.provider.clone(), settings: runtime_settings.clone(),
@@ -653,7 +724,7 @@ async fn run_agent_loop<P: Provider>(
                 last_launch_generation = Some(generation);
             }
         }
-        if session.delegation().is_some() && active_stream.is_none() && scheduler.is_idle()
+        if matches!(role, LoopRole::Child(_)) && active_stream.is_none() && scheduler.is_idle()
             && !session.has_active_assistant_turn() && !allow_startup_call {
             break;
         }
@@ -690,7 +761,7 @@ async fn run_agent_loop<P: Provider>(
             && can_start_provider_call(session)
         {
             match wait_for_stream_start(
-                &mut subagents,
+                &mut role,
                 catalog,
                 &provider,
                 session,
@@ -775,7 +846,7 @@ async fn run_agent_loop<P: Provider>(
                             continue;
                         }
                         match process_idle_command(
-                            &mut subagents,
+                            &mut role,
                             catalog,
                             session,
                             &mut session_runtime,
@@ -808,9 +879,9 @@ async fn run_agent_loop<P: Provider>(
                             interrupt_after_tools_settle = false;
                         }
                     }
-            child_event = subagents.next_event() => {
+            child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut subagents, event, &event_tx, session, &mut session_runtime).await?;
+                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime).await?;
                 }
                 continue;
             }
@@ -874,9 +945,9 @@ async fn run_agent_loop<P: Provider>(
                     ).await?;
                     return Ok(());
                 }
-            child_event = subagents.next_event() => {
+            child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut subagents, event, &event_tx, session, &mut session_runtime).await?;
+                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime).await?;
                 }
                 continue;
             }
@@ -911,7 +982,7 @@ async fn run_agent_loop<P: Provider>(
                 continue;
             }
             match process_idle_command(
-                &mut subagents,
+                &mut role,
                 catalog,
                 session,
                 &mut session_runtime,
@@ -973,7 +1044,7 @@ async fn run_agent_loop<P: Provider>(
                     active_stream = None;
                 }
                 match process_stream_command(
-                    &mut subagents,
+                    &mut role,
                     catalog,
                     session,
                     &mut session_runtime,
@@ -1011,19 +1082,19 @@ async fn run_agent_loop<P: Provider>(
                 }
             }
             maybe_event = stream.next() => {
-                if session.delegation().is_some() {
+                if let LoopRole::Child(child_run) = &mut role {
                     match &maybe_event {
-                        Some(ProviderEvent::Error(error)) => { provider_failure.get_or_insert_with(|| error.to_string()); },
-                        None => { provider_failure.get_or_insert_with(|| "provider stream ended without a terminal event".into()); },
+                        Some(ProviderEvent::Error(error)) => { child_run.provider_failure.get_or_insert_with(|| error.to_string()); },
+                        None => { child_run.provider_failure.get_or_insert_with(|| "provider stream ended without a terminal event".into()); },
                         _ => {},
                     }
                 }
                 let action = handle_stream_event(session, &mut session_runtime, maybe_event, &event_tx, &mut allow_startup_call, tool_calls.as_mut().expect("active stream has tool assembly"), &mut scheduler, &mut materialization, &mut interrupt_after_tools_settle).await?;
-                if session.delegation().is_some()
+                if let LoopRole::Child(child_run) = &mut role
                     && tool_calls.as_ref().is_some_and(ToolCallAssembly::overflowed)
-                    && provider_failure.is_none()
+                    && child_run.provider_failure.is_none()
                 {
-                    provider_failure = Some(TOOL_CALL_LIMIT_ERROR.into());
+                    child_run.provider_failure = Some(TOOL_CALL_LIMIT_ERROR.into());
                 }
                 match action {
                     StreamEventAction::Continue => {}
@@ -1046,9 +1117,9 @@ async fn run_agent_loop<P: Provider>(
                     },
                 }
             }
-            child_event = subagents.next_event() => {
+            child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(&mut subagents, event, &event_tx, session, &mut session_runtime).await?;
+                    forward_and_wake(&mut role, event, &event_tx, session, &mut session_runtime).await?;
                 }
                 continue;
             }
@@ -1099,15 +1170,23 @@ async fn run_agent_loop<P: Provider>(
 
     // Both cleanup steps must run even if one fails, and neither may replace `result`:
     // the loop's own outcome is what the caller (and delegated-settlement below) needs.
-    let drain_result =
-        drain_children(&mut subagents, session, &mut session_runtime, &event_tx).await;
-    let shutdown_result = match subagents.take() {
-        Some(children) => children.shutdown().await,
-        None => Ok(()),
+    let drain_result = drain_children(
+        role.root_subagents_mut(),
+        session,
+        &mut session_runtime,
+        &event_tx,
+    )
+    .await;
+    let shutdown_result = match &mut role {
+        LoopRole::Root(subagents) => match subagents.take() {
+            Some(children) => children.shutdown().await,
+            None => Ok(()),
+        },
+        LoopRole::Child(_) => Ok(()),
     };
     let cleanup = drain_result.and(shutdown_result);
 
-    if session.delegation().is_some() {
+    if let LoopRole::Child(child_run) = &role {
         // Even error exits must allow already-committing tools to finish before settlement.
         let drained = cancel_and_drain_scheduler(
             session,
@@ -1131,23 +1210,12 @@ async fn run_agent_loop<P: Provider>(
             .unwrap_or(false);
         let response = child_response(session, completed);
         let failure = result.as_ref().err().or(drained.as_ref().err());
-        let outcome = if let Some(error) = failure {
-            crate::agent::types::RunOutcome::Failed {
-                error: error.to_string(),
-                incomplete_response: response,
-            }
-        } else if let Some(error) = provider_failure {
-            crate::agent::types::RunOutcome::Failed {
-                error,
-                incomplete_response: response,
-            }
-        } else if completed {
-            crate::agent::types::RunOutcome::Completed { response }
-        } else {
-            crate::agent::types::RunOutcome::Cancelled {
-                incomplete_response: response,
-            }
-        };
+        let outcome = settle_outcome(
+            failure,
+            child_run.provider_failure.clone(),
+            completed,
+            response,
+        );
         session.interrupt_assistant_turn();
         if let Some(metadata) = session.delegation_mut() {
             metadata.outcome = Some(outcome);
@@ -1160,6 +1228,38 @@ async fn run_agent_loop<P: Provider>(
     }.await;
     questions.finish(session, &finished, &event_tx).await;
     finished.map(|_| owned_session)
+}
+
+/// Precedence for a delegated child's settled outcome, pure and independent
+/// of the loop so it can be exercised directly instead of only through a full
+/// run: a loop error (from the loop's own `result`) or a drain error (from
+/// draining the scheduler during shutdown) always wins, since they describe
+/// what actually happened; next a recorded provider failure (stream error,
+/// unterminated stream, or tool-call-limit overflow); then `completed`
+/// selects `Completed` vs `Cancelled`.
+fn settle_outcome(
+    failure: Option<&AgentError>,
+    provider_failure: Option<String>,
+    completed: bool,
+    response: String,
+) -> crate::agent::types::RunOutcome {
+    if let Some(error) = failure {
+        crate::agent::types::RunOutcome::Failed {
+            error: error.to_string(),
+            incomplete_response: response,
+        }
+    } else if let Some(error) = provider_failure {
+        crate::agent::types::RunOutcome::Failed {
+            error,
+            incomplete_response: response,
+        }
+    } else if completed {
+        crate::agent::types::RunOutcome::Completed { response }
+    } else {
+        crate::agent::types::RunOutcome::Cancelled {
+            incomplete_response: response,
+        }
+    }
 }
 
 /// The durable parent input for a delegated result is "the outcome and final
@@ -1216,7 +1316,7 @@ pub(super) fn root_scoped_command(
 }
 
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
-    session.delegation().is_none()
+    matches!(session.kind(), SessionKind::Root)
         || matches!(
             command,
             Command::Cancel
@@ -1251,7 +1351,7 @@ async fn prepare_activated_session(
     tool_limits: &ToolLimits,
     allow_startup_call: &mut bool,
 ) -> Result<bool, AgentError> {
-    if session.delegation().is_none() && !session.turns().is_empty() {
+    if matches!(session.kind(), SessionKind::Root) && !session.turns().is_empty() {
         for record in session_runtime
             .store()
             .children(session.id())
@@ -1521,7 +1621,7 @@ fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError>
 
 #[allow(clippy::too_many_arguments)]
 async fn wait_for_stream_start<P: Provider>(
-    subagents: &mut Option<RootSubagents>,
+    role: &mut LoopRole,
     catalog: Option<&AgentCatalog>,
     provider: &P,
     session: &mut Session,
@@ -1555,7 +1655,7 @@ async fn wait_for_stream_start<P: Provider>(
     // fresh call for it once the continuation's turn finalizes.
     if !continuation_start {
         session.select_child_results(session.has_submitting_user_turn());
-        if let Some(children) = subagents {
+        if let Some(children) = role.root_subagents_mut() {
             children.signal.clear_wake();
         }
     }
@@ -1585,7 +1685,7 @@ async fn wait_for_stream_start<P: Provider>(
             }
             cmd = command_rx.recv() => {
                 let cmd = match cmd {
-                    Some(command) => match route_command(subagents, session.id(), command, event_tx).await {
+                    Some(command) => match route_command(role.root_subagents_mut(), session.id(), command, event_tx).await {
                         Some(command) => Some(command), None => continue,
                     },
                     None => None,
@@ -1664,7 +1764,7 @@ async fn wait_for_stream_start<P: Provider>(
                     Some(Command::NewSession) => {
                         session.revert_child_results();
                         drop(startup);
-                        signal_child_cancellation(subagents)?;
+                        signal_child_cancellation(role.root_subagents_mut())?;
                         cancel_and_drain_scheduler(
                             session,
                             session_runtime,
@@ -1682,7 +1782,7 @@ async fn wait_for_stream_start<P: Provider>(
                         if !session.turns().is_empty() {
                             persist_required(session_runtime, session, event_tx).await?;
                         }
-                        drain_children(subagents, session, session_runtime, event_tx).await?;
+                        drain_children(role.root_subagents_mut(), session, session_runtime, event_tx).await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
                         *allow_startup_call = false;
                         if !send_snapshot(event_tx, session).await {
@@ -1717,9 +1817,9 @@ async fn wait_for_stream_start<P: Provider>(
                     None => return Ok(StartupAction::Shutdown),
                 }
             }
-            child_event = subagents.next_event() => {
+            child_event = role.next_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(subagents, event, event_tx, session, session_runtime).await?;
+                    forward_and_wake(role, event, event_tx, session, session_runtime).await?;
                 }
             }
             stream = &mut startup => {
@@ -1751,7 +1851,7 @@ enum IdleAction {
 
 #[allow(clippy::too_many_arguments)]
 async fn process_idle_command(
-    subagents: &mut Option<RootSubagents>,
+    role: &mut LoopRole,
     catalog: Option<&AgentCatalog>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -1767,7 +1867,8 @@ async fn process_idle_command(
     tool_limits: &ToolLimits,
     tool_calls: &mut Option<ToolCallAssembly>,
 ) -> Result<IdleAction, AgentError> {
-    let Some(cmd) = route_command(subagents, session.id(), cmd, event_tx).await else {
+    let Some(cmd) = route_command(role.root_subagents_mut(), session.id(), cmd, event_tx).await
+    else {
         return Ok(IdleAction::Continue);
     };
     if !child_command_allowed(session, &cmd) {
@@ -1946,7 +2047,7 @@ async fn process_idle_command(
         Command::Shutdown => Ok(IdleAction::Shutdown),
         Command::NewSession => {
             session.revert_child_results();
-            signal_child_cancellation(subagents)?;
+            signal_child_cancellation(role.root_subagents_mut())?;
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
@@ -1960,7 +2061,13 @@ async fn process_idle_command(
             if !session.turns().is_empty() {
                 persist_required(session_runtime, session, event_tx).await?;
             }
-            drain_children(subagents, session, session_runtime, event_tx).await?;
+            drain_children(
+                role.root_subagents_mut(),
+                session,
+                session_runtime,
+                event_tx,
+            )
+            .await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
             if !send_approval_batch(event_tx, None).await {
@@ -2008,7 +2115,7 @@ enum StreamCommandAction {
 
 #[allow(clippy::too_many_arguments)]
 async fn process_stream_command(
-    subagents: &mut Option<RootSubagents>,
+    role: &mut LoopRole,
     catalog: Option<&AgentCatalog>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
@@ -2024,10 +2131,12 @@ async fn process_stream_command(
     tool_limits: &ToolLimits,
 ) -> Result<StreamCommandAction, AgentError> {
     let cmd = match cmd {
-        Some(command) => match route_command(subagents, session.id(), command, event_tx).await {
-            Some(command) => Some(command),
-            None => return Ok(StreamCommandAction::Continue),
-        },
+        Some(command) => {
+            match route_command(role.root_subagents_mut(), session.id(), command, event_tx).await {
+                Some(command) => Some(command),
+                None => return Ok(StreamCommandAction::Continue),
+            }
+        }
         None => None,
     };
     if cmd
@@ -2123,7 +2232,7 @@ async fn process_stream_command(
         }),
         Some(Command::NewSession) => {
             session.revert_child_results();
-            signal_child_cancellation(subagents)?;
+            signal_child_cancellation(role.root_subagents_mut())?;
             cancel_and_drain_scheduler(
                 session,
                 session_runtime,
@@ -2139,7 +2248,13 @@ async fn process_stream_command(
                 session.interrupt_assistant_turn();
             }
             persist_required(session_runtime, session, event_tx).await?;
-            drain_children(subagents, session, session_runtime, event_tx).await?;
+            drain_children(
+                role.root_subagents_mut(),
+                session,
+                session_runtime,
+                event_tx,
+            )
+            .await?;
             *session = session_runtime.begin_new_session(runtime_settings.clone());
             *allow_startup_call = false;
             if !send_snapshot(event_tx, session).await {
