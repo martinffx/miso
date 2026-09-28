@@ -7,8 +7,10 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use crate::agent::protocol::ApprovalCall;
 use crate::agent::protocol::{
-    AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, FileReferenceFailureReason,
+    AgentEvent, ApprovalBatch, ApprovalDecision, Command, FileReferenceFailureReason,
 };
 use crate::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
@@ -17,6 +19,9 @@ use crate::agent::types::{
     UserMessage, UserTurnStatus,
 };
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
+use crate::ui::realm::approval_queue::{
+    ApprovalOwner, ApprovalQueue, InterruptAction, NonEmptyBatch,
+};
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_TEXT_ATTR};
 use crate::ui::realm::components::question::{
     QUESTION_ERROR_ATTR, QUESTION_THEME_ATTR, QuestionPanel,
@@ -224,9 +229,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     // &self (todo_layout_metrics, itself called from &self and &mut self paths)
     // contexts; a cache write must work from either.
     child_render_cache: std::cell::RefCell<std::collections::HashMap<uuid::Uuid, ChildRenderCache>>,
-    approval_queue: std::collections::VecDeque<(uuid::Uuid, ApprovalBatch)>,
-    approval_owner: Option<uuid::Uuid>,
-    approval_return_focus: Option<Id>,
+    approval: ApprovalQueue,
     todo_view: crate::ui::realm::components::todos::TodoView,
     pending_submission: Option<uuid::Uuid>,
     agent_disconnected: bool,
@@ -261,8 +264,6 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
-    approval_confirmed: bool,
-    approval_batch: Option<ApprovalBatch>,
     active_question: Option<QuestionId>,
     question_submitted: bool,
     shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
@@ -380,9 +381,7 @@ impl<T: MisoTerminal> Model<T> {
             agent_launch_order: Default::default(),
             next_agent_launch_sequence: 0,
             child_render_cache: Default::default(),
-            approval_queue: Default::default(),
-            approval_owner: None,
-            approval_return_focus: None,
+            approval: Default::default(),
             todo_view: Default::default(),
             pending_submission: None,
             agent_disconnected: false,
@@ -417,8 +416,6 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: true,
             startup_banner_inserted: false,
-            approval_confirmed: false,
-            approval_batch: None,
             active_question: None,
             question_submitted: false,
             shell_output: std::collections::HashMap::new(),
@@ -448,9 +445,7 @@ impl<T: MisoTerminal> Model<T> {
             agent_launch_order: Default::default(),
             next_agent_launch_sequence: 0,
             child_render_cache: Default::default(),
-            approval_queue: Default::default(),
-            approval_owner: None,
-            approval_return_focus: None,
+            approval: Default::default(),
             todo_view: Default::default(),
             pending_submission: None,
             agent_disconnected: false,
@@ -485,8 +480,6 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
-            approval_confirmed: false,
-            approval_batch: None,
             active_question: None,
             question_submitted: false,
             shell_output: std::collections::HashMap::new(),
@@ -722,9 +715,7 @@ impl<T: MisoTerminal> Model<T> {
             self.child_progress.clear();
             self.child_errors.clear();
             self.child_render_cache.borrow_mut().clear();
-            self.approval_queue.clear();
-            self.approval_owner = None;
-            self.approval_batch = None;
+            self.approval.clear();
             self.refresh_approval_surface();
             if was_inspecting {
                 let _ = self.app.active(&Id::Composer);
@@ -1088,20 +1079,16 @@ impl<T: MisoTerminal> Model<T> {
                 }
             }
             UiMsg::Agent(AgentEvent::ApprovalBatch(batch)) => {
-                // Route through the owner-aware queue like a child's batch does, so
-                // the root's own approvals never overwrite a queued child's batch
-                // (or vice versa) without updating `approval_owner` to match.
-                match self.latest_session.as_ref().map(Session::id) {
-                    Some(root_id) => self.queue_approval(root_id, batch),
-                    None => {
-                        self.approval_batch = batch;
-                        if self.approval_active() {
-                            self.todo_view = Default::default();
-                        }
-                        self.refresh_approval_surface();
-                        self.redraw = true;
-                    }
-                }
+                // The root's own batch, always unscoped. `ApprovalOwner::Detached`
+                // covers the race where this arrives before the UI has ever seen a
+                // root `SessionSnapshot` — the queue handles it like any other
+                // owner, so it never overwrites a queued child's batch (or vice
+                // versa) behind the queue's back.
+                let owner = match self.latest_session.as_ref().map(Session::id) {
+                    Some(root_id) => ApprovalOwner::Root(root_id),
+                    None => ApprovalOwner::Detached,
+                };
+                self.queue_approval(owner, batch);
             }
             UiMsg::Agent(AgentEvent::ModeChanged(mode_id)) => {
                 self.selection_metadata.current_mode = mode_id;
@@ -1183,7 +1170,7 @@ impl<T: MisoTerminal> Model<T> {
         } else if self.approval_active() {
             Id::Approval
         } else {
-            let previous = self.approval_return_focus.take();
+            let previous = self.approval.take_return_focus();
             if self.inspector.is_some() {
                 Id::AgentInspector
             } else if previous == Some(Id::Stream) {
@@ -1417,7 +1404,14 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         match event {
-            AgentEvent::ApprovalBatch(batch) => self.queue_approval(owner, batch),
+            AgentEvent::ApprovalBatch(batch) => {
+                let approval_owner = if owner == root {
+                    ApprovalOwner::Root(owner)
+                } else {
+                    ApprovalOwner::Child(owner)
+                };
+                self.queue_approval(approval_owner, batch);
+            }
             AgentEvent::SessionEvent { .. } => {}
             event if owner == root => {
                 if matches!(&event, AgentEvent::SessionSnapshot(session) if session.id() != owner) {
@@ -1442,7 +1436,7 @@ impl<T: MisoTerminal> Model<T> {
                     .delegation()
                     .is_some_and(|delegation| delegation.outcome.is_some())
                 {
-                    self.queue_approval(owner, None);
+                    self.queue_approval(ApprovalOwner::Child(owner), None);
                 }
                 if self
                     .child_sessions
@@ -1495,36 +1489,28 @@ impl<T: MisoTerminal> Model<T> {
         ))
     }
 
-    fn queue_approval(&mut self, owner: uuid::Uuid, batch: Option<ApprovalBatch>) {
-        let was_active = self.approval_active();
-        let previous_owner = self.approval_owner;
-        let batch = batch.filter(|batch| !batch.calls.is_empty());
-        if let Some(index) = self.approval_queue.iter().position(|(id, _)| *id == owner) {
-            if let Some(batch) = batch {
-                self.approval_queue[index].1 = batch;
-            } else {
-                self.approval_queue.remove(index);
-            }
-        } else if let Some(batch) = batch {
-            self.approval_queue.push_back((owner, batch));
-        }
-        self.approval_owner = self.approval_queue.front().map(|(id, _)| *id);
-        self.approval_batch = self.approval_queue.front().map(|(_, batch)| batch.clone());
-        if previous_owner != self.approval_owner {
+    fn queue_approval(&mut self, owner: ApprovalOwner, batch: Option<ApprovalBatch>) {
+        let batch = batch.and_then(NonEmptyBatch::new);
+        let transition = self.approval.upsert(owner, batch);
+        if transition.owner_changed {
             let _ = self.app.attr(
                 &Id::Approval,
                 Attribute::Custom(APPROVAL_SURFACE_ATTR),
                 AttrValue::String("null".into()),
             );
-            self.approval_confirmed = false;
         }
-        if !was_active && self.approval_active() {
+        if transition.became_active {
             self.todo_view = Default::default();
-            self.approval_return_focus = self.app.focus().copied();
+            // `Detached` (a batch that arrived before any root session ever
+            // existed) never captured a return focus in the pre-extraction
+            // code either — preserved here as a property of *this*
+            // transition rather than folded into `ApprovalQueue` itself.
+            if !matches!(self.approval.owner(), Some(ApprovalOwner::Detached)) {
+                self.approval.set_return_focus(self.app.focus().copied());
+            }
         }
-        let label = self
-            .approval_owner
-            .map(|id| {
+        let label = match self.approval.owner() {
+            Some(ApprovalOwner::Root(id)) | Some(ApprovalOwner::Child(id)) => {
                 let name = self
                     .child_sessions
                     .get(&id)
@@ -1532,8 +1518,9 @@ impl<T: MisoTerminal> Model<T> {
                     .map(|metadata| metadata.label.as_str())
                     .unwrap_or("Session");
                 format!("{name} ({id})")
-            })
-            .unwrap_or_default();
+            }
+            Some(ApprovalOwner::Detached) | None => String::new(),
+        };
         let _ = self.app.attr(
             &Id::Approval,
             Attribute::Custom("miso.approval.owner"),
@@ -1543,30 +1530,18 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
-    fn approval_command(&self, command: Command) -> Command {
-        match self.approval_owner {
-            Some(session_id) => Command::SessionCommand {
-                session_id,
-                command: Box::new(command),
-            },
-            None => command,
-        }
-    }
-
+    #[cfg(test)]
     fn approval_calls(&self) -> &[ApprovalCall] {
-        self.approval_batch
-            .as_ref()
-            .map_or(&[], |batch| batch.calls.as_slice())
+        self.approval.calls()
     }
 
     fn approval_active(&self) -> bool {
-        !self.approval_calls().is_empty()
+        self.approval.is_active()
     }
 
     fn refresh_approval_surface(&mut self) {
-        let calls = self.approval_calls();
-        if calls.is_empty() {
-            self.approval_confirmed = false;
+        let Some(batch) = self.approval.batch() else {
+            self.approval.set_confirmed(false);
             let _ = self.app.attr(
                 &Id::Approval,
                 Attribute::Custom(APPROVAL_SURFACE_ATTR),
@@ -1576,18 +1551,16 @@ impl<T: MisoTerminal> Model<T> {
                 self.restore_input_focus();
             }
             return;
-        }
-        if calls
+        };
+        let has_awaiting = batch
+            .calls
             .iter()
-            .any(|call| call.decision == ApprovalDecision::Awaiting)
-        {
-            self.approval_confirmed = false;
+            .any(|call| call.decision == ApprovalDecision::Awaiting);
+        let serialized = serde_json::to_string(batch).ok();
+        if has_awaiting {
+            self.approval.set_confirmed(false);
         }
-        if let Ok(data) = serde_json::to_string(
-            self.approval_batch
-                .as_ref()
-                .expect("non-empty approval calls require a batch"),
-        ) {
+        if let Some(data) = serialized {
             let _ = self.app.attr(
                 &Id::Approval,
                 Attribute::Custom(APPROVAL_SURFACE_ATTR),
@@ -1598,30 +1571,23 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn decide_approval(&mut self, index: usize, approved: bool) {
-        let Some(call) = self.approval_calls().get(index).cloned() else {
+        let decision = if approved {
+            ApprovalDecision::Approved
+        } else {
+            ApprovalDecision::Denied
+        };
+        let Some(command) = self.approval.command_for(index, decision) else {
             return;
         };
-        if call.decision != ApprovalDecision::Awaiting {
-            return;
-        }
-        self.send_agent_command_or_error(self.approval_command(Command::ToolApproval {
-            tool_item_id: call.tool_item_id,
-            approved,
-        }));
+        self.send_agent_command_or_error(command);
     }
 
     fn confirm_approvals(&mut self) {
-        let calls = self.approval_calls();
-        if self.approval_confirmed
-            || calls.is_empty()
-            || calls
-                .iter()
-                .any(|call| call.decision == ApprovalDecision::Awaiting)
-        {
+        let Some(command) = self.approval.confirm_command() else {
             return;
-        }
-        if self.send_agent_command_or_error(self.approval_command(Command::ExecuteApprovedTools)) {
-            self.approval_confirmed = true;
+        };
+        if self.send_agent_command_or_error(command) {
+            self.approval.set_confirmed(true);
         }
     }
 
@@ -2387,12 +2353,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self) {
-        if self.approval_active()
-            && let Some(owner) = self.approval_owner
-        {
-            let root_id = self.latest_session.as_ref().map(Session::id);
-            if Some(owner) == root_id {
-                self.send_agent_command_or_error(self.approval_command(Command::Cancel));
+        match self.approval.interrupt_action() {
+            InterruptAction::Cancel(command) => {
+                self.send_agent_command_or_error(command);
                 self.redraw = true;
                 return;
             }
@@ -2400,20 +2363,16 @@ impl<T: MisoTerminal> Model<T> {
             // rather than cancelling the child. Execution stays explicit — the
             // user still presses Enter to send ExecuteApprovedTools. Stopping a
             // child remains available only from its own inspector (Ctrl-C there).
-            let awaiting: Vec<usize> = self
-                .approval_calls()
-                .iter()
-                .enumerate()
-                .filter(|(_, call)| call.decision == ApprovalDecision::Awaiting)
-                .map(|(index, _)| index)
-                .collect();
-            for index in awaiting {
-                self.decide_approval(index, false);
+            InterruptAction::DenyAwaiting(commands) => {
+                for command in commands {
+                    self.send_agent_command_or_error(command);
+                }
+                self.refresh_activity();
+                self.refresh_status();
+                self.redraw = true;
+                return;
             }
-            self.refresh_activity();
-            self.refresh_status();
-            self.redraw = true;
-            return;
+            InterruptAction::None => {}
         }
         let has_active_work = self.pending_submission.is_some()
             || self.latest_session.as_ref().is_some_and(|session| {
