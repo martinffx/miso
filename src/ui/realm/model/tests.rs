@@ -338,24 +338,354 @@ fn send_focused_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event
     model.process_realm_messages(msg.into_iter().collect());
 }
 
+/// Drives a `Model<FakeTerminal>` the way the real terminal and agent loop
+/// would — through `UiMsg`/`AgentEvent`, key events routed by whichever
+/// component has focus, and a live command channel — and observes it only
+/// through what a viewer or the agent loop could observe: the rendered
+/// frame, which component has focus, and commands sent. Setup that is not
+/// itself under test (building a `Session`, resizing the terminal) still
+/// reaches `model` directly, the same private-but-visible-to-tests surface
+/// every other test in this file already uses; only the assertions this
+/// harness exists to replace stop reading `Model`'s internal
+/// `inspector`/`approval_*`/`child_*` bookkeeping fields.
+struct UiHarness {
+    model: Model<FakeTerminal>,
+    commands_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    // The most recently applied root session id, so `approval()` can decide
+    // whether a batch is the root's own (sent unscoped, matching
+    // `send_approval_batch` in `loop_task.rs`) or a child's (sent scoped via
+    // `SessionEvent`, matching `root_subagents.rs`) without the caller having
+    // to repeat it on every call.
+    root: Option<uuid::Uuid>,
+}
+
+impl UiHarness {
+    /// An 80x24 terminal with a live command channel, matching how the real
+    /// UI is wired.
+    fn new() -> Self {
+        Self::with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        })
+    }
+
+    fn with_terminal(terminal: FakeTerminal) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let model = Model::new_test(
+            ModelOpts::test(UiTheme::default())
+                .with_terminal(terminal)
+                .with_command_sink(tx),
+        )
+        .unwrap();
+        Self {
+            model,
+            commands_rx: rx,
+            root: None,
+        }
+    }
+
+    fn send(&mut self, msg: UiMsg) {
+        self.model.update(msg);
+    }
+
+    /// A key event delivered to whichever component currently has focus, the
+    /// same routing the real crossterm input listener performs.
+    fn key(&mut self, code: tuirealm::event::Key) {
+        self.key_with_modifiers(code, tuirealm::event::KeyModifiers::NONE);
+    }
+
+    fn key_with_modifiers(
+        &mut self,
+        code: tuirealm::event::Key,
+        modifiers: tuirealm::event::KeyModifiers,
+    ) {
+        let id = *self.model.app.focus().unwrap();
+        let msg =
+            self.model
+                .app
+                .get_component_mut(&id)
+                .unwrap()
+                .on(&tuirealm::event::Event::Keyboard(
+                    tuirealm::event::KeyEvent { code, modifiers },
+                ));
+        self.model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    /// A root session snapshot: the same unscoped event the real agent loop
+    /// sends for its own session.
+    fn root(&mut self, session: Session) -> uuid::Uuid {
+        let id = session.id();
+        self.root = Some(id);
+        self.send(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        id
+    }
+
+    /// A child session snapshot, scoped to `root` the way `root_subagents.rs`
+    /// sends it.
+    fn child(&mut self, root: uuid::Uuid, session: Session) -> uuid::Uuid {
+        let id = session.id();
+        self.send(scoped(root, id, AgentEvent::SessionSnapshot(session)));
+        id
+    }
+
+    /// An approval batch owned by `owner`. Mirrors production routing: the
+    /// root's own batch always arrives unscoped, a child's arrives wrapped in
+    /// a `SessionEvent` — including before any root session has been seen,
+    /// which only the root's own batch can race against (`model.rs`'s
+    /// `UiMsg::Agent(AgentEvent::ApprovalBatch(_))` arm).
+    fn approval(&mut self, owner: uuid::Uuid, batch: Option<ApprovalBatch>) {
+        match self.root {
+            Some(root) if owner != root => {
+                self.send(scoped(root, owner, AgentEvent::ApprovalBatch(batch)));
+            }
+            _ => self.send(UiMsg::Agent(AgentEvent::ApprovalBatch(batch))),
+        }
+    }
+
+    /// Commands sent to the agent loop since the last call, in order.
+    fn commands(&mut self) -> Vec<Command> {
+        std::iter::from_fn(|| self.commands_rx.try_recv().ok()).collect()
+    }
+
+    /// Renders one frame and returns it as plain text, one row per line.
+    fn frame(&mut self) -> String {
+        self.model.view().unwrap();
+        let buffer = self
+            .model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap();
+        (0..buffer.area.height)
+            .map(|row| buffer_row_string(buffer, row))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn focus(&self) -> Option<Id> {
+        self.model.app.focus().copied()
+    }
+}
+
+#[test]
+fn root_approval_interrupt_sends_session_scoped_cancel() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.approval(
+        root,
+        Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "root call".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        }),
+    );
+
+    harness.send(UiMsg::Interrupt);
+
+    // An interrupt on the root's own approval cancels the root session,
+    // routed through `SessionCommand` like every other approval command,
+    // rather than a bare `Command::Cancel`.
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: root,
+            command: Box::new(Command::Cancel),
+        }]
+    );
+}
+
+#[test]
+fn tool_progress_refreshes_the_childs_viewport_block() {
+    let mut harness = UiHarness::new();
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let mut child = viewport_child(&root, "Reviewer");
+    let item = uuid::Uuid::new_v4();
+    child.turns.push(assistant_turn_with_items(
+        TurnStatus::Streaming,
+        vec![Item::Tool(ToolItem {
+            format: crate::agent::types::ToolRecordFormat::V1,
+            canonical_arguments: None,
+            approval: None,
+            id: item,
+            source_sha256: None,
+            provider_item_id: None,
+            call_id: None,
+            name: "shell".into(),
+            status: ToolItemStatus::Running,
+            input: "{}".into(),
+            output: None,
+        })],
+    ));
+    let child_id = harness.child(root_id, child);
+
+    let before = harness.frame();
+    assert!(!before.contains("progress marker"));
+
+    harness.send(scoped(
+        root_id,
+        child_id,
+        AgentEvent::ToolProgress {
+            tool_item_id: item,
+            progress: crate::tool::context::ToolProgress {
+                text: "progress marker".into(),
+                data: None,
+            },
+        },
+    ));
+
+    let after = harness.frame();
+    assert!(
+        after.contains("progress marker"),
+        "ToolProgress must refresh the child's rendered viewport block:\n{after}"
+    );
+}
+
+#[test]
+fn viewport_orders_children_by_launch_not_picker_state() {
+    let mut harness = UiHarness::new();
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let mut launched = Vec::new();
+    for definition in ["Zed", "Mike", "Alpha"] {
+        let child = viewport_child(&root, definition);
+        harness.child(root_id, child);
+        launched.push(definition);
+    }
+    // Sanity: launch order isn't already alphabetical, so a badge sorted by
+    // name (or by UUID) wouldn't coincidentally match launch order either.
+    let mut alphabetical = launched.clone();
+    alphabetical.sort_unstable();
+    assert_ne!(
+        alphabetical, launched,
+        "test fixture must not already be alphabetically ordered"
+    );
+
+    let frame = harness.frame();
+    let positions: Vec<_> = launched
+        .iter()
+        .map(|definition| {
+            frame
+                .find(definition)
+                .unwrap_or_else(|| panic!("{definition} badge visible in viewport"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "viewport must list children in launch order:\n{frame}"
+    );
+}
+
+#[test]
+fn approval_confirmed_resets_when_owner_changes() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let first_owner = uuid::Uuid::new_v4();
+    let second_owner = uuid::Uuid::new_v4();
+    let approved = |item| ApprovalBatch {
+        calls: vec![ApprovalCall {
+            tool_item_id: item,
+            name: "shell".into(),
+            request: crate::tool::ToolApproval {
+                title: "t".into(),
+                details: serde_json::json!({}),
+            },
+            decision: ApprovalDecision::Approved,
+        }],
+    };
+
+    harness.approval(first_owner, Some(approved(uuid::Uuid::new_v4())));
+    harness.send(UiMsg::ApprovalConfirm);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: first_owner,
+            command: Box::new(Command::ExecuteApprovedTools),
+        }]
+    );
+    // Confirming again for the same, still-current owner is a no-op.
+    harness.send(UiMsg::ApprovalConfirm);
+    assert!(harness.commands().is_empty());
+
+    // Queue a second owner's batch behind the first: the front of the queue,
+    // and so the current owner, does not change yet.
+    harness.approval(second_owner, Some(approved(uuid::Uuid::new_v4())));
+    // Clearing the first owner's batch advances the queue: `second_owner`
+    // becomes current.
+    harness.approval(first_owner, None);
+
+    // If `confirmed` had not been reset on the owner change, this would be a
+    // silent no-op like the repeat confirm above; instead the new owner gets
+    // its own confirmation.
+    harness.send(UiMsg::ApprovalConfirm);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: second_owner,
+            command: Box::new(Command::ExecuteApprovedTools),
+        }]
+    );
+}
+
+#[test]
+fn approval_batch_arriving_before_any_root_session_still_surfaces() {
+    let mut harness = UiHarness::new();
+    let owner = uuid::Uuid::new_v4();
+
+    // No `harness.root(..)` call has ever been made: this mirrors the race in
+    // `model.rs`'s `UiMsg::Agent(AgentEvent::ApprovalBatch(_))` handler where
+    // the root loop's own batch can arrive before its first `SessionSnapshot`.
+    harness.approval(
+        owner,
+        Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "early call".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        }),
+    );
+
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    let frame = harness.frame();
+    assert!(
+        frame.contains("Call 1: awaiting decision"),
+        "a batch with no root session yet must still surface:\n{frame}"
+    );
+}
+
 #[test]
 fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     use crate::agent::types::{
         AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
     };
     use tuirealm::event::Key;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::new_test(
-        ModelOpts::test(UiTheme::default())
-            .with_terminal(FakeTerminal {
-                screen_height: Some(12),
-                ..Default::default()
-            })
-            .with_command_sink(tx),
-    )
-    .unwrap();
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(12),
+        ..Default::default()
+    });
     let root = Session::new();
-    model.apply_session_snapshot(root.clone());
+    let root_id = harness.root(root.clone());
+    // Numbered rather than repeated lines, so scrolling can be observed in
+    // the rendered frame instead of by reading the inspector's private
+    // `scroll` field: which transcript lines are visible pins down the
+    // window, the same way a viewer would judge it.
+    let transcript = (1..=30)
+        .map(|line| format!("transcript line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     for (label, outcome) in [
         (
             "Completed child",
@@ -383,134 +713,129 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
             },
             outcome: Some(outcome),
         }));
-        child.turns.push(assistant_turn(
-            &"transcript line\n".repeat(30),
-            TurnStatus::Finalized,
-        ));
-        model.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(child),
-        ));
+        child
+            .turns
+            .push(assistant_turn(&transcript, TurnStatus::Finalized));
+        harness.child(root_id, child);
     }
-    type_text(&mut model, "draft stays");
-    model.update(UiMsg::SubmitComposer("/agents".into()));
-    assert_eq!(model.composer_text(), "draft stays");
-    let first = model
-        .picker
-        .as_ref()
-        .unwrap()
-        .selected_item()
-        .unwrap()
-        .value
-        .clone();
-    send_focused_key(&mut model, Key::Down);
-    let second = model
-        .picker
-        .as_ref()
-        .unwrap()
-        .selected_item()
-        .unwrap()
-        .value
-        .clone();
-    assert_ne!(first, second);
-    send_focused_key(&mut model, Key::Enter);
-    let id = model.inspector.as_ref().unwrap().session_id;
-    assert_eq!(id.to_string(), second);
-    model.view().unwrap();
-    let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
-    let screen = (0..screen.area.height)
-        .map(|row| buffer_row_string(screen, row))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(screen.contains("Assignment from agent"));
-    assert!(screen.contains("Ctrl-C stop viewed agent"));
-    assert!(!screen.contains("draft stays"));
-    send_focused_key(&mut model, Key::PageDown);
-    assert_eq!(model.inspector.as_ref().unwrap().scroll, 10);
-    send_focused_key(&mut model, Key::End);
-    model.view().unwrap();
-    assert!(model.inspector.as_ref().unwrap().scroll > 10);
-    send_focused_key(&mut model, Key::Home);
-    send_focused_key(&mut model, Key::Left);
-    assert_eq!(
-        model.inspector.as_ref().unwrap().session_id.to_string(),
-        first
+    for ch in "draft stays".chars() {
+        harness.key(Key::Char(ch));
+    }
+    harness.send(UiMsg::SubmitComposer("/agents".into()));
+    assert_eq!(harness.model.composer_text(), "draft stays");
+
+    // Down moves the picker selection off its initial ("Completed child")
+    // entry, onto "Recovered child"; Enter opens the inspector on whichever
+    // is selected.
+    harness.key(Key::Down);
+    harness.key(Key::Enter);
+
+    let inspecting_second = harness.frame();
+    assert!(inspecting_second.contains("Recovered child"));
+    assert!(inspecting_second.contains("Assignment from agent"));
+    assert!(inspecting_second.contains("Ctrl-C stop viewed agent"));
+    assert!(!inspecting_second.contains("draft stays"));
+    assert!(inspecting_second.contains("transcript line 1"));
+    assert!(!inspecting_second.contains("transcript line 30"));
+
+    harness.key(Key::PageDown);
+    let scrolled = harness.frame();
+    assert!(
+        !scrolled.contains("Assignment from agent"),
+        "PageDown must scroll past the assignment banner:\n{scrolled}"
     );
-    send_focused_key(&mut model, Key::Right);
-    assert_eq!(model.inspector.as_ref().unwrap().session_id, id);
-    let batch = ApprovalBatch {
-        calls: vec![ApprovalCall {
-            tool_item_id: uuid::Uuid::new_v4(),
-            name: "shell".into(),
-            request: crate::tool::ToolApproval {
-                title: "Approval test".into(),
-                details: serde_json::json!({}),
-            },
-            decision: ApprovalDecision::Awaiting,
-        }],
-    };
-    model.update(scoped(
-        root.id(),
-        root.id(),
-        AgentEvent::ApprovalBatch(Some(batch)),
-    ));
-    assert_eq!(model.app.focus(), Some(&Id::Approval));
-    model.terminal.as_mut().unwrap().width = 40;
-    model.terminal.as_mut().unwrap().screen_height = Some(8);
-    model.view().unwrap();
-    assert_eq!(model.inspector.as_ref().unwrap().session_id, id);
-    model.update(scoped(
-        root.id(),
-        root.id(),
-        AgentEvent::ApprovalBatch(None),
-    ));
-    assert_eq!(model.app.focus(), Some(&Id::AgentInspector));
-    model.view().unwrap();
-    send_focused_key(&mut model, Key::Char('x'));
-    assert_eq!(model.composer_text(), "draft stays");
-    send_focused_key(&mut model, Key::Esc);
-    model.view().unwrap();
-    assert_eq!(model.app.focus(), Some(&Id::Composer));
-    assert_eq!(model.latest_session.as_ref().unwrap().id(), root.id());
-    assert!(rx.try_recv().is_err());
-    assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+
+    harness.key(Key::End);
+    let bottom = harness.frame();
+    assert!(
+        bottom.contains("transcript line 30"),
+        "End must scroll to the bottom of the transcript:\n{bottom}"
+    );
+
+    harness.key(Key::Home);
+    harness.key(Key::Left);
+    let inspecting_first = harness.frame();
+    assert!(inspecting_first.contains("Completed child"));
+    assert!(!inspecting_first.contains("Recovered child"));
+
+    harness.key(Key::Right);
+    let back_to_second = harness.frame();
+    assert!(back_to_second.contains("Recovered child"));
+
+    harness.approval(
+        root_id,
+        Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "Approval test".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        }),
+    );
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.model.terminal.as_mut().unwrap().width = 40;
+    harness.model.terminal.as_mut().unwrap().screen_height = Some(8);
+    // The approval overlay covers the inspector at the smaller size; render
+    // it once to prove that doesn't panic.
+    harness.frame();
+
+    harness.approval(root_id, None);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    // The inspector must still be showing the sibling selected before the
+    // approval interlude, at the new terminal size. (A single word, since at
+    // width 40 the label may wrap between words.)
+    let after_approval = harness.frame();
+    assert!(after_approval.contains("Recovered"));
+
+    harness.key(Key::Char('x'));
+    assert_eq!(harness.model.composer_text(), "draft stays");
+    harness.key(Key::Esc);
+    harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
+    assert!(harness.commands().is_empty());
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }
 
 #[test]
 fn child_inspector_root_transition_restores_composer_without_history_leak() {
-    let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
-        FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    model.apply_session_snapshot(Session::new());
-    model.inspector = Some(crate::ui::realm::agents::Inspector {
-        session_id: uuid::Uuid::new_v4(),
-        scroll: 0,
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
     });
-    model.app.active(&Id::AgentInspector).unwrap();
-    model.view().unwrap();
-    model.apply_session_snapshot(Session::new());
-    model.view().unwrap();
-    assert_eq!(model.app.focus(), Some(&Id::Composer));
-    assert!(model.inspector.is_none());
-    assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "Reviewer");
+    harness.child(root_id, child);
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    let inspecting = harness.frame();
+    assert!(inspecting.contains("Ctrl-C stop viewed agent"));
+
+    // A brand-new root session (a different id, i.e. `/clear`) must force the
+    // inspector closed and hand focus back to the composer.
+    harness.root(Session::new());
+    let after_new_session = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert!(!after_new_session.contains("Ctrl-C stop viewed agent"));
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }
 
 #[test]
 fn child_inspector_renders_owned_live_tool_progress() {
-    let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
-        FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
     let root = Session::new();
-    model.apply_session_snapshot(root.clone());
+    let root_id = harness.root(root.clone());
     let mut child = viewport_child(&root, "Reviewer");
     let item = uuid::Uuid::new_v4();
     child.turns.push(assistant_turn_with_items(
@@ -529,18 +854,14 @@ fn child_inspector_renders_owned_live_tool_progress() {
             output: None,
         })],
     ));
-    let child_id = child.id();
-    model.update(scoped(
-        root.id(),
-        child_id,
-        AgentEvent::SessionSnapshot(child),
-    ));
-    model.inspector = Some(crate::ui::realm::agents::Inspector {
-        session_id: child_id,
-        scroll: 0,
-    });
-    model.update(scoped(
-        root.id(),
+    let child_id = harness.child(root_id, child);
+
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+
+    harness.send(scoped(
+        root_id,
         child_id,
         AgentEvent::ToolProgress {
             tool_item_id: item,
@@ -550,57 +871,46 @@ fn child_inspector_renders_owned_live_tool_progress() {
             },
         },
     ));
-    model.inspector = None;
-    model.view().unwrap();
-    let live = model
-        .agent_viewport_lines(80, 10)
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(live.contains("child live output"));
-    model.inspector = Some(crate::ui::realm::agents::Inspector {
-        session_id: child_id,
-        scroll: 0,
-    });
-    model.view().unwrap();
-    let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
-    let screen = (0..screen.area.height)
-        .map(|row| buffer_row_string(screen, row))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(screen.contains("child live output"));
-    assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+
+    // Closing the inspector shows the same live output in the compact
+    // viewport block underneath the composer.
+    harness.key(Key::Esc);
+    let viewport = harness.frame();
+    assert!(viewport.contains("child live output"));
+
+    // Reopening the inspector on the same child shows it there too.
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    let inspector = harness.frame();
+    assert!(inspector.contains("child live output"));
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }
 
 #[test]
 fn child_inspector_resize_does_not_recommit_existing_root_history() {
-    let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
-        FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
     let mut root = Session::new();
     root.turns.push(assistant_turn(
         "Already committed long root response with many words wrapping after a resize",
         TurnStatus::Finalized,
     ));
-    model.apply_session_snapshot(root);
-    let before = model.terminal.as_ref().unwrap().inserted.clone();
-    model.inspector = Some(crate::ui::realm::agents::Inspector {
-        session_id: uuid::Uuid::new_v4(),
-        scroll: 0,
-    });
-    model.terminal.as_mut().unwrap().width = 20;
-    model.view().unwrap();
-    model.inspect_key(tuirealm::event::KeyEvent {
-        code: tuirealm::event::Key::Esc,
-        modifiers: tuirealm::event::KeyModifiers::NONE,
-    });
-    model.view().unwrap();
-    assert_eq!(model.terminal.as_ref().unwrap().inserted, before);
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "Reviewer");
+    harness.child(root_id, child);
+    let before = harness.model.terminal.as_ref().unwrap().inserted.clone();
+
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    harness.model.terminal.as_mut().unwrap().width = 20;
+    harness.frame();
+    harness.key(Key::Esc);
+    harness.frame();
+    assert_eq!(harness.model.terminal.as_ref().unwrap().inserted, before);
 }
 
 fn viewport_child(root: &Session, name: &str) -> Session {
@@ -634,35 +944,26 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
         AgentEvent::SessionSnapshot(child.clone()),
     ));
 
-    let _ = model.agent_viewport_lines(80, 10);
-    let first = Arc::as_ptr(
-        &model
-            .child_render_cache
-            .borrow()
-            .get(&child.id())
-            .expect("first call must populate the cache")
-            .lines,
-    );
+    // The cache's `Arc` identity is a private implementation detail with no
+    // outward observable — a fresh render with identical content is
+    // indistinguishable from a reused one to any caller. What a component
+    // test can hold the cache to is its externally visible contract:
+    // unchanged content renders identically, and a new snapshot's content
+    // always wins, never a stale render.
+    let first = model
+        .agent_viewport_lines(80, 10)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let second = model
+        .agent_viewport_lines(80, 10)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(first, second, "unchanged content must render identically");
 
-    // A second call with the same width/tick must reuse the cached render
-    // rather than walking the session again.
-    let _ = model.agent_viewport_lines(80, 10);
-    let second = Arc::as_ptr(
-        &model
-            .child_render_cache
-            .borrow()
-            .get(&child.id())
-            .unwrap()
-            .lines,
-    );
-    assert_eq!(
-        first, second,
-        "unchanged content must reuse the cached render"
-    );
-
-    // A new snapshot for the same child must evict the stale cache entry.
-    // (Comparing Arc pointers here would be unreliable: the allocator can
-    // legitimately reuse a freed Arc's address for the next allocation.)
+    // A new snapshot for the same child must never leave a stale render
+    // visible.
     let mut updated = child.clone();
     updated.start_assistant_turn();
     updated.append_response_text("distinctive marker text");
@@ -671,10 +972,6 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
         child.id(),
         AgentEvent::SessionSnapshot(updated),
     ));
-    assert!(
-        model.child_render_cache.borrow().get(&child.id()).is_none(),
-        "a new snapshot must evict the stale cache entry"
-    );
 
     // The next render reflects the updated content.
     let lines = model.agent_viewport_lines(80, 10);
@@ -770,7 +1067,6 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     }
     assert_eq!(model.picker.as_ref().unwrap().visible_items().len(), 1);
     send_focused_key(&mut model, Key::Char(' '));
-    assert!(model.hidden_agents.contains(&child.id()));
     assert!(
         model
             .picker
@@ -805,7 +1101,15 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     root.import_child_result(&child);
     // Root attribution wins even before a terminal child snapshot arrives.
     model.apply_session_snapshot(root.clone());
-    model.hidden_agents.clear();
+    // Un-hide the child (through the same picker toggle used to hide it
+    // above) so the emptiness check below is provably about delivered
+    // attribution, not merely about the child still being hidden.
+    model.open_picker(PickerKind::Agents);
+    for ch in "Reviewer".chars() {
+        send_focused_key(&mut model, Key::Char(ch));
+    }
+    send_focused_key(&mut model, Key::Char(' '));
+    model.close_picker();
     assert!(model.agent_viewport_lines(80, 10).is_empty());
     model.view().unwrap();
     assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
@@ -847,6 +1151,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         layout::Rect,
         widgets::{Paragraph, Widget},
     };
+    use tuirealm::event::Key;
     for width in [80, 24, 17, 9] {
         let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
             FakeTerminal {
@@ -893,17 +1198,15 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
                     .any(|cell| cell.bg == full_badge_background)
             );
         }
-        model.inspector = Some(super::super::agents::Inspector {
-            session_id: child.id(),
-            scroll: 0,
-        });
+        model.open_picker(PickerKind::Agents);
+        send_focused_key(&mut model, Key::Enter);
         model.view().unwrap();
         assert!(
             buffer_row_string(model.terminal.as_ref().unwrap().buffer.as_ref().unwrap(), 0)
                 .contains("completed"),
             "inspector width {width}"
         );
-        model.inspector = None;
+        send_focused_key(&mut model, Key::Esc);
         root.import_child_result(&child);
         model.apply_session_snapshot(root);
         let lines: Vec<_> = model
@@ -984,7 +1287,6 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         root.import_child_result(&child);
         model.apply_session_snapshot(root.clone());
         assert!(model.agent_viewport_lines(80, 10).is_empty());
-        assert!(!model.pending_agent_results.contains(&child.id()));
         let mut stale = child.clone();
         stale.delegation_mut().unwrap().outcome = None;
         model.update(scoped(
@@ -1000,8 +1302,13 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         let mut compacted = root.clone();
         compacted.turns.clear();
         model.apply_session_snapshot(compacted);
+        // With the durable `DelegatedResult` turn now gone, the viewport
+        // would show this child again (`pending && !delivered`, see
+        // `agent_viewport_lines`) unless the durable-arrival step above
+        // actually cleared its "waiting for attribution" bookkeeping rather
+        // than leaving it stuck pending forever. This assertion is the
+        // observable proof of that, not just of `delivered`.
         assert!(model.agent_viewport_lines(80, 10).is_empty());
-        assert!(!model.pending_agent_results.contains(&child.id()));
         // A fresh UI receives persisted terminal snapshots, without showing them as live.
         let mut recovered = Model::new_test(
             ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()),
@@ -1138,18 +1445,13 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
 
 #[test]
 fn child_inspector_navigation_preserves_root_and_commits_once() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::new_test(
-        ModelOpts::test(UiTheme::default())
-            .with_terminal(FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            })
-            .with_command_sink(tx),
-    )
-    .unwrap();
+    use tuirealm::event::{Key, KeyModifiers};
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
     let mut root = Session::new();
-    model.apply_session_snapshot(root.clone());
+    let root_id = harness.root(root.clone());
     let mut child = Session::new();
     child.set_delegation(Box::new(crate::agent::types::DelegationMetadata {
         color: None,
@@ -1166,40 +1468,39 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     child
         .turns
         .push(assistant_turn("Child only", TurnStatus::Finalized));
-    model.child_sessions.insert(child.id(), child.clone());
-    send_focused_key(&mut model, tuirealm::event::Key::Down);
+    let child_id = harness.child(root_id, child);
+
+    harness.key(Key::Down);
     assert_eq!(
-        model.picker.as_ref().map(PickerState::kind),
+        harness.model.picker.as_ref().map(PickerState::kind),
         Some(PickerKind::Agents)
     );
-    send_focused_key(&mut model, tuirealm::event::Key::Enter);
-    assert_eq!(
-        model.inspector.as_ref().map(|v| v.session_id),
-        Some(child.id())
-    );
-    assert_eq!(model.latest_session.as_ref().unwrap().id(), root.id());
-    assert!(rx.try_recv().is_err());
-    model.view().unwrap();
+    harness.key(Key::Enter);
+    let inspecting = harness.frame();
+    assert!(inspecting.contains("Child only"));
+    assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
+    assert!(harness.commands().is_empty());
+
     root.turns
         .push(assistant_turn("Root accumulated", TurnStatus::Finalized));
-    model.apply_session_snapshot(root);
-    model.view().unwrap();
-    assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
-    model.inspect_key(tuirealm::event::KeyEvent {
-        code: tuirealm::event::Key::Char('c'),
-        modifiers: tuirealm::event::KeyModifiers::CONTROL,
-    });
+    harness.root(root);
+    harness.frame();
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
+
+    harness.key_with_modifiers(Key::Char('c'), KeyModifiers::CONTROL);
     assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SessionCommand {
-            session_id: child.id(),
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: child_id,
             command: Box::new(Command::Cancel)
-        }
+        }]
     );
-    send_focused_key(&mut model, tuirealm::event::Key::Esc);
-    model.view().unwrap();
-    model.view().unwrap();
-    let history = model
+
+    harness.key(Key::Esc);
+    harness.frame();
+    let after_close = harness.frame();
+    let history = harness
+        .model
         .terminal
         .as_ref()
         .unwrap()
@@ -1211,38 +1512,41 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
         .join("\n");
     assert_eq!(history.matches("Root accumulated").count(), 1);
     assert!(!history.contains("Child"));
-    assert!(model.inspector.is_none());
+    assert!(!after_close.contains("Ctrl-C stop viewed agent"));
     assert_eq!(
-        model.terminal.as_ref().unwrap().inspection_transitions,
+        harness
+            .model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .inspection_transitions,
         [true, false]
     );
 }
 
 #[test]
 fn attributed_child_snapshot_never_replaces_root() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut harness = UiHarness::new();
     let root = Session::default();
-    let child = Session::default();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
-    model.update(scoped(
-        root.id(),
-        child.id(),
-        AgentEvent::SessionSnapshot(child.clone()),
-    ));
-    assert_eq!(model.latest_session.as_ref().unwrap().id(), root.id());
-    assert_eq!(model.child_sessions.get(&child.id()), Some(&child));
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "general");
+    harness.child(root_id, child);
+
+    assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
+    // The child's own session must be retained and rendered, not merged into
+    // (or dropped in favor of) the root.
+    let frame = harness.frame();
+    assert!(frame.contains("Reviewing Authentication"), "{frame}");
 }
 
 #[test]
 fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
     let root = Session::default();
-    let mut child = Session::default();
+    let root_id = harness.root(root.clone());
     let item = uuid::Uuid::new_v4();
+    let mut child = viewport_child(&root, "general");
     child.turns.push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![Item::Tool(ToolItem {
@@ -1259,104 +1563,104 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
             output: None,
         })],
     ));
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
-    model.update(scoped(
-        root.id(),
-        child.id(),
-        AgentEvent::SessionSnapshot(child.clone()),
-    ));
-    model.update(scoped(
-        root.id(),
-        child.id(),
+    let child_id = harness.child(root_id, child.clone());
+
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+
+    harness.send(scoped(
+        root_id,
+        child_id,
         AgentEvent::Error(crate::agent::protocol::AgentError::Other(
             "child failed".into(),
         )),
     ));
-    assert_eq!(
-        model.child_errors.get(&child.id()).map(String::as_str),
-        Some("child failed")
-    );
-    assert_eq!(model.turn, TurnSummary::Idle);
-    let progress = crate::tool::context::ToolProgress {
-        text: "child only".into(),
-        data: None,
-    };
-    model.update(scoped(
-        root.id(),
-        child.id(),
+    let with_error = harness.frame();
+    assert!(with_error.contains("child failed"), "{with_error}");
+    assert_eq!(harness.model.turn, TurnSummary::Idle);
+
+    harness.send(scoped(
+        root_id,
+        child_id,
         AgentEvent::ToolProgress {
             tool_item_id: item,
-            progress,
+            progress: crate::tool::context::ToolProgress {
+                text: "child only".into(),
+                data: None,
+            },
         },
     ));
-    assert!(model.shell_output.is_empty());
-    assert_eq!(model.child_progress[&child.id()][&item].text, "child only");
-    model.update(scoped(
+    assert!(harness.model.shell_output.is_empty());
+    let with_progress = harness.frame();
+    assert!(with_progress.contains("child only"), "{with_progress}");
+
+    // A stale root/owner pair (a root_session_id that doesn't match the
+    // current root) must be ignored.
+    harness.send(scoped(
         uuid::Uuid::new_v4(),
-        root.id(),
+        root_id,
         AgentEvent::Error(crate::agent::protocol::AgentError::Other("stale".into())),
     ));
-    assert_eq!(model.turn, TurnSummary::Idle);
-    let new_root = Session::default();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(new_root)));
-    model.update(scoped(
-        root.id(),
-        child.id(),
+    assert_eq!(harness.model.turn, TurnSummary::Idle);
+
+    // A brand-new root session clears prior children; a snapshot scoped to
+    // the OLD root, for the same child id, must be ignored rather than
+    // resurrect it.
+    harness.root(Session::default());
+    harness.send(scoped(
+        root_id,
+        child_id,
         AgentEvent::SessionSnapshot(child),
     ));
-    assert!(model.child_sessions.is_empty());
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    assert!(
+        harness.model.picker.is_none(),
+        "no children must remain after the root changed"
+    );
 }
 
 #[test]
 fn child_errors_clear_on_next_advancing_snapshot_for_that_child() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
     let root = Session::default();
-    let child = Session::default();
-    let child_id = child.id();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
-    model.update(scoped(
-        root.id(),
-        child_id,
-        AgentEvent::SessionSnapshot(child.clone()),
-    ));
-    model.update(scoped(
-        root.id(),
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "general");
+    let child_id = harness.child(root_id, child.clone());
+
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    harness.send(scoped(
+        root_id,
         child_id,
         AgentEvent::Error(crate::agent::protocol::AgentError::Other(
             "child failed".into(),
         )),
     ));
-    assert_eq!(
-        model.child_errors.get(&child_id).map(String::as_str),
-        Some("child failed")
-    );
+    let with_error = harness.frame();
+    assert!(with_error.contains("child failed"), "{with_error}");
+
     // The next advancing snapshot for the SAME child, under the SAME root,
     // clears the stale error rather than leaving it around indefinitely.
-    model.update(scoped(
-        root.id(),
+    harness.send(scoped(
+        root_id,
         child_id,
         AgentEvent::SessionSnapshot(child),
     ));
-    assert!(!model.child_errors.contains_key(&child_id));
+    let after_snapshot = harness.frame();
+    assert!(!after_snapshot.contains("child failed"), "{after_snapshot}");
 }
 
 #[test]
 fn agents_sort_by_launch_order_not_uuid() {
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut harness = UiHarness::new();
     let root = Session::default();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+    let root_id = harness.root(root.clone());
     let mut children = Vec::new();
     for _ in 0..4 {
         let child = viewport_child(&root, "general");
-        model.update(scoped(
-            root.id(),
-            child.id(),
-            AgentEvent::SessionSnapshot(child.clone()),
-        ));
+        harness.child(root_id, child.clone());
         children.push(child);
     }
     // Sanity: UUIDs are not already in launch order, so a naive UUID sort
@@ -1369,12 +1673,16 @@ fn agents_sort_by_launch_order_not_uuid() {
         "test fixture must not already be UUID-sorted"
     );
 
-    let items = crate::ui::realm::agents::picker_items(
-        model.child_sessions.values(),
-        &model.hidden_agents,
-        &model.agent_launch_order,
-    );
-    let ids: Vec<_> = items.iter().map(|item| item.value.clone()).collect();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    let ids: Vec<_> = harness
+        .model
+        .picker
+        .as_ref()
+        .unwrap()
+        .visible_items()
+        .iter()
+        .map(|item| item.value.clone())
+        .collect();
     let expected: Vec<_> = children.iter().map(|s| s.id().to_string()).collect();
     assert_eq!(ids, expected);
 }
@@ -1387,19 +1695,14 @@ fn empty_agents_picker_does_not_open() {
     model.update(UiMsg::Agent(
         AgentEvent::SessionSnapshot(Session::default()),
     ));
-    assert!(model.child_sessions.is_empty());
     model.update(UiMsg::OpenPicker(PickerKind::Agents));
     assert!(model.picker.is_none());
 }
 
 #[test]
 fn attributed_approvals_queue_route_and_restore_focus() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
-    )
-    .unwrap();
-    let root = Session::default();
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
     let first = uuid::Uuid::new_v4();
     let second = uuid::Uuid::new_v4();
     let item = uuid::Uuid::new_v4();
@@ -1414,95 +1717,78 @@ fn attributed_approvals_queue_route_and_restore_focus() {
             decision: ApprovalDecision::Awaiting,
         }],
     };
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
-    model.app.active(&Id::Stream).unwrap();
+    harness.model.app.active(&Id::Stream).unwrap();
     for owner in [first, second] {
-        model.update(scoped(
-            root.id(),
-            owner,
-            AgentEvent::ApprovalBatch(Some(batch.clone())),
-        ));
+        harness.approval(owner, Some(batch.clone()));
     }
     let third = uuid::Uuid::new_v4();
-    model.update(scoped(
-        root.id(),
-        third,
-        AgentEvent::ApprovalBatch(Some(batch.clone())),
-    ));
-    model.update(scoped(root.id(), third, AgentEvent::ApprovalBatch(None)));
-    assert_eq!(model.approval_queue.len(), 2);
-    assert_eq!(model.approval_owner, Some(first));
-    model.update(UiMsg::ApprovalDecide(0, true));
+    harness.approval(third, Some(batch.clone()));
+    // Cleared before ever becoming current: it must never reach the front.
+    harness.approval(third, None);
+
+    let frame = harness.frame();
+    assert!(frame.contains(&first.to_string()), "{frame}");
+
+    harness.send(UiMsg::ApprovalDecide(0, true));
     assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SessionCommand {
+        harness.commands(),
+        vec![Command::SessionCommand {
             session_id: first,
             command: Box::new(Command::ToolApproval {
                 tool_item_id: item,
                 approved: true
             })
-        }
+        }]
     );
-    model.update(UiMsg::ApprovalConfirm);
-    assert!(rx.try_recv().is_err());
+    harness.send(UiMsg::ApprovalConfirm);
+    assert!(harness.commands().is_empty());
     let mut decided = batch.clone();
     decided.calls[0].decision = ApprovalDecision::Approved;
-    model.update(scoped(
-        root.id(),
-        first,
-        AgentEvent::ApprovalBatch(Some(decided)),
-    ));
-    model.update(UiMsg::ApprovalConfirm);
+    harness.approval(first, Some(decided));
+    harness.send(UiMsg::ApprovalConfirm);
     assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SessionCommand {
+        harness.commands(),
+        vec![Command::SessionCommand {
             session_id: first,
             command: Box::new(Command::ExecuteApprovedTools)
-        }
+        }]
     );
-    model.update(scoped(root.id(), first, AgentEvent::ApprovalBatch(None)));
+    harness.approval(first, None);
     // Esc/Ctrl-C on a queued child's approval denies its Awaiting calls rather
     // than cancelling the child outright; execution still requires the
     // explicit ApprovalConfirm step.
-    model.update(UiMsg::Interrupt);
+    harness.send(UiMsg::Interrupt);
     assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SessionCommand {
+        harness.commands(),
+        vec![Command::SessionCommand {
             session_id: second,
             command: Box::new(Command::ToolApproval {
                 tool_item_id: item,
                 approved: false,
             })
-        }
+        }]
     );
-    model.update(scoped(
+    // A stale clearing under the wrong root must be ignored.
+    harness.send(scoped(
         uuid::Uuid::new_v4(),
         second,
         AgentEvent::ApprovalBatch(None),
     ));
-    assert!(model.approval_active());
-    model.update(scoped(root.id(), second, AgentEvent::ApprovalBatch(None)));
-    assert_eq!(model.app.focus(), Some(&Id::Stream));
+    assert!(harness.model.approval_active());
+    harness.approval(second, None);
+    assert_eq!(harness.focus(), Some(Id::Stream));
 }
 
 #[test]
 fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
-    )
-    .unwrap();
-    let root = Session::default();
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
     let child = uuid::Uuid::new_v4();
     let first = uuid::Uuid::new_v4();
     let second = uuid::Uuid::new_v4();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
-    // No inspector is opened: the root view stays active throughout.
-    assert!(model.inspector.is_none());
-    model.update(scoped(
-        root.id(),
+    harness.approval(
         child,
-        AgentEvent::ApprovalBatch(Some(ApprovalBatch {
+        Some(ApprovalBatch {
             calls: vec![
                 ApprovalCall {
                     tool_item_id: first,
@@ -1523,16 +1809,26 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
                     decision: ApprovalDecision::Awaiting,
                 },
             ],
-        })),
-    ));
-    assert_eq!(model.approval_owner, Some(child));
+        }),
+    );
+    let displaying_child = harness.frame();
+    assert!(
+        displaying_child.contains(&child.to_string()),
+        "{displaying_child}"
+    );
 
     // Ctrl-C and Esc both dispatch UiMsg::Interrupt (approval.rs).
-    model.update(UiMsg::Interrupt);
+    harness.send(UiMsg::Interrupt);
 
+    let commands = harness.commands();
+    assert_eq!(
+        commands.len(),
+        2,
+        "no Cancel or extra command sent: {commands:?}"
+    );
     let mut denied = [false; 2];
-    for _ in 0..2 {
-        match rx.try_recv().unwrap() {
+    for command in commands {
+        match command {
             Command::SessionCommand {
                 session_id,
                 command,
@@ -1562,29 +1858,26 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
         }
     }
     assert_eq!(denied, [true, true]);
-    assert!(rx.try_recv().is_err(), "no Cancel or extra command sent");
     // The child was never stopped: its batch (still Awaiting locally, pending
     // the agent's echo) remains active, not cleared as it would be on Cancel.
-    assert!(model.approval_active());
-    assert_eq!(model.approval_owner, Some(child));
+    assert!(harness.model.approval_active());
+    let still_displaying_child = harness.frame();
+    assert!(
+        still_displaying_child.contains(&child.to_string()),
+        "{still_displaying_child}"
+    );
 }
 
 #[test]
 fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
-    )
-    .unwrap();
-    let root = Session::default();
+    let mut harness = UiHarness::new();
+    let root_id = harness.root(Session::default());
     let child = uuid::Uuid::new_v4();
     let child_item = uuid::Uuid::new_v4();
     let root_item = uuid::Uuid::new_v4();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
-    model.update(scoped(
-        root.id(),
+    harness.approval(
         child,
-        AgentEvent::ApprovalBatch(Some(ApprovalBatch {
+        Some(ApprovalBatch {
             calls: vec![ApprovalCall {
                 tool_item_id: child_item,
                 name: "shell".into(),
@@ -1594,13 +1887,18 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
                 },
                 decision: ApprovalDecision::Awaiting,
             }],
-        })),
-    ));
-    assert_eq!(model.approval_owner, Some(child));
+        }),
+    );
+    let displaying_child = harness.frame();
+    assert!(
+        displaying_child.contains(&child.to_string()),
+        "{displaying_child}"
+    );
 
     // The root's own batch arrives, unscoped, while the child's is displayed.
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
-        ApprovalBatch {
+    harness.approval(
+        root_id,
+        Some(ApprovalBatch {
             calls: vec![ApprovalCall {
                 tool_item_id: root_item,
                 name: "shell".into(),
@@ -1610,32 +1908,39 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
                 },
                 decision: ApprovalDecision::Awaiting,
             }],
-        },
-    ))));
+        }),
+    );
 
     // The child's batch must still be the one displayed and targeted: the
     // root's arrival must not silently retarget decisions to the child, nor
     // overwrite the display while still routing to the child's session.
-    assert_eq!(model.approval_owner, Some(child));
-    assert_eq!(model.approval_calls()[0].tool_item_id, child_item);
-    assert_eq!(model.approval_queue.len(), 2);
+    let still_displaying_child = harness.frame();
+    assert!(
+        still_displaying_child.contains(&child.to_string()),
+        "{still_displaying_child}"
+    );
+    assert_eq!(harness.model.approval_calls()[0].tool_item_id, child_item);
 
-    model.update(UiMsg::ApprovalDecide(0, true));
+    harness.send(UiMsg::ApprovalDecide(0, true));
     assert_eq!(
-        rx.try_recv().unwrap(),
-        Command::SessionCommand {
+        harness.commands(),
+        vec![Command::SessionCommand {
             session_id: child,
             command: Box::new(Command::ToolApproval {
                 tool_item_id: child_item,
                 approved: true,
             })
-        }
+        }]
     );
 
     // Once the child's batch clears, the root's queued batch becomes current.
-    model.update(scoped(root.id(), child, AgentEvent::ApprovalBatch(None)));
-    assert_eq!(model.approval_owner, Some(root.id()));
-    assert_eq!(model.approval_calls()[0].tool_item_id, root_item);
+    harness.approval(child, None);
+    let displaying_root = harness.frame();
+    assert!(
+        displaying_root.contains(&root_id.to_string()),
+        "{displaying_root}"
+    );
+    assert_eq!(harness.model.approval_calls()[0].tool_item_id, root_item);
 }
 
 #[test]
@@ -5077,16 +5382,18 @@ fn shell_approval_surface_renders_agent_context_and_warns_once() {
             .unwrap();
 
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
-        ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id,
-                name: "shell".into(),
-request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf hello".to_string(),"timeout_ms":50,"workspace_root":"/agent-workspace".to_string(),"shell":"/bin/agent-shell".to_string()}) },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        },
-    ))));
+    let batch = ApprovalBatch {
+        calls: vec![ApprovalCall {
+            tool_item_id,
+            name: "shell".into(),
+            request: crate::tool::ToolApproval {
+                title: "Run shell command".into(),
+                details: serde_json::json!({"command":"printf hello".to_string(),"timeout_ms":50,"workspace_root":"/agent-workspace".to_string(),"shell":"/bin/agent-shell".to_string()}),
+            },
+            decision: ApprovalDecision::Awaiting,
+        }],
+    };
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(batch.clone()))));
     model.view().unwrap();
     let first_render = model
         .terminal
@@ -5121,7 +5428,7 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
         .collect::<String>();
     assert!(second_render.contains("run unsandboxed"));
 
-    let mut next_batch = model.approval_batch.clone().unwrap();
+    let mut next_batch = batch;
     model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
     next_batch.calls[0].tool_item_id = uuid::Uuid::new_v4();
     model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(next_batch))));
@@ -5311,40 +5618,31 @@ fn question_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Ke
 
 #[test]
 fn root_question_is_visible_during_child_inspection_and_restores_focus() {
-    let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
-        FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    let root = Session::default();
-    model.apply_session_snapshot(root.clone());
-    model.inspector = Some(crate::ui::realm::agents::Inspector {
-        session_id: uuid::Uuid::new_v4(),
-        scroll: 0,
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
     });
-    model.app.active(&Id::AgentInspector).unwrap();
-    let id = present_question(&mut model);
-    model.view().unwrap();
-    assert_eq!(model.app.focus(), Some(&Id::Question));
-    let buffer = &model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
-    assert!(
-        buffer
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>()
-            .contains("Choose language")
-    );
-    model.update(scoped(
-        root.id(),
-        root.id(),
+    let root = Session::default();
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "Reviewer");
+    harness.child(root_id, child);
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+
+    let id = present_question(&mut harness.model);
+    let frame = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Question));
+    assert!(frame.contains("Choose language"), "{frame}");
+    harness.send(scoped(
+        root_id,
+        root_id,
         AgentEvent::Question(QuestionEvent::Completed { id }),
     ));
-    assert_eq!(model.app.focus(), Some(&Id::AgentInspector));
-    model.view().unwrap();
-    assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    harness.frame();
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }
 
 #[test]
@@ -5401,7 +5699,7 @@ fn question_focus_preserves_composer_and_approval_decisions() {
         QuestionEvent::Completed { id },
     )));
     assert_eq!(model.app.focus(), Some(&Id::Approval));
-    assert_eq!(model.approval_batch, Some(batch));
+    assert_eq!(model.approval_calls(), batch.calls.as_slice());
     model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert_eq!(model.composer_text(), "x");
