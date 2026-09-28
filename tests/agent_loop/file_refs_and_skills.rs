@@ -5,6 +5,7 @@ use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{ToolItemStatus, Turn, TurnStatus, UserMessage};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
+use sha2::Digest;
 use std::path::Path;
 use std::sync::Arc;
 use std::{fs, path::PathBuf};
@@ -54,6 +55,22 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
         };
         assert_eq!(user.text(), text);
         assert_eq!(user.tool_items().len(), if index == 0 { 3 } else { 1 });
+        // The first materialized reference is always `context.txt`; its captured
+        // hash must round-trip the exact bytes read at that point (folded in from
+        // the former loop_task.rs private-helper test `file_hashes_round_trip_*`).
+        let expected_content = if index < 2 { "original" } else { "changed" };
+        assert_eq!(
+            user.tool_items()[0]
+                .result()
+                .unwrap()
+                .output()
+                .unwrap()
+                .source_sha256,
+            Some(format!(
+                "{:x}",
+                sha2::Sha256::digest(expected_content.as_bytes())
+            ))
+        );
         let prompts = agent.observations.prompts.lock().unwrap();
         let prompt = &prompts[index];
         let pairs = prompt

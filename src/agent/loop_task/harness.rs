@@ -12,6 +12,7 @@ use crate::tool::{
     ToolOutput, ToolScope,
 };
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -45,6 +46,63 @@ impl LoopHarness {
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            session,
+            provider,
+            child_provider,
+            tools,
+        )
+    }
+
+    /// A root loop resumed from a pre-seeded, already-persisted session: `store`
+    /// (rooted at `dir`, kept alive for the harness's lifetime) must already hold
+    /// a record for `session_id`, written via the public `Session`/`SessionRuntime`
+    /// API before this call. This is the counterpart to `root`'s always-fresh
+    /// `StartupSessionMode::New`, for tests that need to seed durable state (a
+    /// pending skill request, unread file references, ...) before the loop starts
+    /// driving it, so activation (`prepare_activated_session`) runs through the
+    /// real startup path instead of being called directly.
+    pub(super) fn root_resumed<P, C>(
+        dir: tempfile::TempDir,
+        store: SessionStore,
+        session_id: uuid::Uuid,
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let (runtime, session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            session,
+            provider,
+            child_provider,
+            tools,
+        )
+    }
+
+    fn spawn_root<P, C>(
+        dir: tempfile::TempDir,
+        store: SessionStore,
+        runtime: SessionRuntime,
+        session: Session,
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
         let root = session.id();
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
@@ -249,6 +307,7 @@ pub(super) struct HoldTool {
     pub(super) entered: Arc<Notify>,
     pub(super) signalled: Arc<Notify>,
     pub(super) release: Arc<Notify>,
+    executions: Arc<AtomicUsize>,
 }
 impl HoldTool {
     pub(super) fn new(name: &str) -> Self {
@@ -263,7 +322,14 @@ impl HoldTool {
             entered: Arc::new(Notify::new()),
             signalled: Arc::new(Notify::new()),
             release: Arc::new(Notify::new()),
+            executions: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// How many times `execute` has been called. Lets a test assert a retried
+    /// checkpoint replays a captured result instead of re-invoking the tool.
+    pub(super) fn executions(&self) -> usize {
+        self.executions.load(Ordering::SeqCst)
     }
 }
 #[async_trait::async_trait]
@@ -276,6 +342,7 @@ impl Tool for HoldTool {
         args: serde_json::Value,
         mut context: ToolContext,
     ) -> Result<ToolOutput, ToolError> {
+        self.executions.fetch_add(1, Ordering::SeqCst);
         context.permission(GateRequest::new(args)).await?;
         self.entered.notify_one();
         tokio::select! {

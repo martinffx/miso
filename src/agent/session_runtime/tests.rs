@@ -375,6 +375,40 @@ fn todos_restore_on_continue_and_resume_without_history_replay() {
     );
 }
 
+/// Moved from `loop_task/tests.rs`: this exercises `SessionRuntime::start`'s
+/// recovery of an unfinished tool call (via `Session`'s public API), not
+/// anything private to the agent loop.
+#[test]
+fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(state.path().to_path_buf(), project());
+    let (mut runtime, mut session) =
+        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    session.todos =
+        serde_json::from_value(serde_json::json!([{"content": "saved", "status": "in_progress"}]))
+            .unwrap();
+    session.start_assistant_turn();
+    let id = session
+        .append_provider_tool_call("unfinished", "unfinished", "todo", r#"{"todos":[]}"#)
+        .unwrap();
+    session
+        .prepare_provider_tool(
+            id,
+            crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+        )
+        .unwrap();
+    session.start_provider_tool_item(id).unwrap();
+    session.await_tool_response();
+    runtime.persist(&session).unwrap();
+    let (_, recovered) =
+        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    assert_eq!(recovered.todos(), session.todos());
+    assert_eq!(
+        recovered.tool_item_status(id),
+        Some(ToolItemStatus::Interrupted)
+    );
+}
+
 #[test]
 fn start_new_does_not_create_session_file() {
     let dir = tempfile::tempdir().unwrap();

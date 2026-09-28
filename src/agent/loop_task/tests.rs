@@ -1,8 +1,37 @@
+use super::harness::{ChannelProvider, HoldTool, LoopHarness};
 use super::*;
 use crate::agent::session_runtime::StartupSessionMode;
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use std::num::NonZeroUsize;
+
+/// A store+session pre-persisted at `workspace` (so files placed there before
+/// the loop starts are visible to it once resumed), ready for
+/// `LoopHarness::root_resumed`. `LoopHarness::root` builds its own anonymous
+/// tempdir internally and never exposes it, so tests that need a real project
+/// workspace (actual files on disk for `@mention` materialization) construct
+/// the store themselves and resume it instead.
+fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(
+        state.path().to_path_buf(),
+        Project::from_cwd(workspace).unwrap(),
+    );
+    let (mut runtime, session) =
+        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let id = session.id();
+    runtime.persist(&session).unwrap();
+    (state, store, id)
+}
+
+/// An inert placeholder provider for a `LoopHarness::root`/`root_resumed`
+/// argument the test never drives (its `stream()` is invoked but fed no
+/// events, so it just blocks -- harmless for tests that finish before a
+/// provider call would matter).
+fn inert_provider() -> ChannelProvider {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    ChannelProvider(tx)
+}
 
 #[test]
 fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
@@ -731,28 +760,6 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
 }
 
 #[test]
-fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        state.path().into(),
-        Project::from_cwd(state.path()).unwrap(),
-    );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.todos =
-        serde_json::from_value(todo_snapshot("saved", "in_progress")["todos"].clone()).unwrap();
-    let id = running_todo(&mut session, "unfinished");
-    runtime.persist(&session).unwrap();
-    let (_, recovered) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
-    assert_eq!(recovered.todos(), session.todos());
-    assert_eq!(
-        recovered.tool_item_status(id),
-        Some(ToolItemStatus::Interrupted)
-    );
-}
-
-#[test]
 fn scoped_commands_cannot_retarget_root_or_nest_envelopes() {
     let root = uuid::Uuid::new_v4();
     assert_eq!(
@@ -799,131 +806,145 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
     );
 }
 
+/// A provider whose single scripted call issues one tool call to `"hold"`;
+/// any later call (the native continuation started once that tool settles)
+/// just blocks forever, since this test never needs to observe it.
+struct HoldToolCallProvider(std::sync::atomic::AtomicUsize);
+impl Provider for HoldToolCallProvider {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Box::pin(futures::stream::pending());
+        }
+        Box::pin(futures::stream::iter(vec![
+            ProviderEvent::ToolCallStarted {
+                item_id: "hold-item".into(),
+                call_id: "hold-call".into(),
+                name: "hold".into(),
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "hold-item".into(),
+                arguments: "{}".into(),
+            },
+            ProviderEvent::Done {
+                stop_reason: crate::provider::types::StopReason::EndTurn,
+            },
+        ]))
+    }
+}
+
+/// Provider variant only: `completed_outcomes_retry_checkpoint_without_losing_results`
+/// with a `user_owned`/materialization-read variant is deferred (no pause
+/// point exists for it with the current harness) -- see the follow-up bead
+/// filed for deferred-durability tests.
 #[tokio::test]
 async fn completed_outcomes_retry_checkpoint_without_losing_results() {
-    for user_owned in [false, true] {
-        let workspace = tempfile::tempdir().unwrap();
-        std::fs::write(workspace.path().join("context.txt"), "original").unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(
-            state.path().into(),
-            Project::from_cwd(workspace.path()).unwrap(),
-        );
-        let (mut runtime, mut session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        let registry = crate::agent::projection::test_registry_at(workspace.path());
-        let (tx, mut rx) = mpsc::channel(64);
-        let mut scheduler = Scheduler::new();
-        let mut materialization = None;
-        let mut allow = false;
-        if user_owned {
-            enqueue_user_message(
-                None,
-                &mut session,
-                &mut runtime,
-                &tx,
-                &mut scheduler,
-                &mut materialization,
-                &registry,
-                &ToolLimits::default(),
-                &mut allow,
-                uuid::Uuid::new_v4(),
-                UserMessage::new("read @context.txt"),
-            )
-            .await
-            .unwrap();
-        } else {
-            session.start_assistant_turn();
-            let arguments = serde_json::json!({"path":"context.txt"});
-            let id = session
-                .append_provider_tool_call("p", "c", "read", arguments.to_string())
-                .unwrap();
-            scheduler.admit(ToolInvocation::registered(
-                0,
-                id,
-                registry.lookup("read", &arguments, "code").unwrap(),
-                arguments,
-            ));
-        }
-        let finished = loop {
-            let event = scheduler.next_event().await;
-            if matches!(event, Some(SchedulerEvent::Finished { .. })) {
-                break event;
-            }
-            handle_scheduler_event(
-                &mut session,
-                &mut runtime,
-                &tx,
-                &mut scheduler,
-                &mut materialization,
-                &mut allow,
-                event,
-                true,
-            )
-            .await
-            .unwrap();
-        };
-        let expected = match &finished {
-            Some(SchedulerEvent::Finished { result, .. }) => result.clone(),
-            _ => unreachable!(),
-        };
-        while rx.try_recv().is_ok() {}
-        let session_id = session.id();
-        let directory = store
-            .session_path(session_id)
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        let backup = directory.with_extension("backup");
-        std::fs::rename(&directory, &backup).unwrap();
-        std::fs::write(&directory, "block checkpoint").unwrap();
-        let handle = tokio::spawn(async move {
-            let result = handle_scheduler_event(
-                &mut session,
-                &mut runtime,
-                &tx,
-                &mut scheduler,
-                &mut materialization,
-                &mut allow,
-                finished,
-                true,
-            )
-            .await;
-            (result, session)
+    let hold = Arc::new(HoldTool::new("hold"));
+    let mut harness = LoopHarness::root(
+        HoldToolCallProvider(std::sync::atomic::AtomicUsize::new(0)),
+        Arc::new(inert_provider()),
+        vec![hold.clone() as Arc<dyn crate::tool::Tool>],
+    );
+
+    harness.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("call the hold tool"),
+    });
+
+    // `HoldTool::entered` fires only after `context.permission()` returns --
+    // by which point the Running state is already durably saved and the
+    // admission gate released (see `HoldTool`'s own doc comment). Poll the
+    // durable record too, defensively, so the directory swap below can never
+    // race an in-flight save.
+    tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let running = harness.store.read(harness.id).is_ok_and(|record| {
+            matches!(record.session.turns().last(), Some(Turn::Assistant(turn))
+                if turn.status() == crate::agent::types::TurnStatus::AwaitingToolResponse)
         });
-        assert!(matches!(rx.recv().await, Some(AgentEvent::Error(_))));
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-        let retained = !handle.is_finished();
+        if running {
+            break;
+        }
         assert!(
-            rx.try_recv().is_err(),
-            "no repeated errors or success snapshot before commit"
+            tokio::time::Instant::now() < deadline,
+            "Running state never reached disk"
         );
-        // A retry must save the captured result, never execute the read again.
-        std::fs::write(workspace.path().join("context.txt"), "changed").unwrap();
-        std::fs::remove_file(&directory).unwrap();
-        std::fs::rename(&backup, &directory).unwrap();
-        let (result, session) = tokio::time::timeout(std::time::Duration::from_secs(3), handle)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(retained, "completion was discarded on checkpoint failure");
-        result.unwrap();
-        let stored = store.read(session_id).unwrap().session;
-        assert_eq!(stored.turns(), session.turns());
-        let actual = match &stored.turns()[0] {
-            Turn::User(user) => user.tool_items()[0].result().unwrap(),
-            Turn::Assistant(assistant) => assistant
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    crate::agent::types::Item::Tool(tool) => tool.result(),
-                    _ => None,
-                })
-                .unwrap(),
-            _ => unreachable!(),
-        };
-        assert_eq!(actual, &expected);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
+
+    // Break persistence, then let the tool finish: the checkpoint of its
+    // `Finished` result must now fail and retry, never losing the result and
+    // never re-executing the tool.
+    let directory = harness
+        .store
+        .session_path(harness.id)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let backup = directory.with_extension("backup");
+    std::fs::rename(&directory, &backup).unwrap();
+    std::fs::write(&directory, "block checkpoint").unwrap();
+    hold.release.notify_one();
+
+    let error = harness
+        .events_until(|event| matches!(event, AgentEvent::Error(_)))
+        .await;
+    assert!(matches!(error, AgentEvent::Error(_)));
+    // `persist_completed_outcome` reports only the first failure and then
+    // retries silently on a 1s interval -- outlast one retry to confirm this
+    // stays pending (no repeated error, no success snapshot) rather than
+    // giving up. (The store directory is a blocked regular file right now,
+    // so a `store.read` here would itself fail -- observe quiescence on the
+    // event stream instead.)
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(1100),
+            harness.events_until(|_| true)
+        )
+        .await
+        .is_err(),
+        "no repeated errors or success snapshot before commit"
+    );
+
+    std::fs::remove_file(&directory).unwrap();
+    std::fs::rename(&backup, &directory).unwrap();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let status = harness
+            .record(harness.id)
+            .turns()
+            .iter()
+            .find_map(|turn| match turn {
+                Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
+                    crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => {
+                        Some(tool.status())
+                    }
+                    _ => None,
+                }),
+                _ => None,
+            });
+        if status == Some(ToolItemStatus::Completed) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "checkpoint retry never completed"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        hold.executions(),
+        1,
+        "a retried checkpoint must not re-execute the tool"
+    );
 }
 
 #[tokio::test]
@@ -1012,61 +1033,56 @@ async fn failed_running_checkpoint_never_releases_the_registered_execution_gate(
 #[tokio::test]
 async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file_reads() {
     let workspace = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
     std::fs::write(workspace.path().join("general"), "file contents").unwrap();
-    let store = SessionStore::new(
-        state.path().to_path_buf(),
-        Project::from_cwd(workspace.path()).unwrap(),
+    let (state, store, session_id) = seeded_root(workspace.path());
+    let tools = crate::tool::file_tools(workspace.path(), &ToolLimits::default()).unwrap();
+    let mut harness = LoopHarness::root_resumed(
+        state,
+        store,
+        session_id,
+        inert_provider(),
+        Arc::new(inert_provider()),
+        tools,
     );
-    let (mut runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
-    let (tx, _rx) = mpsc::channel(128);
-    let mut scheduler = Scheduler::new();
-    let mut coordinator = None;
-    let mut allow = false;
-    let catalog = AgentCatalog::default();
-    let registry = crate::agent::projection::test_registry_at(workspace.path());
-    enqueue_user_message(
-        Some(&catalog),
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut scheduler,
-        &mut coordinator,
-        &registry,
-        &ToolLimits::default(),
-        &mut allow,
-        uuid::Uuid::new_v4(),
-        UserMessage::new("Ask @general to inspect this"),
-    )
-    .await
-    .unwrap();
-    assert!(
-        coordinator.is_none(),
-        "agent-only text must not enter file materialization"
-    );
-    assert!(scheduler.is_idle());
+
+    // "general" also names a built-in agent (`LoopHarness::root` always wires
+    // the default `AgentCatalog`), so a bare `@general` mention must resolve
+    // as an agent reference and never enter file materialization.
+    harness.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("Ask @general to inspect this"),
+    });
+    let ready = harness
+        .events_until(|event| matches!(event, AgentEvent::SessionSnapshot(_)))
+        .await;
+    let AgentEvent::SessionSnapshot(session) = ready else {
+        unreachable!()
+    };
     let Turn::User(user) = &session.turns()[0] else {
         unreachable!()
     };
     assert_eq!(user.items[0].text, "Ask @general to inspect this");
-    assert_eq!(user.status(), UserTurnStatus::Ready);
-    enqueue_user_message(
-        Some(&catalog),
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut scheduler,
-        &mut coordinator,
-        &registry,
-        &ToolLimits::default(),
-        &mut allow,
-        uuid::Uuid::new_v4(),
-        UserMessage::new("also @./general"),
-    )
-    .await
-    .unwrap();
+    assert_eq!(
+        user.status(),
+        UserTurnStatus::Ready,
+        "agent-only text must not enter file materialization"
+    );
+
+    // An explicit `./` prefix is the escape hatch for a collision with an
+    // agent name: it must still schedule a real file read, transitioning the
+    // new turn through `Materializing` before any provider call could settle it.
+    harness.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("also @./general"),
+    });
+    let materializing = harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if matches!(session.turns().last(), Some(Turn::User(user)) if user.status() == UserTurnStatus::Materializing))
+        })
+        .await;
     assert!(
-        !scheduler.is_idle(),
+        matches!(materializing, AgentEvent::SessionSnapshot(_)),
         "explicit ./ must still schedule the colliding file"
     );
 }
@@ -1161,185 +1177,84 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
 }
 
 #[tokio::test]
-async fn file_hashes_round_trip_and_deduplicate_actual_reads_across_turns() {
-    let workspace = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        state.path().to_path_buf(),
-        Project::from_cwd(workspace.path()).unwrap(),
-    );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    let (tx, _rx) = mpsc::channel(128);
-    let mut scheduler = Scheduler::new();
-    let mut coordinator = None;
-    let mut allow = false;
-    for (text, expected_outputs) in [("first", 1), ("first", 1), ("second", 2), ("first", 3)] {
-        std::fs::write(workspace.path().join("context.txt"), text).unwrap();
-        enqueue_user_message(
-            None,
-            &mut session,
-            &mut runtime,
-            &tx,
-            &mut scheduler,
-            &mut coordinator,
-            &crate::agent::projection::test_registry_at(workspace.path()),
-            &ToolLimits::default(),
-            &mut allow,
-            uuid::Uuid::new_v4(),
-            UserMessage::new("read @context.txt @./context.txt"),
-        )
-        .await
-        .unwrap();
-        while !scheduler.is_idle() {
-            let event = scheduler.next_event().await;
-            handle_scheduler_event(
-                &mut session,
-                &mut runtime,
-                &tx,
-                &mut scheduler,
-                &mut coordinator,
-                &mut allow,
-                event,
-                true,
-            )
-            .await
-            .unwrap();
-        }
-        let batch = session.select_ready_user_turns();
-        session.mark_submitting_user_turns_done(&batch).unwrap();
-        let Turn::User(user) = session.turns().last().unwrap() else {
-            panic!("missing user turn")
-        };
-        assert_eq!(user.tool_items().len(), 1);
-        use sha2::Digest;
-        assert_eq!(
-            user.tool_items()[0].source_sha256,
-            Some(format!("{:x}", sha2::Sha256::digest(text.as_bytes())))
-        );
-        let prompt = crate::agent::projection::prompt_turns_for_pending_call(&session);
-        assert_eq!(
-            prompt
-                .iter()
-                .filter(|turn| matches!(
-                    turn,
-                    crate::agent::projection::PromptTurn::ToolOutput { .. }
-                ))
-                .count(),
-            expected_outputs
-        );
-        runtime.persist(&session).unwrap();
-    }
-    std::fs::write(
-        workspace.path().join("context.txt"),
-        "changed after all submissions",
-    )
-    .unwrap();
-    let (_, replay) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
-    assert_eq!(
-        crate::agent::projection::prompt_turns_for_pending_call(&session),
-        crate::agent::projection::prompt_turns_for_pending_call(&replay)
-    );
-}
-
-#[tokio::test]
 async fn rejected_text_survives_receiver_closure_after_acceptance() {
-    let workspace = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        state.path().to_path_buf(),
-        Project::from_cwd(workspace.path()).unwrap(),
-    );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    let (tx, mut rx) = mpsc::channel(1);
-    let mut scheduler = Scheduler::new();
-    let mut coordinator = None;
-    let mut allow = false;
-    let limits = ToolLimits::default();
-    let registry = crate::agent::projection::test_registry_at(workspace.path());
-    let submission = enqueue_user_message(
-        None,
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut scheduler,
-        &mut coordinator,
-        &registry,
-        &limits,
-        &mut allow,
-        uuid::Uuid::new_v4(),
-        UserMessage::new("keep @../invalid.txt"),
-    );
-    let (result, ()) = tokio::join!(submission, async move {
-        assert!(matches!(
-            rx.recv().await,
-            Some(AgentEvent::SubmissionAccepted { .. })
-        ));
-        drop(rx);
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+
+    let submission_id = uuid::Uuid::new_v4();
+    harness.send(Command::Enqueue {
+        submission_id,
+        message: UserMessage::new("keep @../invalid.txt"),
     });
-    assert!(!result.unwrap());
-    assert!(session.turns().is_empty());
-    let (_, recovered) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
+    // A turn with only an invalid reference is rejected wholesale: the durable
+    // record already reflects the rejection (turn gone, text preserved as a
+    // pending restoration) by the time `prepare_user_turn` returns, via a
+    // `persist_required` call that runs before any further event is even
+    // attempted -- so the outcome this guards is durable independent of
+    // whether a client is still listening on the event stream, which is what
+    // let the original private-helper version of this test force the
+    // channel closed right after acceptance and still find the rejection on
+    // disk.
+    let restored = harness
+        .events_until(|event| matches!(event, AgentEvent::UserTurnsRestored { .. }))
+        .await;
+    let AgentEvent::UserTurnsRestored { turns, .. } = restored else {
+        unreachable!()
+    };
+    assert_eq!(turns[0].items, ["keep @../invalid.txt"]);
+    let stored = harness.record(harness.id);
+    assert!(stored.turns().is_empty());
     assert_eq!(
-        recovered.pending_restorations()[0].items,
+        stored.pending_restorations()[0].items,
         ["keep @../invalid.txt"]
     );
 }
 
 #[tokio::test]
 async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
-    let workspace = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        state.path().to_path_buf(),
-        Project::from_cwd(workspace.path()).unwrap(),
-    );
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    runtime.persist(&session).unwrap();
-    let before = serde_json::to_value(&session).unwrap();
-    let (tx, mut rx) = mpsc::channel(16);
-    let mut scheduler = Scheduler::new();
-    let mut coordinator = None;
-    let mut allow = false;
-    let registry = crate::agent::projection::test_registry_at(workspace.path());
-    for count in [32_001, 32_000] {
-        let id = uuid::Uuid::new_v4();
-        assert!(
-            enqueue_user_message(
-                None,
-                &mut session,
-                &mut runtime,
-                &tx,
-                &mut scheduler,
-                &mut coordinator,
-                &registry,
-                &ToolLimits::default(),
-                &mut allow,
-                id,
-                UserMessage::new("é".repeat(count))
+    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+
+    let oversized_id = uuid::Uuid::new_v4();
+    harness.send(Command::Enqueue {
+        submission_id: oversized_id,
+        message: UserMessage::new("é".repeat(32_001)),
+    });
+    let event = harness
+        .events_until(|event| {
+            matches!(
+                event,
+                AgentEvent::SubmissionFailed { .. } | AgentEvent::SubmissionAccepted { .. }
             )
-            .await
-            .unwrap()
-        );
-        let event = rx.recv().await.unwrap();
-        if count > 32_000 {
-            assert!(
-                matches!(event, AgentEvent::SubmissionFailed { submission_id, .. } if submission_id == id)
-            );
-            assert_eq!(serde_json::to_value(&session).unwrap(), before);
-            assert!(rx.try_recv().is_err());
-            assert!(store.read(session.id()).unwrap().session.turns().is_empty());
-        } else {
-            assert!(
-                matches!(event, AgentEvent::SubmissionAccepted { submission_id } if submission_id == id)
-            );
-            assert_eq!(session.turns().len(), 1);
-        }
-    }
+        })
+        .await;
+    assert!(
+        matches!(event, AgentEvent::SubmissionFailed { submission_id, .. } if submission_id == oversized_id)
+    );
+    assert!(
+        harness.store.read(harness.id).is_err(),
+        "oversized input must not persist a turn"
+    );
+
+    let accepted_id = uuid::Uuid::new_v4();
+    harness.send(Command::Enqueue {
+        submission_id: accepted_id,
+        message: UserMessage::new("é".repeat(32_000)),
+    });
+    let event = harness
+        .events_until(|event| {
+            matches!(
+                event,
+                AgentEvent::SubmissionFailed { .. } | AgentEvent::SubmissionAccepted { .. }
+            )
+        })
+        .await;
+    assert!(
+        matches!(event, AgentEvent::SubmissionAccepted { submission_id } if submission_id == accepted_id)
+    );
+    assert_eq!(
+        harness.record(harness.id).turns().len(),
+        1,
+        "the agent can continue after a rejected submission"
+    );
 }
 
 #[tokio::test]
