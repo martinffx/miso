@@ -8,13 +8,67 @@ use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRecord {
-    pub id: Uuid,
     pub branch: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub session: Session,
+}
+
+impl SessionRecord {
+    /// The record's identity is the session's own id; there is no separately
+    /// stored `id` field to drift out of sync with it. Kept as an on-disk
+    /// JSON key for backward compatibility (existing tooling/scripts may read
+    /// the raw file), but derived here rather than independently settable.
+    pub fn id(&self) -> Uuid {
+        self.session.id()
+    }
+}
+
+impl serde::Serialize for SessionRecord {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("SessionRecord", 5)?;
+        state.serialize_field("id", &self.id())?;
+        state.serialize_field("branch", &self.branch)?;
+        state.serialize_field("created_at", &self.created_at)?;
+        state.serialize_field("updated_at", &self.updated_at)?;
+        state.serialize_field("session", &self.session)?;
+        state.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SessionRecord {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // `id` is read as `serde(default)` and then discarded: a legacy
+        // record's stored `id` is redundant with (and, in a malformed file,
+        // could disagree with) `session.id`, which is always the source of
+        // truth once loaded.
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            #[allow(dead_code)]
+            id: Option<Uuid>,
+            branch: Option<String>,
+            created_at: DateTime<Utc>,
+            updated_at: DateTime<Utc>,
+            session: Session,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        Ok(SessionRecord {
+            branch: raw.branch,
+            created_at: raw.created_at,
+            updated_at: raw.updated_at,
+            session: raw.session,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -61,9 +115,9 @@ impl SessionStore {
     fn record_path(&self, record: &SessionRecord) -> PathBuf {
         match record.session.kind() {
             SessionKind::Delegated(metadata) => {
-                self.child_session_path(metadata.delegating_session_id, record.id)
+                self.child_session_path(metadata.delegating_session_id, record.id())
             }
-            SessionKind::Root => self.session_path(record.id),
+            SessionKind::Root => self.session_path(record.id()),
         }
     }
 
@@ -140,7 +194,7 @@ impl SessionStore {
             _ => SessionStoreError::Io(err),
         })?;
         let record = serde_json::from_str::<SessionRecord>(&contents)?;
-        if record.id != session_id {
+        if record.id() != session_id {
             return Err(SessionStoreError::Validation(
                 "record id must match requested session id".to_string(),
             ));
@@ -243,7 +297,7 @@ impl SessionStore {
         repair_private_file(path)?;
         let contents = fs::read_to_string(path)?;
         let record = serde_json::from_str::<SessionRecord>(&contents)?;
-        if record.id != expected_id {
+        if record.id() != expected_id {
             return Err(SessionStoreError::Validation(
                 "record id must match scanned session id".to_string(),
             ));
@@ -341,11 +395,6 @@ pub enum SessionStoreError {
 }
 
 fn validate_record(record: &SessionRecord) -> Result<(), SessionStoreError> {
-    if record.id != record.session.id() {
-        return Err(SessionStoreError::Validation(
-            "record id must match session id".to_string(),
-        ));
-    }
     if record.session.turns().iter().any(|turn| {
         matches!(
             turn,

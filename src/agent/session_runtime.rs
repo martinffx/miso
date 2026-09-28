@@ -93,7 +93,6 @@ impl SessionRuntime {
         });
         let durable_session = durable_session(session);
         self.store.write(&SessionRecord {
-            id: durable_session.id(),
             branch: active_record.branch.clone(),
             created_at: active_record.created_at,
             updated_at: now,
@@ -183,7 +182,7 @@ fn start_from_record(
         store,
         active_record: Some(ActiveRecord::from_record(&record)),
     };
-    for child in runtime.recover_children(record.id)? {
+    for child in runtime.recover_children(record.id())? {
         recovery.session.import_child_result(&child.session);
     }
     if recovery.session != record.session {

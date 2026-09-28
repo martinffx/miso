@@ -518,7 +518,7 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     let settings = CallSettings::with_model("current/model");
     let (runtime, session) = start_runtime_with_settings(
         store,
-        StartupSessionMode::Resume(record.id),
+        StartupSessionMode::Resume(record.id()),
         settings.clone(),
     );
 

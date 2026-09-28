@@ -45,7 +45,7 @@ fn assert_round_trips(fixture: &str) -> SessionRecord {
 fn minimal_root_session_round_trips() {
     let record = assert_round_trips(MINIMAL_ROOT_SESSION);
 
-    assert_eq!(record.id, record.session.id());
+    assert_eq!(record.id(), record.session.id());
     assert_eq!(record.branch, None);
     assert!(matches!(record.session.kind(), SessionKind::Root));
     assert!(record.session.turns().is_empty());

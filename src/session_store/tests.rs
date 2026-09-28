@@ -15,7 +15,6 @@ fn session_record(updated_at: DateTime<Utc>) -> SessionRecord {
     session.finalize_assistant_turn().unwrap();
 
     SessionRecord {
-        id: session.id(),
         branch: Some("feat/session-storage".to_string()),
         created_at,
         updated_at,
@@ -44,7 +43,7 @@ fn skill_results_round_trip_without_an_installed_package() {
     }]);
     let record: SessionRecord = serde_json::from_value(value).unwrap();
     store.write(&record).unwrap();
-    let replay = store.read(record.id).unwrap();
+    let replay = store.read(record.id()).unwrap();
     assert_eq!(replay.session.turns(), record.session.turns());
     replay.session.validate().unwrap();
 }
@@ -72,7 +71,7 @@ fn todo_storage_preserves_content_order_and_accepts_boundaries() {
         value["session"]["todos"] = todos.clone();
         let record: SessionRecord = serde_json::from_value(value).unwrap();
         store.write(&record).unwrap();
-        let restored = store.read(record.id).unwrap();
+        let restored = store.read(record.id()).unwrap();
         assert_eq!(
             serde_json::to_value(restored).unwrap()["session"]["todos"],
             todos
@@ -109,11 +108,11 @@ fn todo_storage_rejects_malformed_present_lists() {
         let mut value = serde_json::to_value(&record).unwrap();
         value["session"]["todos"] = todos.clone();
         fs::write(
-            store.session_path(record.id),
+            store.session_path(record.id()),
             serde_json::to_vec(&value).unwrap(),
         )
         .unwrap();
-        assert!(store.read(record.id).is_err(), "accepted {todos}");
+        assert!(store.read(record.id()).is_err(), "accepted {todos}");
     }
 }
 
@@ -136,10 +135,9 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
     });
     session.prepare_provider_tool(id, request).unwrap();
     let mut record = session_record(Utc::now());
-    record.id = session.id();
     record.session = session;
     store.write(&record).unwrap();
-    let path = store.session_path(record.id);
+    let path = store.session_path(record.id());
     let baseline = serde_json::to_value(&record).unwrap();
     for (status, field, value) in [
         ("AwaitingApproval", "approval", json!(null)),
@@ -178,10 +176,10 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
         tool[field] = value;
         let bytes = serde_json::to_vec(&malformed).unwrap();
         fs::write(&path, &bytes).unwrap();
-        assert!(store.read(record.id).is_err(), "{status}, {field}");
+        assert!(store.read(record.id()).is_err(), "{status}, {field}");
         assert!(store.latest().is_err());
         assert!(
-            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(record.id)).is_err()
+            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(record.id())).is_err()
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
@@ -264,7 +262,7 @@ fn explicit_and_latest_loading_reject_legacy_tools_without_rewriting_records() {
             .append_provider_tool_call("p", "c", "retired_tool", "{}")
             .unwrap();
         store.write(&record).unwrap();
-        let path = store.session_path(record.id);
+        let path = store.session_path(record.id());
         let mut value = serde_json::to_value(&record).unwrap();
         let turns = value["session"]["turns"].as_array_mut().unwrap();
         let tool = &mut turns.last_mut().unwrap()["Assistant"]["items"][0]["Tool"];
@@ -274,7 +272,7 @@ fn explicit_and_latest_loading_reject_legacy_tools_without_rewriting_records() {
         fs::write(&path, &legacy).unwrap();
         assert!(
             store
-                .read(record.id)
+                .read(record.id())
                 .unwrap_err()
                 .to_string()
                 .contains("format")
@@ -295,7 +293,7 @@ fn latest_session_lookup_uses_updated_at_rather_than_filesystem_mtime() {
     store.write(&older).unwrap();
 
     let latest = store.latest().unwrap().unwrap();
-    assert_eq!(latest.id, newer.id);
+    assert_eq!(latest.id(), newer.id());
 }
 
 #[test]
@@ -305,8 +303,8 @@ fn resume_lookup_requires_exact_full_uuid_within_one_project() {
     let record = session_record(Utc::now());
     store.write(&record).unwrap();
 
-    let loaded = store.read(record.id).unwrap();
-    assert_eq!(loaded.id, record.id);
+    let loaded = store.read(record.id()).unwrap();
+    assert_eq!(loaded.id(), record.id());
     assert!(store.read(Uuid::new_v4()).is_err());
 }
 
@@ -342,7 +340,7 @@ fn session_store_creates_parent_directories_as_needed() {
 
     store.write(&record).unwrap();
 
-    assert!(store.session_path(record.id).exists());
+    assert!(store.session_path(record.id()).exists());
 }
 
 #[cfg(unix)]
@@ -356,7 +354,7 @@ fn session_store_repairs_private_unix_permissions() {
 
     store.write(&record).unwrap();
 
-    let path = store.session_path(record.id);
+    let path = store.session_path(record.id());
     let project_dir = path.parent().unwrap();
     assert_eq!(
         fs::metadata(project_dir).unwrap().permissions().mode() & 0o7777,
@@ -369,19 +367,19 @@ fn session_store_repairs_private_unix_permissions() {
 
     fs::set_permissions(project_dir, fs::Permissions::from_mode(0o4700)).unwrap();
     fs::set_permissions(
-        store.session_path(record.id),
+        store.session_path(record.id()),
         fs::Permissions::from_mode(0o4600),
     )
     .unwrap();
 
-    store.read(record.id).unwrap();
+    store.read(record.id()).unwrap();
 
     assert_eq!(
         fs::metadata(project_dir).unwrap().permissions().mode() & 0o7777,
         0o700
     );
     assert_eq!(
-        fs::metadata(store.session_path(record.id))
+        fs::metadata(store.session_path(record.id()))
             .unwrap()
             .permissions()
             .mode()
@@ -430,12 +428,12 @@ fn read_rejects_symlinked_session_files_without_repairing_the_target() {
     let target = dir.path().join("target.json");
     fs::write(&target, serde_json::to_string_pretty(&record).unwrap()).unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
-    let path = store.session_path(record.id);
+    let path = store.session_path(record.id());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     symlink(&target, &path).unwrap();
 
     assert!(matches!(
-        store.read(record.id),
+        store.read(record.id()),
         Err(SessionStoreError::Io(_))
     ));
     assert_eq!(
@@ -455,13 +453,13 @@ fn latest_rejects_symlinked_project_directories_without_repairing_the_target() {
     let target = dir.path().join("target");
     fs::create_dir(&target).unwrap();
     fs::write(
-        target.join(format!("{}.json", record.id)),
+        target.join(format!("{}.json", record.id())),
         serde_json::to_string_pretty(&record).unwrap(),
     )
     .unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
     let project_dir = store
-        .session_path(record.id)
+        .session_path(record.id())
         .parent()
         .unwrap()
         .to_path_buf();
@@ -486,7 +484,7 @@ fn latest_rejects_symlinked_session_files_without_repairing_the_target() {
     let target = dir.path().join("target.json");
     fs::write(&target, serde_json::to_string_pretty(&record).unwrap()).unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
-    let path = store.session_path(record.id);
+    let path = store.session_path(record.id());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
     symlink(&target, path).unwrap();
@@ -508,7 +506,7 @@ fn write_rejects_existing_symlinked_session_files() {
     let record = session_record(Utc::now());
     let target = dir.path().join("target.json");
     fs::write(&target, "original").unwrap();
-    let path = store.session_path(record.id);
+    let path = store.session_path(record.id());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     symlink(&target, &path).unwrap();
 
@@ -541,12 +539,12 @@ fn write_replaces_records_without_leaving_temporary_files() {
     store.write(&record).unwrap();
     store.write(&replacement).unwrap();
 
-    assert_eq!(store.read(record.id).unwrap(), replacement);
-    let entries = std::fs::read_dir(store.session_path(record.id).parent().unwrap())
+    assert_eq!(store.read(record.id()).unwrap(), replacement);
+    let entries = std::fs::read_dir(store.session_path(record.id()).parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(entries, vec![format!("{}.json", record.id)]);
+    assert_eq!(entries, vec![format!("{}.json", record.id())]);
 }
 
 #[test]
@@ -554,7 +552,7 @@ fn write_removes_staged_file_when_persist_fails_before_commit() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let record = session_record(Utc::now());
-    let path = store.session_path(record.id);
+    let path = store.session_path(record.id());
     fs::create_dir_all(&path).unwrap();
 
     assert!(matches!(
@@ -566,7 +564,7 @@ fn write_removes_staged_file_when_persist_fails_before_commit() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(entries, vec![format!("{}.json", record.id)]);
+    assert_eq!(entries, vec![format!("{}.json", record.id())]);
 }
 
 #[test]
@@ -601,12 +599,12 @@ fn write_keeps_existing_record_when_validation_fails_before_commit() {
         Err(SessionStoreError::Validation(_))
     ));
 
-    assert_eq!(store.read(record.id).unwrap(), record);
-    let entries = fs::read_dir(store.session_path(record.id).parent().unwrap())
+    assert_eq!(store.read(record.id()).unwrap(), record);
+    let entries = fs::read_dir(store.session_path(record.id()).parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(entries, vec![format!("{}.json", record.id)]);
+    assert_eq!(entries, vec![format!("{}.json", record.id())]);
 }
 
 #[test]
@@ -652,17 +650,16 @@ fn read_rejects_streaming_assistant_turns_in_stored_records() {
     session.start_assistant_turn();
     session.append_response_text("partial");
     let record = SessionRecord {
-        id: session.id(),
         branch: Some("feat/session-storage".to_string()),
         created_at: Utc::now() - Duration::seconds(5),
         updated_at: Utc::now(),
         session,
     };
-    let path = store.session_path(record.id);
+    let path = store.session_path(record.id());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_string_pretty(&record).unwrap()).unwrap();
 
-    let err = store.read(record.id).unwrap_err();
+    let err = store.read(record.id()).unwrap_err();
 
     assert!(matches!(err, SessionStoreError::Validation(_)));
 }
@@ -677,7 +674,6 @@ fn write_accepts_streaming_assistant_turn_with_a_tool_checkpoint() {
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
         .unwrap();
     let record = SessionRecord {
-        id: session.id(),
         branch: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
@@ -685,7 +681,7 @@ fn write_accepts_streaming_assistant_turn_with_a_tool_checkpoint() {
     };
 
     store.write(&record).unwrap();
-    assert_eq!(store.read(record.id).unwrap(), record);
+    assert_eq!(store.read(record.id()).unwrap(), record);
 }
 
 #[test]
@@ -715,7 +711,6 @@ fn write_rejects_multiple_pending_user_turns() {
         ..Session::default()
     };
     let record = SessionRecord {
-        id: session.id(),
         branch: Some("feat/session-storage".to_string()),
         created_at: now - Duration::seconds(5),
         updated_at: now,
@@ -780,7 +775,6 @@ fn children_skips_unreadable_siblings_and_keeps_valid_records() {
     let now = Utc::now();
     let session = delegated_session(parent);
     let child = SessionRecord {
-        id: session.id(),
         branch: None,
         created_at: now,
         updated_at: now,
@@ -819,7 +813,6 @@ fn children_are_isolated_per_root_and_unaffected_by_other_roots_children() {
 
     let session_a = delegated_session(root_a);
     let child_a = SessionRecord {
-        id: session_a.id(),
         branch: None,
         created_at: now,
         updated_at: now,
@@ -829,7 +822,6 @@ fn children_are_isolated_per_root_and_unaffected_by_other_roots_children() {
 
     let session_b = delegated_session(root_b);
     let child_b = SessionRecord {
-        id: session_b.id(),
         branch: None,
         created_at: now,
         updated_at: now,

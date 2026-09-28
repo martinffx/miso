@@ -23,7 +23,7 @@ async fn resumed_startup_emits_initial_session_snapshot() {
     let session = finalized_session("saved", "history");
     let record = stored_record(session.clone(), Utc::now());
     store.write(&record).unwrap();
-    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id));
+    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -52,7 +52,7 @@ async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
     let (session, turn_id) = materializing_session(&["first", "second"]);
     let record = stored_record(session, Utc::now());
     store.write(&record).unwrap();
-    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id));
+    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
@@ -133,7 +133,7 @@ async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
     session.create_pending_user_turn(UserMessage::new("saved"));
     let record = stored_record(session, Utc::now());
     store.write(&record).unwrap();
-    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id));
+    let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));
 
     let handle = tokio::spawn(agent_task(
         cmd_rx,
