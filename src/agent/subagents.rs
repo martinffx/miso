@@ -216,6 +216,49 @@ fn unknown() -> AgentError {
     AgentError::Other("unknown child or child belongs to another Session".into())
 }
 
+/// The coordinator loop's shutdown progress. `Draining` waits for active
+/// children to finish before accepting new spawns again; `Closing` is a
+/// draining that must not bounce back to `Active` once children finish, but
+/// break the loop instead. `Closing` without `Draining` first is not a state
+/// this type can express — matching the fact that a drain is always
+/// requested at the same time a close is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum CoordinatorLifecycle {
+    #[default]
+    Active,
+    Draining,
+    Closing,
+}
+
+impl CoordinatorLifecycle {
+    fn is_draining(self) -> bool {
+        !matches!(self, CoordinatorLifecycle::Active)
+    }
+
+    fn is_closing(self) -> bool {
+        matches!(self, CoordinatorLifecycle::Closing)
+    }
+
+    /// Requests a drain; `close` additionally requests a close. Closing is
+    /// sticky: once requested, a later drain-only request cannot downgrade
+    /// it back to a plain drain.
+    fn request_drain(&mut self, close: bool) {
+        *self = if close || self.is_closing() {
+            CoordinatorLifecycle::Closing
+        } else {
+            CoordinatorLifecycle::Draining
+        };
+    }
+
+    /// Clears a spent drain now that no children remain active. A pending
+    /// close is never cleared this way — the coordinator loop breaks instead.
+    fn clear_drain(&mut self) {
+        if *self == CoordinatorLifecycle::Draining {
+            *self = CoordinatorLifecycle::Active;
+        }
+    }
+}
+
 async fn coordinate<P, F, Fut>(
     config: CoordinatorConfig,
     resolve: Arc<F>,
@@ -235,18 +278,17 @@ async fn coordinate<P, F, Fut>(
     // in flight, so it goes through spawn_blocking and rejoins via this JoinSet.
     let mut stop_lookups =
         JoinSet::<(Uuid, Reply<StopStatus>, Result<StopStatus, AgentError>)>::new();
-    let mut draining = false;
-    let mut closing = false;
+    let mut lifecycle = CoordinatorLifecycle::Active;
     let mut waiters = Vec::<Reply<()>>::new();
     loop {
-        if draining && active.is_empty() {
+        if lifecycle.is_draining() && active.is_empty() {
             for reply in waiters.drain(..) {
                 let _ = reply.send(Ok(()));
             }
-            if closing {
+            if lifecycle.is_closing() {
                 break;
             }
-            draining = false;
+            lifecycle.clear_drain();
         }
         tokio::select! {
             biased;
@@ -269,9 +311,9 @@ async fn coordinate<P, F, Fut>(
                 }
                 let _ = reply.send(outcome);
             }
-            request = requests.recv(), if !closing => match request {
+            request = requests.recv(), if !lifecycle.is_closing() => match request {
                 Some(Request::Spawn(request, context, reply)) => {
-                    if draining {
+                    if lifecycle.is_draining() {
                         let _ = reply.send(Err(closed()));
                         continue;
                     }
@@ -356,11 +398,11 @@ async fn coordinate<P, F, Fut>(
                     let _ = reply.send(result);
                 }
                 Some(Request::Drain { close, reply }) => {
-                    draining = true; closing |= close;
+                    lifecycle.request_drain(close);
                     if let Some(reply) = reply { waiters.push(reply); }
                     for commands in active.values() { let _ = commands.send(Command::Cancel); }
                 }
-                None => { draining = true; closing = true; for commands in active.values() { let _ = commands.send(Command::Cancel); } }
+                None => { lifecycle.request_drain(true); for commands in active.values() { let _ = commands.send(Command::Cancel); } }
             }
         }
     }

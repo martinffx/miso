@@ -154,6 +154,28 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
     }
 }
 
+/// The composer's picker state: closed, showing a non-file picker (commands,
+/// agents, help), or showing the file-reference picker. `Active` and `File`
+/// are mutually exclusive, and only `File` reacts to backspace/typed
+/// characters as picker-query edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PickerState {
+    #[default]
+    Inactive,
+    Active,
+    File,
+}
+
+impl PickerState {
+    fn is_open(self) -> bool {
+        self != PickerState::Inactive
+    }
+
+    fn is_file(self) -> bool {
+        self == PickerState::File
+    }
+}
+
 pub struct Composer {
     limit_error: bool,
     plain_text: bool,
@@ -162,8 +184,7 @@ pub struct Composer {
     component: TextArea<'static>,
     theme: UiTheme,
     line_count: usize,
-    picker_active: bool,
-    file_picker_active: bool,
+    picker: PickerState,
     cursor_column_hint: Option<usize>,
     cursor_index_hint: Option<usize>,
 }
@@ -284,8 +305,7 @@ impl Composer {
             component: Self::textarea(theme.clone()),
             theme,
             line_count: 1,
-            picker_active: false,
-            file_picker_active: false,
+            picker: PickerState::Inactive,
             cursor_column_hint: Some(0),
             cursor_index_hint: Some(0),
         }
@@ -816,20 +836,17 @@ impl Component for Composer {
         }
 
         if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE) {
-            self.picker_active = true;
-            self.file_picker_active = false;
+            self.picker = PickerState::Active;
             return CmdResult::Changed(self.state());
         }
 
         if cmd == Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE) {
-            self.picker_active = true;
-            self.file_picker_active = true;
+            self.picker = PickerState::File;
             return CmdResult::Changed(self.state());
         }
 
         if cmd == Cmd::Custom(COMPOSER_CMD_PICKER_INACTIVE) {
-            self.picker_active = false;
-            self.file_picker_active = false;
+            self.picker = PickerState::Inactive;
             return CmdResult::Changed(self.state());
         }
 
@@ -864,7 +881,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             self.update_cursor_hint_after_paste(&previous_text, &sanitized);
             self.line_count =
                 Self::line_count_from_state(self.state()).unwrap_or(self.line_count());
-            if self.file_picker_active {
+            if self.picker.is_file() {
                 return Some(UiMsg::FilePickerPaste {
                     text: sanitized,
                     line_count: self.line_count(),
@@ -874,7 +891,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         }
 
         let key = ev.as_keyboard()?;
-        if !self.picker_active
+        if !self.picker.is_open()
             && self.current_text().is_empty()
             && key.code == Key::Down
             && key.modifiers.is_empty()
@@ -891,7 +908,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         {
             return Some(UiMsg::Redraw);
         }
-        if self.picker_active {
+        if self.picker.is_open() {
             let is_modified_enter = matches!(key.code, Key::Enter)
                 && key
                     .modifiers
@@ -904,7 +921,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                 return self.changed_msg(result);
             }
 
-            if self.file_picker_active {
+            if self.picker.is_file() {
                 match key {
                     KeyEvent {
                         code: Key::Backspace,

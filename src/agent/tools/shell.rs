@@ -1,6 +1,8 @@
 #[cfg(test)]
 use crate::agent::shell::DEFAULT_TIMEOUT_MS;
-use crate::agent::shell::{ShellErrorCode, ShellInput, ShellOutputChunk, ShellResult};
+use crate::agent::shell::{
+    ShellErrorCode, ShellInput, ShellOutputChunk, ShellParseError, ShellResult,
+};
 use crate::agent::shell::{
     authority_path_display, parse_shell_input_with_limits, shell_tool_definition_with_limits,
 };
@@ -63,12 +65,7 @@ impl Tool for ShellTool {
         mut context: ToolContext,
     ) -> Result<ToolOutput, ToolError> {
         let input = parse_shell_input_with_limits(&arguments.to_string(), &self.limits).map_err(
-            |result| match result {
-                ShellResult::Error { code, message } => {
-                    ToolError::failure(code.to_string(), message)
-                }
-                _ => unreachable!("parser returns only argument errors"),
-            },
+            |ShellParseError { code, message }| ToolError::failure(code.to_string(), message),
         )?;
         let mut gate = GateRequest::new(json!(input));
         gate.approval = Some(ToolApproval {

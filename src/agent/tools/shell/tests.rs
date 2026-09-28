@@ -131,24 +131,24 @@ fn configured_live_output_bounds_utf8_and_lines() {
 fn shell_input_requires_a_command_and_constrains_timeout() {
     assert_eq!(
         parse_shell_input("{}"),
-        Err(ShellResult::error(
-            ShellErrorCode::InvalidArguments,
-            "missing required field: command"
-        ))
+        Err(ShellParseError {
+            code: ShellErrorCode::InvalidArguments,
+            message: "missing required field: command".into(),
+        })
     );
     assert_eq!(
         parse_shell_input(r#"{"command":"pwd","timeout_ms":0}"#),
-        Err(ShellResult::error(
-            ShellErrorCode::InvalidArguments,
-            "timeout_ms must be between 1 and 600000"
-        ))
+        Err(ShellParseError {
+            code: ShellErrorCode::InvalidArguments,
+            message: "timeout_ms must be between 1 and 600000".into(),
+        })
     );
     assert_eq!(
         parse_shell_input(&format!(r#"{{"command":"{}"}}"#, "x".repeat(4097))),
-        Err(ShellResult::error(
-            ShellErrorCode::InvalidArguments,
-            "command must be at most 4096 bytes"
-        ))
+        Err(ShellParseError {
+            code: ShellErrorCode::InvalidArguments,
+            message: "command must be at most 4096 bytes".into(),
+        })
     );
     assert_eq!(
         parse_shell_input(r#"{"command":"pwd"}"#),
@@ -174,10 +174,10 @@ fn shell_input_strips_disallowed_control_characters() {
 fn shell_input_rejects_unknown_arguments() {
     assert_eq!(
         parse_shell_input(r#"{"command":"pwd","cwd":"/tmp"}"#),
-        Err(ShellResult::error(
-            ShellErrorCode::InvalidArguments,
-            "arguments must be a JSON object"
-        ))
+        Err(ShellParseError {
+            code: ShellErrorCode::InvalidArguments,
+            message: "arguments must be a JSON object".into(),
+        })
     );
 }
 

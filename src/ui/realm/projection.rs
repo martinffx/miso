@@ -124,8 +124,19 @@ pub(crate) struct RenderedPreLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProjectedAssistantBlock {
     block: RenderBlock,
-    stable_while_streaming: bool,
-    response_text: Option<String>,
+    streaming: AssistantBlockStreaming,
+}
+
+/// How a projected assistant block behaves while its turn is still
+/// streaming. `Answer` (streamed model prose) carries its own text alongside
+/// the rendered block so the stable-prefix logic can measure completed lines
+/// directly, and is never judged by `stable_while_streaming` — only one of
+/// the two ever applied, so folding them into one field per variant removes
+/// the possibility of setting both (or neither).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AssistantBlockStreaming {
+    Answer { response_text: String },
+    ItemCard { stable_while_streaming: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -322,8 +333,7 @@ fn flush_response_buffer(blocks: &mut Vec<ProjectedAssistantBlock>, response_buf
                 text: response_text.clone(),
             })],
         }),
-        stable_while_streaming: false,
-        response_text: Some(response_text),
+        streaming: AssistantBlockStreaming::Answer { response_text },
     });
 }
 
@@ -367,21 +377,23 @@ fn project_assistant_item_block(
                     badge: None,
                     body: Vec::new(),
                 }),
-                stable_while_streaming: !state.empty_response_before
-                    && thinking.status == ReasoningItemStatus::Completed,
-                response_text: None,
+                streaming: AssistantBlockStreaming::ItemCard {
+                    stable_while_streaming: !state.empty_response_before
+                        && thinking.status == ReasoningItemStatus::Completed,
+                },
             })
         }
         Item::Tool(tool) => {
             if tool.name == "skill" {
                 return Some(ProjectedAssistantBlock {
                     block: RenderBlock::ItemCard(skill_receipt(tool)),
-                    stable_while_streaming: !state.empty_response_before
-                        && matches!(
-                            tool.status,
-                            ToolItemStatus::Completed | ToolItemStatus::Failed
-                        ),
-                    response_text: None,
+                    streaming: AssistantBlockStreaming::ItemCard {
+                        stable_while_streaming: !state.empty_response_before
+                            && matches!(
+                                tool.status,
+                                ToolItemStatus::Completed | ToolItemStatus::Failed
+                            ),
+                    },
                 });
             }
             let mut kind = ItemKind::from_tool_name(&tool.name);
@@ -465,12 +477,13 @@ fn project_assistant_item_block(
                     badge: Some(BadgeRender::from_status(tool.status)),
                     body,
                 }),
-                stable_while_streaming: !state.empty_response_before
-                    && matches!(
-                        tool.status,
-                        ToolItemStatus::Completed | ToolItemStatus::Failed
-                    ),
-                response_text: None,
+                streaming: AssistantBlockStreaming::ItemCard {
+                    stable_while_streaming: !state.empty_response_before
+                        && matches!(
+                            tool.status,
+                            ToolItemStatus::Completed | ToolItemStatus::Failed
+                        ),
+                },
             })
         }
     }
@@ -1223,11 +1236,7 @@ pub(crate) fn render_session_content(
                     thinking_tick,
                     live_shell_output,
                 ) {
-                    let ProjectedAssistantBlock {
-                        block,
-                        stable_while_streaming,
-                        response_text,
-                    } = projected;
+                    let ProjectedAssistantBlock { block, streaming } = projected;
 
                     let lines = render_blocks_to_lines(
                         &RenderedBlocks {
@@ -1257,8 +1266,9 @@ pub(crate) fn render_session_content(
                             };
                             push_rendered_lines(&mut rendered, lines, stable_until);
                         }
-                        TurnStatus::Streaming | TurnStatus::AwaitingToolResponse => {
-                            if let Some(response_text) = response_text {
+                        TurnStatus::Streaming | TurnStatus::AwaitingToolResponse => match streaming
+                        {
+                            AssistantBlockStreaming::Answer { response_text } => {
                                 if response_text.is_empty() {
                                     stable_prefix_open = false;
                                     continue;
@@ -1289,19 +1299,22 @@ pub(crate) fn render_session_content(
                                 turn_started = true;
                                 continue;
                             }
-
-                            if !stable_while_streaming {
-                                stable_prefix_open = false;
-                                push_rendered_lines(&mut rendered, lines, None);
-                            } else {
-                                let stable_until = if stable_prefix_open {
-                                    Some(rendered.lines.len() + lines.len())
+                            AssistantBlockStreaming::ItemCard {
+                                stable_while_streaming,
+                            } => {
+                                if !stable_while_streaming {
+                                    stable_prefix_open = false;
+                                    push_rendered_lines(&mut rendered, lines, None);
                                 } else {
-                                    None
-                                };
-                                push_rendered_lines(&mut rendered, lines, stable_until);
+                                    let stable_until = if stable_prefix_open {
+                                        Some(rendered.lines.len() + lines.len())
+                                    } else {
+                                        None
+                                    };
+                                    push_rendered_lines(&mut rendered, lines, stable_until);
+                                }
                             }
-                        }
+                        },
                     }
 
                     turn_started = true;

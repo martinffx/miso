@@ -102,8 +102,7 @@ impl MaterializationCoordinator {
                                     sequence,
                                     item_id,
                                     token,
-                                    name: "skill",
-                                    normalized_path: None,
+                                    kind: PendingLoadKind::Skill,
                                     input: value.to_string(),
                                 },
                             );
@@ -172,8 +171,9 @@ impl MaterializationCoordinator {
                                 sequence,
                                 item_id,
                                 token: reference.token,
-                                name: "read",
-                                normalized_path: Some(reference.normalized_path),
+                                kind: PendingLoadKind::Read {
+                                    normalized_path: reference.normalized_path,
+                                },
                                 input,
                             },
                         );
@@ -219,7 +219,7 @@ impl MaterializationCoordinator {
                         sequence: pending.sequence,
                         failure: ProtocolFailure {
                             token: pending.token,
-                            reason: failure_reason(pending.name, ""),
+                            reason: failure_reason(pending.kind.label(), ""),
                         },
                     });
                 }
@@ -229,7 +229,10 @@ impl MaterializationCoordinator {
                 sequence: pending.sequence,
                 failure: ProtocolFailure {
                     token: pending.token,
-                    reason: failure_reason(pending.name, result.code.as_deref().unwrap_or("")),
+                    reason: failure_reason(
+                        pending.kind.label(),
+                        result.code.as_deref().unwrap_or(""),
+                    ),
                 },
             }),
         }
@@ -275,8 +278,9 @@ impl MaterializationCoordinator {
         let snapshots = std::mem::take(&mut self.settled)
             .into_iter()
             .map(|read| {
-                if let Some(path) = read.pending.normalized_path {
-                    self.stored_paths.insert(path);
+                let label = read.pending.kind.label();
+                if let PendingLoadKind::Read { normalized_path } = read.pending.kind {
+                    self.stored_paths.insert(normalized_path);
                 }
                 ToolItem {
                     format: crate::agent::types::ToolRecordFormat::V1,
@@ -287,10 +291,10 @@ impl MaterializationCoordinator {
                     provider_item_id: None,
                     call_id: Some(format!(
                         "call_miso_{}_{}",
-                        read.pending.name,
+                        label,
                         read.pending.item_id.simple()
                     )),
-                    name: read.pending.name.to_string(),
+                    name: label.to_string(),
                     status: ToolItemStatus::Completed,
                     input: read.pending.input,
                     output: Some(crate::tool::ToolResult::from_execution(
@@ -304,12 +308,30 @@ impl MaterializationCoordinator {
     }
 }
 
+/// What a pending materialization load resolves to. A `/skill` invocation has
+/// no path; a `@path` file read always resolved one when it was queued, so
+/// carrying it on the `Read` variant removes the "is this a read and does it
+/// have a path" pair of checks the loose `name` + `Option<normalized_path>`
+/// representation needed at every use site.
+enum PendingLoadKind {
+    Skill,
+    Read { normalized_path: String },
+}
+
+impl PendingLoadKind {
+    fn label(&self) -> &'static str {
+        match self {
+            PendingLoadKind::Skill => "skill",
+            PendingLoadKind::Read { .. } => "read",
+        }
+    }
+}
+
 struct PendingLoad {
     sequence: usize,
     item_id: ItemId,
     token: String,
-    name: &'static str,
-    normalized_path: Option<String>,
+    kind: PendingLoadKind,
     input: String,
 }
 

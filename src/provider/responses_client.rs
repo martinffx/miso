@@ -4,7 +4,7 @@ use crate::provider::types::{ProviderError, ProviderEvent, ProviderReasoningItem
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use reqwest::{Response, StatusCode};
 use reqwest_middleware::ClientWithMiddleware;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -424,108 +424,272 @@ pub(crate) fn parse_sse_message(frame: &str) -> Option<SseMessage> {
     })
 }
 
+/// A single Responses stream event, discriminated by the `type` field every
+/// message carries. This replaces manually chasing `Value::get`/
+/// `Value::pointer` chains keyed by a string re-matched at every call site
+/// with one serde pass into optional, named fields; a field that's actually
+/// required for a given event (e.g. `delta` on `response.reasoning.delta`)
+/// is still enforced explicitly below via `required_field`/
+/// `required_non_empty_field`, so the "missing X"/"empty X" errors callers
+/// depend on are unchanged.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+enum ResponseStreamEvent {
+    #[serde(rename = "response.output_text.delta")]
+    OutputTextDelta { delta: Option<String> },
+    #[serde(rename = "response.reasoning_summary_text.delta")]
+    ReasoningSummaryTextDelta {
+        item_id: Option<String>,
+        output_index: Option<u64>,
+        summary_index: Option<u64>,
+        delta: Option<String>,
+    },
+    #[serde(rename = "response.reasoning.delta")]
+    ReasoningDelta {
+        item_id: Option<String>,
+        delta: Option<String>,
+    },
+    #[serde(rename = "response.reasoning_summary_text.done")]
+    ReasoningSummaryTextDone {
+        item_id: Option<String>,
+        output_index: Option<u64>,
+        summary_index: Option<u64>,
+        text: Option<String>,
+        delta: Option<String>,
+    },
+    #[serde(rename = "response.output_item.added")]
+    OutputItemAdded { item: Option<Value> },
+    #[serde(rename = "response.output_item.done")]
+    OutputItemDone { item: Option<Value> },
+    #[serde(rename = "response.function_call_arguments.delta")]
+    FunctionCallArgumentsDelta {
+        item_id: Option<String>,
+        delta: Option<String>,
+    },
+    #[serde(rename = "response.function_call_arguments.done")]
+    FunctionCallArgumentsDone {
+        item_id: Option<String>,
+        arguments: Option<String>,
+    },
+    #[serde(rename = "response.content_part.delta")]
+    ContentPartDelta {
+        // The wire shape of `delta` here is genuinely polymorphic across
+        // backends (a bare string, or `{"text": ...}`), so it's kept as a
+        // `Value` and picked apart by `extract_content_part_delta` rather
+        // than forced into one Rust shape.
+        #[serde(default)]
+        delta: Value,
+        #[serde(default)]
+        part: Value,
+    },
+    #[serde(rename = "response.completed")]
+    Completed {},
+    // `response.done`/`response.failed`/`response.incomplete` share the same
+    // outcome shape (status/error/incomplete_details, sometimes nested under
+    // a `response` object, sometimes flat) - see `ResponseOutcomePayload`.
+    #[serde(rename = "response.done")]
+    Done(ResponseOutcomePayload),
+    #[serde(rename = "response.failed")]
+    Failed(ResponseOutcomePayload),
+    #[serde(rename = "response.incomplete")]
+    Incomplete(ResponseOutcomePayload),
+    /// Any event type this client doesn't act on.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The outcome payload shared by `response.done`, `response.failed` and
+/// `response.incomplete`. Some backends nest it under a `response` object
+/// (matching the non-streaming Responses API shape); others put it at the
+/// top level of the event itself. Both are accepted, nested taking priority,
+/// matching the `/response/x` `.or_else` `/x` pointer fallbacks this
+/// replaces - previously duplicated once for the top-level `"response.failed"`/
+/// `"response.incomplete"` event kinds and again inside the `"response.done"`
+/// handler.
+#[derive(Debug, Deserialize, Default)]
+struct ResponseOutcomePayload {
+    #[serde(default)]
+    response: Option<ResponseEnvelope>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    error: Option<ResponseErrorDetails>,
+    #[serde(default)]
+    incomplete_details: Option<ResponseIncompleteDetails>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ResponseEnvelope {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    error: Option<ResponseErrorDetails>,
+    #[serde(default)]
+    incomplete_details: Option<ResponseIncompleteDetails>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ResponseErrorDetails {
+    message: Option<String>,
+    code: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ResponseIncompleteDetails {
+    reason: Option<String>,
+}
+
+impl ResponseOutcomePayload {
+    fn status(&self) -> Option<&str> {
+        self.response
+            .as_ref()
+            .and_then(|response| response.status.as_deref())
+            .or(self.status.as_deref())
+    }
+
+    fn error(&self) -> Option<&ResponseErrorDetails> {
+        self.response
+            .as_ref()
+            .and_then(|response| response.error.as_ref())
+            .or(self.error.as_ref())
+    }
+
+    fn incomplete_reason(&self) -> Option<&str> {
+        self.response
+            .as_ref()
+            .and_then(|response| response.incomplete_details.as_ref())
+            .and_then(|details| details.reason.as_deref())
+            .or_else(|| {
+                self.incomplete_details
+                    .as_ref()
+                    .and_then(|details| details.reason.as_deref())
+            })
+    }
+}
+
+fn provider_event_for_failure(payload: &ResponseOutcomePayload) -> ProviderEvent {
+    let error = payload.error();
+    let message = error
+        .and_then(|error| error.message.as_deref())
+        .unwrap_or("Responses request failed")
+        .to_string();
+    let error_code = error.and_then(|error| error.code.clone());
+
+    ProviderEvent::Error(ProviderError::Api {
+        message,
+        status_code: None,
+        error_code,
+    })
+}
+
+fn provider_event_for_incomplete(
+    provider_label: &str,
+    payload: &ResponseOutcomePayload,
+) -> ProviderEvent {
+    let reason = payload.incomplete_reason().unwrap_or("unknown");
+    match reason {
+        "max_output_tokens" | "max_tokens" => ProviderEvent::Done {
+            stop_reason: StopReason::Length,
+        },
+        _ => ProviderEvent::Error(ProviderError::Api {
+            message: format!("{provider_label} Responses request incomplete: {reason}"),
+            status_code: None,
+            error_code: None,
+        }),
+    }
+}
+
 pub(crate) fn parse_response_event(
     provider_label: &str,
     data: &str,
 ) -> Result<Option<ProviderEvent>, ProviderError> {
-    let payload: Value = serde_json::from_str(data).map_err(|err| {
+    let event: ResponseStreamEvent = serde_json::from_str(data).map_err(|err| {
         ProviderError::Parse(format!("invalid {provider_label} Responses event: {err}"))
     })?;
 
-    let Some(kind) = payload.get("type").and_then(Value::as_str) else {
-        return Err(ProviderError::Parse(format!(
-            "{provider_label} Responses event missing type"
-        )));
-    };
-
-    match kind {
-        "response.output_text.delta" => Ok(payload
-            .get("delta")
-            .and_then(Value::as_str)
-            .map(|delta| ProviderEvent::TextDelta(delta.to_string()))),
-        "response.reasoning_summary_text.delta" => Ok(payload
-            .get("delta")
-            .and_then(Value::as_str)
-            .map(|delta| reasoning_summary_delta_event(&payload, delta))),
-        "response.reasoning.delta" => Ok(Some(ProviderEvent::ReasoningTextDelta {
-            provider_id: payload
-                .get("item_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            delta: required_string(provider_label, &payload, "delta")?,
+    match event {
+        ResponseStreamEvent::OutputTextDelta { delta } => Ok(delta.map(ProviderEvent::TextDelta)),
+        ResponseStreamEvent::ReasoningSummaryTextDelta {
+            item_id,
+            output_index,
+            summary_index,
+            delta,
+        } => Ok(delta.map(|delta| {
+            reasoning_summary_delta_event(item_id.as_deref(), output_index, summary_index, &delta)
         })),
-        "response.reasoning_summary_text.done" => Ok(reasoning_summary_text(&payload)
-            .map(|text| reasoning_summary_delta_event(&payload, text))),
-        "response.output_item.added" => parse_output_item_added(provider_label, &payload),
-        "response.output_item.done" => parse_output_item_done(provider_label, &payload),
-        "response.function_call_arguments.delta" => {
-            Ok(Some(ProviderEvent::ToolCallArgumentsDelta {
-                item_id: required_non_empty_string(provider_label, &payload, "item_id")?,
-                delta: required_string(provider_label, &payload, "delta")?,
+        ResponseStreamEvent::ReasoningDelta { item_id, delta } => {
+            Ok(Some(ProviderEvent::ReasoningTextDelta {
+                provider_id: item_id,
+                delta: required_field(provider_label, "delta", delta)?,
             }))
         }
-        "response.function_call_arguments.done" => Ok(Some(ProviderEvent::ToolCallArgumentsDone {
-            item_id: required_non_empty_string(provider_label, &payload, "item_id")?,
-            arguments: required_string(provider_label, &payload, "arguments")?,
+        ResponseStreamEvent::ReasoningSummaryTextDone {
+            item_id,
+            output_index,
+            summary_index,
+            text,
+            delta,
+        } => Ok(text.or(delta).map(|text| {
+            reasoning_summary_delta_event(item_id.as_deref(), output_index, summary_index, &text)
         })),
-        "response.content_part.delta" => Ok(extract_content_part_delta(&payload)
-            .map(|delta| ProviderEvent::TextDelta(delta.to_string()))),
-        "response.completed" => Ok(Some(ProviderEvent::Done {
+        ResponseStreamEvent::OutputItemAdded { item } => {
+            let item = item.ok_or_else(|| {
+                ProviderError::Parse(format!("{provider_label} Responses event missing item"))
+            })?;
+            parse_output_item_added(provider_label, &item)
+        }
+        ResponseStreamEvent::OutputItemDone { item } => match item {
+            Some(item) => parse_output_item_done(provider_label, &item),
+            None => Ok(None),
+        },
+        ResponseStreamEvent::FunctionCallArgumentsDelta { item_id, delta } => {
+            Ok(Some(ProviderEvent::ToolCallArgumentsDelta {
+                item_id: required_non_empty_field(provider_label, "item_id", item_id)?,
+                delta: required_field(provider_label, "delta", delta)?,
+            }))
+        }
+        ResponseStreamEvent::FunctionCallArgumentsDone { item_id, arguments } => {
+            Ok(Some(ProviderEvent::ToolCallArgumentsDone {
+                item_id: required_non_empty_field(provider_label, "item_id", item_id)?,
+                arguments: required_field(provider_label, "arguments", arguments)?,
+            }))
+        }
+        ResponseStreamEvent::ContentPartDelta { delta, part } => {
+            Ok(extract_content_part_delta(&delta, &part)
+                .map(|delta| ProviderEvent::TextDelta(delta.to_string())))
+        }
+        ResponseStreamEvent::Completed {} => Ok(Some(ProviderEvent::Done {
             stop_reason: StopReason::EndTurn,
         })),
-        "response.done" => parse_response_done(provider_label, &payload),
-        "response.failed" => {
-            let message = payload
-                .pointer("/response/error/message")
-                .and_then(Value::as_str)
-                .or_else(|| payload.pointer("/error/message").and_then(Value::as_str))
-                .unwrap_or("Responses request failed")
-                .to_string();
-            let error_code = payload
-                .pointer("/response/error/code")
-                .and_then(Value::as_str)
-                .or_else(|| payload.pointer("/error/code").and_then(Value::as_str))
-                .map(str::to_string);
-
-            Ok(Some(ProviderEvent::Error(ProviderError::Api {
-                message,
-                status_code: None,
-                error_code,
-            })))
+        ResponseStreamEvent::Done(payload) => {
+            Ok(Some(match payload.status().unwrap_or("completed") {
+                "completed" => ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+                "incomplete" => provider_event_for_incomplete(provider_label, &payload),
+                "failed" => provider_event_for_failure(&payload),
+                _ => return Ok(None),
+            }))
         }
-        "response.incomplete" => {
-            let reason = payload
-                .pointer("/response/incomplete_details/reason")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            match reason {
-                "max_output_tokens" | "max_tokens" => Ok(Some(ProviderEvent::Done {
-                    stop_reason: StopReason::Length,
-                })),
-                _ => Ok(Some(ProviderEvent::Error(ProviderError::Api {
-                    message: format!("{provider_label} Responses request incomplete: {reason}"),
-                    status_code: None,
-                    error_code: None,
-                }))),
-            }
-        }
-        _ => Ok(None),
+        ResponseStreamEvent::Failed(payload) => Ok(Some(provider_event_for_failure(&payload))),
+        ResponseStreamEvent::Incomplete(payload) => Ok(Some(provider_event_for_incomplete(
+            provider_label,
+            &payload,
+        ))),
+        ResponseStreamEvent::Unknown => Ok(None),
     }
 }
 
-fn reasoning_summary_delta_event(payload: &Value, delta: &str) -> ProviderEvent {
-    let item_id = payload
-        .get("item_id")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let output_index = payload.get("output_index").and_then(|value| value.as_u64());
-    let summary_index = payload
-        .get("summary_index")
-        .and_then(|value| value.as_u64());
+fn reasoning_summary_delta_event(
+    item_id: Option<&str>,
+    output_index: Option<u64>,
+    summary_index: Option<u64>,
+    delta: &str,
+) -> ProviderEvent {
     let text_preview = error_body_preview(delta).unwrap_or_default();
 
     tracing::trace!(
-        item_id = item_id,
+        item_id = item_id.unwrap_or(""),
         output_index = output_index,
         summary_index = summary_index,
         text_preview = text_preview,
@@ -533,29 +697,38 @@ fn reasoning_summary_delta_event(payload: &Value, delta: &str) -> ProviderEvent 
     );
 
     ProviderEvent::ReasoningSummaryDelta {
-        provider_id: payload
-            .get("item_id")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        provider_id: item_id.map(str::to_string),
         delta: delta.to_string(),
     }
 }
 
-fn reasoning_summary_text(payload: &Value) -> Option<&str> {
-    payload
-        .get("text")
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("delta").and_then(Value::as_str))
+fn required_field(
+    provider_label: &str,
+    field: &str,
+    value: Option<String>,
+) -> Result<String, ProviderError> {
+    value.ok_or_else(|| {
+        ProviderError::Parse(format!("{provider_label} Responses event missing {field}"))
+    })
+}
+
+fn required_non_empty_field(
+    provider_label: &str,
+    field: &str,
+    value: Option<String>,
+) -> Result<String, ProviderError> {
+    let value = required_field(provider_label, field, value)?;
+    (!value.is_empty()).then_some(value).ok_or_else(|| {
+        ProviderError::Parse(format!(
+            "{provider_label} Responses event has empty {field}"
+        ))
+    })
 }
 
 fn parse_output_item_added(
     provider_label: &str,
-    payload: &Value,
+    item: &Value,
 ) -> Result<Option<ProviderEvent>, ProviderError> {
-    let item = payload.get("item").ok_or_else(|| {
-        ProviderError::Parse(format!("{provider_label} Responses event missing item"))
-    })?;
-
     match item.get("type").and_then(Value::as_str) {
         Some("reasoning") => Ok(Some(ProviderEvent::ReasoningStarted {
             provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
@@ -599,12 +772,8 @@ fn required_non_empty_string(
 
 fn parse_output_item_done(
     provider_label: &str,
-    payload: &Value,
+    item: &Value,
 ) -> Result<Option<ProviderEvent>, ProviderError> {
-    let Some(item) = payload.get("item") else {
-        return Ok(None);
-    };
-
     match item.get("type").and_then(Value::as_str) {
         Some("reasoning") => Ok(Some(ProviderEvent::ReasoningDone(ProviderReasoningItem {
             provider_id: item.get("id").and_then(Value::as_str).map(str::to_string),
@@ -645,70 +814,12 @@ fn parse_output_item_done(
     }
 }
 
-fn extract_content_part_delta(payload: &Value) -> Option<&str> {
-    payload
-        .pointer("/delta/text")
+fn extract_content_part_delta<'a>(delta: &'a Value, part: &'a Value) -> Option<&'a str> {
+    delta
+        .pointer("/text")
         .and_then(Value::as_str)
-        .or_else(|| payload.pointer("/part/text").and_then(Value::as_str))
-        .or_else(|| payload.get("delta").and_then(Value::as_str))
-}
-
-fn parse_response_done(
-    provider_label: &str,
-    payload: &Value,
-) -> Result<Option<ProviderEvent>, ProviderError> {
-    let status = payload
-        .pointer("/response/status")
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("status").and_then(Value::as_str))
-        .unwrap_or("completed");
-
-    match status {
-        "completed" => Ok(Some(ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn,
-        })),
-        "incomplete" => {
-            let reason = payload
-                .pointer("/response/incomplete_details/reason")
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    payload
-                        .pointer("/incomplete_details/reason")
-                        .and_then(Value::as_str)
-                })
-                .unwrap_or("unknown");
-            match reason {
-                "max_output_tokens" | "max_tokens" => Ok(Some(ProviderEvent::Done {
-                    stop_reason: StopReason::Length,
-                })),
-                _ => Ok(Some(ProviderEvent::Error(ProviderError::Api {
-                    message: format!("{provider_label} Responses request incomplete: {reason}"),
-                    status_code: None,
-                    error_code: None,
-                }))),
-            }
-        }
-        "failed" => {
-            let message = payload
-                .pointer("/response/error/message")
-                .and_then(Value::as_str)
-                .or_else(|| payload.pointer("/error/message").and_then(Value::as_str))
-                .unwrap_or("Responses request failed")
-                .to_string();
-            let error_code = payload
-                .pointer("/response/error/code")
-                .and_then(Value::as_str)
-                .or_else(|| payload.pointer("/error/code").and_then(Value::as_str))
-                .map(str::to_string);
-
-            Ok(Some(ProviderEvent::Error(ProviderError::Api {
-                message,
-                status_code: None,
-                error_code,
-            })))
-        }
-        _ => Ok(None),
-    }
+        .or_else(|| part.pointer("/text").and_then(Value::as_str))
+        .or_else(|| delta.as_str())
 }
 
 pub(crate) fn non_success_error(
