@@ -6,12 +6,12 @@ mod common;
 mod file_refs_and_skills;
 #[path = "agent_loop/materialization.rs"]
 mod materialization;
+#[path = "agent_loop/new_session.rs"]
+mod new_session;
 #[path = "agent_loop/persistence.rs"]
 mod persistence;
 #[path = "agent_loop/questions.rs"]
 mod questions;
-#[path = "agent_loop/session_switch.rs"]
-mod session_switch;
 #[path = "agent_loop/settings.rs"]
 mod settings;
 #[path = "agent_loop/steering.rs"]

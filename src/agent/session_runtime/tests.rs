@@ -110,7 +110,7 @@ fn child_inspection_is_allowed_but_continue_uses_legacy_root() {
 }
 
 #[test]
-fn child_resume_and_switch_are_rejected_without_rewriting_record() {
+fn child_resume_is_rejected_without_rewriting_record() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), project());
     let parent = Uuid::new_v4();
@@ -120,15 +120,6 @@ fn child_resume_and_switch_are_rejected_without_rewriting_record() {
         SessionRuntime::validate_startup(&store, StartupSessionMode::Resume(child.id)).is_err()
     );
     assert!(SessionRuntime::start(store.clone(), StartupSessionMode::Resume(child.id)).is_err());
-    let (mut runtime, _) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    assert!(runtime.prepare_switch(child.id).is_err());
-    let prepared = PreparedSessionRecovery {
-        record: child.clone(),
-        recovery: SessionRecovery {
-            session: child.session.clone(),
-        },
-    };
-    assert!(runtime.activate_switch(prepared).is_err());
     assert_eq!(store.read_child(parent, child.id).unwrap(), child);
 }
 
@@ -288,7 +279,7 @@ fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
 }
 
 #[test]
-fn resume_and_switch_tolerate_a_corrupt_sibling_session_file() {
+fn resume_tolerates_a_corrupt_sibling_session_file() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), project());
     let root = record_for(finalized_session("root"), Utc::now());
@@ -298,7 +289,7 @@ fn resume_and_switch_tolerate_a_corrupt_sibling_session_file() {
     std::fs::write(store.session_path(Uuid::new_v4()), "{not-json").unwrap();
 
     // Resume succeeds and still recovers the valid child despite the corrupt sibling.
-    let (mut runtime, resumed) =
+    let (_runtime, resumed) =
         SessionRuntime::start(store.clone(), StartupSessionMode::Resume(root.id)).unwrap();
     assert_eq!(resumed.id(), root.id);
     assert!(
@@ -312,52 +303,9 @@ fn resume_and_switch_tolerate_a_corrupt_sibling_session_file() {
             .is_some()
     );
 
-    // Switch also succeeds and recovers children on activation.
-    let other = record_for(finalized_session("other"), Utc::now());
-    store.write(&other).unwrap();
-    let other_child = record_for(delegated(Session::new(), other.id), Utc::now());
-    store.write(&other_child).unwrap();
-    let prepared = runtime.prepare_switch(other.id).unwrap();
-    let switched = runtime.activate_switch(prepared).unwrap();
-    assert_eq!(switched.id(), other.id);
-    assert!(
-        store
-            .read_child(other.id, other_child.id)
-            .unwrap()
-            .session
-            .delegation()
-            .unwrap()
-            .outcome
-            .is_some()
-    );
-
     // records() outside the children() path is unaffected: a corrupt file still
     // fails a root-level scan.
     assert!(store.roots().is_err());
-}
-
-#[test]
-fn switch_recovers_children_only_on_activation() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().into(), project());
-    let target = record_for(finalized_session("target"), Utc::now());
-    let child = record_for(delegated(Session::new(), target.id), Utc::now());
-    store.write(&target).unwrap();
-    store.write(&child).unwrap();
-    let (mut runtime, _) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    let prepared = runtime.prepare_switch(target.id).unwrap();
-    assert_eq!(store.read_child(target.id, child.id).unwrap(), child);
-    runtime.activate_switch(prepared).unwrap();
-    assert!(
-        store
-            .read_child(target.id, child.id)
-            .unwrap()
-            .session
-            .delegation()
-            .unwrap()
-            .outcome
-            .is_some()
-    );
 }
 
 #[test]
@@ -399,7 +347,7 @@ fn child_terminal_outcomes_survive_repeated_recovery_unchanged() {
 }
 
 #[test]
-fn todos_restore_on_continue_resume_and_switch_without_history_replay() {
+fn todos_restore_on_continue_and_resume_without_history_replay() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let mut records = Vec::new();
@@ -421,12 +369,6 @@ fn todos_restore_on_continue_resume_and_switch_without_history_replay() {
         SessionRuntime::start(store, StartupSessionMode::Resume(records[0].id)).unwrap();
     assert_eq!(
         serde_json::to_value(&resumed).unwrap()["todos"][0]["content"],
-        "first"
-    );
-    let prepared = runtime.prepare_switch(records[0].id).unwrap();
-    let switched = runtime.activate_switch(prepared).unwrap();
-    assert_eq!(
-        serde_json::to_value(&switched).unwrap()["todos"][0]["content"],
         "first"
     );
     let new_session = runtime.begin_new_session(CallSettings::default());
@@ -751,80 +693,6 @@ fn begin_new_session_resets_active_record_and_preserves_requested_settings() {
 }
 
 #[test]
-fn switch_to_loads_requested_project_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf(), project());
-    let first = record_for(finalized_session("first"), Utc::now());
-    let second = record_for(
-        finalized_session("second"),
-        Utc::now() + Duration::seconds(1),
-    );
-    store.write(&first).unwrap();
-    store.write(&second).unwrap();
-    let (mut runtime, session) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();
-
-    assert_eq!(session.id(), first.id);
-
-    let prepared = runtime.prepare_switch(second.id).unwrap();
-    let switched = runtime.activate_switch(prepared).unwrap();
-
-    assert_eq!(switched.id(), second.id);
-}
-
-#[test]
-fn switch_to_rewrites_stored_submitting_user_turn_to_ready() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf(), project());
-    let first = record_for(finalized_session("first"), Utc::now());
-    let second = record_for(
-        submitting_session("submitting"),
-        Utc::now() + Duration::seconds(1),
-    );
-    store.write(&first).unwrap();
-    store.write(&second).unwrap();
-    let (mut runtime, _) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();
-
-    let prepared = runtime.prepare_switch(second.id).unwrap();
-    let switched = runtime.activate_switch(prepared).unwrap();
-
-    assert_eq!(switched.submitting_user_turn_id(), None);
-    assert_eq!(
-        user_turn_status(&switched.turns()[0]),
-        Some(UserTurnStatus::Ready)
-    );
-}
-
-#[test]
-fn preparing_switch_does_not_checkpoint_target_before_activation() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf(), project());
-    let first = record_for(finalized_session("first"), Utc::now());
-    let mut target_session = Session::default();
-    let target_turn = target_session.create_pending_user_turn(UserMessage::new("restore me"));
-    target_session
-        .start_user_turn_materialization(target_turn)
-        .unwrap();
-    let target = record_for(target_session, Utc::now() + Duration::seconds(1));
-    store.write(&first).unwrap();
-    store.write(&target).unwrap();
-    let (mut runtime, _) =
-        SessionRuntime::start(store.clone(), StartupSessionMode::Resume(first.id)).unwrap();
-
-    let prepared = runtime.prepare_switch(target.id).unwrap();
-
-    assert_eq!(
-        user_turn_status(&store.read(target.id).unwrap().session.turns()[0]),
-        Some(UserTurnStatus::Materializing)
-    );
-
-    let _ = runtime.activate_switch(prepared).unwrap();
-
-    assert!(store.read(target.id).unwrap().session.turns().is_empty());
-}
-
-#[test]
 fn resume_interrupts_stored_awaiting_tool_response_turn_and_cancels_open_tools() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
@@ -963,31 +831,6 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
         assert_eq!(resumed.tool_item_status(shell_id), Some(expected));
     }
     resumed.validate().unwrap();
-}
-
-#[test]
-fn switch_to_interrupts_stored_awaiting_tool_response_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf(), project());
-    let first = record_for(finalized_session("first"), Utc::now());
-    let (second_session, tool_id) = awaiting_tool_response_session();
-    let second = record_for(second_session, Utc::now() + Duration::seconds(1));
-    store.write(&first).unwrap();
-    store.write(&second).unwrap();
-    let (mut runtime, _) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(first.id)).unwrap();
-
-    let prepared = runtime.prepare_switch(second.id).unwrap();
-    let switched = runtime.activate_switch(prepared).unwrap();
-
-    let Turn::Assistant(assistant) = switched.turns().last().unwrap() else {
-        panic!("expected assistant turn");
-    };
-    assert_eq!(assistant.status(), TurnStatus::Interrupted);
-    assert_eq!(
-        switched.tool_item_status(tool_id),
-        Some(ToolItemStatus::Cancelled)
-    );
 }
 
 #[test]

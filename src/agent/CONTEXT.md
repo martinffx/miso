@@ -172,10 +172,6 @@ _Avoid_: Session itself.
 A request sent to the Agent boundary, such as enqueueing user input or interrupting work.
 _Avoid_: UI-only command.
 
-**Session Switch**:
-An Agent-owned runtime transition that persists the current interruption boundary, then makes another stored Session active.
-_Avoid_: UI file load, worktree switch.
-
 **Agent Event**:
 An event emitted by the Agent boundary toward the UI.
 _Avoid_: Turn, Item.
@@ -186,7 +182,7 @@ _Avoid_: Turn, Item.
 - Persist terminal child outcomes before importing a Delegated Result Turn into the Delegating Session. Child identity deduplicates delivery; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
 - Completed and failed runs wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
-- Recovery reconciles child results, marks unfinished children interrupted, and never resumes their execution. Root switching and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
+- Recovery reconciles child results, marks unfinished children interrupted, and never resumes their execution. `/clear` (New Session) and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
 - A Session owns its current Checklist. The `todo` tool replaces the whole list;
   the Agent saves the accepted replacement with the successful Tool result before
   publishing it. Failed, cancelled, and interrupted outcomes preserve the list.
@@ -196,7 +192,7 @@ _Avoid_: Turn, Item.
 
 - The UI retains and locks submitted Composer text until the Agent acknowledges its durable enqueue. A correlated submission failure preserves the text and unlocks editing. Appending a recognized reference to an open Ready turn atomically checkpoints the new text and Materializing status before acknowledgment.
 - Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.
-- Startup and Session Switch both prepare recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
+- Startup prepares recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
 - A Provider call may select an ordered batch of `Ready User Turn`s. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
 - If a Provider call fails before its first Event, every selected `Submitting User Turn` returns to `Ready` without merging with later Turns.
 - User-requested File Reference reads may run while Assistant work is active. They have priority over queued Provider-requested tools but never preempt running work or a mutation commit.
@@ -204,7 +200,7 @@ _Avoid_: Turn, Item.
 - After an accepted Provider stream fails or ends unexpectedly, cancel only Provider tool work, drain committing mutations, and interrupt the previous Assistant Turn. User-requested reads continue; the next durably Ready batch submits automatically. Pre-acceptance failure retains Ready snapshots without an automatic retry loop.
 - Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration. Emit the cleaned snapshot before the ordered session-scoped restoration batch. Remove records only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
 - Each new User Turn reads its files and stores full bounded snapshots with whole-source hashes. Prompt Projection omits a user-owned native pair only if the latest included snapshot for its normalized path matches hash, read options, and output. A → B → A emits all versions; distinct paths and Sessions remain separate. Provider write/edit activity invalidates affected paths, or all paths for an unknown target. Legacy unhashed snapshots emit normally. Replay requires no filesystem access.
-- Stored open Assistant Turns recover as `Interrupted` on startup or session switch. Unstarted Tool Items become `Cancelled`; running items become `Interrupted`. Terminal items retain their common result. Recovery never executes tools.
+- Stored open Assistant Turns recover as `Interrupted` on startup. Unstarted Tool Items become `Cancelled`; running items become `Interrupted`. Terminal items retain their common result. Recovery never executes tools.
 - Approval-required calls move from `AwaitingApproval` through durable `Approved` authority before they run. Recovery never restores execution authority.
 - An approval decision commits in memory only after its Session Record is durably written. A persistence failure retains the previous decision and permits retry.
 - Open Provider Tool Items are valid only inside an active Assistant Turn. Approval states require stored approval facts, regardless of tool name.
@@ -294,6 +290,3 @@ Developer: "If the assistant is waiting for a tool response and the user answers
 
 Domain expert: "No. The tool answer is recorded on the matching `Tool Item` in the current `Assistant Turn`. If steering input is pending, the assistant turn is then interrupted and the `Pending User Turn` is submitted next. Otherwise the `Agent` starts an `Assistant Continuation` for the same `Assistant Turn`."
 
-Developer: "If the user switches sessions while output is still streaming, does the UI load the file directly?"
-
-Domain expert: "No. `Session Switch` is owned by the `Agent`. The current in-flight `Assistant Turn` becomes interrupted at a persistence boundary, then the requested stored `Session` becomes active and emits a new `Session Projection`."

@@ -1,5 +1,4 @@
 use crate::common::*;
-use chrono::Utc;
 use futures::StreamExt;
 use futures::stream;
 use miso::agent::loop_task::agent_task_with_modes;
@@ -605,90 +604,6 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     )
     .await
     .unwrap();
-    let stored = store.read(session_id).unwrap().session;
-    assert_eq!(
-        stored.turns().first().and_then(user_turn_status),
-        Some(UserTurnStatus::Materializing)
-    );
-    while let Ok(event) = event_rx.try_recv() {
-        assert!(!matches!(
-            event,
-            AgentEvent::UserTurnsRestored { .. } | AgentEvent::SubmissionFailed { .. }
-        ));
-    }
-    let (recovered_runtime, recovered) = start_runtime_with_settings(
-        store,
-        StartupSessionMode::Resume(session_id),
-        CallSettings::default(),
-    );
-    assert!(recovered.turns().is_empty());
-    let (resume_tx, resume_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(64);
-    resume_tx.send(Command::Shutdown).unwrap();
-    agent_task(
-        resume_rx,
-        events_tx,
-        BlockingStartupProvider,
-        CallSettings::default(),
-        recovered,
-        recovered_runtime,
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        events_rx.recv().await,
-        Some(AgentEvent::SessionSnapshot(_))
-    ));
-    assert!(
-        matches!(events_rx.recv().await, Some(AgentEvent::UserTurnsRestored { turns, .. }) if turns.len() == 1 && turns[0].items == vec!["read @context.txt"])
-    );
-}
-
-#[tokio::test]
-async fn switch_materialization_preserves_old_text_and_does_not_change_target() {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-    let workspace = tempfile::tempdir().unwrap();
-    fs::write(workspace.path().join("context.txt"), "context").unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let store = session_store(state.path());
-    let (runtime, session) = start_runtime_with_settings(
-        store.clone(),
-        StartupSessionMode::New,
-        CallSettings::default(),
-    );
-    let session_id = session.id();
-    cmd_tx
-        .send(Command::Enqueue {
-            submission_id: Uuid::new_v4(),
-            message: UserMessage::new("read @context.txt"),
-        })
-        .unwrap();
-    let target = finalized_session("target", "unchanged");
-    store
-        .write(&stored_record(target.clone(), Utc::now()))
-        .unwrap();
-    cmd_tx.send(Command::SwitchSession(target.id())).unwrap();
-    cmd_tx.send(Command::Shutdown).unwrap();
-    agent_task_with_modes(
-        cmd_rx,
-        event_tx,
-        BlockingStartupProvider,
-        CallSettings::default(),
-        session,
-        runtime,
-        PromptModeRegistry::built_in(),
-        "code".to_string(),
-        InstructionSet::default(),
-        workspace.path().to_path_buf(),
-        ToolLimits::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        store.read(target.id()).unwrap().session.turns(),
-        target.turns()
-    );
     let stored = store.read(session_id).unwrap().session;
     assert_eq!(
         stored.turns().first().and_then(user_turn_status),

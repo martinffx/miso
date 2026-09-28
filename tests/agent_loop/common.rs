@@ -27,7 +27,6 @@ use uuid::Uuid;
 pub(crate) enum StreamScript {
     Finite(Vec<ProviderEvent>),
     Hanging(Vec<ProviderEvent>),
-    BlockedStartup,
     Gated(Vec<ProviderEvent>, Arc<Notify>, ProviderEvent),
 }
 
@@ -283,7 +282,6 @@ impl Provider for ScriptedProvider {
 
         async move {
             match script {
-                StreamScript::BlockedStartup => futures::future::pending().await,
                 StreamScript::Gated(events, release, last) => Box::pin(async_stream! {
                     for event in events { yield event; }
                     release.notified().await;

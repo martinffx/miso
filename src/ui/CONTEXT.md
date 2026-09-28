@@ -156,8 +156,8 @@ _Avoid_: Persistent settings screen, Agent control.
 - Pending submission and File Reference preparation count as active work for Ctrl-C. Show `Reading files...` during materialization, including preparation continuing after a Provider error.
 - Only Done User Blocks may enter Native Scrollback. An unaccepted User Block closes the stable prefix, so later lines cannot commit ahead of it. User-owned read Tool Items remain hidden.
 - The Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, and Status Row. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
-- Checklist view and paging are local UI state. Resume, Session switching,
-  clearing, and approval start the Focus View. Replacements reset paging;
+- Checklist view and paging are local UI state. Resume, clearing, and approval
+  start the Focus View. Replacements reset paging;
   unrelated snapshots preserve it. Neither view edits Todos or changes Composer
   typing, paste, arrow-key, or Esc behavior.
 

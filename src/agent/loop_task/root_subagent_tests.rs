@@ -609,15 +609,12 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
 
 #[tokio::test]
 async fn root_runtime_launches_routes_and_drains_owned_children() {
-    for action in ["cancel", "new", "switch", "shutdown", "targeted"] {
+    for action in ["cancel", "new", "shutdown", "targeted"] {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let root = session.id();
-        let (mut target_runtime, target) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        target_runtime.persist(&target).unwrap();
         let catalog = Arc::new(AgentCatalog::default());
         let limits = ToolLimits {
             concurrent_tools: 1,
@@ -741,10 +738,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             saved.delegation().unwrap().spawn_tool_call_id,
             "actual-spawn-call"
         );
-        // Invalid switches and foreign cancellation must not cancel a running owned child.
-        commands
-            .send(Command::SwitchSession(uuid::Uuid::new_v4()))
-            .unwrap();
+        // Foreign cancellation must not cancel a running owned child.
         commands
             .send(Command::SessionCommand {
                 session_id: uuid::Uuid::new_v4(),
@@ -791,7 +785,6 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         let command = match action {
             "cancel" => Command::Cancel,
             "new" => Command::NewSession,
-            "switch" => Command::SwitchSession(target.id()),
             "shutdown" => Command::Shutdown,
             _ => Command::SessionCommand {
                 session_id: child,
@@ -812,8 +805,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                         && ((action == "cancel"
                             && snapshot.id() == root
                             && !snapshot.is_in_flight())
-                            || (action == "new" && snapshot.id() != root)
-                            || (action == "switch" && snapshot.id() == target.id()))
+                            || (action == "new" && snapshot.id() != root))
                     {
                         break;
                     }

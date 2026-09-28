@@ -499,66 +499,56 @@ async fn question_does_not_block_independent_tools_or_provider_events() {
 }
 
 #[tokio::test]
-async fn question_session_changes_withdraw_and_reject_late_replies() {
+async fn question_new_session_withdraws_and_rejects_late_replies() {
     use miso::agent::protocol::{QuestionEvent, QuestionResponse};
     use miso::agent::question::QuestionReply;
-    for switch in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let store = session_store(root.path());
-        let replacement = finalized_session("other", "done");
+    let root = tempfile::tempdir().unwrap();
+    let store = session_store(root.path());
+    let replacement = finalized_session("other", "done");
+    store
+        .write(&stored_record(replacement.clone(), Utc::now()))
+        .unwrap();
+    let mut agent = ShellTestAgent::start(
+        &store,
+        root.path(),
+        StartupSessionMode::New,
+        vec![question_calls(2, true)],
+    );
+    agent
+        .commands
+        .send(Command::Enqueue {
+            submission_id: Uuid::new_v4(),
+            message: UserMessage::new("ask"),
+        })
+        .unwrap();
+    let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
+        panic!("expected question")
+    };
+    agent.commands.send(Command::NewSession).unwrap();
+    assert_eq!(
+        next_question_event(&mut agent.events).await,
+        QuestionEvent::Withdrawn { id }
+    );
+    agent
+        .commands
+        .send(Command::QuestionResponse(QuestionResponse {
+            id,
+            reply: QuestionReply::Declined {},
+        }))
+        .unwrap();
+    assert!(
+        matches!(next_question_event(&mut agent.events).await, QuestionEvent::Failed { id: actual, .. } if actual == id)
+    );
+    assert_eq!(
         store
-            .write(&stored_record(replacement.clone(), Utc::now()))
-            .unwrap();
-        let mut agent = ShellTestAgent::start(
-            &store,
-            root.path(),
-            StartupSessionMode::New,
-            vec![question_calls(2, true)],
-        );
-        agent
-            .commands
-            .send(Command::Enqueue {
-                submission_id: Uuid::new_v4(),
-                message: UserMessage::new("ask"),
-            })
-            .unwrap();
-        let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
-        else {
-            panic!("expected question")
-        };
-        agent
-            .commands
-            .send(if switch {
-                Command::SwitchSession(replacement.id())
-            } else {
-                Command::NewSession
-            })
-            .unwrap();
-        assert_eq!(
-            next_question_event(&mut agent.events).await,
-            QuestionEvent::Withdrawn { id }
-        );
-        agent
-            .commands
-            .send(Command::QuestionResponse(QuestionResponse {
-                id,
-                reply: QuestionReply::Declined {},
-            }))
-            .unwrap();
-        assert!(
-            matches!(next_question_event(&mut agent.events).await, QuestionEvent::Failed { id: actual, .. } if actual == id)
-        );
-        assert_eq!(
-            store
-                .read(id.session_id)
-                .unwrap()
-                .session
-                .tool_item_status(id.tool_item_id),
-            Some(ToolItemStatus::Interrupted)
-        );
-        assert_eq!(store.read(replacement.id()).unwrap().session, replacement);
-        agent.shutdown().await;
-    }
+            .read(id.session_id)
+            .unwrap()
+            .session
+            .tool_item_status(id.tool_item_id),
+        Some(ToolItemStatus::Interrupted)
+    );
+    assert_eq!(store.read(replacement.id()).unwrap().session, replacement);
+    agent.shutdown().await;
 }
 
 #[tokio::test]

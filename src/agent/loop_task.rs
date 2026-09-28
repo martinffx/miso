@@ -581,9 +581,6 @@ async fn route_command(
         }
         command => command,
     };
-    if matches!(command, Command::SwitchSession(id) if id == root) {
-        return None;
-    }
     if matches!(command, Command::Cancel | Command::Shutdown)
         && let Some(children) = subagents
     {
@@ -1896,62 +1893,6 @@ async fn wait_for_stream_start<P: Provider>(
                             }
                         }
                     }
-                    Some(Command::SwitchSession(session_id)) => {
-                        let mut prepared_runtime = session_runtime.clone();
-                        let prepared_recovery = match prepared_runtime.prepare_switch(session_id) {
-                            Ok(prepared_recovery) => prepared_recovery,
-                            Err(err) => {
-                                if !send_snapshot(event_tx, session).await {
-                                    return Ok(StartupAction::Shutdown);
-                                }
-                                if !send_error(event_tx, AgentError::Other(err.to_string())).await {
-                                    return Ok(StartupAction::Shutdown);
-                                }
-                                continue;
-                            }
-                        };
-                        session.revert_child_results();
-                        drop(startup);
-                        signal_child_cancellation(subagents)?;
-                        cancel_and_drain_scheduler(
-                            session,
-                            session_runtime,
-                            event_tx,
-                            scheduler,
-                            materialization,
-                            allow_startup_call,
-                        )
-                        .await?;
-                        if continuation_start {
-                            session.interrupt_assistant_turn();
-                        } else {
-                            recover_startup_gap_user_turn(session)?;
-                        }
-                        if !session.turns().is_empty() {
-                            persist_required(session_runtime, session, event_tx).await?;
-                        }
-                        drain_children(subagents, session, session_runtime, event_tx).await?;
-            let mut next_session = prepared_runtime
-                            .activate_switch(prepared_recovery)
-                            .map_err(|err| AgentError::Other(err.to_string()))?;
-                        next_session.replace_settings(runtime_settings.clone());
-                        *session_runtime = prepared_runtime;
-                        *session = next_session;
-                        *allow_startup_call = has_user_turn_provider_start(session);
-                        if !send_snapshot(event_tx, session).await {
-                            return Ok(StartupAction::Shutdown);
-                        }
-                        if !send_restored_user_turns(event_tx, session).await
-                            || !prepare_activated_session(
-                                catalog,
-                                session, session_runtime, event_tx, scheduler, materialization,
-                                registry, tool_limits, allow_startup_call,
-                            ).await?
-                        {
-                            return Ok(StartupAction::Shutdown);
-                        }
-                        return Ok(StartupAction::Aborted);
-                    }
                     None => return Ok(StartupAction::Shutdown),
                 }
             }
@@ -2236,67 +2177,6 @@ async fn process_idle_command(
             }
             Ok(IdleAction::Continue)
         }
-        Command::SwitchSession(session_id) => {
-            let mut prepared_runtime = session_runtime.clone();
-            let prepared_recovery = match prepared_runtime.prepare_switch(session_id) {
-                Ok(prepared_recovery) => prepared_recovery,
-                Err(err) => {
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                    if !send_error(event_tx, AgentError::Other(err.to_string())).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                    return Ok(IdleAction::Continue);
-                }
-            };
-            session.revert_child_results();
-            signal_child_cancellation(subagents)?;
-            cancel_and_drain_scheduler(
-                session,
-                session_runtime,
-                event_tx,
-                scheduler,
-                materialization,
-                allow_startup_call,
-            )
-            .await?;
-            session.interrupt_assistant_turn();
-            if !session.turns().is_empty() {
-                persist_required(session_runtime, session, event_tx).await?;
-            }
-            drain_children(subagents, session, session_runtime, event_tx).await?;
-            let mut next_session = prepared_runtime
-                .activate_switch(prepared_recovery)
-                .map_err(|err| AgentError::Other(err.to_string()))?;
-            next_session.replace_settings(runtime_settings.clone());
-            *session_runtime = prepared_runtime;
-            *session = next_session;
-            *allow_startup_call = has_user_turn_provider_start(session);
-            if !send_approval_batch(event_tx, None).await {
-                return Ok(IdleAction::Shutdown);
-            }
-            if !send_snapshot(event_tx, session).await {
-                return Ok(IdleAction::Shutdown);
-            }
-            if !send_restored_user_turns(event_tx, session).await
-                || !prepare_activated_session(
-                    catalog,
-                    session,
-                    session_runtime,
-                    event_tx,
-                    scheduler,
-                    materialization,
-                    registry,
-                    tool_limits,
-                    allow_startup_call,
-                )
-                .await?
-            {
-                return Ok(IdleAction::Shutdown);
-            }
-            Ok(IdleAction::Continue)
-        }
     }
 }
 
@@ -2482,74 +2362,6 @@ async fn process_stream_command(
                 }
             }
             Ok(StreamCommandAction::Continue)
-        }
-        Some(Command::SwitchSession(session_id)) => {
-            let mut prepared_runtime = session_runtime.clone();
-            let prepared_recovery = match prepared_runtime.prepare_switch(session_id) {
-                Ok(prepared_recovery) => prepared_recovery,
-                Err(err) => {
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(StreamCommandAction::Shutdown {
-                            emit_snapshot: false,
-                        });
-                    }
-                    if !send_error(event_tx, AgentError::Other(err.to_string())).await {
-                        return Ok(StreamCommandAction::Shutdown {
-                            emit_snapshot: false,
-                        });
-                    }
-                    return Ok(StreamCommandAction::Continue);
-                }
-            };
-            session.revert_child_results();
-            signal_child_cancellation(subagents)?;
-            cancel_and_drain_scheduler(
-                session,
-                session_runtime,
-                event_tx,
-                scheduler,
-                materialization,
-                allow_startup_call,
-            )
-            .await?;
-            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-                recover_startup_gap_user_turn(session)?;
-            } else {
-                session.interrupt_assistant_turn();
-            }
-            persist_required(session_runtime, session, event_tx).await?;
-            drain_children(subagents, session, session_runtime, event_tx).await?;
-            let mut next_session = prepared_runtime
-                .activate_switch(prepared_recovery)
-                .map_err(|err| AgentError::Other(err.to_string()))?;
-            next_session.replace_settings(runtime_settings.clone());
-            *session_runtime = prepared_runtime;
-            *session = next_session;
-            *allow_startup_call = has_user_turn_provider_start(session);
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                });
-            }
-            if !send_restored_user_turns(event_tx, session).await
-                || !prepare_activated_session(
-                    catalog,
-                    session,
-                    session_runtime,
-                    event_tx,
-                    scheduler,
-                    materialization,
-                    registry,
-                    tool_limits,
-                    allow_startup_call,
-                )
-                .await?
-            {
-                return Ok(StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                });
-            }
-            Ok(StreamCommandAction::DropStream)
         }
         None => Ok(StreamCommandAction::Shutdown {
             emit_snapshot: true,

@@ -535,7 +535,7 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
 }
 
 #[tokio::test]
-async fn todo_completed_result_survives_cancellation_and_switch_draining() {
+async fn todo_completed_result_survives_cancellation_and_new_session_draining() {
     use crate::tool::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput};
     struct NotifyingTodo {
         tool: crate::agent::tools::todo::TodoTool,
@@ -562,7 +562,7 @@ async fn todo_completed_result_survives_cancellation_and_switch_draining() {
             result
         }
     }
-    for switch in [false, true] {
+    for new_session in [false, true] {
         let state = tempfile::tempdir().unwrap();
         let store = SessionStore::new(
             state.path().into(),
@@ -571,10 +571,6 @@ async fn todo_completed_result_survives_cancellation_and_switch_draining() {
         let (mut runtime, mut session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let original_id = session.id();
-        let target = Session::default();
-        let (mut target_runtime, _) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        target_runtime.persist(&target).unwrap();
         let id = running_todo(&mut session, "drained");
         // The scheduler must perform the pending -> running transition itself.
         let Turn::Assistant(assistant) = &mut session.turns[0] else {
@@ -630,9 +626,8 @@ async fn todo_completed_result_survives_cancellation_and_switch_draining() {
         )
         .await
         .unwrap();
-        if switch {
-            let prepared = runtime.prepare_switch(target.id()).unwrap();
-            session = runtime.activate_switch(prepared).unwrap();
+        if new_session {
+            session = runtime.begin_new_session(CallSettings::default());
             assert!(session.todos().is_empty());
         } else {
             assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
@@ -1678,7 +1673,7 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
 }
 #[tokio::test]
 async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approval() {
-    for action in ["cancel", "new", "switch"] {
+    for action in ["cancel", "new"] {
         let workspace = tempfile::tempdir().unwrap();
         std::fs::write(workspace.path().join("context.txt"), "context").unwrap();
         let state = tempfile::tempdir().unwrap();
@@ -1686,9 +1681,6 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
             state.path().to_path_buf(),
             Project::from_cwd(workspace.path()).unwrap(),
         );
-        let (mut target_runtime, target) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-        target_runtime.persist(&target).unwrap();
         let (mut runtime, mut session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let session_id = session.id();
@@ -1740,8 +1732,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
         assert!(materialization.is_some());
         let command = match action {
             "cancel" => Command::Cancel,
-            "new" => Command::NewSession,
-            _ => Command::SwitchSession(target.id()),
+            _ => Command::NewSession,
         };
         process_idle_command(
             &mut None,

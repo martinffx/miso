@@ -22,12 +22,6 @@ pub(crate) struct SessionRecovery {
     session: Session,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PreparedSessionRecovery {
-    record: SessionRecord,
-    recovery: SessionRecovery,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ActiveRecord {
     created_at: DateTime<Utc>,
@@ -113,36 +107,6 @@ impl SessionRuntime {
         Session::with_settings(settings)
     }
 
-    pub(crate) fn prepare_switch(
-        &self,
-        session_id: Uuid,
-    ) -> Result<PreparedSessionRecovery, SessionRuntimeError> {
-        let record = self.store.read(session_id)?;
-        ensure_root(&record.session)?;
-        let recovery = recover_startup_session(record.session.clone());
-        Ok(PreparedSessionRecovery { record, recovery })
-    }
-
-    pub(crate) fn activate_switch(
-        &mut self,
-        prepared: PreparedSessionRecovery,
-    ) -> Result<Session, SessionRuntimeError> {
-        let PreparedSessionRecovery {
-            record,
-            mut recovery,
-        } = prepared;
-        ensure_root(&record.session)?;
-        for child in self.recover_children(record.id)? {
-            recovery.session.import_child_result(&child.session);
-        }
-        if recovery.session != record.session {
-            self.store
-                .checkpoint_recovery(&record, recovery.session.clone())?;
-        }
-        self.active_record = Some(ActiveRecord::from_record(&record));
-        Ok(recovery.session)
-    }
-
     pub(crate) fn acknowledge_restorations(
         &mut self,
         session: &mut Session,
@@ -157,7 +121,7 @@ impl SessionRuntime {
                 *session = acknowledged;
             }
         } else {
-            // The UI may acknowledge a batch after a Session Switch command.
+            // The UI may acknowledge a batch after a NewSession (`/clear`) command.
             let record = self.store.read(session_id)?;
             let mut acknowledged = record.session.clone();
             acknowledged.acknowledge_restorations(turn_ids);
