@@ -226,11 +226,22 @@ fn launch_context_stale_first_call_and_on_any_generation_change() {
     ));
 }
 
+/// Converted via `LoopHarness::root_resumed`, which drives activation
+/// (`prepare_activated_session`) through the loop's real startup path. The
+/// "cancel" case swaps in a `HoldTool` registered under the name `"skill"`
+/// in place of the real `SkillTool`: cancellation must land while the load
+/// is still in flight to exercise the same code path the original
+/// private-helper test hit by calling `scheduler.cancel()` before ever
+/// draining an event, and the real `SkillTool` reads a tiny local file fast
+/// enough that racing a `Command::Cancel` against it without a pause point
+/// would be flaky. `Command::Cancel`'s handler calls
+/// `restore_cancelled_materialization` for any turn still `Materializing`
+/// regardless of whether its tool call already reached `Running`, so this
+/// still exercises the real production cancellation path.
 #[tokio::test]
 async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
     for outcome in ["success", "missing", "cancel"] {
         let workspace = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
         let package = workspace.path().join(".agents/skills/review");
         std::fs::create_dir_all(&package).unwrap();
         std::fs::write(
@@ -239,19 +250,13 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
         )
         .unwrap();
         let limits = ToolLimits::default();
-        let catalog = crate::skills::SkillCatalog::discover(None, workspace.path(), None, &limits);
-        let mut registry = crate::agent::projection::test_registry_at(workspace.path());
-        registry
-            .register(std::sync::Arc::new(crate::tool::SkillTool::new(
-                std::sync::Arc::new(catalog),
-                &limits,
-            )))
-            .unwrap();
         if outcome == "missing" {
             std::fs::remove_file(package.join("SKILL.md")).unwrap();
         }
+
+        let state = tempfile::tempdir().unwrap();
         let store = SessionStore::new(
-            state.path().into(),
+            state.path().to_path_buf(),
             Project::from_cwd(workspace.path()).unwrap(),
         );
         let (mut runtime, mut session) =
@@ -266,64 +271,66 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
         );
         // Activation of a never-submitted request follows the same preparation path.
         session.create_pending_user_turn(message);
+        let session_id = session.id();
         runtime.persist(&session).unwrap();
-        let (mut runtime, mut session) =
-            SessionRuntime::start(store.clone(), StartupSessionMode::Resume(session.id())).unwrap();
-        let (tx, _rx) = mpsc::channel(128);
-        let mut scheduler = Scheduler::new();
-        let mut coordinator = None;
-        let mut allow = false;
-        prepare_activated_session(
-            None,
-            &mut session,
-            &mut runtime,
-            &tx,
-            &mut scheduler,
-            &mut coordinator,
-            &registry,
-            &limits,
-            &mut allow,
-        )
-        .await
-        .unwrap();
-        assert!(!allow);
-        assert!(!session.has_ready_user_turn());
-        if outcome == "cancel" {
-            scheduler.cancel();
-        }
-        while !scheduler.is_idle() {
-            let event = scheduler.next_event().await;
-            handle_scheduler_event(
-                &mut session,
-                &mut runtime,
-                &tx,
-                &mut scheduler,
-                &mut coordinator,
-                &mut allow,
-                event,
-                true,
-            )
-            .await
-            .unwrap();
-        }
-        if outcome == "cancel" {
-            restore_cancelled_materialization(&mut session, &mut runtime, &tx, &mut coordinator)
+
+        let mut tools = crate::tool::file_tools(workspace.path(), &limits).unwrap();
+        let hold = if outcome == "cancel" {
+            let hold = Arc::new(HoldTool::new("skill"));
+            tools.push(hold.clone() as Arc<dyn crate::tool::Tool>);
+            Some(hold)
+        } else {
+            let catalog =
+                crate::skills::SkillCatalog::discover(None, workspace.path(), None, &limits);
+            tools.push(Arc::new(crate::tool::SkillTool::new(
+                Arc::new(catalog),
+                &limits,
+            )));
+            None
+        };
+
+        let mut harness = LoopHarness::root_resumed(
+            state,
+            store,
+            session_id,
+            inert_provider(),
+            Arc::new(inert_provider()),
+            tools,
+        );
+
+        if let Some(hold) = &hold {
+            tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
                 .await
                 .unwrap();
+            harness.send(Command::Cancel);
+            hold.release.notify_one();
         }
-        let persisted = store.read(session.id()).unwrap().session;
+
         if outcome == "success" {
-            assert!(allow);
-            assert!(persisted.has_ready_user_turn());
-            let Turn::User(user) = &persisted.turns()[0] else {
+            let ready = harness
+                .events_until(|event| {
+                    matches!(event, AgentEvent::SessionSnapshot(session) if session.has_ready_user_turn())
+                })
+                .await;
+            let AgentEvent::SessionSnapshot(session) = ready else {
+                unreachable!()
+            };
+            let Turn::User(user) = &session.turns()[0] else {
                 panic!("user")
             };
             assert_eq!(user.tool_items()[0].name(), "skill");
             assert_eq!(user.tool_items()[0].output(), Some("Full instructions"));
         } else {
-            assert!(!persisted.has_ready_user_turn());
-            assert!(persisted.turns().is_empty());
-            assert_eq!(persisted.pending_restorations()[0].items, [text]);
+            let restored = harness
+                .events_until(|event| matches!(event, AgentEvent::UserTurnsRestored { .. }))
+                .await;
+            let AgentEvent::UserTurnsRestored { turns, .. } = restored else {
+                unreachable!()
+            };
+            assert_eq!(turns[0].items, [text]);
+            let record = harness.record(harness.id);
+            assert!(!record.has_ready_user_turn());
+            assert!(record.turns().is_empty());
         }
     }
 }
@@ -1087,12 +1094,19 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
     );
 }
 
+/// Converted via `LoopHarness::root_resumed` rather than stepping the
+/// scheduler by hand. `mark_user_turn_ready` never closes the accumulation
+/// window (only explicit submission or rejection does -- see
+/// `Session::mark_user_turn_ready`/`select_ready_user_turns`), so the second
+/// enqueue below lands on the same open turn and produces the same converged
+/// state whether it beats the first read's completion or not; there is no
+/// pause point needed (or available) to force that race deterministically.
 #[tokio::test]
 async fn activated_pending_references_keep_accumulating_while_reads_are_running() {
     let workspace = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
     std::fs::write(workspace.path().join("first.txt"), "first").unwrap();
     std::fs::write(workspace.path().join("second.txt"), "second").unwrap();
+    let state = tempfile::tempdir().unwrap();
     let store = SessionStore::new(
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
@@ -1100,72 +1114,34 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
     let turn_id = session.create_pending_user_turn(UserMessage::new("@first.txt"));
+    let session_id = session.id();
     runtime.persist(&session).unwrap();
-    let (mut runtime, mut session) =
-        SessionRuntime::start(store, StartupSessionMode::Resume(session.id())).unwrap();
-    assert_eq!(session.open_accumulation_turn_id(), None);
-    let (tx, _rx) = mpsc::channel(128);
-    let mut scheduler = Scheduler::new();
-    let mut coordinator = None;
-    let mut allow = false;
-    prepare_activated_session(
-        None,
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut scheduler,
-        &mut coordinator,
-        &crate::agent::projection::test_registry_at(workspace.path()),
-        &ToolLimits::default(),
-        &mut allow,
-    )
-    .await
-    .unwrap();
-    // Start the recovered read, but enqueue more input before consuming completion.
-    let event = scheduler.next_event().await;
-    handle_scheduler_event(
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut scheduler,
-        &mut coordinator,
-        &mut allow,
-        event,
-        true,
-    )
-    .await
-    .unwrap();
-    enqueue_user_message(
-        None,
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut scheduler,
-        &mut coordinator,
-        &crate::agent::projection::test_registry_at(workspace.path()),
-        &ToolLimits::default(),
-        &mut allow,
-        uuid::Uuid::new_v4(),
-        UserMessage::new("also @second.txt"),
-    )
-    .await
-    .unwrap();
-    while !scheduler.is_idle() {
-        let event = scheduler.next_event().await;
-        handle_scheduler_event(
-            &mut session,
-            &mut runtime,
-            &tx,
-            &mut scheduler,
-            &mut coordinator,
-            &mut allow,
-            event,
-            true,
-        )
-        .await
-        .unwrap();
-    }
-    assert_eq!(session.turns().len(), 1);
+
+    let tools = crate::tool::file_tools(workspace.path(), &ToolLimits::default()).unwrap();
+    let mut harness = LoopHarness::root_resumed(
+        state,
+        store,
+        session_id,
+        inert_provider(),
+        Arc::new(inert_provider()),
+        tools,
+    );
+
+    harness.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("also @second.txt"),
+    });
+
+    let ready = harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if matches!(session.turns(), [Turn::User(user)]
+                    if user.status() == UserTurnStatus::Ready && user.items.len() == 2))
+        })
+        .await;
+    let AgentEvent::SessionSnapshot(session) = ready else {
+        unreachable!()
+    };
     let Turn::User(user) = &session.turns()[0] else {
         unreachable!()
     };
