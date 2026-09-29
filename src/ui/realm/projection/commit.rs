@@ -117,13 +117,14 @@ pub(crate) fn render_session_content(
                     Style::default(),
                     width,
                 );
-                // A Pending result is shown live but never committed: delivery
-                // (`Session::select_child_results`) moves it behind every turn
-                // appended since, so committing it now would duplicate or drop
-                // scrollback. It closes the stable prefix, as the prompt
-                // projection skips it.
+                // Only an Accepted result is committed. Pending results are
+                // moved behind every later turn on delivery
+                // (`Session::select_child_results`) and Submitting ones can
+                // revert to Pending, so committing either would duplicate or
+                // drop scrollback. They render live and close the stable
+                // prefix, as unaccepted user turns do.
                 if result.attribution().delivery
-                    == crate::agent::types::ResultDeliveryState::Pending
+                    != crate::agent::types::ResultDeliveryState::Accepted
                 {
                     stable_prefix_open = false;
                 }

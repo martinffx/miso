@@ -1195,6 +1195,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
         .unwrap();
     root.import_child_result(&child);
     root.select_child_results(true);
+    root.accept_child_results();
     // Root attribution wins even before a terminal child snapshot arrives.
     model.apply_session_snapshot(root.clone());
     // Un-hide the child (through the same picker toggle used to hide it
@@ -1311,6 +1312,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         send_focused_key(&mut model, Key::Esc);
         root.import_child_result(&child);
         root.select_child_results(true);
+        root.accept_child_results();
         model.apply_session_snapshot(root);
         let lines: Vec<_> = model
             .terminal
@@ -1390,6 +1392,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
         root.import_child_result(&child);
         root.select_child_results(true);
+        root.accept_child_results();
         model.apply_session_snapshot(root.clone());
         assert!(model.agent_viewport_lines(80, 10).is_empty());
         let stale = unsettled;
@@ -6556,6 +6559,7 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
     model.terminal.as_mut().unwrap().width = 16;
     root.turns.push(user_turn("ask q2"));
     root.select_child_results(true);
+    root.accept_child_results();
     model.apply_session_snapshot(root.clone());
     root.turns
         .push(assistant_turn("second answer", TurnStatus::Finalized));
@@ -6576,6 +6580,51 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
             1,
             "{needle:?} must appear exactly once:\n{history}"
         );
+        let at = history.find(needle).unwrap();
+        assert!(at >= previous, "{needle:?} out of order:\n{history}");
+        previous = at;
+    }
+}
+
+#[test]
+fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
+    let terminal = FakeTerminal {
+        width: 40,
+        last_height: 24,
+        screen_height: Some(24),
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let mut root = Session::new();
+    root.turns.push(user_turn("ask q1"));
+    root.turns
+        .push(assistant_turn("answer a1", TurnStatus::Finalized));
+    let child = completed_child_of(&root, "REVIEW");
+    assert!(root.import_child_result(&child));
+    root.select_child_results(true);
+    model.apply_session_snapshot(root.clone());
+    let history = inserted_text(&model);
+    assert!(
+        !history.contains("REVIEW"),
+        "Submitting is not committed:\n{history}"
+    );
+
+    // Delivery fails and reverts; a later turn arrives before redelivery.
+    root.revert_child_results();
+    root.turns.push(user_turn("ask q2"));
+    model.apply_session_snapshot(root.clone());
+    root.select_child_results(true);
+    root.accept_child_results();
+    root.turns
+        .push(assistant_turn("answer a2", TurnStatus::Finalized));
+    model.apply_session_snapshot(root.clone());
+
+    let history = inserted_text(&model);
+    let mut previous = 0;
+    for needle in ["q1", "a1", "q2", "REVIEW", "a2"] {
+        assert_eq!(history.matches(needle).count(), 1, "{needle}:\n{history}");
         let at = history.find(needle).unwrap();
         assert!(at >= previous, "{needle:?} out of order:\n{history}");
         previous = at;
