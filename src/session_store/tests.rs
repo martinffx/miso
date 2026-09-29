@@ -47,7 +47,7 @@ fn skill_results_round_trip_without_an_installed_package() {
     store.write(&record).unwrap();
     let replay = store.read(record.id()).unwrap();
     assert_eq!(replay.session.turns(), record.session.turns());
-    replay.session.validate().unwrap();
+    replay.session.assert_round_trips_for_test();
 }
 
 #[test]
@@ -596,42 +596,6 @@ fn write_removes_staged_file_when_persist_fails_before_commit() {
 }
 
 #[test]
-fn write_keeps_existing_record_when_validation_fails_before_commit() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf(), project());
-    let record = session_record(Utc::now());
-    let mut invalid = record.clone();
-    let now = Utc::now();
-    invalid.session.turns_mut_for_test().extend([
-        Turn::User(UserTurn::for_test(
-            Uuid::new_v4(),
-            now,
-            &[],
-            UserTurnStatus::Pending,
-        )),
-        Turn::User(UserTurn::for_test(
-            Uuid::new_v4(),
-            now,
-            &[],
-            UserTurnStatus::Pending,
-        )),
-    ]);
-
-    store.write(&record).unwrap();
-    assert!(matches!(
-        store.write(&invalid),
-        Err(SessionStoreError::Validation(_))
-    ));
-
-    assert_eq!(store.read(record.id()).unwrap(), record);
-    let entries = fs::read_dir(store.session_path(record.id()).parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(entries, vec![format!("{}.json", record.id())]);
-}
-
-#[test]
 fn write_io_errors_do_not_claim_the_store_was_being_read() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("not-a-directory");
@@ -708,37 +672,6 @@ fn write_accepts_streaming_assistant_turn_with_a_tool_checkpoint() {
 
     store.write(&record).unwrap();
     assert_eq!(store.read(record.id()).unwrap(), record);
-}
-
-#[test]
-fn write_rejects_multiple_pending_user_turns() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf(), project());
-    let now = Utc::now();
-    let session = Session::with_turns_for_test(vec![
-        Turn::User(UserTurn::for_test(
-            Uuid::new_v4(),
-            now,
-            &[],
-            UserTurnStatus::Pending,
-        )),
-        Turn::User(UserTurn::for_test(
-            Uuid::new_v4(),
-            now,
-            &[],
-            UserTurnStatus::Pending,
-        )),
-    ]);
-    let record = SessionRecord {
-        branch: Some("feat/session-storage".to_string()),
-        created_at: now - Duration::seconds(5),
-        updated_at: now,
-        session,
-    };
-
-    let err = store.write(&record).unwrap_err();
-
-    assert!(matches!(err, SessionStoreError::Validation(_)));
 }
 
 #[test]
@@ -901,7 +834,7 @@ fn read_reports_a_rule_violating_stored_session_as_validation_with_the_rule_mess
 fn session_deserialization_rejects_rule_violations_at_the_parse_boundary() {
     let json = serde_json::to_string(&record_with_two_pending_user_turns().session).unwrap();
 
-    let err = serde_json::from_str::<Session>(&json).unwrap_err();
+    let err = Session::from_json_for_test(&json).unwrap_err();
 
     assert!(
         err.to_string()

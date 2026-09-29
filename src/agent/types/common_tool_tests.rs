@@ -196,7 +196,7 @@ fn provider_transitions_cannot_reach_a_state_missing_approval_facts() {
             )
             .is_err()
     );
-    session.validate().unwrap();
+    session.assert_round_trips_for_test();
 }
 
 // `contradictory_terminal_result_fields_are_rejected_atomically` used to

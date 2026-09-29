@@ -1,4 +1,4 @@
-use crate::agent::types::{Session, SessionKind, SessionValidationError};
+use crate::agent::types::{RawSession, Session, SessionKind};
 use crate::project::Project;
 use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
@@ -42,32 +42,52 @@ impl serde::Serialize for SessionRecord {
     }
 }
 
+/// The input struct for a stored record. `SessionRecord` is not
+/// `Deserialize`: `SessionRecord::try_from(raw)` validates the session and
+/// checks the redundant top-level `id` against it.
+#[derive(serde::Deserialize)]
+struct RawSessionRecord {
+    // `id` is redundant with `session.id`, which is the source of truth.
+    // A missing `id` is accepted (legacy/derived); a present one must agree
+    // with the session's id or the record is rejected.
+    #[serde(default)]
+    id: Option<Uuid>,
+    branch: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    session: RawSession,
+}
+
+/// Test-only convenience so fixtures and round-trip tests can read a record
+/// with `serde_json::from_str`. Production reads go through `parse_record`,
+/// which reports rule violations as typed `SessionStoreError`s.
+#[cfg(test)]
 impl<'de> serde::Deserialize<'de> for SessionRecord {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        // `id` is redundant with `session.id`, which is the source of truth.
-        // A missing `id` is accepted (legacy/derived); a present one must agree
-        // with the session's id or the record is rejected at this boundary.
-        #[derive(serde::Deserialize)]
-        struct Raw {
-            #[serde(default)]
-            id: Option<Uuid>,
-            branch: Option<String>,
-            created_at: DateTime<Utc>,
-            updated_at: DateTime<Utc>,
-            session: Session,
-        }
-        let raw = Raw::deserialize(deserializer)?;
-        if raw.id.is_some_and(|id| id != raw.session.id()) {
-            return Err(serde::de::Error::custom("record id must match session id"));
+        let raw = <RawSessionRecord as serde::Deserialize>::deserialize(deserializer)?;
+        SessionRecord::try_from(raw).map_err(serde::de::Error::custom)
+    }
+}
+
+impl TryFrom<RawSessionRecord> for SessionRecord {
+    type Error = SessionStoreError;
+
+    fn try_from(raw: RawSessionRecord) -> Result<Self, Self::Error> {
+        let session = Session::try_from(raw.session)
+            .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
+        if raw.id.is_some_and(|id| id != session.id()) {
+            return Err(SessionStoreError::Parse(
+                <SerdeError as serde::de::Error>::custom("record id must match session id"),
+            ));
         }
         Ok(SessionRecord {
             branch: raw.branch,
             created_at: raw.created_at,
             updated_at: raw.updated_at,
-            session: raw.session,
+            session,
         })
     }
 }
@@ -123,7 +143,10 @@ impl SessionStore {
     }
 
     pub fn write(&self, record: &SessionRecord) -> Result<(), SessionStoreError> {
-        validate_record(record)?;
+        check_persistable(record)?;
+        // Sessions are valid by construction; this only catches a transition
+        // that regresses, in debug builds and tests.
+        record.session.debug_assert_valid();
         let path = self.record_path(record);
         let parent = path
             .parent()
@@ -395,32 +418,11 @@ pub enum SessionStoreError {
     Validation(String),
 }
 
-/// Parses stored bytes. A `Session` rule violation is rejected inside
-/// `Session`'s own parse boundary; it is re-classified here as `Validation`
-/// (not `Parse`) so callers see the same error class and message as before
-/// the rules moved into deserialization.
+/// Parses stored bytes: JSON into the input structs, then the validating
+/// conversion. A rule violation is a `Validation` error carrying the rule's
+/// message; malformed JSON is a `Parse` error.
 fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
-    serde_json::from_str::<SessionRecord>(contents).map_err(|error| {
-        match SessionValidationError::from_parse_message(&error.to_string()) {
-            Some(reason) => SessionStoreError::Validation(reason.to_string()),
-            None => SessionStoreError::Parse(error),
-        }
-    })
-}
-
-/// Write-side gate: the same `Session::validate()` that guards parse runs
-/// again before persisting. It is not redundant: the cross-turn rules
-/// (at most one Pending user turn, at most one active assistant turn, unique
-/// tool call ids) are not preserved by the transitions themselves —
-/// `Session::create_pending_user_turn` appends a Pending turn
-/// unconditionally, so a second call yields a state `validate()` rejects —
-/// and this is the only place that stops such a session reaching disk.
-fn validate_record(record: &SessionRecord) -> Result<(), SessionStoreError> {
-    check_persistable(record)?;
-    record
-        .session
-        .validate()
-        .map_err(|err| SessionStoreError::Validation(err.to_string()))
+    SessionRecord::try_from(serde_json::from_str::<RawSessionRecord>(contents)?)
 }
 
 /// Store policy (not a `Session` rule): a streaming assistant turn with no

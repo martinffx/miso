@@ -1232,7 +1232,7 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     assert_eq!(user.status(), UserTurnStatus::Ready);
     assert_eq!(user.items().len(), 2);
     assert_eq!(user.tool_items().len(), 2);
-    assert!(session.validate().is_ok());
+    session.assert_round_trips_for_test();
 }
 
 #[tokio::test]

@@ -88,7 +88,7 @@ fn skill_receipts_show_name_arguments_and_source_without_body_for_both_origins()
     user_tool.origin = ToolItemOrigin::user_context("user-call");
     turn.tool_items_mut_for_test().push(user_tool);
     session.turns_mut_for_test().push(user);
-    let replay: Session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+    let replay = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
     let rendered = render_session_lines(&replay);
     let text = line_texts(&rendered.lines).join("\n");
     assert!(!text.contains("SECRET FULL"));
@@ -1291,8 +1291,7 @@ fn restored_shell_result_renders_like_the_persisted_session() {
     ));
 
     let persisted_lines = line_texts(&render_session_lines(&session).lines);
-    let restored =
-        serde_json::from_str::<Session>(&serde_json::to_string(&session).unwrap()).unwrap();
+    let restored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
     let restored_lines = line_texts(&render_session_lines(&restored).lines);
 
     assert_eq!(restored_lines, persisted_lines);
@@ -1768,8 +1767,7 @@ fn question_history_replays_structured_answers_without_registration() {
         "a":{"kind":"option", "option_index":0, "label":"Rust", "note":"Use existing code"},
         "b":{"kind":"none", "note":"café\u{1b}[31m outside"}, "c":{"kind":"skipped"}
     }})));
-    let restored: Session =
-        serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+    let restored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
     let text = line_texts(&render_session_lines(&restored).lines).join("\n");
     for expected in [
         "Which language?",

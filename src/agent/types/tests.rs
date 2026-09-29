@@ -17,7 +17,7 @@ fn user_turn(status: UserTurnStatus) -> Turn {
 }
 
 fn session_with_user_tool_item(tool_item: serde_json::Value) -> Session {
-    serde_json::from_value(session_json_with_user_tool_item(tool_item)).unwrap()
+    Session::from_value_for_test(session_json_with_user_tool_item(tool_item)).unwrap()
 }
 
 fn session_json_with_user_tool_item(mut tool_item: serde_json::Value) -> serde_json::Value {
@@ -126,9 +126,8 @@ fn user_skill_results_attach_and_replay_without_catalog() {
     session
         .attach_user_turn_snapshots(turn, vec![skill])
         .unwrap();
-    session.validate().unwrap();
-    let replay: Session = serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
-    replay.validate().unwrap();
+    session.assert_round_trips_for_test();
+    let replay = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
     assert_eq!(session.turns(), replay.turns());
 }
 
@@ -283,7 +282,7 @@ fn session_serde_omits_runtime_settings() {
     };
 
     let json = serde_json::to_string(&session).unwrap();
-    let round_trip: Session = serde_json::from_str(&json).unwrap();
+    let round_trip = Session::from_json_for_test(&json).unwrap();
 
     assert!(!json.contains("settings"));
     assert_eq!(round_trip.id(), session.id());
@@ -298,7 +297,7 @@ fn session_serde_accepts_records_without_runtime_settings() {
         "turns": []
     });
 
-    let session: Session = serde_json::from_value(json).unwrap();
+    let session = Session::from_value_for_test(json).unwrap();
 
     assert_eq!(session.id(), Uuid::nil());
     assert_eq!(session.settings(), &CallSettings::default());
@@ -654,7 +653,7 @@ fn validate_accepts_multiple_submitting_user_turns() {
 #[test]
 fn user_turn_sidecar_defaults_when_deserializing_legacy_records() {
     let now = Utc::now();
-    let session: Session = serde_json::from_value(serde_json::json!({
+    let session = Session::from_value_for_test(serde_json::json!({
         "id": Uuid::new_v4(),
         "turns": [{
             "User": {
@@ -816,8 +815,8 @@ fn validate_rejects_invalid_user_owned_tool_items() {
     ] {
         // The placement rule now runs inside `Session`'s parse boundary, so
         // these shapes never become a `Session` at all.
-        let error = serde_json::from_value::<Session>(session_json_with_user_tool_item(tool_item))
-            .unwrap_err();
+        let error =
+            Session::from_value_for_test(session_json_with_user_tool_item(tool_item)).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -894,7 +893,7 @@ fn durable_snapshot_drops_streamed_text_but_keeps_tool_checkpoints() {
     let durable = with_tool.durable_snapshot();
     let assistant = durable.turns()[0].as_assistant().unwrap();
     assert!(matches!(assistant.items(), [Item::Tool(_)]));
-    durable.validate().unwrap();
+    durable.assert_round_trips_for_test();
 }
 
 #[test]
@@ -1324,7 +1323,7 @@ fn provider_tool_call_reusing_a_session_call_id_is_refused() {
     session
         .append_provider_tool_call("fc_2", "call_2", "read", "")
         .unwrap();
-    session.validate().unwrap();
+    session.assert_round_trips_for_test();
 }
 
 #[test]
@@ -1903,7 +1902,7 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
                 .is_some()
         );
     }
-    session.validate().unwrap();
+    session.assert_round_trips_for_test();
 }
 
 #[test]

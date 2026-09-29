@@ -38,13 +38,14 @@ pub type TurnId = Uuid;
 /// Unique identifier for a durable assistant item.
 pub type ItemId = Uuid;
 
-/// Mirrors `Session`'s persisted shape exactly (same field names, order and
-/// defaults; `settings`/`accumulation` are runtime-only and never on disk).
-/// Deserialize-only: `Session` parses through it once at the storage
-/// boundary, so a `Session` that came from bytes has already passed every
-/// cross-turn rule in `Session::validate()`.
+/// The input struct for a stored `Session`: mirrors its persisted shape
+/// exactly (same field names, order and defaults; `settings`/`accumulation`
+/// are runtime-only and never on disk). `Session` itself is not
+/// `Deserialize`; the only way to get one from bytes is
+/// `Session::try_from(raw)`, which enforces every cross-turn rule in
+/// `Session::validate()`.
 #[derive(Deserialize)]
-struct RawSession {
+pub(crate) struct RawSession {
     #[serde(default)]
     delegation: SessionKind,
     id: Uuid,
@@ -56,7 +57,7 @@ struct RawSession {
 }
 
 impl TryFrom<RawSession> for Session {
-    type Error = String;
+    type Error = SessionValidationError;
 
     fn try_from(raw: RawSession) -> Result<Self, Self::Error> {
         let RawSession {
@@ -75,15 +76,12 @@ impl TryFrom<RawSession> for Session {
             settings: CallSettings::default(),
             accumulation: Accumulation::default(),
         };
-        session
-            .validate()
-            .map_err(|error| format!("{}{error}", SessionValidationError::PARSE_MARKER))?;
+        session.validate()?;
         Ok(session)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "RawSession")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
     #[serde(skip_serializing_if = "SessionKind::is_root")]
     delegation: SessionKind,
@@ -1410,7 +1408,42 @@ impl Session {
         Ok(())
     }
 
-    pub fn validate(&self) -> Result<(), SessionValidationError> {
+    /// Checks that `SessionStore::write` is only ever handed a session the
+    /// transitions built. Sessions are valid by construction (transitions
+    /// refuse invalid states; `TryFrom<RawSession>` validates input), so this
+    /// is a debug-build regression tripwire, not a runtime check.
+    pub(crate) fn debug_assert_valid(&self) {
+        debug_assert!(
+            self.validate().is_ok(),
+            "session violates an invariant: {:?}",
+            self.validate().err()
+        );
+    }
+
+    /// Parses stored JSON the way the session store does: input struct first,
+    /// then the validating conversion.
+    #[cfg(test)]
+    pub(crate) fn from_json_for_test(json: &str) -> Result<Session, String> {
+        let raw = serde_json::from_str::<RawSession>(json).map_err(|error| error.to_string())?;
+        Session::try_from(raw).map_err(|error| error.to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_value_for_test(value: serde_json::Value) -> Result<Session, String> {
+        Self::from_json_for_test(&value.to_string())
+    }
+
+    /// Asserts this session survives a serialize -> parse round trip, i.e.
+    /// that it satisfies every rule a stored session is parsed against.
+    #[cfg(test)]
+    pub(crate) fn assert_round_trips_for_test(&self) {
+        let json = serde_json::to_string(self).unwrap();
+        Self::from_json_for_test(&json).unwrap();
+    }
+
+    /// The cross-turn rules a `Session` must satisfy. Private: the only
+    /// caller is `TryFrom<RawSession>` (and `debug_assert_valid`).
+    fn validate(&self) -> Result<(), SessionValidationError> {
         super::todo::validate_todos(&self.todos).map_err(SessionValidationError::InvalidTodos)?;
         let mut pending_user_turns = 0;
         let mut active_assistant_turns = 0;
@@ -1546,23 +1579,6 @@ fn is_user_context_result(tool: &ToolItem) -> bool {
             Some(crate::tool::ToolResult::Completed { .. })
         )
         && tool.origin.is_user_context()
-}
-
-impl SessionValidationError {
-    /// Prefixes the message serde carries when parsing rejects a `Session`, so
-    /// the session store can keep classifying a rule violation as a
-    /// validation failure rather than malformed JSON (serde erases the type).
-    pub(super) const PARSE_MARKER: &str = "invalid session: ";
-
-    /// The rule-violation message inside a serde error produced by
-    /// `Session`'s parse boundary, or `None` for any other parse failure.
-    pub(crate) fn from_parse_message(message: &str) -> Option<&str> {
-        let rest = message.split_once(Self::PARSE_MARKER)?.1;
-        Some(
-            rest.rsplit_once(" at line ")
-                .map_or(rest, |(reason, _)| reason),
-        )
-    }
 }
 
 #[derive(Debug, Error)]

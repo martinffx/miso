@@ -366,7 +366,7 @@ fn todos_restore_on_continue_and_resume_without_history_replay() {
     for (index, label) in ["first", "second"].into_iter().enumerate() {
         let mut value = serde_json::to_value(finalized_session(label)).unwrap();
         value["todos"] = serde_json::json!([{"content": label, "status": "todo"}]);
-        let session = serde_json::from_value(value).unwrap();
+        let session = Session::from_value_for_test(value).unwrap();
         let record = record_for(session, Utc::now() + Duration::seconds(index as i64));
         store.write(&record).unwrap();
         records.push(record);
@@ -881,7 +881,7 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
         };
         assert_eq!(resumed.tool_item_status(shell_id), Some(expected));
     }
-    resumed.validate().unwrap();
+    resumed.assert_round_trips_for_test();
 }
 
 #[test]

@@ -155,8 +155,8 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
             session.todos_mut_for_test().clear();
         }
         // Projection also works on a deserialized Session without replaying its history.
-        let restored: Session =
-            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        let restored =
+            Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
         let before = restored.clone();
         let prompt = prompt_projection_for_pending_call_with_instructions(
             &mode,
@@ -276,7 +276,7 @@ fn stored_results_project_without_registration_and_exclude_presentation_metadata
         )
         .unwrap();
     session.finalize_assistant_turn().unwrap();
-    let stored: Session = serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+    let stored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
     let projection = prompt_projection_for_pending_call_with_instructions(
         &PromptMode::new("code", "Code", "instructions").unwrap(),
         &InstructionSet::default(),
@@ -375,8 +375,7 @@ fn unchanged_snapshots_reuse_normalized_path_across_submitting_turns_and_replay(
         ),
         snapshot_turn("missing/file", Some("a"), "A", UserTurnStatus::Submitting),
     ]);
-    let restored: Session =
-        serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+    let restored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
     let prompt = prompt_turns_for_pending_call(&restored);
     assert_eq!(prompt.len(), 5); // Three User messages and one call/output pair.
     assert_eq!(
@@ -563,7 +562,7 @@ fn user_snapshots_project_as_ordered_native_pairs_without_rereading() {
     }
     let session = Session::with_turns_for_test(turns);
     let serialized = serde_json::to_string(&session).unwrap();
-    let resumed: Session = serde_json::from_str(&serialized).unwrap();
+    let resumed = Session::from_json_for_test(&serialized).unwrap();
     assert_eq!(prompt_turns_for_pending_call(&session), expected);
     assert_eq!(prompt_turns_for_pending_call(&resumed), expected);
 }

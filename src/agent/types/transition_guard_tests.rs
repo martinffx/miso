@@ -5,7 +5,7 @@ use super::*;
 use chrono::Duration;
 
 fn assert_session_valid(session: &Session) {
-    session.validate().unwrap();
+    session.assert_round_trips_for_test();
 }
 
 #[test]

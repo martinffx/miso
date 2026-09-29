@@ -34,10 +34,10 @@ fn identity_color_survives_import_and_legacy_records_default_to_automatic() {
     );
     let encoded = serde_json::to_value(&child).unwrap();
     assert_eq!(encoded["delegation"]["color"], "purple");
-    let restored: Session = serde_json::from_value(encoded).unwrap();
+    let restored = Session::from_value_for_test(encoded).unwrap();
     assert!(parent.import_child_result(&restored));
     let encoded = serde_json::to_value(&parent).unwrap();
-    let restored: Session = serde_json::from_value(encoded).unwrap();
+    let restored = Session::from_value_for_test(encoded).unwrap();
     let Turn::DelegatedResult(turn) = &restored.turns[0] else {
         panic!()
     };
@@ -152,8 +152,7 @@ fn delegation_metadata_and_delivery_round_trip() {
     ] {
         let mut parent = Session::new();
         let child = child(&parent, outcome.clone());
-        let decoded: Session =
-            serde_json::from_str(&serde_json::to_string(&child).unwrap()).unwrap();
+        let decoded = Session::from_json_for_test(&serde_json::to_string(&child).unwrap()).unwrap();
         assert_eq!(decoded, child);
         assert!(parent.import_child_result(&child));
         for delivery in [
@@ -167,10 +166,10 @@ fn delegation_metadata_and_delivery_round_trip() {
             let attribution = &mut turn.attribution;
             attribution.delivery = delivery;
             assert_eq!(attribution.outcome, outcome);
-            let decoded: Session =
-                serde_json::from_str(&serde_json::to_string(&parent).unwrap()).unwrap();
+            let decoded =
+                Session::from_json_for_test(&serde_json::to_string(&parent).unwrap()).unwrap();
             assert_eq!(decoded, parent);
-            parent.validate().unwrap();
+            parent.assert_round_trips_for_test();
         }
     }
 }
@@ -182,7 +181,7 @@ fn legacy_sessions_and_locally_authored_turns_have_no_metadata() {
     let value = serde_json::to_value(&session).unwrap();
     assert!(value.get("delegation").is_none());
     assert!(value["turns"][0]["Assistant"].get("attribution").is_none());
-    let decoded: Session = serde_json::from_value(value).unwrap();
+    let decoded = Session::from_value_for_test(value).unwrap();
     assert!(decoded.delegation().is_none());
     assert!(decoded.has_active_assistant_turn());
 }
@@ -238,7 +237,7 @@ fn imported_results_never_become_active_continuations_or_interruption_targets() 
 fn unfinished_children_are_not_imported() {
     let mut parent = Session::new();
     let child = child_with(&parent, None, None);
-    let decoded: Session = serde_json::from_str(&serde_json::to_string(&child).unwrap()).unwrap();
+    let decoded = Session::from_json_for_test(&serde_json::to_string(&child).unwrap()).unwrap();
     assert_eq!(decoded, child);
     assert!(!parent.import_child_result(&child));
     assert!(parent.turns().is_empty());
