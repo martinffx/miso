@@ -682,7 +682,9 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     let (runtime, mut session) = start_runtime(store.clone(), StartupSessionMode::New);
     let mut selected = Vec::new();
     for text in ["first", "second"] {
-        let id = session.create_pending_user_turn(UserMessage::new(text));
+        let id = session
+            .create_pending_user_turn(UserMessage::new(text))
+            .unwrap();
         session.mark_user_turn_ready(id).unwrap();
         selected.push(id);
     }
@@ -774,9 +776,13 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let (runtime, mut session) = start_runtime(store, StartupSessionMode::New);
-    let first = session.create_pending_user_turn(UserMessage::new("first"));
+    let first = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(first).unwrap();
-    let second = session.create_pending_user_turn(UserMessage::new("second"));
+    let second = session
+        .create_pending_user_turn(UserMessage::new("second"))
+        .unwrap();
     session.mark_user_turn_ready(second).unwrap();
     let observations = ProviderObservations::default();
     let release = Arc::new(Notify::new());

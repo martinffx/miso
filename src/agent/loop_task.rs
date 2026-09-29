@@ -1405,7 +1405,9 @@ fn append_pending_user_turn(
         }
         turn_id
     } else {
-        session.create_pending_user_turn(message)
+        session
+            .create_pending_user_turn(message)
+            .map_err(map_user_turn_update_error)?
     };
     Ok(turn_id)
 }
@@ -2239,6 +2241,12 @@ fn map_tool_item_update_error(err: crate::agent::types::ToolItemUpdateError) -> 
     }
 }
 
+fn map_assistant_turn_update_error(
+    err: crate::agent::types::AssistantTurnUpdateError,
+) -> AgentError {
+    AgentError::Other(format!("assistant turn update failed: {err:?}"))
+}
+
 fn map_user_turn_update_error(err: crate::agent::types::UserTurnUpdateError) -> AgentError {
     AgentError::Other(format!("user turn update failed: {err}"))
 }
@@ -2439,7 +2447,9 @@ async fn handle_stream_event(
                     work.allow_startup_call = true;
                 }
             } else {
-                let _ = session.finalize_assistant_turn();
+                session
+                    .finalize_assistant_turn()
+                    .map_err(map_assistant_turn_update_error)?;
                 work.allow_startup_call = session.has_ready_user_turn();
             }
             persist_boundary(session_runtime, session, event_tx).await;
@@ -2800,7 +2810,9 @@ fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Resu
     if fresh_child_assignment(session)
         || (accepted_child_results && !session.has_active_assistant_turn())
     {
-        session.start_assistant_turn();
+        session
+            .start_assistant_turn()
+            .map_err(map_assistant_turn_update_error)?;
     }
     if session.has_submitting_user_turn()
         && (!session.has_active_assistant_turn() || accepted_child_results)
@@ -2809,7 +2821,9 @@ fn accept_submitting_turn_on_first_provider_event(session: &mut Session) -> Resu
             .mark_submitting_user_turns_done(&session.submitting_user_turn_ids())
             .map_err(map_user_turn_update_error)?;
         if !session.has_active_assistant_turn() {
-            session.start_assistant_turn();
+            session
+                .start_assistant_turn()
+                .map_err(map_assistant_turn_update_error)?;
         }
     }
     Ok(())

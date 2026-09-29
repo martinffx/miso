@@ -113,7 +113,9 @@ pub(super) fn assert_file_reference_serialization(policy: ResponsesBackendPolicy
     for count in [1, 2] {
         let mut session = Session::default();
         let text = "Use @missing.txt and @\"other missing.txt\"";
-        let turn = session.create_pending_user_turn(UserMessage::new(text));
+        let turn = session
+            .create_pending_user_turn(UserMessage::new(text))
+            .unwrap();
         session.start_user_turn_materialization(turn).unwrap();
         let mut expected = vec![
             json!({"type":"message","role":"user","content":[{"type":"input_text","text":text}]}),
@@ -135,7 +137,7 @@ pub(super) fn assert_file_reference_serialization(policy: ResponsesBackendPolicy
         session.attach_user_turn_snapshots(turn, snapshots).unwrap();
         let batch = session.select_ready_user_turns();
         session.mark_submitting_user_turns_done(&batch).unwrap();
-        session.start_assistant_turn();
+        session.start_assistant_turn().unwrap();
         let id = session
             .append_provider_tool_call("provider-item", "provider-call", "read", "{}")
             .unwrap();

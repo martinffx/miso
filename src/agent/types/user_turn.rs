@@ -243,6 +243,8 @@ impl UserMessage {
 pub enum UserTurnUpdateError {
     #[error("user turn is unknown")]
     UnknownUserTurn,
+    #[error("a pending user turn already exists")]
+    PendingUserTurnExists,
     #[error("user turn status does not permit this operation")]
     InvalidUserTurnStatus,
     #[error("user turn is closed to further accumulation")]

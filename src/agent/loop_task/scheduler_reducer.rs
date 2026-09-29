@@ -143,14 +143,17 @@ pub(super) async fn handle_scheduler_event(
                 let mut candidate = is_todo.then(|| session.clone());
                 let settling = candidate.as_mut().unwrap_or(session);
                 if is_todo && result.status() == crate::tool::ToolStatus::Completed {
-                    match crate::agent::todo::TodoUpdate::from_result(&result) {
-                        Ok(update) => settling.replace_todos(update.todos),
-                        Err(message) => {
-                            result = crate::tool::ToolResult::from_execution(
-                                Err(crate::tool::ToolError::failure("protocol_error", message)),
-                                true,
-                            );
-                        }
+                    let replaced =
+                        crate::agent::todo::TodoUpdate::from_result(&result).and_then(|update| {
+                            settling
+                                .replace_todos(update.todos)
+                                .map_err(|error| error.to_string())
+                        });
+                    if let Err(message) = replaced {
+                        result = crate::tool::ToolResult::from_execution(
+                            Err(crate::tool::ToolError::failure("protocol_error", message)),
+                            true,
+                        );
                     }
                 }
                 settling

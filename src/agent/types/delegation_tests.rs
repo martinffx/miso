@@ -113,7 +113,7 @@ fn cancelled_result_selected_later_moves_after_intervening_turns() {
 
     // Work continues while the result stays hidden: a later turn is appended
     // and answered without the model ever having seen the pending result.
-    parent.start_assistant_turn();
+    parent.start_assistant_turn().unwrap();
     parent.append_response_text("later reply");
     parent.finalize_assistant_turn().unwrap();
     assert_eq!(parent.turns().len(), 2);
@@ -178,7 +178,7 @@ fn delegation_metadata_and_delivery_round_trip() {
 #[test]
 fn legacy_sessions_and_locally_authored_turns_have_no_metadata() {
     let mut session = Session::new();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let value = serde_json::to_value(&session).unwrap();
     assert!(value.get("delegation").is_none());
     assert!(value["turns"][0]["Assistant"].get("attribution").is_none());
@@ -247,7 +247,7 @@ fn unfinished_children_are_not_imported() {
 #[test]
 fn imported_result_does_not_hide_or_interrupt_local_work() {
     let mut parent = Session::new();
-    parent.start_assistant_turn();
+    parent.start_assistant_turn().unwrap();
     parent.append_response_text("root");
     parent.await_tool_response();
     let child = child(

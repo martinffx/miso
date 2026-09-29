@@ -1053,7 +1053,7 @@ fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
     // A new snapshot for the same child must never leave a stale render
     // visible.
     let mut updated = child.clone();
-    updated.start_assistant_turn();
+    updated.start_assistant_turn().unwrap();
     updated.append_response_text("distinctive marker text");
     model.update(scoped(
         root.id(),
@@ -2403,7 +2403,7 @@ fn todo_identical_replacement_resets_scroll_once() {
         "PageDown must move away from the top"
     );
 
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let snapshot = serde_json::json!({"todos": session.todos()});
     let id = session
         .append_provider_tool_call("p", "c", "todo", snapshot.to_string())
@@ -2507,7 +2507,7 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
         "PageDown must move away from the top"
     );
 
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     session.append_response_text("streaming");
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
     assert_eq!(
@@ -2846,7 +2846,9 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
     model.view().unwrap();
     let minimum = model.terminal.as_ref().unwrap().last_height;
     let committed = model.projection.committed_line_count;
-    let id = session.create_pending_user_turn(UserMessage::new("k"));
+    let id = session
+        .create_pending_user_turn(UserMessage::new("k"))
+        .unwrap();
     session.mark_user_turn_ready(id).unwrap();
     session.select_ready_user_turns();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
@@ -2930,9 +2932,11 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
             .unwrap();
     let mut session = Session::default();
     session.turns_mut_for_test().push(user_turn("ok"));
-    let id = session.create_pending_user_turn(UserMessage::new(
-        "a long message that must wrap across several rows in a narrow terminal\nlast",
-    ));
+    let id = session
+        .create_pending_user_turn(UserMessage::new(
+            "a long message that must wrap across several rows in a narrow terminal\nlast",
+        ))
+        .unwrap();
     session.start_user_turn_materialization(id).unwrap();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
     model.view().unwrap();
@@ -3301,7 +3305,9 @@ fn interrupted_session_snapshot_sets_interrupted_status() {
 #[test]
 fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
     let mut session = Session::default();
-    session.create_pending_user_turn(UserMessage::new("hello"));
+    session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
 
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -3317,7 +3323,9 @@ fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
 #[test]
 fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
     session.mark_user_turn_ready(turn_id).unwrap();
     session.select_ready_user_turns();
 
@@ -3450,7 +3458,9 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
     )
     .unwrap();
     let mut session = Session::default();
-    session.create_pending_user_turn(UserMessage::new("@file"));
+    session
+        .create_pending_user_turn(UserMessage::new("@file"))
+        .unwrap();
     let Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
         panic!("user");
     };
@@ -6214,7 +6224,9 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
     )
     .unwrap();
     let mut session = Session::default();
-    session.create_pending_user_turn(UserMessage::new("Cache me"));
+    let cached_turn = session
+        .create_pending_user_turn(UserMessage::new("Cache me"))
+        .unwrap();
     model.apply_session_snapshot(session.clone());
     for _ in 0..3 {
         model.tick();
@@ -6267,7 +6279,10 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
         !Arc::ptr_eq(&after_theme, &cached(&model)),
         "a dirty shell-output projection rebuilds"
     );
-    session.create_pending_user_turn(UserMessage::new("New content"));
+    session.mark_user_turn_ready(cached_turn).unwrap();
+    session
+        .create_pending_user_turn(UserMessage::new("New content"))
+        .unwrap();
     model.apply_session_snapshot(session);
     assert!(model.projection.live_text.as_str().contains("New content"));
     let mut thinking = Session::default();
@@ -6330,7 +6345,9 @@ fn question_panel_keeps_history_visible_during_resizing_and_updates() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
     let mut session = todo_session(20);
-    session.create_pending_user_turn(UserMessage::new("Visible history"));
+    session
+        .create_pending_user_turn(UserMessage::new("Visible history"))
+        .unwrap();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
     let id = present_question(&mut model);
     for (width, height) in [(80, 24), (30, 24), (30, 12)] {

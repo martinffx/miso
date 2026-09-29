@@ -6,11 +6,13 @@ use std::path::Path;
 fn session_record(updated_at: DateTime<Utc>) -> SessionRecord {
     let created_at = updated_at - Duration::seconds(5);
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
     let _ = session.mark_user_turn_ready(turn_id);
     let turn_ids = session.select_ready_user_turns();
     let _ = session.mark_submitting_user_turns_done(&turn_ids);
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     session.append_response_text("world");
     session.finalize_assistant_turn().unwrap();
 
@@ -124,7 +126,7 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into(), project());
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let id = session
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();
@@ -282,7 +284,7 @@ fn explicit_and_latest_loading_reject_legacy_tools_without_rewriting_records() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), project());
         let mut record = session_record(Utc::now());
-        record.session.start_assistant_turn();
+        record.session.start_assistant_turn().unwrap();
         record
             .session
             .append_provider_tool_call("p", "c", "retired_tool", "{}")
@@ -666,10 +668,12 @@ fn read_rejects_streaming_assistant_turns_in_stored_records() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
     let _ = session.mark_user_turn_ready(turn_id);
     let _ = session.select_ready_user_turns();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     session.append_response_text("partial");
     let record = SessionRecord {
         branch: Some("feat/session-storage".to_string()),
@@ -691,7 +695,7 @@ fn write_accepts_streaming_assistant_turn_with_a_tool_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     session
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
         .unwrap();

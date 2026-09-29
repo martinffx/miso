@@ -473,10 +473,16 @@ impl Session {
         &self.todos
     }
 
-    /// Replaces the checklist wholesale. The caller supplies a checklist
-    /// already validated by `TodoUpdate::from_result`.
-    pub(crate) fn replace_todos(&mut self, todos: Vec<super::todo::TodoItem>) {
+    /// Replaces the checklist wholesale, refusing an invalid one (blank or
+    /// oversized content, too many items, more than one `in_progress`) and
+    /// leaving the current checklist untouched.
+    pub(crate) fn replace_todos(
+        &mut self,
+        todos: Vec<super::todo::TodoItem>,
+    ) -> Result<(), SessionValidationError> {
+        super::todo::validate_todos(&todos).map_err(SessionValidationError::InvalidTodos)?;
         self.todos = todos;
+        Ok(())
     }
 
     pub fn pending_restorations(&self) -> &[RestoredUserTurn] {
@@ -578,7 +584,15 @@ impl Session {
             .unwrap_or(false)
     }
 
-    pub fn create_pending_user_turn(&mut self, message: UserMessage) -> TurnId {
+    /// Queues a new Pending user turn. A session holds at most one; callers
+    /// wanting to add to it use `append_to_user_turn`.
+    pub fn create_pending_user_turn(
+        &mut self,
+        message: UserMessage,
+    ) -> Result<TurnId, UserTurnUpdateError> {
+        if self.has_pending_user_turn() {
+            return Err(UserTurnUpdateError::PendingUserTurnExists);
+        }
         let id = Uuid::new_v4();
         let now = Utc::now();
         self.turns.push(Turn::User(UserTurn {
@@ -593,7 +607,7 @@ impl Session {
             status: UserTurnStatus::Pending,
         }));
         self.accumulation = Accumulation::Open(id);
-        id
+        Ok(id)
     }
 
     pub fn append_to_user_turn(
@@ -615,7 +629,7 @@ impl Session {
             skill_request: message.skill_request,
             text: message.content,
         });
-        user.ended_at = Utc::now();
+        user.ended_at = end_time_after(user.started_at);
         Ok(())
     }
 
@@ -767,13 +781,20 @@ impl Session {
         restored
     }
 
-    pub fn start_assistant_turn(&mut self) {
+    /// Starts a Streaming assistant turn. A session holds at most one active
+    /// assistant turn, so this refuses while one is Streaming or
+    /// AwaitingToolResponse.
+    pub fn start_assistant_turn(&mut self) -> Result<(), AssistantTurnUpdateError> {
+        if self.has_active_assistant_turn() {
+            return Err(AssistantTurnUpdateError::AssistantTurnActive);
+        }
         self.turns.push(Turn::Assistant(AssistantTurn {
             id: Uuid::new_v4(),
             started_at: Utc::now(),
             items: Vec::new(),
             status: AssistantTurnStatus::Streaming,
         }));
+        Ok(())
     }
 
     pub fn append_response_text(&mut self, delta: &str) {
@@ -1209,16 +1230,20 @@ impl Session {
         let assistant = self
             .streaming_assistant_turn_mut()
             .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
+        assistant.cancel_open_tools();
         assistant.status = AssistantTurnStatus::Finalized {
-            ended_at: Utc::now(),
+            ended_at: end_time_after(assistant.started_at),
         };
         Ok(())
     }
 
+    /// Interrupts the open assistant turn, cancelling any tool item still
+    /// open so a terminal turn never holds one.
     pub fn interrupt_assistant_turn(&mut self) {
         if let Some(assistant) = self.open_assistant_turn_mut() {
+            assistant.cancel_open_tools();
             assistant.status = AssistantTurnStatus::Interrupted {
-                ended_at: Utc::now(),
+                ended_at: end_time_after(assistant.started_at),
             };
         }
     }
@@ -1236,15 +1261,9 @@ impl Session {
                 continue;
             }
 
-            for item in &mut assistant.items {
-                if let Item::Tool(tool) = item
-                    && tool.lifecycle.is_open()
-                {
-                    tool.cancel();
-                }
-            }
+            assistant.cancel_open_tools();
             assistant.status = AssistantTurnStatus::Interrupted {
-                ended_at: Utc::now(),
+                ended_at: end_time_after(assistant.started_at),
             };
             recovered_any = true;
         }
@@ -1514,6 +1533,12 @@ impl Session {
     }
 }
 
+/// Wall-clock end time for a turn that started at `started_at`, clamped so
+/// a clock step backwards can't put the end before the start.
+fn end_time_after(started_at: DateTime<Utc>) -> DateTime<Utc> {
+    Utc::now().max(started_at)
+}
+
 fn is_user_context_result(tool: &ToolItem) -> bool {
     matches!(tool.name.as_str(), "read" | "skill")
         && matches!(
@@ -1585,3 +1610,6 @@ pub(crate) fn fixture_tool_result(status: ToolItemStatus, text: String) -> crate
 
 #[cfg(test)]
 mod delegation_tests;
+
+#[cfg(test)]
+mod transition_guard_tests;

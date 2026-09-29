@@ -5,7 +5,7 @@ use serde_json::json;
 #[test]
 fn generic_approval_and_terminal_result_preserve_domain_errors() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let id = session
         .append_provider_tool_call("provider", "call", "runtime_action", "{}")
         .unwrap();
@@ -30,7 +30,7 @@ fn generic_approval_and_terminal_result_preserve_domain_errors() {
 #[test]
 fn generic_settlement_rejects_invalid_transitions_and_payloads_atomically() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let id = session
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();
@@ -181,7 +181,7 @@ fn malformed_approval_facts_are_rejected_at_the_parse_boundary() {
 #[test]
 fn provider_transitions_cannot_reach_a_state_missing_approval_facts() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let id = session
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();

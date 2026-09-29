@@ -649,7 +649,7 @@ mod tests {
     #[tokio::test]
     async fn question_service_presents_arrival_order_and_settles_each_reply_once() {
         let mut session = Session::default();
-        session.start_assistant_turn();
+        session.start_assistant_turn().unwrap();
         let (first, mut first_reply) = running_question(&mut session, "first");
         let (second, mut second_reply) = running_question(&mut session, "second");
         let first_id = QuestionId {
@@ -726,7 +726,7 @@ mod tests {
     #[tokio::test]
     async fn question_service_cancellation_removes_undelivered_presentations() {
         let mut session = Session::default();
-        session.start_assistant_turn();
+        session.start_assistant_turn().unwrap();
         let (message, reply) = running_question(&mut session, "first");
         let mut service = QuestionService::new(None);
         let (events, _receiver) = mpsc::channel(1);

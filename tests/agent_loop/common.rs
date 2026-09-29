@@ -342,11 +342,13 @@ pub(crate) fn stored_record(session: Session, updated_at: chrono::DateTime<Utc>)
 
 pub(crate) fn finalized_session(user_text: &str, assistant_text: &str) -> Session {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new(user_text));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new(user_text))
+        .unwrap();
     let _ = session.mark_user_turn_ready(turn_id);
     let turn_ids = session.select_ready_user_turns();
     let _ = session.mark_submitting_user_turns_done(&turn_ids);
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     session.append_response_text(assistant_text);
     session.finalize_assistant_turn().unwrap();
     session
@@ -354,7 +356,9 @@ pub(crate) fn finalized_session(user_text: &str, assistant_text: &str) -> Sessio
 
 pub(crate) fn materializing_session(items: &[&str]) -> (Session, Uuid) {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new(items[0]));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new(items[0]))
+        .unwrap();
     for item in &items[1..] {
         session
             .append_to_user_turn(turn_id, UserMessage::new(*item))
@@ -370,11 +374,13 @@ pub(crate) fn paused_tool_session(
     tool_status: ToolItemStatus,
 ) -> (Session, ItemId) {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new(user_text));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new(user_text))
+        .unwrap();
     let _ = session.mark_user_turn_ready(turn_id);
     let turn_ids = session.select_ready_user_turns();
     let _ = session.mark_submitting_user_turns_done(&turn_ids);
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     session.append_response_text(assistant_text);
     // A terminal status can no longer be constructed directly through
     // `append_tool_call` (miso-0ff.27: `ToolItemLifecycle` requires a real

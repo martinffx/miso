@@ -254,7 +254,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             },
         );
         // Activation of a never-submitted request follows the same preparation path.
-        session.create_pending_user_turn(message);
+        session.create_pending_user_turn(message).unwrap();
         let session_id = session.id();
         runtime.persist(&session).unwrap();
 
@@ -331,7 +331,9 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
 #[test]
 fn skill_steering_invalidates_ready_before_checkpoint() {
     let mut session = Session::new();
-    let id = session.create_pending_user_turn(UserMessage::new("first"));
+    let id = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(id).unwrap();
     append_pending_user_turn(
         None,
@@ -368,7 +370,7 @@ fn todo_success(data: serde_json::Value) -> crate::tool::ToolResult {
 
 fn running_todo(session: &mut Session, call: &str) -> ItemId {
     if !session.resume_assistant_continuation() && !session.has_active_assistant_turn() {
-        session.start_assistant_turn();
+        session.start_assistant_turn().unwrap();
     }
     let id = session
         .append_provider_tool_call(call, call, "todo", r#"{"todos":[]}"#)
@@ -393,7 +395,7 @@ fn running_todo(session: &mut Session, call: &str) -> ItemId {
 /// `Session` API alone.
 fn pending_todo(session: &mut Session, call: &str) -> ItemId {
     if !session.resume_assistant_continuation() && !session.has_active_assistant_turn() {
-        session.start_assistant_turn();
+        session.start_assistant_turn().unwrap();
     }
     let id = session
         .append_provider_tool_call(call, call, "todo", r#"{"todos":[]}"#)
@@ -491,9 +493,11 @@ async fn todo_settlement_retries_save_before_updating_live_state_and_continuatio
     );
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.replace_todos(
-        serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
-    );
+    session
+        .replace_todos(
+            serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
+        )
+        .unwrap();
     let id = running_todo(&mut session, "failure");
     runtime.persist(&session).unwrap();
     let path = store.session_path(session.id());
@@ -565,9 +569,11 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         Project::from_cwd(state.path()).unwrap(),
     );
     let (mut runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
-    session.replace_todos(
-        serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
-    );
+    session
+        .replace_todos(
+            serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
+        )
+        .unwrap();
     let before = session.todos().to_vec();
     let (tx, _rx) = mpsc::channel(32);
     let cases = [
@@ -782,7 +788,9 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
     );
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("first"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(turn_id).unwrap();
     append_pending_user_turn(None, &mut session, UserMessage::new("also @missing.txt")).unwrap();
     runtime.persist(&session).unwrap();
@@ -1055,7 +1063,7 @@ async fn failed_running_checkpoint_never_releases_the_registered_execution_gate(
     );
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let arguments = serde_json::json!({"path":"marker", "content":"executed"});
     let id = session
         .append_provider_tool_call("p", "c", "write", arguments.to_string())
@@ -1186,7 +1194,9 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     );
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("@first.txt"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("@first.txt"))
+        .unwrap();
     let session_id = session.id();
     runtime.persist(&session).unwrap();
 
@@ -1548,7 +1558,7 @@ fn shell_error(session: &Session, item_id: ItemId) -> serde_json::Value {
 #[test]
 fn correlated_shell_protocol_failures_persist_structured_errors() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let mut assembly = shell_assembly(vec!["shell".to_string()], ToolLimits::default());
 
     assembly
@@ -1607,7 +1617,7 @@ fn correlated_shell_protocol_failures_persist_structured_errors() {
 #[test]
 fn oversized_and_ineligible_shell_calls_persist_structured_errors() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let mut oversized = shell_assembly(
         vec!["shell".to_string()],
         ToolLimits {

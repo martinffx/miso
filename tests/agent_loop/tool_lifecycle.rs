@@ -774,11 +774,13 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         let marker = workspace.path().join("executions");
         let store = session_store(state.path());
         let (mut runtime, mut session) = start_runtime(store.clone(), StartupSessionMode::New);
-        let turn_id = session.create_pending_user_turn(UserMessage::new("old command"));
+        let turn_id = session
+            .create_pending_user_turn(UserMessage::new("old command"))
+            .unwrap();
         session.mark_user_turn_ready(turn_id).unwrap();
         let selected = session.select_ready_user_turns();
         session.mark_submitting_user_turns_done(&selected).unwrap();
-        session.start_assistant_turn();
+        session.start_assistant_turn().unwrap();
         let tool_item_id = session
             .append_provider_tool_call(
                 "old",

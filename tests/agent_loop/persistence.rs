@@ -130,7 +130,9 @@ async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let mut session = Session::default();
-    session.create_pending_user_turn(UserMessage::new("saved"));
+    session
+        .create_pending_user_turn(UserMessage::new("saved"))
+        .unwrap();
     let record = stored_record(session, Utc::now());
     store.write(&record).unwrap();
     let (runtime, session) = start_runtime(store, StartupSessionMode::Resume(record.id()));

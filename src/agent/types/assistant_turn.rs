@@ -125,6 +125,17 @@ pub struct AssistantTurn {
 }
 
 impl AssistantTurn {
+    /// Cancels every tool item that has not settled.
+    pub(super) fn cancel_open_tools(&mut self) {
+        for item in &mut self.items {
+            if let Item::Tool(tool) = item
+                && tool.lifecycle.is_open()
+            {
+                tool.cancel();
+            }
+        }
+    }
+
     pub fn items(&self) -> &[Item] {
         &self.items
     }
@@ -317,6 +328,8 @@ pub enum TurnStatus {
 pub enum AssistantTurnUpdateError {
     NoStreamingAssistantTurn,
     InvalidToolCall,
+    /// An assistant turn is already Streaming or AwaitingToolResponse.
+    AssistantTurnActive,
 }
 
 #[cfg(test)]

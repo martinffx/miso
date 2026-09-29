@@ -98,10 +98,14 @@ mod tests {
     fn coalesces_ready_session_snapshots_to_latest() {
         let (tx, rx) = mpsc::channel(4);
         let mut first = Session::default();
-        first.create_pending_user_turn(UserMessage::new("first"));
+        first
+            .create_pending_user_turn(UserMessage::new("first"))
+            .unwrap();
         let mut second = first.clone();
         second.turns_mut_for_test().clear();
-        second.create_pending_user_turn(UserMessage::new("second"));
+        second
+            .create_pending_user_turn(UserMessage::new("second"))
+            .unwrap();
         tx.try_send(AgentEvent::SessionSnapshot(first)).unwrap();
         tx.try_send(AgentEvent::SessionSnapshot(second)).unwrap();
         let mut source = AgentEventSource::new(rx);

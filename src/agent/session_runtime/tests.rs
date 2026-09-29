@@ -13,11 +13,13 @@ fn project() -> Project {
 
 fn finalized_session(text: &str) -> Session {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new(text));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new(text))
+        .unwrap();
     let _ = session.mark_user_turn_ready(turn_id);
     let turn_ids = session.select_ready_user_turns();
     let _ = session.mark_submitting_user_turns_done(&turn_ids);
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     session.append_response_text("done");
     session.finalize_assistant_turn().unwrap();
     session
@@ -41,7 +43,9 @@ fn awaiting_tool_response_session() -> (Session, crate::agent::types::ItemId) {
 
 fn submitting_session(text: &str) -> Session {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new(text));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new(text))
+        .unwrap();
     let _ = session.mark_user_turn_ready(turn_id);
     let _ = session.select_ready_user_turns();
     session
@@ -49,10 +53,14 @@ fn submitting_session(text: &str) -> Session {
 
 fn submitting_with_pending_session(submitting_text: &str, pending_text: &str) -> Session {
     let mut session = Session::default();
-    let submitting = session.create_pending_user_turn(UserMessage::new(submitting_text));
+    let submitting = session
+        .create_pending_user_turn(UserMessage::new(submitting_text))
+        .unwrap();
     let _ = session.mark_user_turn_ready(submitting);
     let _ = session.select_ready_user_turns();
-    let pending = session.create_pending_user_turn(UserMessage::new(pending_text));
+    let pending = session
+        .create_pending_user_turn(UserMessage::new(pending_text))
+        .unwrap();
     assert_ne!(submitting, pending);
     session
 }
@@ -209,7 +217,7 @@ fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_t
     let (mut runtime, session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
     let mut child = delegated(session, parent);
-    child.start_assistant_turn();
+    child.start_assistant_turn().unwrap();
     child.append_response_text("uncommitted");
     runtime.persist(&child).unwrap();
     assert!(
@@ -395,11 +403,15 @@ fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
     let store = SessionStore::new(state.path().to_path_buf(), project());
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.replace_todos(
-        serde_json::from_value(serde_json::json!([{"content": "saved", "status": "in_progress"}]))
+    session
+        .replace_todos(
+            serde_json::from_value(
+                serde_json::json!([{"content": "saved", "status": "in_progress"}]),
+            )
             .unwrap(),
-    );
-    session.start_assistant_turn();
+        )
+        .unwrap();
+    session.start_assistant_turn().unwrap();
     let id = session
         .append_provider_tool_call("unfinished", "unfinished", "todo", r#"{"todos":[]}"#)
         .unwrap();
@@ -530,7 +542,8 @@ fn resume_checkpoints_materializing_removal_and_exposes_restoration() {
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let mut session = Session::default();
     let turn_id = session
-        .create_pending_user_turn(UserMessage::new("retry @\"missing file.txt\" explicitly"));
+        .create_pending_user_turn(UserMessage::new("retry @\"missing file.txt\" explicitly"))
+        .unwrap();
     session
         .append_to_user_turn(turn_id, UserMessage::new("keep this too"))
         .unwrap();
@@ -560,7 +573,9 @@ fn recovery_text_survives_restart_before_ui_receives_it() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let mut session = Session::default();
-    let id = session.create_pending_user_turn(UserMessage::new("recover @missing.txt"));
+    let id = session
+        .create_pending_user_turn(UserMessage::new("recover @missing.txt"))
+        .unwrap();
     session.start_user_turn_materialization(id).unwrap();
     let record = record_for(session, Utc::now());
     store.write(&record).unwrap();
@@ -579,7 +594,9 @@ fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("restore me"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("restore me"))
+        .unwrap();
     session.reject_user_turn(turn_id).unwrap();
     runtime.persist(&session).unwrap();
     let original = session.id();
@@ -599,7 +616,9 @@ fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
         "ack must not change which session is latest"
     );
     assert_ne!(other.id(), original);
-    let other_id = other.create_pending_user_turn(UserMessage::new("other text"));
+    let other_id = other
+        .create_pending_user_turn(UserMessage::new("other text"))
+        .unwrap();
     other.reject_user_turn(other_id).unwrap();
     runtime.persist(&other).unwrap();
     let id = other.id();
@@ -616,7 +635,9 @@ fn failed_restoration_acknowledgment_keeps_memory_and_disk_recoverable() {
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("restore me"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("restore me"))
+        .unwrap();
     session.reject_user_turn(turn_id).unwrap();
     runtime.persist(&session).unwrap();
     let original_path = store.session_path(session.id());
@@ -643,12 +664,18 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let mut session = Session::default();
-    let first = session.create_pending_user_turn(UserMessage::new("first"));
-    let second = session.create_pending_user_turn(UserMessage::new("second"));
+    let first = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(first).unwrap();
+    let second = session
+        .create_pending_user_turn(UserMessage::new("second"))
+        .unwrap();
     session.mark_user_turn_ready(second).unwrap();
     assert_eq!(session.select_ready_user_turns(), vec![first, second]);
-    let snapshotted = session.create_pending_user_turn(UserMessage::new("snapshotted"));
+    let snapshotted = session
+        .create_pending_user_turn(UserMessage::new("snapshotted"))
+        .unwrap();
     session
         .start_user_turn_materialization(snapshotted)
         .unwrap();
@@ -705,7 +732,9 @@ fn persist_creates_record_on_first_boundary_and_preserves_created_at() {
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.create_pending_user_turn(UserMessage::new("hello"));
+    session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
 
     runtime.persist(&session).unwrap();
     let first = store.read(session.id()).unwrap();
@@ -861,7 +890,7 @@ fn persist_and_recover_streaming_tool_checkpoint() {
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let tool_id = session
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
         .unwrap();
@@ -886,7 +915,7 @@ fn persist_drops_streaming_text_but_retains_tool_checkpoint() {
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     session.append_response_text("non-durable token");
     session
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")

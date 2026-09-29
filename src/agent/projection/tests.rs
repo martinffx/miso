@@ -111,7 +111,7 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
     use crate::agent::todo::TodoUpdate;
     use crate::tool::{ToolOutput, ToolResult};
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let snapshots = [
         serde_json::json!({"todos": [{"content": "settled last", "status": "in_progress"}]}),
         serde_json::json!({"todos": [{"content": "settled first", "status": "done"}]}),
@@ -145,7 +145,9 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
             )
             .unwrap();
     }
-    session.replace_todos(TodoUpdate::decode(snapshots[0].clone()).unwrap().todos);
+    session
+        .replace_todos(TodoUpdate::decode(snapshots[0].clone()).unwrap().todos)
+        .unwrap();
     session.await_tool_response();
     let mode = PromptMode::new("code", "Code", "stable instructions").unwrap();
     for cleared in [false, true] {
@@ -251,7 +253,7 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
 fn stored_results_project_without_registration_and_exclude_presentation_metadata() {
     use crate::tool::{ToolOutput, ToolResult};
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let id = session
         .append_provider_tool_call("p", "c", "retired_runtime_tool", "{}")
         .unwrap();
@@ -1065,12 +1067,14 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
         ))
         .unwrap();
     let mut session = Session::with_turns_for_test(vec![skill, fallback]);
-    session.replace_todos(
-        serde_json::from_value(serde_json::json!([
-            {"content": "Current task", "status": "in_progress"}
-        ]))
-        .unwrap(),
-    );
+    session
+        .replace_todos(
+            serde_json::from_value(serde_json::json!([
+                {"content": "Current task", "status": "in_progress"}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
     let before = session.clone();
     let limits = ToolLimits {
         projection_tool_input_chars: NonZeroUsize::new(2).unwrap(),

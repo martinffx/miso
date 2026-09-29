@@ -16,7 +16,7 @@ use uuid::Uuid;
 #[test]
 fn failed_skill_receipt_keeps_error_and_sanitizes_untrusted_arguments() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let id = session
         .append_provider_tool_call(
             "p",
@@ -49,7 +49,7 @@ fn failed_skill_receipt_keeps_error_and_sanitizes_untrusted_arguments() {
 #[test]
 fn skill_receipts_show_name_arguments_and_source_without_body_for_both_origins() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let id = session
         .append_provider_tool_call(
             "provider",
@@ -133,7 +133,7 @@ fn todo_history_shows_acknowledgements_and_errors_without_checklist_bodies() {
         ),
     ] {
         let mut session = Session::default();
-        session.start_assistant_turn();
+        session.start_assistant_turn().unwrap();
         let id = session
             .append_provider_tool_call(
                 "p",
@@ -274,7 +274,9 @@ fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
         crate::agent::types::UserTurnStatus::Submitting,
     ] {
         let mut session = Session::default();
-        session.create_pending_user_turn(crate::agent::types::UserMessage::new("rejectable"));
+        session
+            .create_pending_user_turn(crate::agent::types::UserMessage::new("rejectable"))
+            .unwrap();
         let Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
             panic!("user");
         };

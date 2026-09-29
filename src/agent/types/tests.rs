@@ -116,7 +116,9 @@ fn skill_request_round_trips_and_legacy_items_remain_unchanged() {
 #[test]
 fn user_skill_results_attach_and_replay_without_catalog() {
     let mut session = Session::default();
-    let turn = session.create_pending_user_turn(UserMessage::new("/review @src"));
+    let turn = session
+        .create_pending_user_turn(UserMessage::new("/review @src"))
+        .unwrap();
     session.start_user_turn_materialization(turn).unwrap();
     let mut skill = user_read_tool_item("skill_1");
     skill.name = "skill".into();
@@ -134,7 +136,9 @@ fn user_skill_results_attach_and_replay_without_catalog() {
 fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
     for variant in 0..4 {
         let mut session = Session::default();
-        let turn = session.create_pending_user_turn(UserMessage::new("/review"));
+        let turn = session
+            .create_pending_user_turn(UserMessage::new("/review"))
+            .unwrap();
         session.start_user_turn_materialization(turn).unwrap();
         let mut tool = user_read_tool_item("skill_1");
         tool.name = "skill".into();
@@ -175,8 +179,9 @@ fn skill_messages_preserve_requests_on_initial_and_steering_items() {
         arguments: "@src".into(),
     };
     let mut session = Session::default();
-    let turn =
-        session.create_pending_user_turn(UserMessage::with_skill("/review @src", request.clone()));
+    let turn = session
+        .create_pending_user_turn(UserMessage::with_skill("/review @src", request.clone()))
+        .unwrap();
     session
         .append_to_user_turn(
             turn,
@@ -230,7 +235,9 @@ fn with_settings_preserves_requested_model() {
 fn create_pending_user_turn_creates_pending_user_turn() {
     let mut session = Session::default();
 
-    let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
 
     assert_eq!(session.pending_user_turn_id(), Some(turn_id));
     assert_eq!(session.turns.len(), 1);
@@ -300,9 +307,13 @@ fn session_serde_accepts_records_without_runtime_settings() {
 #[test]
 fn select_ready_user_turns_transitions_all_ready_turns_in_order() {
     let mut session = Session::default();
-    let first = session.create_pending_user_turn(UserMessage::new("first"));
-    let second = session.create_pending_user_turn(UserMessage::new("second"));
+    let first = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(first).unwrap();
+    let second = session
+        .create_pending_user_turn(UserMessage::new("second"))
+        .unwrap();
     session.mark_user_turn_ready(second).unwrap();
 
     assert_eq!(session.select_ready_user_turns(), vec![first, second]);
@@ -312,7 +323,9 @@ fn select_ready_user_turns_transitions_all_ready_turns_in_order() {
 #[test]
 fn append_to_user_turn_accumulates_an_exact_open_turn() {
     let mut session = Session::default();
-    let first = session.create_pending_user_turn(UserMessage::new("first"));
+    let first = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session
         .append_to_user_turn(first, UserMessage::new("second"))
         .unwrap();
@@ -328,7 +341,9 @@ fn append_to_user_turn_accumulates_an_exact_open_turn() {
 #[test]
 fn materialization_attaches_snapshots_atomically_and_marks_ready() {
     let mut session = Session::default();
-    let id = session.create_pending_user_turn(UserMessage::new("hello"));
+    let id = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
     session.start_user_turn_materialization(id).unwrap();
 
     session
@@ -344,9 +359,13 @@ fn materialization_attaches_snapshots_atomically_and_marks_ready() {
 #[test]
 fn selecting_ready_batch_preserves_unselected_materializing_accumulation() {
     let mut session = Session::default();
-    let ready = session.create_pending_user_turn(UserMessage::new("ready"));
+    let ready = session
+        .create_pending_user_turn(UserMessage::new("ready"))
+        .unwrap();
     session.mark_user_turn_ready(ready).unwrap();
-    let preparing = session.create_pending_user_turn(UserMessage::new("@context.txt"));
+    let preparing = session
+        .create_pending_user_turn(UserMessage::new("@context.txt"))
+        .unwrap();
     session.start_user_turn_materialization(preparing).unwrap();
     assert_eq!(session.select_ready_user_turns(), vec![ready]);
     assert_eq!(session.open_accumulation_turn_id(), Some(preparing));
@@ -358,9 +377,13 @@ fn selecting_ready_batch_preserves_unselected_materializing_accumulation() {
 #[test]
 fn submitting_batch_transitions_to_done_without_merging_turns() {
     let mut session = Session::default();
-    let first = session.create_pending_user_turn(UserMessage::new("first"));
-    let second = session.create_pending_user_turn(UserMessage::new("second"));
+    let first = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(first).unwrap();
+    let second = session
+        .create_pending_user_turn(UserMessage::new("second"))
+        .unwrap();
     session.mark_user_turn_ready(second).unwrap();
     let batch = session.select_ready_user_turns();
 
@@ -374,9 +397,13 @@ fn submitting_batch_transitions_to_done_without_merging_turns() {
 #[test]
 fn submitting_batch_rolls_back_to_ready_without_merging_turns() {
     let mut session = Session::default();
-    let first = session.create_pending_user_turn(UserMessage::new("first"));
-    let second = session.create_pending_user_turn(UserMessage::new("second"));
+    let first = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(first).unwrap();
+    let second = session
+        .create_pending_user_turn(UserMessage::new("second"))
+        .unwrap();
     session.mark_user_turn_ready(second).unwrap();
     let batch = session.select_ready_user_turns();
 
@@ -397,7 +424,9 @@ fn submitting_batch_rolls_back_to_ready_without_merging_turns() {
 #[test]
 fn selected_turn_remains_closed_after_startup_rollback() {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("first"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(turn_id).unwrap();
     let batch = session.select_ready_user_turns();
     session
@@ -412,10 +441,14 @@ fn selected_turn_remains_closed_after_startup_rollback() {
 #[test]
 fn submitting_batch_transition_rejects_a_nonmatching_batch() {
     let mut session = Session::default();
-    let first = session.create_pending_user_turn(UserMessage::new("first"));
+    let first = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(first).unwrap();
     let batch = session.select_ready_user_turns();
-    let second = session.create_pending_user_turn(UserMessage::new("second"));
+    let second = session
+        .create_pending_user_turn(UserMessage::new("second"))
+        .unwrap();
     session.mark_user_turn_ready(second).unwrap();
 
     let result = session.mark_submitting_user_turns_done(&[batch[0], second]);
@@ -426,7 +459,9 @@ fn submitting_batch_transition_rejects_a_nonmatching_batch() {
 #[test]
 fn appendable_ready_turn_returns_to_materializing_for_incremental_preparation() {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("first"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.mark_user_turn_ready(turn_id).unwrap();
     session
         .append_to_user_turn(turn_id, UserMessage::new("second"))
@@ -443,7 +478,9 @@ fn appendable_ready_turn_returns_to_materializing_for_incremental_preparation() 
 #[test]
 fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
     session.start_user_turn_materialization(turn_id).unwrap();
     let mut invalid = user_read_tool_item("read_2");
     // A still-open lifecycle (no result yet) is invalid for a user-owned
@@ -465,7 +502,9 @@ fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
 #[test]
 fn snapshot_attachment_rejects_duplicate_call_ids_atomically() {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
     session.start_user_turn_materialization(turn_id).unwrap();
 
     let result = session.attach_user_turn_snapshots(
@@ -484,12 +523,16 @@ fn snapshot_attachment_rejects_duplicate_call_ids_atomically() {
 #[test]
 fn snapshot_attachment_rejects_call_ids_already_in_session_history() {
     let mut session = Session::default();
-    let first = session.create_pending_user_turn(UserMessage::new("first"));
+    let first = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session.start_user_turn_materialization(first).unwrap();
     session
         .attach_user_turn_snapshots(first, vec![user_read_tool_item("read_1")])
         .unwrap();
-    let second = session.create_pending_user_turn(UserMessage::new("second"));
+    let second = session
+        .create_pending_user_turn(UserMessage::new("second"))
+        .unwrap();
     session.start_user_turn_materialization(second).unwrap();
 
     let result = session.attach_user_turn_snapshots(second, vec![user_read_tool_item("read_1")]);
@@ -505,7 +548,9 @@ fn snapshot_attachment_rejects_call_ids_already_in_session_history() {
 #[test]
 fn rejection_removes_the_complete_materializing_turn_and_returns_its_items() {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("first"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("first"))
+        .unwrap();
     session
         .append_to_user_turn(turn_id, UserMessage::new("second"))
         .unwrap();
@@ -562,7 +607,9 @@ fn recovery_removes_materializing_turns_and_returns_their_items_in_order() {
 #[test]
 fn invalid_batch_does_not_partially_transition_submitting_turns() {
     let mut session = Session::default();
-    let turn_id = session.create_pending_user_turn(UserMessage::new("hello"));
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
     session.mark_user_turn_ready(turn_id).unwrap();
     let batch = session.select_ready_user_turns();
 
@@ -833,13 +880,13 @@ fn malformed_tool_item_origin_raw_shapes_are_rejected_at_the_parse_boundary() {
 #[test]
 fn durable_snapshot_drops_streamed_text_but_keeps_tool_checkpoints() {
     let mut text_only = Session::default();
-    text_only.start_assistant_turn();
+    text_only.start_assistant_turn().unwrap();
     text_only.append_response_text("partial");
     assert!(text_only.durable_snapshot().turns().is_empty());
     assert_eq!(text_only.turns().len(), 1, "the live session is untouched");
 
     let mut with_tool = Session::default();
-    with_tool.start_assistant_turn();
+    with_tool.start_assistant_turn().unwrap();
     with_tool.append_response_text("partial");
     with_tool
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
@@ -1075,7 +1122,7 @@ fn assistant_turn_start_append_finalize_and_in_flight_detection() {
     let mut session = Session::default();
 
     assert!(!session.is_in_flight());
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     assert!(session.is_in_flight());
 
     let Turn::Assistant(assistant) = &session.turns[0] else {
@@ -1101,9 +1148,11 @@ fn assistant_turn_start_append_finalize_and_in_flight_detection() {
 #[test]
 fn interrupt_keeps_partial_text_even_when_pending_user_turns_follow() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     session.append_response_text("partial");
-    let user_turn_id = session.create_pending_user_turn(UserMessage::new("follow up"));
+    let user_turn_id = session
+        .create_pending_user_turn(UserMessage::new("follow up"))
+        .unwrap();
 
     session.interrupt_assistant_turn();
 
@@ -1153,7 +1202,7 @@ fn complete_tool_item_updates_matching_output_and_status() {
 #[test]
 fn provider_tool_items_retain_correlation_and_lifecycle() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
 
     let tool_id = session
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
@@ -1183,7 +1232,7 @@ fn provider_tool_items_retain_correlation_and_lifecycle() {
 #[test]
 fn successful_result_cannot_bypass_approval() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let tool_id = session
         .append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
         .unwrap();
@@ -1220,7 +1269,7 @@ fn successful_result_cannot_bypass_approval() {
 #[test]
 fn provider_tool_items_can_be_found_and_updated_by_provider_item_id() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let tool_id = session
         .append_provider_tool_call("fc_1", "call_1", "read", "")
         .unwrap();
@@ -1239,7 +1288,9 @@ fn provider_tool_items_can_be_found_and_updated_by_provider_item_id() {
 #[test]
 fn provider_tool_call_reusing_a_session_call_id_is_refused() {
     let mut session = Session::default();
-    let user = session.create_pending_user_turn(UserMessage::new("hello"));
+    let user = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
     session.start_user_turn_materialization(user).unwrap();
     session
         .attach_user_turn_snapshots(
@@ -1247,7 +1298,7 @@ fn provider_tool_call_reusing_a_session_call_id_is_refused() {
             vec![user_read_tool_item("call_miso_read_0123456789abcdef")],
         )
         .unwrap();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let first = session
         .append_provider_tool_call("fc_1", "call_1", "read", "")
         .unwrap();
@@ -1263,7 +1314,7 @@ fn provider_tool_call_reusing_a_session_call_id_is_refused() {
         .unwrap();
     session.finalize_assistant_turn().unwrap();
 
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     for reused in ["call_1", "call_miso_read_0123456789abcdef"] {
         assert!(matches!(
             session.append_provider_tool_call("fc_2", reused, "read", ""),
@@ -1279,7 +1330,7 @@ fn provider_tool_call_reusing_a_session_call_id_is_refused() {
 #[test]
 fn provider_tool_item_lookup_uses_the_open_assistant_turn() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let first = session
         .append_provider_tool_call("fc_1", "call_1", "read", "first")
         .unwrap();
@@ -1295,7 +1346,7 @@ fn provider_tool_item_lookup_uses_the_open_assistant_turn() {
         .unwrap();
     session.finalize_assistant_turn().unwrap();
 
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let second = session
         .append_provider_tool_call("fc_1", "call_2", "read", "second")
         .unwrap();
@@ -1482,7 +1533,9 @@ fn append_response_text_updates_streaming_assistant_before_later_user_turns() {
         )],
         ..Session::default()
     };
-    session.create_pending_user_turn(UserMessage::new("follow up"));
+    session
+        .create_pending_user_turn(UserMessage::new("follow up"))
+        .unwrap();
 
     session.append_response_text(" world");
 
@@ -1529,7 +1582,7 @@ fn append_response_text_creates_new_response_after_non_response_items() {
 #[test]
 fn append_reasoning_summary_delta_creates_and_appends_distinct_reasoning_item() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
 
     session.append_reasoning_summary_delta(Some("rs_1".to_string()), "I ");
     session.append_response_text("answer");
@@ -1564,7 +1617,9 @@ fn append_reasoning_summary_delta_updates_streaming_assistant_before_later_user_
         )],
         ..Session::default()
     };
-    session.create_pending_user_turn(UserMessage::new("follow up"));
+    session
+        .create_pending_user_turn(UserMessage::new("follow up"))
+        .unwrap();
 
     session.append_reasoning_summary_delta(None, " think");
 
@@ -1581,7 +1636,7 @@ fn append_reasoning_summary_delta_updates_streaming_assistant_before_later_user_
 #[test]
 fn start_reasoning_item_creates_empty_running_reasoning_item() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
 
     session.start_reasoning_item(Some("rs_1".to_string()));
 
@@ -1600,7 +1655,7 @@ fn start_reasoning_item_creates_empty_running_reasoning_item() {
 #[test]
 fn start_reasoning_item_deduplicates_running_provider_id() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
 
     session.start_reasoning_item(Some("rs_1".to_string()));
     session.start_reasoning_item(Some("rs_1".to_string()));
@@ -1615,7 +1670,7 @@ fn start_reasoning_item_deduplicates_running_provider_id() {
 #[test]
 fn append_reasoning_summary_delta_updates_started_reasoning_by_provider_id() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
 
     session.start_reasoning_item(Some("rs_1".to_string()));
     session.append_response_text("answer");
@@ -1635,7 +1690,7 @@ fn append_reasoning_summary_delta_updates_started_reasoning_by_provider_id() {
 #[test]
 fn complete_reasoning_item_stores_encrypted_content_for_replay() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
 
     session.complete_reasoning_item(
         Some("rs_1".to_string()),
@@ -1684,7 +1739,7 @@ fn tool_items_serialize_provider_call_ids_and_shell_lifecycle_states() {
 #[test]
 fn approving_a_shell_call_creates_a_durable_approved_state() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let tool_id = session
         .append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
         .unwrap();
@@ -1721,7 +1776,7 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
         ToolItemStatus::Running,
     ] {
         let mut session = Session::default();
-        session.start_assistant_turn();
+        session.start_assistant_turn().unwrap();
         let tool_id = session
             .append_provider_tool_call("fc_shell", "call_shell", "shell", r#"{"command":"pwd"}"#)
             .unwrap();
@@ -1785,7 +1840,7 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
 #[test]
 fn interrupting_shell_items_settles_each_open_shell_state() {
     let mut session = Session::default();
-    session.start_assistant_turn();
+    session.start_assistant_turn().unwrap();
     let awaiting_id = session
         .append_provider_tool_call(
             "fc_awaiting",
