@@ -1,4 +1,4 @@
-# ADR-0003: Shell Permission Rules Are Not A Security Boundary
+# ADR-0004: Shell Permission Rules Are Not A Security Boundary
 
 ## Status
 
@@ -25,10 +25,12 @@ already can today after any single human approval, because Miso executes shell c
 unsandboxed with its full process authority (ADR-0001) and that does not change.
 
 A Permission Rule is a shell glob. The effective set for a Session is the union of three
-sources — built-in Default Permissions, user-authored Config (`~/.config/miso/config.toml`,
+sources — built-in Default Permissions, user-authored Config (`~/.config/miso/miso.toml`,
 never written by Miso), and Session (grown only by explicit "don't ask again" choices, scoped
-to that Session). Union only: no source can deny or override a rule from another source, and
-nothing removes a rule once it's in effect for a Session. A command skips approval only when
+to that Session). Union only: no source can deny or override a rule from another source. Session rules are the
+one mutable source and the user may remove them (via `/permissions`); Config and Default rules
+are read-only. "Session" here means the root Session and every agent it delegates to: rules
+live on the root Session, and delegated agents consult them live rather than snapshotting them. A command skips approval only when
 every pipeline/`;`/`&&`/`||` segment of it matches some rule in that union; one unmatched
 segment means the whole call still prompts, exactly as it does today.
 
@@ -44,6 +46,10 @@ make sense as compensating controls for a sandbox Miso does not have, and adding
 misrepresent Permission Rules as a security feature they are not. If Miso ever adds a real
 sandbox, these become worth reconsidering on their own merits — as ADR-0001 already notes, that
 remains a future decision, not one this ADR forecloses.
+
+Rules are parsed into a valid type once, at the boundary where they enter (config load, session
+load, the approval prompt), per ADR-0003 (type-driven simplification); nothing downstream
+re-validates a rule string.
 
 This supersedes ADR-0001's statement that "every shell call requires explicit user approval":
 approval is now conditional on Permission Rules, but ADR-0001's authority model — unsandboxed

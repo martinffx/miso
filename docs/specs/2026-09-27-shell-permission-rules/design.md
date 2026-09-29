@@ -1,6 +1,6 @@
 # Shell Permission Rules
 
-Status: approved (2026-09-27) — ready for `spec-plan`
+Status: approved (2026-09-27), revised 2026-09-29 for the type-driven refactor (c7e3216, #27) — ready for `spec-plan`
 
 ## Problem
 
@@ -24,17 +24,19 @@ scope, rejected during discovery as unnecessary hardening/scope creep:
 
 - Argument-path checks ("is this path outside the workspace").
 - Per-program flag denylists or special-casing (no `sed -i`, `find -exec`, `rg --pre`, etc.).
-- Deny rules, rule precedence, or anything that removes a rule once granted.
+- Deny rules, rule precedence, or anything that lets one source override another.
 - A scroll-to-unlock gate on long commands before Approve is clickable.
 
-ADR-0003 states this framing as the durable decision record; this design implements it.
+ADR-0004 states this framing as the durable decision record; this design implements it.
+(ADR-0003 is the separate type-driven-simplification ADR that landed with the refactor; this
+design follows it — see "Type-driven shape" below.)
 
 ## Scope
 
 **In scope:**
 
-- A `Permission Rule` domain concept (a shell glob) and three rule sources — Default, Config,
-  Session — combined by union with no precedence.
+- A `PermissionRule` domain type (a shell glob, parsed once at the boundary) and three rule
+  sources — Default, Config, Session — combined by union with no precedence.
 - A tree-sitter-bash-backed parser (`shell_segments`) that splits a canonical command into
   pipeline/`;`/`&&`/`||` segments and fails closed (prompts) on anything it cannot parse into a
   word-only command sequence.
@@ -42,13 +44,13 @@ ADR-0003 states this framing as the durable decision record; this design impleme
   for the whole call to skip approval; one unmatched segment means the whole call still prompts.
 - Making `ShellTool` skip `gate.approval` when every segment matches, reusing the scheduler's
   existing no-approval `Stage::Ready` path — no scheduler changes.
-- A "don't ask again" choice on the existing approval panel that appends proposed rules to
-  `Session.permissions.shell` and auto-approves matching sibling calls already waiting in the
-  same Approval Batch.
-- `[permissions] shell = [...]` in `~/.config/miso/config.toml`, read once at startup, never
+- A "don't ask again" choice on the existing approval panel that appends proposed rules to the
+  **root** Session's `permissions.shell` (from a root call or a child agent's call) and
+  auto-approves every waiting call, in any session the root owns, that the new rules cover.
+- `[permissions] shell = [...]` in `~/.config/miso/miso.toml`, read once at startup, never
   written by Miso.
 - A `/permissions` slash command that lists the effective rule set grouped by source, letting
-  Session rules be added/removed (Config and Default stay read-only in that view).
+  Session rules be added and removed (Config and Default stay read-only in that view).
 - Long-command clipping in the approval panel with a "view all" affordance, matching the
   existing shell-tool spec's scrollable-command requirement; Approve stays clickable regardless
   of length.
@@ -62,8 +64,31 @@ ADR-0003 states this framing as the durable decision record; this design impleme
   explicitly clicked — both render identically. Not an oversight: this isn't a security
   boundary, so an audit trail buys nothing here and costs a new UI state plus a new durable
   field for no story that needs it.
+- Per-agent-definition shell rules (D5). Agents share the root's rules; there is no
+  "this subagent may run X" configuration.
 - Any config file the user hasn't created; Miso does not write `[permissions]` into the
   first-run config scaffold (see Open Questions).
+
+## Decisions from the subagent merge (D1–D5)
+
+These were recorded during `spec-plan` after subagents landed and are now part of the design:
+
+- **D1 — Child "don't ask again" saves to the root Session.** A delegated Session never carries
+  rules. When the root routes a `SessionCommand` carrying `remember` to a child it owns, the
+  root applies the rules to its own Session before forwarding the plain approval to the child.
+  No new `AgentEvent`/`ChildEvent`.
+- **D2 — Children see root rules live.** `ToolRegistry::for_child` shares the same `ShellTool`
+  `Arc` (`src/tool/catalog.rs:77-89`), so a child consults the same live rule handle. This is a
+  documented exception to the subagent "settings are snapshotted at spawn" rule: rules are
+  approval policy, not call settings, and a rule the user just added or removed should apply to
+  the next call regardless of which agent makes it.
+- **D3 — A rule change re-checks waiting approvals in every session.** Replaces the earlier
+  "re-scan the same batch" design. Each loop, on a rule change, re-checks its own
+  `AwaitingApproval` shell calls and approves the now-matching ones. Execution stays an explicit
+  user step (`ExecuteApprovedTools`).
+- **D4 — `/permissions` can remove Session rules**, and the change takes effect immediately for
+  running children (via D2).
+- **D5 — No per-definition shell rules** (see Out of scope).
 
 ## User Stories
 
@@ -75,7 +100,7 @@ run without a prompt, so that I only get interrupted for calls that actually nee
 
 **US-2 (must):** As a user, I want to always-allow my project's build/test commands, so that I
 don't have to approve `cargo test` every session.
-- Given `~/.config/miso/config.toml` contains `[permissions]\nshell = ["cargo test *"]`, when the
+- Given `~/.config/miso/miso.toml` contains `[permissions]\nshell = ["cargo test *"]`, when the
   agent runs `cargo test --lib`, then the call skips approval; when it runs `cargo publish`,
   then it still prompts (no partial-token matching past `*`'s own segment).
 
@@ -83,26 +108,28 @@ don't have to approve `cargo test` every session.
 asked again for that shape of command this session, so that repeated variations of a call I've
 already vetted stop interrupting me.
 - Given a call awaiting approval whose command parsed cleanly into segments, when I choose
-  "Approve, don't ask again for `<rules>`", then those rules are appended to
-  `Session.permissions.shell` and the call proceeds; a later call in the same session matching
-  those rules skips approval.
+  "Approve, don't ask again for `<rules>`", then those rules are appended to the root
+  Session's `permissions.shell` and the call proceeds; a later call in the same session — from
+  the root or any of its agents — matching those rules skips approval.
 - Given a call whose command the parser structurally rejected (has_error, disallowed node,
   substitution, redirect outside the allowed three forms, …), when I view the approval prompt,
   then "don't ask again" is not offered — only plain Approve/Deny, because there is no clean
   per-segment glob to propose.
 
-**US-4 (should):** As a user deciding one call in a multi-call Approval Batch, I want my
-"don't ask again" choice to also clear other pending calls in that same batch that it now
-covers, so that I don't re-approve the same shape of command twice in one batch.
-- Given a batch has two `AwaitingApproval` calls both shaped like `git log --oneline -n *`,
-  when I approve the first with "don't ask again", then the second call's chip flips to
-  Approved automatically without a separate click.
+**US-4 (should):** As a user deciding one call among several waiting approvals — in one batch or
+across the root and its agents — I want my "don't ask again" choice to also clear the other
+waiting calls it now covers, so that I don't re-approve the same shape of command twice.
+- Given two `AwaitingApproval` calls both shaped like `git log --oneline -n *` (same batch, or
+  one in a child's batch), when I approve the first with "don't ask again", then the second
+  call's chip flips to Approved automatically without a separate click. It still needs the
+  normal Execute confirmation to run.
 
 **US-5 (should):** As a user, I want to see and manage what's currently letting commands skip
 approval, so that the behavior isn't a black box.
 - Given I run `/permissions`, when the panel opens, then I see every effective Permission Rule
   grouped by source (Session, Config with its file path, Default); I can add or remove a
-  Session rule; Config and Default rules are read-only there.
+  Session rule; Config and Default rules are read-only there. The panel always shows the root
+  Session's rules, even while a child's approval is on screen.
 
 **US-6 (must — the safety-relevant story):** As a user, I want any command that doesn't parse
 cleanly, or where even one segment of a multi-segment command doesn't match a rule, to still
@@ -115,139 +142,209 @@ unattended.
 
 - Unix-only, same as the rest of the shell tool (ADR-0001); no change here.
 - Commands are already capped at `shell_command_bytes` (default 4096) before this feature sees
-  them; rule matching operates on that same canonicalized, length-bounded string.
+  them; rule matching operates on that same canonicalized, length-bounded string
+  (`ShellInput.command`).
 - No sandbox exists and none is being added — restated from Framing because it drives every
   matching-scope decision below.
 - `tree-sitter` and `tree-sitter-bash` are new dependencies; nothing in the current dependency
   tree provides shell parsing (confirmed: no existing `shell_segments`-shaped module in `src/`).
-- Union-only permission composition: nothing added here may remove or override a rule from
+- Union-only permission composition: nothing added here may deny or override a rule from
   another source. There is no rule-precedence concept to design.
+- The persisted session shape stays `miso-session-v2`: `permissions` is an additive field that
+  is omitted when empty, so every existing v2 file and golden fixture still loads and
+  round-trips.
 
 ## Context
 
-### What exists today
+### What exists today (post-refactor anchors)
 
-The Shell Tool (`src/agent/tools/shell.rs`) is one `Tool` implementation registered once into
-an `Arc<ToolRegistry>` when `agent_task_with_skills` starts (`src/agent/loop_task.rs:101`,
-`ShellTool::with_limits` call at line 132). That registry is immutable for the lifetime of the
-agent task — it is built once at process/task startup, not once per Session, and survives
-across `NewSession`/`SwitchSession`. This matters: any state ShellTool needs that varies
-per-Session (the Session-sourced rules) cannot simply be a field baked in at construction; it
-has to be a handle the Agent can update after the fact while ShellTool keeps reading it.
+The Shell Tool (`src/agent/tools/shell.rs`) is one `Tool` implementation. `ShellTool { definition,
+workspace_root, shell, limits }` (`:27-32`) has two constructors, `new` (`:35`) and
+`with_limits` (`:39`). It is registered once, in `runtime_tools` (`src/agent/loop_task.rs:149-191`,
+`ShellTool::with_limits` at `:170-177`) into an `Arc<ToolRegistry>` for the whole process, and
+child registries share that same tool instance through `ToolRegistry::for_child`
+(`src/tool/catalog.rs:77-89`). The registry survives `NewSession`. Any state `ShellTool` needs
+that varies per-Session (the Session-sourced rules) therefore cannot be a field baked in at
+construction; it has to be a handle the Agent can update after the fact while `ShellTool` keeps
+reading it — and because children share the tool, a child automatically reads it too (D2).
 
-`ShellTool::execute` (`src/agent/tools/shell.rs:59-103`) parses the input, unconditionally
-builds a `GateRequest` with `gate.approval = Some(ToolApproval { title, details })`
-(lines 73-81), and calls `context.permission(gate).await?` (line 82). `GateRequest::new`
-(`src/tool/context.rs:82-88`) defaults `approval` to `None`; `ToolContext::permission` is
-one-shot (a second call fails with `protocol_error`) and simply forwards the `GateRequest` to
-the scheduler over a channel, blocking until a decision arrives.
+`ShellTool::execute` (`tools/shell.rs:62-101`) parses the input with
+`parse_shell_input_with_limits` (`src/agent/shell.rs:145`, returns `ShellInput { command,
+timeout_ms }`, error type `ShellParseError`), then unconditionally builds a `GateRequest` with
+`gate.approval = Some(ToolApproval { title, details })` (`:71-79`) and calls
+`context.permission(gate).await?` (`:80`). `GateRequest::new` (`src/tool/context.rs:81-89`)
+defaults `approval` to `None`; `ToolContext::permission` (`:168-188`) is one-shot and forwards
+the request to the scheduler, blocking until a decision arrives.
 
-The scheduler already branches on whether `approval` is populated. In `receive_signal`
-(`src/tool/scheduler.rs:361-386`), a `Signal::Gate` sets `state.stage` to `AwaitingApproval`
-when `gate.request.approval.is_some()`, otherwise straight to `Ready` (and pushes onto the
-ready queue immediately, line 383-385). This is the exact path a permitted call should take —
-confirmed no scheduler change is needed, only that `ShellTool` needs to sometimes leave
-`gate.approval` as `None`.
+The scheduler already branches on whether `approval` is populated. In `receive_signal`'s
+`Signal::Gate` arm (`src/tool/scheduler.rs:502-528`) a gate with `approval.is_some()` becomes
+`Stage::AwaitingApproval`; otherwise `Stage::Ready` and it joins the ready queue immediately
+(`:521-527`). This is the exact path a permitted call should take — no scheduler change is
+needed, only that `ShellTool` sometimes leaves `gate.approval` as `None`.
 
-`start_provider_tool_item` (`src/agent/types.rs:1010-1038`) requires the `ToolItem` to be in
-`Approved` status when the tool's own recorded `approval` is `Some(..)`, and accepts `Pending`
-otherwise — so a permitted call (no approval recorded) flows to `Running` the same way any
-non-approval tool (e.g. `todo`) already does. No change needed here either.
+The domain side already models both outcomes. `ToolItemLifecycle::prepared`
+(`src/agent/types/tool_item.rs:340-357`) turns a gate with an approval into
+`AwaitingApproval(ToolGate)` and one without into `Pending(Prepared(args))`; `started()`
+(`:366-381`) takes `Pending(Prepared)` to `Running` the same way `todo` already does. No
+lifecycle change. The approval prompt travels inside `ToolGate` and survives `Running` and
+`Settled` (`approval()` at `:296`), which is why `propose_rules` can live in
+`ToolApproval.details` and still be there for a recovered call.
 
-`Session` (`src/agent/types.rs:15-28`) already has the exact field-addition precedent this
-feature needs: `pub(crate) todos: Vec<TodoItem>` at line 18 with `#[serde(default)]` at line 17.
-`Session::default()` (line 469) and the `session_serde_omits_runtime_settings` test
-(line 1903, constructs a `Session` struct literal) both enumerate every field and will fail to
-compile until the new field is added to each.
+`Session` (`src/agent/types/mod.rs:83-95`) is no longer plain-serde. It derives `Serialize` but
+**not** `Deserialize`; all fields are private behind accessors and transitions. Loading goes
+`RawSession` (`:41-56`, `#[derive(Deserialize)]`, no `deny_unknown_fields`) →
+`TryFrom<RawSession> for Session` (`:58-81`) → private `validate()` (`:1450-1571`), which
+returns `SessionValidationError` (`:1589-1611`). Each `Session` transition refuses the states
+`validate()` forbids, and `debug_assert_valid` (`:1417`, called from `SessionStore::write`,
+`src/session_store.rs:153`) is the tripwire. Adding a session field touches four places:
+`Session`, `RawSession`, the `TryFrom` destructure, and `Default for Session` (`:198-210`), plus
+the struct literal in the `session_serde_omits_runtime_settings` test
+(`src/agent/types/tests.rs:241`). `SessionKind { Root, Delegated(Box<DelegationMetadata>) }`
+(`src/agent/types/delegation.rs:41-46`) distinguishes a child; a child is born delegated
+(`Session::delegated`, `mod.rs:257`) with empty todos and nothing inherited.
 
-Critically, `todos` is not touched inside `TodoTool` at all — `TodoTool::execute`
-(`src/agent/tools/todo.rs`) is stateless; it validates input and calls
-`context.permission(GateRequest::new(snapshot))` with no approval, and it is the **Agent**, in
-`loop_task.rs`'s `SchedulerEvent::Finished` handler (`src/agent/loop_task.rs:1898-1939`), that
-special-cases `tool.name() == "todo"` (line 1912-1914) and writes `settling.todos = update.todos`
-(line 1920) after the call completes. This is the established pattern for "a tool's effect
-touches Session state": the tool stays dumb, the Agent applies the effect. Shell Permission
-Rules cannot follow this pattern exactly, because the decision this feature makes (skip
-approval or not) has to happen *inside* `ShellTool::execute`, before the gate is even sent —
-by the time the Agent sees a `SchedulerEvent`, the approval-or-not decision has already been
-baked into the `GateRequest`. So `ShellTool` itself needs read access to the effective rule
-set at call time; only the *appending* of new Session rules (from "don't ask again") follows
-the todo pattern of "the Agent writes to Session state after the fact."
+`todos` is the field-addition precedent, and the pattern for "a tool's effect touches Session
+state" is still: the tool stays dumb and the Agent applies the effect. `TodoTool::execute`
+(`src/agent/tools/todo.rs:45-66`) is stateless; the Agent applies the result in the
+`SchedulerEvent::Finished` arm (`src/agent/loop_task/scheduler_reducer.rs:130-175`) by cloning
+the session, calling the `replace_todos` transition (`types/mod.rs:475-482`, which validates and
+returns `SessionValidationError`), persisting the clone, and only then swapping it in. Shell
+Permission Rules cannot follow this pattern for the *decision*, because it has to happen inside
+`ShellTool::execute`, before the gate is sent. So `ShellTool` needs read access to the effective
+rule set at call time; only the *appending/removing* of Session rules follows the todo pattern
+of "the Agent writes to Session state after the fact" — clone, mutate through a transition,
+`persist_required`, swap.
 
-`Command::ToolApproval { tool_item_id: ItemId, approved: bool }` (`src/agent/protocol.rs:109-112`)
-is handled in `loop_task.rs` starting at line 1290. `approval_batch()` (`loop_task.rs:2504-2542`)
-assembles the `ApprovalBatch` DTO sent to the UI; only calls with `approval.is_some()` should
-ever appear there, which is already true today by construction (the field name suggests it
-already filters or is only ever populated for `AwaitingApproval` items — confirmed by the
-scheduler-stage logic above, since a permitted call never reaches `AwaitingApproval`).
+`Command::ToolApproval { tool_item_id, approved }` (`src/agent/protocol.rs:113-117`) is handled
+only in `process_idle_command` (`loop_task.rs:1897-1940`): clone session and runtime, approve or
+settle-as-denied, `persist_required` (`:3001-3012`), commit, then send a snapshot and the
+recomputed batch. It is rejected while streaming or waiting for a stream start
+(`:1701-1716`, `:2113-2129`). `ToolCallAssembly::approval_batch` (`loop_task.rs:2751-2789`)
+assembles the `ApprovalBatch` DTO and includes only calls whose `approval()` is `Some`, which a
+permitted call never has. `Command::ExecuteApprovedTools` (`:1941-1974`) is the explicit step
+that releases approved calls to the scheduler.
 
-Two Command variants matter for the "refresh on session change" requirement:
-`Command::NewSession` and `Command::SwitchSession(Uuid)`, handled in `loop_task.rs` at lines
-1401 and 1451 respectively. **Correction to prior research:** `begin_new_session` and
-`activate_switch` are not functions defined in `loop_task.rs` — they are methods on
-`SessionRuntime` (`src/agent/session_runtime.rs:111` and `:125`), *called from*
-`loop_task.rs` at lines 1415 and 1479 (the brief's "~1415, ~1478" call-site line numbers are
-correct; the attribution of the method bodies to `loop_task.rs` was not). `begin_new_session`
-returns a fresh `Session::with_settings(...)`; `activate_switch` returns the recovered
-`Session` for the target id. Both replace `*session` wholesale in `loop_task.rs` right after
-the call (lines 1415, 1483) — that replacement point, in `loop_task.rs`, is where the Agent's
-live Permissions handle needs to be resynced to the new session's `permissions.shell`, not
-inside `SessionRuntime` itself (which has no reason to know about Permission Rules).
+Session replacement is now simple. `Command::SwitchSession` and `SessionRuntime::activate_switch`
+were removed by the refactor; the only replacement command is `Command::NewSession`, handled at
+three sites — `wait_for_stream_start` (`loop_task.rs:1764`), `process_idle_command` (`:2014`),
+`process_stream_command` (`:2175`) — each calling `SessionRuntime::begin_new_session`
+(`src/agent/session_runtime.rs:103-106`) and assigning `*session`. Each is preceded by
+`drain_children` (`loop_task/root_subagents.rs:174-195`), so no child is alive across the swap.
+A resumed session enters as `initial_session` at startup, before `run_agent_loop` (`:672`)
+begins. The live rule handle must therefore be synced once at loop start and at those three
+`NewSession` sites, and nowhere else.
 
-`Session::validate` (`src/agent/types.rs:1482`) opens by calling
-`super::todo::validate_todos(&self.todos)` — the direct precedent for validating the new
-`permissions.shell` field the same way, with the same "reject on load, don't silently drop"
-posture as `validate_todos`/`MAX_TODOS` (`src/agent/todo.rs:3-4, 44`).
+Production wiring is `MisoApp::new` → `MisoAgent::new`/`spawn` (`src/app.rs:185-264`) →
+`runtime_tools` (`loop_task.rs:149-191`) → `agent_task_with_subagents_and_questions`
+(`:266-331`, which builds the `CoordinatorConfig` factory at `:289-301` and calls
+`run_agent_loop` at `:312-328`). `MisoAgent` stores `tool_limits`, not the whole `Config`
+(`app.rs:162-178`), so the permission rules need their own field alongside it. The legacy
+`agent_task_with_skills` (`:116`) and the other `agent_task_with_*` entry points are used by
+tests; they keep prompting for everything.
+
+Child routing: the root forwards `SessionCommand { session_id, command }` through
+`route_command` (`root_subagents.rs:197-244`; `root_scoped_command` at `:151-162` unwraps only
+`Cancel`/`ToolApproval`/`ExecuteApprovedTools` for the root's own id). A child accepts only
+`Cancel`, `Shutdown`, `ToolApproval`, `ExecuteApprovedTools`, `ToolResponse`
+(`child_command_allowed`, `loop_task.rs:1314-1324`), and `SubagentCoordinator::command`
+(`subagents.rs:153-168`) further limits the root→child path to approval commands. Any new
+root-scoped command must be rejected by these filters.
 
 The model-facing tool description ("Execute a non-interactive command with {shell} -c from the
-Workspace Root. Every command requires user approval.") lives in
-`shell_tool_definition_with_limits` at `src/agent/shell.rs:214-219` — line 219 is the exact
-sentence that becomes false once approval is conditional and needs rewriting.
+Workspace Root. Every command requires user approval.") is in
+`shell_tool_definition_with_limits` (`src/agent/shell.rs:237-254`); the sentence is on `:242`
+and becomes false once approval is conditional.
 
-Config today (`src/config.rs`) is a flat `Config` struct (`:89-106`) with a nested
-`ToolsConfig { limits: ToolLimits }` (`:75-79`) — the precedent for adding a sibling
-`permissions: PermissionsConfig` field, `#[serde(default)]`, following the exact same shape.
-`write_default_config`/`default_config_toml()` (`:458-501`) fully populates `[tools.limits]`
-with concrete values on first run; seeding a `[permissions]` section the same way is a genuine
-open question, not obviously the right call, since populating it with an empty `shell = []`
-adds scaffold noise for a section most users will never touch (see Open Questions).
+Config (`src/config.rs`) is a flat `Config` (`:177-198`) deserialized directly (no Raw struct, no
+`deny_unknown_fields`), with a nested `ToolsConfig { limits: ToolLimits }` (`:153-157`) and
+`AgentsConfig` (`:159-169`) — the precedent for a sibling `permissions: PermissionsConfig`
+field with `#[serde(default)]`. Types are parsed at load: `ProviderKind` has a custom
+`Deserialize` and `ToolLimits` are `NonZeroUsize`, so a bad value fails inside `toml::from_str`
+with a line/column span (`ConfigError::ParseError`, `load_from` `:259-287`; the span-snippet
+behavior is pinned by `operational_limits_reject_zero_with_setting_name`,
+`src/config/tests.rs:42`). The file is `miso.toml` (`config_path_from`, `:567-573`), **not**
+`config.toml`. `default_config_toml` (`:521-558`) fully populates `[tools.limits]` on first run;
+seeding a `[permissions]` section is an open question (see Open Questions).
 
-The slash-command pattern (`src/ui/realm/slash/registry.rs`, `dispatch.rs`, `picker.rs`) is
-confirmed exactly as described: `BUILTIN_COMMANDS: [SlashCommand; 6]` (registry.rs:3-52) with
-one entry per command (`help`, `clear`, `quit`, `model`, `theme`, `mode`), a matching
-`SlashCommandId` enum (registry.rs:54-62), and `dispatch()` (dispatch.rs:11-21) mapping each id
-to a `SlashOutcome`, most commonly `OpenPicker(PickerKind)`. `PickerKind`/`PickerState`
-(picker.rs) implement a single-select, type-to-filter list (`Commands`, `Help`, `Models`,
-`Themes`, `Modes` today) that closes on selection. `/permissions` needs richer interaction —
-add/remove a Session rule, not just select-and-close — so it is a new dedicated panel
-component (like `src/ui/realm/components/approval.rs` or `todos.rs`, both existing precedents
-for a non-Picker Agent-state panel), registered into the slash dispatch table the same way,
-but not shoehorned into `PickerState`'s select-one model.
+The slash-command pattern (`src/ui/realm/slash/registry.rs`, `dispatch.rs`, `picker.rs`):
+`BUILTIN_COMMANDS: [SlashCommand; 7]` (`registry.rs:3-60`: help, clear, quit, model, theme,
+mode, agents), a `SlashCommandId` enum (`:62-71`), an exhaustive `dispatch()` (`dispatch.rs:11-25`)
+returning `SlashOutcome { OpenPicker(PickerKind), NewSession, Quit }` (`:5-9`), applied by
+`Model::apply_slash_outcome` (`ui/realm/model.rs:2040-2052`). `registry_contains_all_v1_builtins`
+(`registry.rs:237-246`) asserts the exact name list. `PickerState` is a single-select,
+type-to-filter list that closes on selection. `/permissions` needs richer interaction, so it is
+a dedicated panel. Precedents for a non-Picker panel: `QuestionPanel`
+(`components/question.rs:26`, mounted on demand at `model.rs:1179`, unmounted at `:1151`, with
+`QuestionState` transitions in `question_state.rs`) and `TodoView` (`components/todos.rs:11`,
+rendered as a raw `Paragraph` by `Model`, not a component).
 
-The approval panel (`src/ui/realm/components/approval.rs`) holds an `ApprovalBatch`, per-call
-`selected`/`scroll` state, and a `warning_consumed` flag for the first-batch-only unsandboxed
-warning; `ApprovalDecision` (`src/agent/protocol.rs:70-74`) is `Awaiting | Approved | Denied`.
-Adding a third choice ("don't ask again") does not need a new `ApprovalDecision` variant — the
-outcome is still `Approved`, just with an accompanying `remember: Vec<String>` sent back on
-`Command::ToolApproval`.
+The approval UI was split by the refactor. `ApprovalQueue` (`src/ui/realm/approval_queue.rs:104`)
+holds `active: Option<Reviewing>`, `waiting` and `return_focus`, and builds the owner-scoped
+commands: `scope()` (`:251-261`) wraps a `Root` or `Child` owner's command in
+`Command::SessionCommand`, `command_for(index, decision)` (`:266`) builds a scoped
+`Command::ToolApproval`, and `confirm_command()` (`:285`) builds `ExecuteApprovedTools`. The
+rendering component is `ApprovalSurface` (`components/approval.rs:18-25`), which holds
+`selected`, `scroll`, `warning_consumed`; keys are handled in `on()` (`:212-245`)
+(`a`/`d` send `UiMsg::ApprovalDecide(index, bool)`, Enter sends `ApprovalConfirm`), and command
+text is rendered unclipped in `lines()` (`:94-103`) with only whole-panel PageUp/PageDown scroll
+(`:228-235`). `model.rs` routes `ApprovalDecide` via `decide_approval` (`:1477`) →
+`approval.command_for` → `send_agent_command_or_error`. The UI keeps the root `Session` in
+`latest_session` (`model.rs:223`, set by `apply_session_snapshot` `:665-724`); a child's session
+is in `ChildView.session` (`ui/realm/agents.rs:85`). There is no `approval_command` function any
+more.
 
 ### Research table
 
 | Concern | Existing code | Decision | Current requirement |
 |---|---|---|---|
-| Canonical command | `parse_shell_input_with_limits`, `src/agent/shell.rs:122` | reuse | Match rules against the exact bytes already canonicalized and length-capped for approval/execution (US-1–US-6) |
-| Approval-gate construction | `ShellTool::execute`, `src/agent/tools/shell.rs:59-103` | modify | Skip `gate.approval` when every segment matches (US-1, US-2); keep building it, with proposed rules attached, when not (US-3, US-6) |
-| No-approval execution path | `Stage::Ready` branch, `src/tool/scheduler.rs:361-386`; `start_provider_tool_item`, `src/agent/types.rs:1010-1038` | reuse | A permitted call must execute exactly like today's non-approval tools, no new scheduler stage (US-1) |
-| Per-call approval decision | `Command::ToolApproval` handling, `src/agent/loop_task.rs:~1290` | modify | Add `remember: Vec<String>`; append to Session, refresh the live handle, auto-approve matching siblings in the batch (US-3, US-4) |
-| Batch assembly for the UI | `approval_batch()`, `src/agent/loop_task.rs:2504-2542` | reuse | Only non-permitted calls ever appear here — already true by construction (US-1, US-6) |
-| Session persistence | `Session` struct field pattern (`todos`, `src/agent/types.rs:15-28`) | modify | Add `permissions: SessionPermissions { shell: Vec<String> }`, `#[serde(default)]`, update `default()`/`validate()`/the serde test (US-3) |
-| Session-effect-after-tool-runs pattern | `SchedulerEvent::Finished` todo special-case, `src/agent/loop_task.rs:1898-1939` | reuse (partially) | Appending remembered rules to `Session.permissions.shell` follows this "Agent writes after the tool's gate settles" shape; the pre-gate match decision does not, and needs a live handle instead (US-3) |
-| New session / switch session | `SessionRuntime::begin_new_session`/`activate_switch` (`src/agent/session_runtime.rs:111,125`), called from `loop_task.rs:1415,1479` | modify (call site, not the methods) | Resync the live Permissions handle's Session component to the new/switched Session right after `*session` is replaced (US-1, US-3) |
-| Config plumbing | `Config`→`ToolsConfig`→`ToolLimits` chain (`src/config.rs:75-106`) → `agent_task_with_skills` (`src/agent/loop_task.rs:101,132`) → `ShellTool::with_limits` | modify | Add a parallel `permissions: PermissionsConfig` on `Config`, read once at startup, threaded the same way (US-2) |
+| Canonical command | `parse_shell_input_with_limits`, `src/agent/shell.rs:145` → `ShellInput` | reuse | Match rules against the exact bytes already canonicalized and length-capped for approval/execution (US-1–US-6) |
+| Approval-gate construction | `ShellTool::execute`, `src/agent/tools/shell.rs:62-101` | modify | Skip `gate.approval` when every segment matches (US-1, US-2); keep building it, with proposed rules attached, when not (US-3, US-6) |
+| No-approval execution path | `Signal::Gate` arm `src/tool/scheduler.rs:502-528`; `ToolItemLifecycle::prepared`/`started`, `src/agent/types/tool_item.rs:340-381` | reuse | A permitted call must execute exactly like today's non-approval tools (`todo`), no new scheduler stage or lifecycle state (US-1) |
+| Per-call approval decision | `Command::ToolApproval` handling, `loop_task.rs:1897-1940` | modify | Add `remember`; apply to the root Session, refresh the live handle (US-3) |
+| Waiting-approval re-check | `ToolCallAssembly::approval_batch`, `loop_task.rs:2751-2789` | modify | On a rule change, each loop approves its own now-matching `AwaitingApproval` shell calls, across all sessions (US-4, D3) |
+| Session persistence | `Session`/`RawSession`/`TryFrom`/`validate`, `src/agent/types/mod.rs` | modify | Add `permissions: SessionPermissions`, `#[serde(default)]` on the raw side, omitted when empty; root-only enforced in `validate()` and by the transitions (US-3) |
+| Session-effect-after-tool pattern | `replace_todos` + clone→persist→swap, `types/mod.rs:475`, `scheduler_reducer.rs:130-175` | reuse | Rule changes follow the same clone → transition → `persist_required` → swap shape (US-3, US-5) |
+| Session replacement | three `NewSession` sites, `loop_task.rs:1764,2014,2175` | modify (call sites) | Resync the live handle right after each `*session = …` and once at loop start (US-1, US-3) |
+| Child approval routing | `route_command`/`root_scoped_command`, `root_subagents.rs:151-244` | modify | Apply a child call's `remember` to the root before forwarding (D1) |
+| Config plumbing | `Config`→`ToolsConfig` (`src/config.rs:153-198`) → `MisoAgent` (`src/app.rs:162-264`) → `runtime_tools` (`loop_task.rs:149-191`) | modify | Add `permissions: PermissionsConfig`, read once, threaded as its own `MisoAgent` field (US-2) |
 | Shell parsing | none in the repo today | new | Word-only-command-sequence parsing per segment, ported from Codex (US-1, US-2, US-3, US-6) |
-| Slash command registration | `BUILTIN_COMMANDS`, `SlashOutcome::OpenPicker`, `PickerKind` (`src/ui/realm/slash/*`) | modify (registration only; new component, not a `Picker`) | `/permissions` opens a rule-management panel (US-5) |
-| Model-facing tool description | `src/agent/shell.rs:219` | modify | Description must not claim universal approval once it's conditional (US-1) |
-| Existing mixed-batch test precedent | `generic_approval_batch_waits_for_all_gates_without_blocking_ready_work`, `tests/agent_loop.rs:7888` | reuse (as a pattern) | Regression coverage for a batch mixing permitted and prompted calls (US-1, US-4, US-6) |
+| Slash command registration | `BUILTIN_COMMANDS`, `SlashOutcome`, `dispatch` (`src/ui/realm/slash/*`) | modify | 8th builtin `/permissions` opening a rule-management panel; not a `Picker` (US-5) |
+| Approval panel | `ApprovalQueue`/`ApprovalSurface` (`approval_queue.rs`, `components/approval.rs`) | modify | Third action, owner-scoped via existing `scope()`; command clipping in `lines()` (US-3, US-4) |
+| Model-facing tool description | `src/agent/shell.rs:242` | modify | Must not claim universal approval once it's conditional (US-1) |
+| Mixed-batch test precedent | `generic_approval_batch_waits_for_all_gates_without_blocking_ready_work`, `tests/agent_loop/approvals.rs:188` | reuse (as a pattern) | Regression coverage for a batch mixing permitted and prompted calls (US-1, US-4, US-6) |
+
+## Type-driven shape
+
+Per ADR-0003 (type-driven simplification), a rule string is parsed once at the boundary it enters
+and every downstream site holds a valid type.
+
+- **`PermissionRule`** is a newtype (literal words plus an optional trailing-`*` flag). It is
+  built only through `TryFrom<String>`, which rejects blank rules, rules over
+  `MAX_PERMISSION_RULE_BYTES`, and a `*` anywhere but as a final standalone word. It is
+  `Serialize`/`Deserialize` through `#[serde(try_from = "String", into = "String")]`, so config
+  load and session load both parse at the boundary and there is no `validate_rules(&[String])`
+  free function to forget to call.
+- **`ShellRules`** wraps a bounded, de-duplicated `Vec<PermissionRule>`
+  (`MAX_SESSION_PERMISSION_RULES`), with `TryFrom<Vec<PermissionRule>>` enforcing the bound and
+  de-duplication. An over-bound set is rejected on load, never truncated.
+- This narrows an earlier position ("no syntax validation on rules"): structural nonsense is now
+  a load-time error with a typed message; whether a well-formed rule can ever match anything
+  real is still the user's business, with no security consequence.
+- **Root-only rules are enforced by the type of the rule set's transitions, not a comment.**
+  `Session` keeps a flat `permissions: SessionPermissions { shell: ShellRules }`, but its
+  mutating transitions (`replace_shell_rules`, `remember_shell_rules`, `remove_shell_rule`)
+  return an error on a `Delegated` session, and `validate()` gains
+  `SessionValidationError::DelegatedSessionHasShellRules`, so a hand-edited child file with rules
+  is refused at load. (Encoding the rules inside `SessionKind::Root` was considered and rejected:
+  it would change how `kind` serializes and touch every `SessionKind::Root` match for a
+  guarantee the transition guard already gives.)
+- **`ParseOutcome` (parse, don't validate for commands).** `shell_segments::parse` returns
+  `Segments(Vec<Segment>)` or `Rejected`; `permits`/`propose_rules` accept `&[Segment]`, so a
+  rejected command cannot reach the matcher.
+- **`propose_rules` across the approval boundary.** The proposal is stored as JSON in
+  `ToolApproval.details` because it persists with the `ToolGate`. `ApprovalQueue` parses it once,
+  on receipt, into `Vec<PermissionRule>`; a missing or unparsable value means "no offer", so the
+  panel never re-checks strings.
 
 ## Architecture
 
@@ -268,117 +365,118 @@ pub fn parse(canonical_command: &str) -> ParseOutcome;
 ```
 
 Internally ports Codex's `try_parse_word_only_commands_sequence`
-(`~/code/codex/codex-rs/shell-command/src/bash.rs:29-98`, confirmed against the checkout) and
-`is_literal_word_or_number` (`:260-274`, confirmed: rejects a word starting with `=` or
-containing any of `{ } * ? [ ] \ ~ ^ # $` or a backtick) verbatim, including the double-quoted
-`string_content`-only rule. One deviation from Codex: the allow-lists gain the three redirect
-forms `2>&1`, `>/dev/null`, `2>/dev/null` — Codex allows none. Codex's `ALLOWED_KINDS` (11
-node kinds: `program, list, pipeline, command, command_name, word, string, string_content,
-raw_string, number, concatenation`) and `ALLOWED_PUNCT_TOKENS` (`&& || ; | " '` plus
-whitespace) are otherwise reused exactly as-is. The precise tree-sitter-bash grammar node
-kinds for the redirect forms (likely something like `redirected_statement`/`file_redirect`/
-`file_descriptor`, but not present in Codex's file since Codex disallows redirects outright)
-need confirming against the crate's `grammar.js` during implementation — this design fixes the
-*behavior* (exactly those three forms, nothing else) and leaves the exact grammar node names as
-an implementation detail (see Open Questions).
+(`~/code/codex/codex-rs/shell-command/src/bash.rs:29-98`) and `is_literal_word_or_number`
+(`:260-274`: rejects a word starting with `=` or containing any of `{ } * ? [ ] \ ~ ^ # $` or a
+backtick) verbatim, including the double-quoted `string_content`-only rule. One deviation from
+Codex: the allow-lists gain the three redirect forms `2>&1`, `>/dev/null`, `2>/dev/null` — Codex
+allows none. Codex's `ALLOWED_KINDS` (11 node kinds: `program, list, pipeline, command,
+command_name, word, string, string_content, raw_string, number, concatenation`) and
+`ALLOWED_PUNCT_TOKENS` (`&& || ; | " '` plus whitespace) are otherwise reused exactly as-is. The
+redirect forms may appear in any position (prefix or suffix) and any count per statement; every
+other redirect form or target (`>file`, `1>`, `&>`, `>>x`, `<in`, `2>&-`) is `Rejected`, and
+redirect text never contributes words to a `Segment`. The precise tree-sitter-bash grammar node
+names for redirects are pinned by a test during implementation (Open Question 1). The port
+carries Codex's Apache-2.0 attribution header.
 
 A segment boundary is `|`, `;`, `&&`, `||` at the top level (the `pipeline`/`list` structure
-tree-sitter already gives us); `*` in a rule never crosses one of these, which is enforced
-structurally by matching one `Segment` (one `command` node's words) against one rule at a time
-— there is no separate "don't cross separators" check needed because rules are matched
-per-`Segment`, and a `Segment` by construction cannot contain a separator.
+tree-sitter already gives us); `*` in a rule never crosses one, which holds structurally because
+rules are matched per-`Segment` and a `Segment` cannot contain a separator.
 
 **`src/agent/shell_permissions.rs`** — the matching/proposal engine, with no tree-sitter
-dependency. Exposes:
+dependency. Exposes `PermissionRule` and `ShellRules` (see Type-driven shape) and:
 
 ```rust
+/// Read handle: cloned into ShellTool and into every loop (root and children).
+#[derive(Clone)]
 pub struct ShellPermissions {
-    default_rules: Vec<Rule>,                       // built-in, fixed at construction
-    config_rules: Vec<Rule>,                        // from Config, fixed at construction
-    session_rules: Arc<RwLock<Vec<Rule>>>,          // mutable; swapped/grown by the Agent
+    default_rules: Arc<[PermissionRule]>,       // built-in, fixed at construction
+    config_rules: Arc<ShellRules>,              // from Config, fixed at construction
+    session_rules: Arc<RwLock<ShellRules>>,     // mutable; written only via SessionRuleWriter
+    changes: watch::Receiver<u64>,              // bumped on every write
 }
 
 impl ShellPermissions {
-    pub fn new(config_rules: Vec<String>, session_rules: Vec<String>) -> Self;
-    pub fn permits(&self, segments: &[Segment]) -> bool;               // every segment matches
-    pub fn propose_rules(&self, segments: &[Segment]) -> Vec<String>;  // one glob per unmatched segment
-    pub fn replace_session_rules(&self, rules: Vec<String>);           // NewSession/SwitchSession
-    pub fn remember(&self, rules: Vec<String>);                        // append, dedupe
+    pub fn new(config: ShellRules, session: ShellRules) -> (Self, SessionRuleWriter);
+    pub fn prompt_always() -> Self;                                      // no rules at all: tests, legacy entry points
+    pub fn permits(&self, segments: &[Segment]) -> bool;                 // every segment matches
+    pub fn propose_rules(&self, segments: &[Segment]) -> Vec<PermissionRule>;
+    pub fn effective(&self) -> EffectiveRules;                           // per-source views for /permissions
+    pub fn subscribe(&self) -> watch::Receiver<u64>;
+}
+
+/// Write handle: root loop only. Children receive `None`.
+pub struct SessionRuleWriter { /* … */ }
+impl SessionRuleWriter {
+    pub fn replace(&self, rules: ShellRules);           // loop start, NewSession
+    pub fn append(&self, rules: &[PermissionRule]);     // remember; dedupes
+    pub fn remove(&self, rule: &PermissionRule);        // /permissions; exact match
 }
 ```
 
-A `Rule` is a whitespace-tokenized sequence of literal words with an optional trailing `*`
-meaning "any number of trailing words, including zero." Rules are simple enough (they're
-either hand-written Default Permissions, or short user-authored config/session strings like
-`"cargo test *"`) that they do not need tree-sitter to tokenize — a plain whitespace split
-is enough, and using the same heavyweight parser for both the untrusted model-issued command and
-the trusted rule strings would be over-engineering for no behavioral benefit. `permits` requires
-every `Segment` produced by `shell_segments::parse` to match at least one rule from the union of
-all three sources; **`ParseOutcome::Rejected` always means "prompt, propose nothing"** — a
-structural parse failure never reaches `permits`/`propose_rules` at all.
+The read/write split makes "only the root writes" a type fact rather than a convention: a child
+loop is handed a `ShellPermissions` and no `SessionRuleWriter`. No lock is held across an
+`.await`; a poisoned lock recovers its inner value. `Session.permissions.shell` remains the
+durable source of truth; the `Arc<RwLock<…>>` is a live mirror the root keeps in sync, the same
+relationship the in-memory `session` has with the on-disk `SessionRecord`.
 
-`propose_rules` derives one glob per segment that failed to match any rule: `program` alone for
-most commands, `program subcommand` for the tools the discovery call named as subcommand-shaped
-(`git`, `cargo`, `npm`, `go`, `docker`) followed by `*`, e.g. a `cargo publish --dry-run` segment
-proposes `cargo publish *`. This is the "clean per-segment glob" the approval panel's "don't ask
-again" option needs; when `shell_segments::parse` returned `Rejected`, there are no `Segment`s to
-propose from, so the option is simply omitted (US-3's second scenario).
+A `PermissionRule` is a whitespace-tokenized sequence of literal words with an optional final
+standalone `*` meaning "any number of trailing words, including zero." Rules are hand-written
+Defaults or short user-authored strings like `"cargo test *"`, so a plain whitespace split is
+enough; using the tree-sitter parser for trusted rule strings would be over-engineering.
+`permits` requires every `Segment` to match at least one rule in the union of all three sources.
+**`ParseOutcome::Rejected` always means "prompt, propose nothing"** — a structural parse failure
+never reaches `permits`/`propose_rules`.
 
-Default Permissions are the literal list from discovery, built as a `const`/static `Vec<Rule>`
-at `ShellPermissions` construction — no config, no I/O:
+`propose_rules` derives one glob per segment that failed to match any rule, de-duplicated:
+`<program> *` by default; `<program> <subcommand> *` for the subcommand-shaped tools
+(`git`, `cargo`, `npm`, `go`, `docker`), e.g. `cargo publish --dry-run` proposes
+`cargo publish *`; and the exact segment (no widening) when the second word starts with `-`.
+When the command was `Rejected` there are no segments to propose from, so the option is omitted
+(US-3's second scenario).
+
+Default Permissions are a fixed list built at construction — no config, no I/O:
 
 ```
 ls *, pwd, cat *, head *, tail *, wc *, grep *, rg *, fd *, tree *, which *, echo *,
-git status*, git diff *, git log *, git show *, git branch
+git status *, git diff *, git log *, git show *, git branch
 ```
 
 (Deliberately: bare `pwd` and bare `git branch`, with no trailing `*`, only match the exact
-argument-less invocation — `git branch -a` still prompts, matching discovery's decision to keep
-Default Permissions narrow and add anything broader via Config instead.)
+argument-less invocation — `git branch -a` still prompts, keeping Default Permissions narrow;
+anything broader goes in Config. `git status *` matches bare `git status` because the trailing
+`*` matches zero words.)
 
 ### Why a shared handle, not a per-call value
 
-`ShellTool` lives inside an `Arc<ToolRegistry>` built once at agent-task startup
-(`agent_task_with_skills`, `loop_task.rs:101-138`) and is never reconstructed across
-`NewSession`/`SwitchSession`. Default and Config rules are genuinely static for the process's
-life (Config is read once at startup; nothing reloads it), so they can be plain fields set at
-construction. Session rules are not static — they grow via "don't ask again" and get replaced
-wholesale on `NewSession`/`SwitchSession` — so they need to be behind interior mutability that
-both `ShellTool::execute` (read side, synchronous check before the gate) and `loop_task.rs`
-(write side: append on remember, replace on session change) can reach without threading a
-`&mut Session` into the tool. `Arc<std::sync::RwLock<Vec<Rule>>>` is enough: reads are quick,
-uncontended, and never held across an `.await`; writes are two rare, small operations
-(append-and-dedupe, or swap-in-a-new-Vec). `ShellTool::with_limits` gains a `permissions:
-ShellPermissions` (or an `Arc<ShellPermissions>`) parameter; `agent_task_with_skills` builds
-one `ShellPermissions` from `Config.permissions.shell` and the initial `Session.permissions.shell`,
-clones the `Arc` into `ShellTool`, and keeps its own clone to hand to `loop_task.rs`'s command
-loop for the write side. `Session.permissions.shell` remains the durable source of truth
-(serialized on every persist); the `Arc<RwLock<...>>` is a live mirror the Agent keeps in sync
-with it, the same relationship the in-memory `session` value already has with the on-disk
-`SessionRecord`.
+`ShellTool` lives in an `Arc<ToolRegistry>` built once by `runtime_tools` and never reconstructed
+across `NewSession`; children share it. Default and Config rules are static for the process's
+life (Config is read once), so they are plain fixed fields. Session rules are not static — they
+grow via "don't ask again", shrink via `/permissions`, and are replaced wholesale on
+`NewSession` — so they sit behind interior mutability that both `ShellTool::execute` (read
+side, synchronous check before the gate) and the root loop (write side) can reach without
+threading a `&mut Session` into the tool. A `std::sync::RwLock` is enough: reads are quick and
+uncontended, never held across an `.await`; writes are rare and small. The `watch` counter is
+what lets D3 work without polling: every loop that holds a read handle wakes when it advances.
 
 ### `ShellTool::execute` change
 
+`ShellTool` gains `ShellTool::with_permissions(workspace_root, shell, limits, permissions)`.
+`new` and `with_limits` keep using `ShellPermissions::prompt_always()`, so every existing test
+that expects a prompt (including one for `pwd`) keeps passing unchanged.
+
 ```rust
 async fn execute(&self, arguments: Value, mut context: ToolContext) -> Result<ToolOutput, ToolError> {
-    let input = parse_shell_input_with_limits(...)?;           // unchanged
+    let input = parse_shell_input_with_limits(&arguments.to_string(), &self.limits)?; // unchanged
     let mut gate = GateRequest::new(json!(input));
     match shell_segments::parse(&input.command) {
         ParseOutcome::Segments(segments) if self.permissions.permits(&segments) => {
             // gate.approval stays None -> Stage::Ready, exactly today's no-approval path.
         }
         ParseOutcome::Segments(segments) => {
-            gate.approval = Some(ToolApproval {
-                title: "Run shell command".into(),
-                details: json!({
-                    "command": input.command, "timeout_ms": input.timeout_ms,
-                    "workspace_root": ..., "shell": ...,
-                    "propose_rules": self.permissions.propose_rules(&segments),
-                }),
-            });
+            gate.approval = Some(approval(&input, self.permissions.propose_rules(&segments)));
         }
         ParseOutcome::Rejected => {
-            gate.approval = Some(ToolApproval { title: ..., details: json!({ ..., "propose_rules": [] }) });
+            gate.approval = Some(approval(&input, Vec::new()));
         }
     }
     context.permission(gate).await?;
@@ -386,56 +484,77 @@ async fn execute(&self, arguments: Value, mut context: ToolContext) -> Result<To
 }
 ```
 
-`propose_rules: []` in `details` is exactly the signal the approval panel uses to hide the
-"don't ask again" option (US-3's second scenario) without needing a separate boolean.
+`approval(...)` builds today's `ToolApproval` (`title`, `command`, `timeout_ms`,
+`workspace_root`, `shell`) plus `"propose_rules"`. An empty list is exactly the signal the panel
+uses to hide "don't ask again", without a separate boolean.
 
-### Agent-side changes (`loop_task.rs`)
+### Agent-side changes (`loop_task.rs`, `loop_task/root_subagents.rs`, `subagents.rs`)
 
-- `Command::ToolApproval { tool_item_id, approved, remember: Vec<String> }` (new field). On
-  `approved && !remember.is_empty()`: call `permissions.remember(remember.clone())` (appends,
-  dedupes) and mirror the same list into `session.permissions.shell` (the durable copy) before
-  persisting — same "Agent applies the tool's Session-shaped effect" pattern the `todo`
-  special-case already uses in `SchedulerEvent::Finished`, just triggered from the approval
-  command handler instead, since that is where the remembered rules originate.
-- Same handler then re-scans the *other* `AwaitingApproval` calls still in the current batch:
-  for each, re-run `shell_segments::parse` + `permissions.permits` against its stored canonical
-  command (available on the `ApprovalCall`/`ToolItem`'s recorded `approval.details.command`),
-  and for any that now match, apply the existing single-call `approved: true` decision path to
-  it too. Re-parsing on demand is cheap (small, already-capped strings) and avoids adding a
-  cache that nothing else needs.
-- `Command::NewSession` (`loop_task.rs:1401-1424`) and `Command::SwitchSession`
-  (`loop_task.rs:1451-1507`): immediately after `*session = session_runtime.begin_new_session(...)`
-  (line 1415) and `*session = next_session` (line 1483), call
-  `permissions.replace_session_rules(session.permissions.shell.clone())` so `ShellTool`'s live
-  view matches the just-activated Session before any new call can be issued against it.
-- `Session::validate` (`types.rs:1482`) gains
-  `shell_permissions::validate_session_rules(&self.permissions.shell)?` as its first check,
-  mirroring `validate_todos` — bounded count and per-rule length, rejecting on load rather than
-  silently truncating (same posture as `validate_todos`/`MAX_TODOS`).
-- The model-facing description at `src/agent/shell.rs:219` changes from "Every command requires
-  user approval" to something accurate but still concise, e.g. "Commands matching a configured
-  or previously-approved pattern run without a prompt; everything else requires user approval" —
-  exact wording is an implementation nit, not a design decision.
+- **Plumbing.** `run_agent_loop` (`:672`) gains `shell_rules: Option<ShellPermissions>` (read
+  handle) and `rule_writer: Option<SessionRuleWriter>` (root only). The read handle also goes
+  into `CoordinatorConfig` (`subagents.rs:68`) so it reaches every child through `launch` →
+  `child_task` (`loop_task.rs:367`), with `None` for the writer. Legacy entry points pass
+  `None, None`. `MisoAgent::new` builds `ShellPermissions::new(config.permissions.shell,
+  initial_session.permissions().shell)` and stores the read handle and writer (a new field next to
+  `tool_limits`); `spawn` passes the read handle to `runtime_tools` → `ShellTool::with_permissions`.
+- **Resync.** A helper `activate_session_rules(writer, session)` runs once at loop start and
+  immediately after `*session = begin_new_session(...)` at the three `NewSession` sites
+  (`:1764`, `:2014`, `:2175`), after `drain_children` has completed so no child is alive during
+  the swap and before `prepare_activated_session`.
+- **Protocol.** `Command::ToolApproval` gains a `remember: Vec<PermissionRule>` field (a field,
+  not a new variant: existing filters match `ToolApproval { .. }` and a new variant would be
+  silently dropped for children). Two new root-scoped commands: `AddSessionShellRule(PermissionRule)`
+  and `RemoveSessionShellRule(PermissionRule)`, handled in the startup, idle, and stream command
+  states (they are safe mid-stream: they touch only Session rules, not turns). `root_scoped_command`,
+  `child_command_allowed`, and `SubagentCoordinator::command` continue to reject both for children.
+- **Rule write helper.** `apply_session_rule_change` clones the `Session`, applies the change
+  through a `Session` transition (which refuses a delegated session and enforces the bound),
+  `persist_required`, commits the clone, then updates the writer's live state — the same shape as
+  the todo path. If the bound would be exceeded, the triggering approval still succeeds but the
+  rule is not remembered and an `AgentError` is surfaced. Used by: the root's own `ToolApproval`
+  with a non-empty `remember`; `AddSessionShellRule`/`RemoveSessionShellRule`; and D1 below.
+- **D1 — child remember.** In `route_command`, when the root routes a `SessionCommand{child_id,
+  ToolApproval{approved: true, remember}}` to a child it owns, it applies `remember` to the root
+  Session via `apply_session_rule_change` *before* forwarding the approval to the child with
+  `remember` cleared. A command for a session the root does not currently own has no effect on
+  rules. A child never writes rules to its own Session; `validate()` guarantees it.
+- **D3 — re-check on change.** Each loop that holds a read handle adds a `changed()` arm to its
+  idle wait. On a change it re-parses each of *its own* `AwaitingApproval` shell calls'
+  canonical command (`shell_segments::parse` + `permits`) and approves every now-matching one
+  through a single-call approval helper extracted from the `ToolApproval` arm (approve these ids
+  in one prepared clone, persist, snapshot, send the batch). Non-shell approvals are never
+  auto-approved. It never sends `ExecuteApprovedTools`: execution stays an explicit user step.
+  Changes that arrive during a stream apply when the loop next goes idle. Re-parsing is cheap
+  (small, already-capped strings) and avoids a cache nothing else needs.
+- **Description.** The sentence at `src/agent/shell.rs:242` changes to something accurate and
+  concise, e.g. "Commands matching a configured or previously-approved pattern run without a
+  prompt; everything else requires user approval." Exact wording is an implementation nit.
 
 ### UI touches
 
-- **Approval panel** (`src/ui/realm/components/approval.rs`): a third action alongside
-  Approve/Deny, "Approve, don't ask again for `<rules>`", enabled exactly when the current
-  call's `details.propose_rules` is non-empty; on selection, sends
-  `Command::ToolApproval { tool_item_id, approved: true, remember: propose_rules.clone() }`.
-  Long-command clipping ("[N more lines] view all") is a rendering change inside the same
-  component, not a new one — Approve/the new option stay enabled regardless of length, no
-  scroll-to-unlock. This design does not touch the panel's layout beyond adding this one option
-  and the clip/view-all affordance; the broader visual redesign is separate, in-flight work.
-- **`/permissions`**: a new `SlashCommandId::Permissions` entry in `BUILTIN_COMMANDS`
-  (`registry.rs`), dispatched (`dispatch.rs`) to a new outcome — not `OpenPicker`, since the
-  interaction (add/remove a Session rule, browse three grouped read-only-or-not lists) doesn't
-  fit `PickerState`'s single-select-and-close model. A new panel component, structurally a
-  sibling of `approval.rs`/`todos.rs`, renders three grouped sections (Session — editable;
-  Config — read-only, annotated with the config file path; Default — read-only) and handles an
-  "add a Session rule" text entry plus a "remove" action on Session rows only. Adding/removing
-  a Session rule immediately calls `permissions.remember`/an equivalent removal path and updates
-  `session.permissions.shell`, persisted the same way any other Session mutation is.
+- **Approval panel** (`approval_queue.rs`, `components/approval.rs`, `ui/realm/model.rs`,
+  `ui/realm/types.rs`): a third action alongside Approve/Deny, "Approve, don't ask again for
+  `<rules>`", enabled exactly when the selected call's parsed `propose_rules` is non-empty.
+  `ApprovalQueue` gains a `remember_command(index)` next to `command_for` that builds an
+  owner-scoped `Command::ToolApproval { approved: true, remember }` through the existing
+  `scope()`, so a child's approval still reaches the child through the existing routing.
+  `ApprovalSurface::on` gets one new key and `UiMsg::ApprovalRemember(index)` routes through
+  `model.rs` alongside `decide_approval`; the footer help text is updated. Copy states the rules
+  apply to "this session and all its agents". Long-command clipping ("[N more lines] view all")
+  is a rendering change in `lines()` with a per-call view-all toggle keyed by `tool_item_id` —
+  Approve and the new option stay enabled regardless of length, no scroll-to-unlock. No layout
+  changes beyond these; the broader visual redesign is separate, in-flight work.
+- **`/permissions`**: `SlashCommandId::Permissions` becomes the 8th builtin
+  (`registry.rs`), dispatched (`dispatch.rs`) to a new `SlashOutcome::OpenPermissions`, not
+  `OpenPicker`. `registry_contains_all_v1_builtins` and the `[SlashCommand; 7]` array type update.
+  A new `Id::Permissions` panel component, mounted and unmounted on demand like `QuestionPanel`
+  (`model.rs:1179/1151`), renders three grouped sections (Session — editable; Config —
+  read-only, annotated with the resolved `miso.toml` path; Default — read-only), with an
+  "add a Session rule" text entry and a "remove" action on Session rows only. Add and remove send
+  the root-scoped `AddSessionShellRule`/`RemoveSessionShellRule`. The panel renders from the
+  root `latest_session` (`model.rs:223`), so it always shows the root's rules even while a child's
+  approval is on screen. Config rules and the resolved config path reach the UI through
+  `MisoAppInputs` (`app.rs:120`), which gains a `config_path`.
 
 ## API Design
 
@@ -445,43 +564,51 @@ Provider-visible result shapes, and Prompt Projection are untouched.
 
 Internal contracts that change:
 
-- `ToolApproval.details` (`src/tool/context.rs:69-72`, currently `{command, timeout_ms,
-  workspace_root, shell}` for shell calls) gains `"propose_rules": Vec<String>` — empty when
-  the command didn't parse cleanly, non-empty (one glob per unmatched segment) otherwise.
-- `Command::ToolApproval` (`src/agent/protocol.rs:109-112`) gains `remember: Vec<String>`,
-  empty for a plain Approve/Deny, non-empty for "don't ask again."
-- `ShellTool::with_limits` gains a `permissions: ShellPermissions` (or `Arc<ShellPermissions>`)
-  constructor parameter, threaded from `agent_task_with_skills` the same way `tool_limits`
-  already is.
+- `ToolApproval.details` (`src/tool/context.rs:68-72`, currently `{command, timeout_ms,
+  workspace_root, shell}` for shell calls) gains `"propose_rules": [String]` — empty when the
+  command didn't parse cleanly, non-empty (one glob per unmatched segment) otherwise. A missing
+  key (a pre-feature record) reads as empty.
+- `Command::ToolApproval` (`src/agent/protocol.rs:113-117`) gains `remember: Vec<PermissionRule>`,
+  empty for a plain Approve/Deny. `Command` gains `AddSessionShellRule` and `RemoveSessionShellRule`.
+- `ShellTool` gains `with_permissions`; `run_agent_loop`, `CoordinatorConfig`, `MisoAgent`, and
+  `runtime_tools` gain the read handle (and the loop gains the root-only writer).
+- `Session` gains a `permissions()` accessor and rule transitions; `SessionValidationError` gains
+  `DelegatedSessionHasShellRules`.
 
 ## Data Model
 
-**`Session` (`src/agent/types.rs:15-28`):**
+**`Session` (`src/agent/types/mod.rs:83-95`):**
 
 ```rust
-#[serde(default)]
-pub(crate) permissions: SessionPermissions,
+#[serde(default, skip_serializing_if = "SessionPermissions::is_empty")]
+permissions: SessionPermissions,   // private, like every other Session field
 ```
 
 ```rust
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionPermissions {
     #[serde(default)]
-    pub shell: Vec<String>,
+    pub shell: ShellRules,
 }
 ```
 
-Added the same way `todos` is (`#[serde(default)]`, same struct-literal position), so old
-Session Records without the field deserialize to an empty rule set. `Session::default()`
-(`:469`) and `session_serde_omits_runtime_settings` (`:1903`) both need the new field added to
-their struct literals — this is a compile-time-enforced checklist, not a design risk.
+`RawSession` gains the same field with `#[serde(default)]`, and the `TryFrom<RawSession>`
+destructure, `Default for Session` (`:198-210`), and the struct literal in
+`session_serde_omits_runtime_settings` (`types/tests.rs:241`) are updated — a compile-time
+checklist, not a design risk. Because `RawSession` has no `deny_unknown_fields` and the field
+defaults, old v2 files load unchanged; because the field is omitted when empty, files without
+rules still serialize to exactly the shape the three existing golden fixtures pin
+(`src/session_store/golden_tests.rs`, `fixtures/*.json`), so **no format bump** — the marker stays
+`miso-session-v2`. One new fixture, `root_session_with_shell_rules.json`, pins the shape with
+rules. (A pre-feature binary reading a file with rules would ignore the field; acceptable
+pre-v1.)
 
-`Session::validate` gains a bound, mirroring `MAX_TODOS`/`validate_todos`
-(`src/agent/todo.rs:3-4,44`): a small `MAX_SESSION_PERMISSION_RULES` and
-`MAX_PERMISSION_RULE_BYTES` constant pair in `shell_permissions.rs`, rejecting (not truncating)
-an out-of-bounds Session on load.
+`validate()` (`:1450-1571`) gains `SessionValidationError::DelegatedSessionHasShellRules`, and the
+bound (count, per-rule bytes) is enforced by `ShellRules`' own `TryFrom` at parse time, so an
+out-of-bounds Session is rejected on load rather than truncated — the same "reject, don't drop"
+posture as `validate_todos`/`MAX_TODOS` (`src/agent/todo.rs:3-4`), but carried by the type.
 
-**`Config` (`src/config.rs:89-106`):**
+**`Config` (`src/config.rs:177-198`):**
 
 ```rust
 #[serde(default)]
@@ -492,83 +619,101 @@ pub permissions: PermissionsConfig,
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct PermissionsConfig {
     #[serde(default)]
-    pub shell: Vec<String>,
+    pub shell: ShellRules,
 }
 ```
 
-Same shape as `ToolsConfig { limits: ToolLimits }` (`:75-79`). No validation beyond the same
-count/length bounds applied to Session rules (reuse the same constants) — malformed individual
-rule *strings* (e.g. unmatched quoting) are not specially rejected; a rule that can never match
-anything real is a user-authoring mistake with no security consequence, consistent with the "not
-a security boundary" framing, and adding syntax validation here is exactly the kind of hardening
-the human ruled out.
+Same shape as `ToolsConfig { limits: ToolLimits }` (`:153-157`), and it follows the same
+parse-at-load posture as `NonZeroUsize` limits: a malformed or over-bound rule fails inside
+`toml::from_str`, so the error carries the file path and the TOML line snippet
+(`ConfigError::ParseError`) with no extra validation step.
 
 No new persistent storage: everything durable already rides inside the existing `Session`
-record via `SessionRuntime::persist` (`session_runtime.rs:94-109`); Config is file-based and
-already loaded once at startup by existing machinery (`Config::load_from`, `config.rs:170-188`).
+record via `SessionRuntime::persist` (`session_runtime.rs:88-101`); Config is file-based and
+already loaded once at startup by existing machinery (`Config::load_from`, `config.rs:259-287`).
+
+## Testing approach
+
+Per ADR-0003, tests sit at component boundaries. Pure parsers and value types get unit tests
+(`shell_segments::parse`, `PermissionRule::try_from`, `ShellRules`, `propose_rules`): they are
+the public interface. Everything with an external dependency is driven through public inputs
+and outputs: `ShellTool::execute` through a `ToolContext` and the gate it emits; the agent loop
+through `Command`s and `AgentEvent`s using the `LoopHarness` (`loop_task/harness.rs`) with the
+fake provider and store; the UI through `Model` messages and rendered frames; sessions by feeding
+JSON (including invalid JSON such as a delegated session carrying rules) rather than
+hand-building invalid domain objects. Subagent behavior (D1–D4) is tested in
+`loop_task/root_subagent_tests.rs` and `child_tests.rs`; the mixed permitted/prompted batch
+follows `tests/agent_loop/approvals.rs:188`.
 
 ## Trade-offs
 
-**Approach chosen — decide in `ShellTool`, before the gate, via a shared Permissions handle.**
+**Approach chosen — decide in `ShellTool`, before the gate, via a shared read handle.**
 Reuses the scheduler's existing no-approval path unchanged; the only new runtime state is one
-`Arc<RwLock<Vec<Rule>>>` shared between one tool and the command loop. Complexity: medium — the
-tree-sitter port is the bulk of the work; the rest is small, mechanical additions to
+`Arc<RwLock<ShellRules>>` plus a `watch` counter, with a type-level read/write split. Complexity:
+medium — the tree-sitter port is the bulk of the work; the rest is small, mechanical additions to
 already-established patterns (Session field, Config field, Agent-side effect application).
 
 **Alternative considered — a new scheduler stage that consults permissions for every tool.**
-Would centralize the "does this call need approval" decision in `scheduler.rs` instead of
-inside `ShellTool`. Rejected: the scheduler is shared by every tool kind, not just shell, and
-today only `shell` ever sets `approval` at all — adding a permissions hook to the scheduler's
-generic path is a bigger blast radius for a decision that only one tool needs, and it would
-still need the same shared, per-Session-mutable handle threaded in from somewhere, so it buys no
-simplicity over deciding locally in `ShellTool`.
+Would centralize the "does this call need approval" decision in `scheduler.rs`. Rejected: the
+scheduler is shared by every tool kind and only `shell` ever sets `approval`; a permissions hook
+in its generic path is a bigger blast radius for a decision only one tool needs, and it would
+still need the same per-Session-mutable handle threaded in.
 
-**Alternative considered — UI-side auto-approve.** The UI could hold its own copy of the
-Permissions set and silently click "Approve" the instant a matching call arrives, without
-`ShellTool` ever leaving `gate.approval` empty. Rejected: per the existing domain model (and the
-shell-tool spec's own words), "the UI presents Agent-owned data and has no independent
-execution context" — the UI is deliberately not a decision-maker over Execution Gates. This
-alternative would also duplicate the matching logic in two languages/layers (Rust core +
-whatever the realm/UI layer needs) for the exact scenario (racing session-switch, racing a
-second remember) that the shared-handle approach avoids by only ever deciding in one place.
+**Alternative considered — UI-side auto-approve.** The UI could hold its own copy of the rules
+and click "Approve" when a matching call arrives. Rejected: per the domain model, the UI
+presents Agent-owned data and has no independent execution context, and it would duplicate the
+matching logic across layers.
+
+**Alternative considered — rules inside `SessionKind::Root`.** Makes "a child cannot hold rules"
+unrepresentable rather than validated. Rejected for now: it changes the serialized shape of
+`kind` and touches every `SessionKind::Root` match, for a guarantee the transition guard plus the
+read/write handle split already gives. Revisit if a second root-only field appears.
 
 **Known limitations (accepted, not defects):**
 - No way to tell, from the UI or the durable record, whether a completed call ran because a
-  rule matched or because a human clicked Approve — both render identically. Deliberate, not a
-  gap: this isn't a security boundary, so the audit distinction has no consumer.
+  rule matched or because a human clicked Approve — both render identically. Deliberate.
 - `propose_rules` proposes one specific glob shape per unmatched segment; a user who wants a
-  different shape (broader or narrower) can't get it from "don't ask again" — they can still
-  hand-edit Config or add a different Session rule via `/permissions`.
+  different shape (broader or narrower) can't get it from "don't ask again" — they can hand-edit
+  Config or add a different Session rule via `/permissions`.
 - Rules are matched only against the tree-sitter-parsed word-only structure; a command that is
-  semantically identical but spelled differently (`git log` vs `git log --`) may or may not
-  match the same rule depending on how it tokenizes — expected, not a bug, since rules are
-  literal-word globs, not semantic equivalence classes.
+  semantically identical but spelled differently (`git log` vs `git log --`) may or may not match
+  the same rule — rules are literal-word globs, not semantic equivalence classes.
+- A rule added while a stream is running applies to calls checked after the write; a call
+  already gated under the old rules is re-checked (D3) but only once its loop is idle.
+- Children read root rules live (D2), so a rule removed mid-run takes effect for a child's very
+  next call, but does not revoke a call that was already approved.
 
 ## Open Questions
 
 Three design-level questions were put to the human for sign-off; all three were confirmed as this
 design recommended, with no changes:
-- The `Arc<RwLock<Vec<Rule>>>` shared handle (see "Why a shared handle, not a per-call value") — confirmed.
+- The shared-handle approach (see "Why a shared handle, not a per-call value") — confirmed.
 - The config scaffold stays absent (see below) — confirmed.
 - No audit marker for rule-permitted vs. manually-approved calls (see Known Limitations) — confirmed.
 
-Remaining, deferred to implementation as noted at each item (not blocking, not re-opened by the above):
+Resolved in the 2026-09-29 revision:
+- Session format: additive, no marker bump (omit-when-empty), one new golden fixture.
+- Root-only rules: enforced by the delegated-session validation error and transition guard, not by
+  restructuring `SessionKind`.
+
+Remaining, deferred to implementation as noted at each item (not blocking):
 
 1. **Exact tree-sitter-bash grammar node names for the three allowed redirect forms.** This
-   design fixes the behavior (`2>&1`, `>/dev/null`, `2>/dev/null`, nothing else); the concrete
-   node-kind strings from the crate's grammar need confirming during implementation, since
-   Codex's reference file never allows redirects and so never names them.
-2. **First-run config scaffold:** confirmed absent (`default_config_toml`, `config.rs:466-501`
+   design fixes the behavior (`2>&1`, `>/dev/null`, `2>/dev/null`, in any position and count,
+   nothing else); the concrete node-kind strings need confirming against the crate's grammar
+   during implementation and are pinned by a test, since Codex's reference file never allows
+   redirects and so never names them.
+2. **First-run config scaffold:** confirmed absent (`default_config_toml`, `config.rs:521-558`
    gets no `[permissions]` section) — an absent key already deserializes to an empty rule set via
    `#[serde(default)]`, and the `[tools.limits]` scaffold's fully-populated style exists to show
-   tunable numeric defaults, which doesn't apply to a section that ships with legitimately zero
-   default rules.
+   tunable numeric defaults, which doesn't apply to a section that ships with zero default rules.
 3. **Exact widget/interaction design for `/permissions`'s add/remove flow.** This design commits
-   to the panel's contents and read-only/editable split per source; the concrete keybindings and
-   layout are `spec-plan`/implementation-time detail, consistent with the instruction not to
-   design the approval panel's layout in this document either.
+   to the panel's contents, the read-only/editable split per source, and its mount model;
+   concrete keybindings and layout are `spec-plan`/implementation-time detail, consistent with not
+   designing the approval panel's layout here either.
 
 ## Decision Records
 
 - [ADR-0001: Approved unsandboxed shell execution](../../adr/0001-approved-unsandboxed-shell-execution.md) — superseded in part by:
-- [ADR-0003: Shell Permission Rules are not a security boundary](../../adr/0003-shell-permission-rules.md)
+- [ADR-0004: Shell Permission Rules are not a security boundary](../../adr/0004-shell-permission-rules.md)
+- [ADR-0003: Type-driven simplification and file size](../../adr/0003-type-driven-simplification-and-file-size.md) — governs how the rule, rule-set, and command-parse types are shaped here.
