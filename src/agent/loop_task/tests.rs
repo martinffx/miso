@@ -1477,14 +1477,22 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
     let (event_tx, _event_rx) = mpsc::channel(64);
     let mut work = WorkState::new(Scheduler::new(), false);
+    let registry = crate::agent::projection::test_registry_at(workspace.path());
+    let tool_limits = ToolLimits::default();
+    let prompt_modes = PromptModeRegistry::built_in();
+    let instruction_set = InstructionSet::default();
     enqueue_user_message(
-        None,
+        LoopEnv {
+            catalog: None,
+            event_tx: &event_tx,
+            prompt_modes: &prompt_modes,
+            instruction_set: &instruction_set,
+            registry: &registry,
+            tool_limits: &tool_limits,
+        },
         &mut session,
         &mut runtime,
-        &event_tx,
         &mut work,
-        &crate::agent::projection::test_registry_at(workspace.path()),
-        &ToolLimits::default(),
         uuid::Uuid::new_v4(),
         UserMessage::new("read @context.txt"),
     )

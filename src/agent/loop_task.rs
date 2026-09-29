@@ -623,6 +623,34 @@ impl CallState {
     }
 }
 
+/// Read-only per-run configuration threaded through the command helpers:
+/// everything they consult but never mutate. All references, so it is `Copy`
+/// and helpers take it by value.
+#[derive(Clone, Copy)]
+struct LoopEnv<'a> {
+    catalog: Option<&'a AgentCatalog>,
+    event_tx: &'a mpsc::Sender<AgentEvent>,
+    prompt_modes: &'a PromptModeRegistry,
+    instruction_set: &'a InstructionSet,
+    registry: &'a ToolRegistry,
+    tool_limits: &'a ToolLimits,
+}
+
+/// The model settings and prompt mode the next provider call will use; both
+/// change together in response to user commands.
+struct ModeState {
+    settings: CallSettings,
+    active_id: String,
+}
+
+/// Everything a loop mutates while driving provider calls and tools: the
+/// tool/materialization machinery, the call phase and the active mode.
+struct LoopState {
+    work: WorkState,
+    call: CallState,
+    mode: ModeState,
+}
+
 /// Forwards a child event to the parent's event channel and, if the child
 /// completed or failed, raises the coordinator's Wake signal (a pending Cancel
 /// still wins). Shared by every `select!` arm that awaits `next_event()`.
@@ -682,11 +710,23 @@ async fn run_agent_loop<P: Provider>(
         || Scheduler::with_limits(tool_limits.concurrent_tools, &tool_limits),
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
-    let mut runtime_settings = initial_settings;
-    let mut active_mode_id = initial_mode_id;
-    session.replace_settings(runtime_settings.clone());
-    let mut work = WorkState::new(scheduler, has_user_turn_provider_start(session));
-    let mut call = CallState::new();
+    session.replace_settings(initial_settings.clone());
+    let mut state = LoopState {
+        work: WorkState::new(scheduler, has_user_turn_provider_start(session)),
+        call: CallState::new(),
+        mode: ModeState {
+            settings: initial_settings,
+            active_id: initial_mode_id,
+        },
+    };
+    let env = LoopEnv {
+        catalog,
+        event_tx: &event_tx,
+        prompt_modes: &prompt_modes,
+        instruction_set: &instruction_set,
+        registry: &registry,
+        tool_limits: &tool_limits,
+    };
 
     let result: Result<(), AgentError> = async {
     if (!session.turns().is_empty() || !session.pending_restorations().is_empty())
@@ -696,7 +736,7 @@ async fn run_agent_loop<P: Provider>(
             session,
             &mut session_runtime,
             &event_tx,
-            &mut work,
+            &mut state.work,
         )
         .await?;
         return Ok(());
@@ -705,13 +745,10 @@ async fn run_agent_loop<P: Provider>(
         return Ok(());
     }
     if !prepare_activated_session(
-        catalog,
+        env,
         session,
         &mut session_runtime,
-        &event_tx,
-        &mut work,
-        &registry,
-        &tool_limits,
+        &mut state.work,
     )
     .await?
     {
@@ -719,7 +756,7 @@ async fn run_agent_loop<P: Provider>(
             session,
             &mut session_runtime,
             &event_tx,
-            &mut work,
+            &mut state.work,
         )
         .await?;
         return Ok(());
@@ -739,32 +776,33 @@ async fn run_agent_loop<P: Provider>(
                 .await?;
             }
             Some(ChildSignal::Wake) => {
-                work.allow_startup_call = true;
+                state.work.allow_startup_call = true;
             }
             Some(ChildSignal::Idle) | None => {}
         }
         if let Some(children) = role.root_subagents_mut() {
-            let call_ids_len = call.tools().map_or(0, |calls| calls.call_ids.len());
+            let call_ids_len = state.call.tools().map_or(0, |calls| calls.call_ids.len());
             let generation = (
                 session.id(),
-                runtime_settings.model.clone(),
-                active_mode_id.clone(),
+                state.mode.settings.model.clone(),
+                state.mode.active_id.clone(),
                 call_ids_len,
             );
             if launch_context_stale(last_launch_generation.as_ref(), &generation) {
-                let mode = prompt_modes.get(&active_mode_id).expect("validated prompt mode").clone();
+                let mode = prompt_modes.get(&state.mode.active_id).expect("validated prompt mode").clone();
                 let context = LaunchContext {
-                    provider: children.provider().to_owned(), settings: runtime_settings.clone(),
+                    provider: children.provider().to_owned(), settings: state.mode.settings.clone(),
                     tools: Arc::new(registry.for_child(mode.id(), None)), mode,
                     instructions: instruction_set.clone(),
                 };
-                let tool_call_ids = call
+                let tool_call_ids = state
+                    .call
                     .tools()
                     .map(|calls| {
                         calls
                             .call_ids
                             .iter()
-                            .map(|(call, item)| (*item, call.clone()))
+                            .map(|(call_id, item)| (*item, call_id.clone()))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -772,8 +810,8 @@ async fn run_agent_loop<P: Provider>(
                 last_launch_generation = Some(generation);
             }
         }
-        if matches!(role, LoopRole::Child(_)) && !call.is_streaming() && work.scheduler.is_idle()
-            && !session.has_active_assistant_turn() && !work.allow_startup_call {
+        if matches!(role, LoopRole::Child(_)) && !state.call.is_streaming() && state.work.scheduler.is_idle()
+            && !session.has_active_assistant_turn() && !state.work.allow_startup_call {
             break;
         }
         questions.reconcile(session);
@@ -783,42 +821,35 @@ async fn run_agent_loop<P: Provider>(
             };
             questions.deliver(permit);
         }
-        let batch = call.tools().and_then(|calls| calls.approval_batch(session));
+        let batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
         if batch != displayed_batch {
             if !send_approval_batch(&event_tx, batch.clone()).await {
                 shutdown_active_work(
                     session,
                     &mut session_runtime,
                     &event_tx,
-                    &mut work,
+                    &mut state.work,
                 )
                 .await?;
                 return Ok(());
             }
             displayed_batch = batch;
         }
-        if work.allow_startup_call
+        if state.work.allow_startup_call
             && !questions.has_events()
             && displayed_batch.is_none()
-            && !call.is_streaming()
+            && !state.call.is_streaming()
             && !session.is_in_flight()
             && can_start_provider_call(session)
         {
             match wait_for_stream_start(
                 &mut role,
-                catalog,
+                env,
                 &provider,
                 session,
                 &mut session_runtime,
                 &mut command_rx,
-                &event_tx,
-                &mut runtime_settings,
-                &prompt_modes,
-                &mut active_mode_id,
-                &instruction_set,
-                &mut work,
-                &registry,
-                &tool_limits,
+                &mut state,
                 questions,
             )
             .await?
@@ -829,15 +860,15 @@ async fn run_agent_loop<P: Provider>(
                     continuation_start,
                 } => {
                     if !continuation_start {
-                        call.calls_this_turn = 0;
+                        state.call.calls_this_turn = 0;
                     }
                     let tools = ToolCallAssembly::new(
                         registry.clone(),
                         tool_names,
                         tool_limits.clone(),
-                        call.calls_this_turn,
+                        state.call.calls_this_turn,
                     );
-                    call.start_stream(stream, tools);
+                    state.call.start_stream(stream, tools);
                 }
                 StartupAction::Aborted => {}
                 StartupAction::Shutdown => {
@@ -845,7 +876,7 @@ async fn run_agent_loop<P: Provider>(
                         session,
                         &mut session_runtime,
                         &event_tx,
-                        &mut work,
+                        &mut state.work,
                     )
                     .await?;
                     return Ok(());
@@ -854,8 +885,8 @@ async fn run_agent_loop<P: Provider>(
             continue;
         }
 
-        let CallPhase::Streaming { stream, tools } = &mut call.phase else {
-            if !work.scheduler.is_idle() {
+        let CallPhase::Streaming { stream, tools } = &mut state.call.phase else {
+            if !state.work.scheduler.is_idle() {
                 tokio::select! {
                     biased;
                     _ = event_tx.closed() => {
@@ -863,7 +894,7 @@ async fn run_agent_loop<P: Provider>(
                             session,
                             &mut session_runtime,
                             &event_tx,
-                            &mut work,
+                            &mut state.work,
                         ).await?;
                         return Ok(());
                     }
@@ -873,7 +904,7 @@ async fn run_agent_loop<P: Provider>(
                                 session,
                                 &mut session_runtime,
                                 &event_tx,
-                                &mut work,
+                                &mut state.work,
                             ).await?;
                             return Ok(());
                         };
@@ -882,19 +913,12 @@ async fn run_agent_loop<P: Provider>(
                             continue;
                         }
                         match process_idle_command(
-                            &mut role,
-                            catalog,
-                            session,
-                            &mut session_runtime,
-                            cmd,
-                            &event_tx,
-                            &mut runtime_settings,
-                            &prompt_modes,
-                            &mut active_mode_id,
-                            &mut work,
-                            &registry,
-                            &tool_limits,
-                            &mut call,
+                &mut role,
+                env,
+                session,
+                &mut session_runtime,
+                cmd,
+                &mut state,
                         ).await? {
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => {
@@ -902,13 +926,13 @@ async fn run_agent_loop<P: Provider>(
                                     session,
                                     &mut session_runtime,
                                     &event_tx,
-                                    &mut work,
+                                    &mut state.work,
                                 ).await?;
                                 break;
                             },
                         }
-                        if work.scheduler.is_idle() {
-                            call.clear_interrupt();
+                        if state.work.scheduler.is_idle() {
+                            state.call.clear_interrupt();
                         }
                     }
             child_event = role.next_event() => {
@@ -925,12 +949,12 @@ async fn run_agent_loop<P: Provider>(
                     permit = event_tx.reserve(), if questions.has_events() => {
                         if let Ok(permit) = permit { questions.deliver(permit); }
                     }
-                    scheduler_event = work.scheduler.next_event() => {
+                    scheduler_event = state.work.scheduler.next_event() => {
                         if !handle_scheduler_event(
                             session,
                             &mut session_runtime,
                             &event_tx,
-                            &mut work,
+                            &mut state.work,
                             scheduler_event,
                             true,
                         ).await? {
@@ -938,7 +962,7 @@ async fn run_agent_loop<P: Provider>(
                                 session,
                                 &mut session_runtime,
                                 &event_tx,
-                                &mut work,
+                                &mut state.work,
                             ).await?;
                             shutdown_without_stream(
                                 session,
@@ -947,10 +971,10 @@ async fn run_agent_loop<P: Provider>(
                             ).await?;
                             return Ok(());
                         }
-                        if call.interrupt_pending() && work.scheduler.is_idle() {
+                        if state.call.interrupt_pending() && state.work.scheduler.is_idle() {
                             session.interrupt_assistant_turn();
-                            work.allow_startup_call = session.has_ready_user_turn();
-                            call.clear_interrupt();
+                            state.work.allow_startup_call = session.has_ready_user_turn();
+                            state.call.clear_interrupt();
                             persist_required(&mut session_runtime, session, &event_tx).await?;
                             if !send_snapshot(&event_tx, session).await {
                                 return Ok(());
@@ -967,7 +991,7 @@ async fn run_agent_loop<P: Provider>(
                         session,
                         &mut session_runtime,
                         &event_tx,
-                        &mut work,
+                        &mut state.work,
                     ).await?;
                     return Ok(());
                 }
@@ -995,7 +1019,7 @@ async fn run_agent_loop<P: Provider>(
                         session,
                         &mut session_runtime,
                         &event_tx,
-                        &mut work,
+                        &mut state.work,
                     )
                     .await?;
                     return Ok(());
@@ -1007,18 +1031,11 @@ async fn run_agent_loop<P: Provider>(
             }
             match process_idle_command(
                 &mut role,
-                catalog,
+                env,
                 session,
                 &mut session_runtime,
                 cmd,
-                &event_tx,
-                &mut runtime_settings,
-                &prompt_modes,
-                &mut active_mode_id,
-                &mut work,
-                &registry,
-                &tool_limits,
-                &mut call,
+                &mut state,
             )
             .await?
             {
@@ -1028,14 +1045,14 @@ async fn run_agent_loop<P: Provider>(
                         session,
                         &mut session_runtime,
                         &event_tx,
-                        &mut work,
+                        &mut state.work,
                     )
                     .await?;
                     break;
                 }
             }
-            if work.scheduler.is_idle() {
-                call.clear_interrupt();
+            if state.work.scheduler.is_idle() {
+                state.call.clear_interrupt();
             }
             continue;
         };
@@ -1047,7 +1064,7 @@ async fn run_agent_loop<P: Provider>(
                     session,
                     &mut session_runtime,
                     &event_tx,
-                    &mut work,
+                    &mut state.work,
                 ).await?;
                 return Ok(());
             }
@@ -1058,32 +1075,26 @@ async fn run_agent_loop<P: Provider>(
                 }
                 if cmd.as_ref().is_some_and(|command| matches!(command, Command::Cancel)
                     || matches!(command, Command::SessionCommand { session_id, command } if *session_id == session.id() && matches!(**command, Command::Cancel))) {
-                    call.cancel_stream();
+                    state.call.cancel_stream();
                 }
                 match process_stream_command(
                     &mut role,
-                    catalog,
+                    env,
                     session,
                     &mut session_runtime,
                     cmd,
-                    &event_tx,
-                    &mut runtime_settings,
-                    &prompt_modes,
-                    &mut active_mode_id,
-                    &mut work,
-                    &registry,
-                    &tool_limits,
+                    &mut state,
                 ).await? {
                     StreamCommandAction::Continue => {}
                     StreamCommandAction::DropStream => {
-                        call.drop_all();
+                        state.call.drop_all();
                     }
                     StreamCommandAction::Shutdown { emit_snapshot } => {
                         shutdown_active_work(
                             session,
                             &mut session_runtime,
                             &event_tx,
-                            &mut work,
+                            &mut state.work,
                         ).await?;
                         if emit_snapshot {
                             let _ = send_snapshot(&event_tx, session).await;
@@ -1100,7 +1111,7 @@ async fn run_agent_loop<P: Provider>(
                         _ => {},
                     }
                 }
-                let action = handle_stream_event(session, &mut session_runtime, maybe_event, &event_tx, tools, &mut work).await?;
+                let action = handle_stream_event(session, &mut session_runtime, maybe_event, &event_tx, tools, &mut state.work).await?;
                 if let LoopRole::Child(child_run) = &mut role
                     && tools.overflowed()
                     && child_run.provider_failure.is_none()
@@ -1112,14 +1123,14 @@ async fn run_agent_loop<P: Provider>(
                     StreamEventAction::DropStream {
                         interrupt_after_tools_settle,
                     } => {
-                        call.end_stream(interrupt_after_tools_settle);
+                        state.call.end_stream(interrupt_after_tools_settle);
                     }
                     StreamEventAction::Shutdown => {
                         shutdown_active_work(
                             session,
                             &mut session_runtime,
                             &event_tx,
-                            &mut work,
+                            &mut state.work,
                         ).await?;
                         break;
                     },
@@ -1139,12 +1150,12 @@ async fn run_agent_loop<P: Provider>(
             permit = event_tx.reserve(), if questions.has_events() => {
                 if let Ok(permit) = permit { questions.deliver(permit); }
             }
-            scheduler_event = work.scheduler.next_event(), if !work.scheduler.is_idle() => {
+            scheduler_event = state.work.scheduler.next_event(), if !state.work.scheduler.is_idle() => {
                 if !handle_scheduler_event(
                     session,
                     &mut session_runtime,
                     &event_tx,
-                    &mut work,
+                    &mut state.work,
                     scheduler_event,
                     true,
                 ).await? {
@@ -1152,7 +1163,7 @@ async fn run_agent_loop<P: Provider>(
                         session,
                         &mut session_runtime,
                         &event_tx,
-                        &mut work,
+                        &mut state.work,
                     ).await?;
                     return Ok(());
                 }
@@ -1187,7 +1198,7 @@ async fn run_agent_loop<P: Provider>(
             session,
             &mut session_runtime,
             &event_tx,
-            &mut work,
+            &mut state.work,
         )
         .await;
         let completed = session
@@ -1320,14 +1331,14 @@ enum StartupAction {
 // Recovered Pending input has never been submitted, so it can still accumulate
 // input while preparation runs. Ready snapshots from earlier submissions stay closed.
 async fn prepare_activated_session(
-    catalog: Option<&AgentCatalog>,
+    env: LoopEnv<'_>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
-    registry: &ToolRegistry,
-    tool_limits: &ToolLimits,
 ) -> Result<bool, AgentError> {
+    let LoopEnv {
+        catalog, event_tx, ..
+    } = env;
     if matches!(session.kind(), SessionKind::Root) && !session.turns().is_empty() {
         for record in session_runtime
             .store()
@@ -1352,13 +1363,10 @@ async fn prepare_activated_session(
         _ => false,
     });
     let rejection = prepare_user_turn(
-        catalog,
+        env,
         session,
         session_runtime,
-        event_tx,
         work,
-        registry,
-        tool_limits,
         turn_id,
         needs_preparation,
     )
@@ -1397,18 +1405,17 @@ fn append_pending_user_turn(
     Ok(turn_id)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn enqueue_user_message(
-    catalog: Option<&AgentCatalog>,
+    env: LoopEnv<'_>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
-    registry: &ToolRegistry,
-    tool_limits: &ToolLimits,
     submission_id: SubmissionId,
     message: UserMessage,
 ) -> Result<bool, AgentError> {
+    let LoopEnv {
+        catalog, event_tx, ..
+    } = env;
     if !crate::input_limits::input_fits(&message.content) {
         return Ok(event_tx
             .send(AgentEvent::SubmissionFailed {
@@ -1453,13 +1460,10 @@ async fn enqueue_user_message(
         })
         .ok_or_else(|| AgentError::Other("enqueued user turn is missing".to_string()))?;
     let rejection = prepare_user_turn(
-        catalog,
+        env,
         session,
         session_runtime,
-        event_tx,
         work,
-        registry,
-        tool_limits,
         turn_id,
         needs_preparation,
     )
@@ -1475,18 +1479,21 @@ async fn enqueue_user_message(
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn prepare_user_turn(
-    catalog: Option<&AgentCatalog>,
+    env: LoopEnv<'_>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
-    registry: &ToolRegistry,
-    tool_limits: &ToolLimits,
     turn_id: crate::agent::types::TurnId,
     needs_preparation: bool,
 ) -> Result<Option<AgentEvent>, AgentError> {
+    let LoopEnv {
+        catalog,
+        event_tx,
+        registry,
+        tool_limits,
+        ..
+    } = env;
     let status = session
         .turns()
         .iter()
@@ -1593,21 +1600,23 @@ fn revert_submitting_user_turns(session: &mut Session) -> Result<(), AgentError>
 #[allow(clippy::too_many_arguments)]
 async fn wait_for_stream_start<P: Provider>(
     role: &mut LoopRole,
-    catalog: Option<&AgentCatalog>,
+    env: LoopEnv<'_>,
     provider: &P,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
-    event_tx: &mpsc::Sender<AgentEvent>,
-    runtime_settings: &mut CallSettings,
-    prompt_modes: &PromptModeRegistry,
-    active_mode_id: &mut String,
-    instruction_set: &InstructionSet,
-    work: &mut WorkState,
-    registry: &ToolRegistry,
-    tool_limits: &ToolLimits,
+    state: &mut LoopState,
     questions: &mut QuestionService,
 ) -> Result<StartupAction, AgentError> {
+    let LoopEnv {
+        event_tx,
+        prompt_modes,
+        instruction_set,
+        registry,
+        tool_limits,
+        ..
+    } = env;
+    let LoopState { work, mode, .. } = state;
     let continuation_start = session.has_assistant_continuation_ready();
 
     if !continuation_start && !session.has_submitting_user_turn() {
@@ -1633,8 +1642,8 @@ async fn wait_for_stream_start<P: Provider>(
         return Ok(StartupAction::Shutdown);
     }
     let startup_mode = prompt_modes
-        .get(active_mode_id)
-        .ok_or_else(|| AgentError::Config(format!("unsupported mode '{active_mode_id}'")))?;
+        .get(&mode.active_id)
+        .ok_or_else(|| AgentError::Config(format!("unsupported mode '{}'", mode.active_id)))?;
     let startup_prompt = prompt_projection_with_limits(
         startup_mode,
         instruction_set,
@@ -1642,167 +1651,164 @@ async fn wait_for_stream_start<P: Provider>(
         registry,
         tool_limits,
     );
-    let startup_settings = runtime_settings.clone();
+    let startup_settings = mode.settings.clone();
     let mut startup = Box::pin(provider.stream(session.id(), &startup_prompt, &startup_settings));
 
     loop {
         tokio::select! {
-            biased;
-            _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
-            permit = event_tx.reserve(), if questions.has_events() => {
-                if let Ok(permit) = permit { questions.deliver(permit); }
-            }
-            cmd = command_rx.recv() => {
-                let cmd = match cmd {
-                    Some(command) => match route_command(role.root_subagents_mut(), session.id(), command, event_tx).await {
-                        Some(command) => Some(command), None => continue,
-                    },
-                    None => None,
-                };
-                if cmd.as_ref().is_some_and(|cmd| !child_command_allowed(session, cmd)) {
-                    continue;
-                }
-                match cmd {
-                    Some(Command::SessionCommand { .. }) => continue,
-                    Some(Command::QuestionResponse(response)) => { questions.respond(response); }
-                    Some(Command::Enqueue { submission_id, message }) => {
-                        if !enqueue_user_message(
-                            catalog,
-                            session,
-                            session_runtime,
-                            event_tx,
-                            work,
-                            registry,
-                            tool_limits,
-                            submission_id,
-                            message,
-                        ).await? {
-                            return Ok(StartupAction::Shutdown);
-                        }
-                    }
-                    Some(Command::AcknowledgeRestoration { session_id, turn_ids }) => {
-                        acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids).await;
-                    }
-                    Some(
-                        Command::ToolResponse { .. }
-                        | Command::ToolApproval { .. }
-                        | Command::ExecuteApprovedTools,
-                    ) => {
-                        if !send_error(
-                            event_tx,
-                            AgentError::Other(
-                                "tool responses require a paused assistant turn".to_string(),
-                            ),
-                        )
-                        .await
-                        {
-                            return Ok(StartupAction::Shutdown);
-                        }
-                    }
-                    Some(Command::Cancel) => {
-                        session.revert_child_results();
-                        drop(startup);
-                        restore_cancelled_materialization(session, session_runtime, event_tx, &mut work.materialization).await?;
-                        cancel_and_drain_scheduler(
-                            session,
-                            session_runtime,
-                            event_tx,
-                            work,
-                        )
-                        .await?;
-                        if continuation_start {
-                            session.interrupt_assistant_turn();
-                            work.allow_startup_call = session.has_ready_user_turn();
-                        } else {
-                            if session.has_submitting_user_turn() {
-                                revert_submitting_user_turns(session)?;
-                            }
-                            work.allow_startup_call = false;
-                        }
-                        persist_boundary(session_runtime, session, event_tx).await;
-                        if !send_snapshot(event_tx, session).await {
-                            return Ok(StartupAction::Shutdown);
-                        }
-                        return Ok(StartupAction::Aborted);
-                    }
-                    Some(Command::Shutdown) => return Ok(StartupAction::Shutdown),
-                    Some(Command::NewSession) => {
-                        session.revert_child_results();
-                        drop(startup);
-                        signal_child_cancellation(role.root_subagents_mut())?;
-                        cancel_and_drain_scheduler(
-                            session,
-                            session_runtime,
-                            event_tx,
-                            work,
-                        )
-                        .await?;
-                        if continuation_start {
-                            session.interrupt_assistant_turn();
-                        } else {
-                            recover_startup_gap_user_turn(session)?;
-                        }
-                        if !session.turns().is_empty() {
-                            persist_required(session_runtime, session, event_tx).await?;
-                        }
-                        drain_children(role.root_subagents_mut(), session, session_runtime, event_tx).await?;
-            *session = session_runtime.begin_new_session(runtime_settings.clone());
-                        work.allow_startup_call = false;
-                        if !send_snapshot(event_tx, session).await {
-                            return Ok(StartupAction::Shutdown);
-                        }
-                        return Ok(StartupAction::Aborted);
-                    }
-                    Some(Command::SetModel(model)) => {
-                        runtime_settings.model = model.clone();
-                        session.set_model(model);
-                        if !send_snapshot(event_tx, session).await {
-                            return Ok(StartupAction::Shutdown);
-                        }
-                    }
-                    Some(Command::SetMode(mode_id)) => {
-                        match set_active_mode(prompt_modes, active_mode_id, mode_id) {
-                            Ok(mode_id) => {
-                                if !send_mode_changed(event_tx, mode_id).await {
-                                    return Ok(StartupAction::Shutdown);
-                                }
-                                if !send_snapshot(event_tx, session).await {
-                                    return Ok(StartupAction::Shutdown);
-                                }
-                            }
-                            Err(err) => {
-                                if !send_error(event_tx, err).await {
-                                    return Ok(StartupAction::Shutdown);
-                                }
-                            }
-                        }
-                    }
-                    None => return Ok(StartupAction::Shutdown),
-                }
-            }
-            child_event = role.next_event() => {
-                if let Some(event) = child_event {
-                    forward_and_wake(role, event, event_tx, session, session_runtime).await?;
-                }
-            }
-            stream = &mut startup => {
-                if continuation_start {
-                    let _ = session.resume_assistant_continuation();
-                }
-                return Ok(StartupAction::Started {
-                    stream,
-                    tool_names: startup_prompt.tool_names(),
-                    continuation_start,
-                });
-            }
-            scheduler_event = work.scheduler.next_event(), if !work.scheduler.is_idle() => {
-                if !handle_scheduler_event(
-                    session, session_runtime, event_tx, work, scheduler_event, true,
-                ).await? {
-                    return Ok(StartupAction::Shutdown);
-                }
-            }
-        }
+                   biased;
+                   _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
+                   permit = event_tx.reserve(), if questions.has_events() => {
+                       if let Ok(permit) = permit { questions.deliver(permit); }
+                   }
+                   cmd = command_rx.recv() => {
+                       let cmd = match cmd {
+                           Some(command) => match route_command(role.root_subagents_mut(), session.id(), command, event_tx).await {
+                               Some(command) => Some(command), None => continue,
+                           },
+                           None => None,
+                       };
+                       if cmd.as_ref().is_some_and(|cmd| !child_command_allowed(session, cmd)) {
+                           continue;
+                       }
+                       match cmd {
+                           Some(Command::SessionCommand { .. }) => continue,
+                           Some(Command::QuestionResponse(response)) => { questions.respond(response); }
+                           Some(Command::Enqueue { submission_id, message }) => {
+                               if !enqueue_user_message(
+        env,
+        session,
+        session_runtime,
+        work,
+                                   submission_id,
+                                   message,
+                               ).await? {
+                                   return Ok(StartupAction::Shutdown);
+                               }
+                           }
+                           Some(Command::AcknowledgeRestoration { session_id, turn_ids }) => {
+                               acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids).await;
+                           }
+                           Some(
+                               Command::ToolResponse { .. }
+                               | Command::ToolApproval { .. }
+                               | Command::ExecuteApprovedTools,
+                           ) => {
+                               if !send_error(
+                                   event_tx,
+                                   AgentError::Other(
+                                       "tool responses require a paused assistant turn".to_string(),
+                                   ),
+                               )
+                               .await
+                               {
+                                   return Ok(StartupAction::Shutdown);
+                               }
+                           }
+                           Some(Command::Cancel) => {
+                               session.revert_child_results();
+                               drop(startup);
+                               restore_cancelled_materialization(session, session_runtime, event_tx, &mut work.materialization).await?;
+                               cancel_and_drain_scheduler(
+                                   session,
+                                   session_runtime,
+                                   event_tx,
+                                   work,
+                               )
+                               .await?;
+                               if continuation_start {
+                                   session.interrupt_assistant_turn();
+                                   work.allow_startup_call = session.has_ready_user_turn();
+                               } else {
+                                   if session.has_submitting_user_turn() {
+                                       revert_submitting_user_turns(session)?;
+                                   }
+                                   work.allow_startup_call = false;
+                               }
+                               persist_boundary(session_runtime, session, event_tx).await;
+                               if !send_snapshot(event_tx, session).await {
+                                   return Ok(StartupAction::Shutdown);
+                               }
+                               return Ok(StartupAction::Aborted);
+                           }
+                           Some(Command::Shutdown) => return Ok(StartupAction::Shutdown),
+                           Some(Command::NewSession) => {
+                               session.revert_child_results();
+                               drop(startup);
+                               signal_child_cancellation(role.root_subagents_mut())?;
+                               cancel_and_drain_scheduler(
+                                   session,
+                                   session_runtime,
+                                   event_tx,
+                                   work,
+                               )
+                               .await?;
+                               if continuation_start {
+                                   session.interrupt_assistant_turn();
+                               } else {
+                                   recover_startup_gap_user_turn(session)?;
+                               }
+                               if !session.turns().is_empty() {
+                                   persist_required(session_runtime, session, event_tx).await?;
+                               }
+                               drain_children(role.root_subagents_mut(), session, session_runtime, event_tx).await?;
+                   *session = session_runtime.begin_new_session(mode.settings.clone());
+                               work.allow_startup_call = false;
+                               if !send_snapshot(event_tx, session).await {
+                                   return Ok(StartupAction::Shutdown);
+                               }
+                               return Ok(StartupAction::Aborted);
+                           }
+                           Some(Command::SetModel(model)) => {
+                               mode.settings.model = model.clone();
+                               session.set_model(model);
+                               if !send_snapshot(event_tx, session).await {
+                                   return Ok(StartupAction::Shutdown);
+                               }
+                           }
+                           Some(Command::SetMode(mode_id)) => {
+                               match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
+                                   Ok(mode_id) => {
+                                       if !send_mode_changed(event_tx, mode_id).await {
+                                           return Ok(StartupAction::Shutdown);
+                                       }
+                                       if !send_snapshot(event_tx, session).await {
+                                           return Ok(StartupAction::Shutdown);
+                                       }
+                                   }
+                                   Err(err) => {
+                                       if !send_error(event_tx, err).await {
+                                           return Ok(StartupAction::Shutdown);
+                                       }
+                                   }
+                               }
+                           }
+                           None => return Ok(StartupAction::Shutdown),
+                       }
+                   }
+                   child_event = role.next_event() => {
+                       if let Some(event) = child_event {
+                           forward_and_wake(role, event, event_tx, session, session_runtime).await?;
+                       }
+                   }
+                   stream = &mut startup => {
+                       if continuation_start {
+                           let _ = session.resume_assistant_continuation();
+                       }
+                       return Ok(StartupAction::Started {
+                           stream,
+                           tool_names: startup_prompt.tool_names(),
+                           continuation_start,
+                       });
+                   }
+                   scheduler_event = work.scheduler.next_event(), if !work.scheduler.is_idle() => {
+                       if !handle_scheduler_event(
+                           session, session_runtime, event_tx, work, scheduler_event, true,
+                       ).await? {
+                           return Ok(StartupAction::Shutdown);
+                       }
+                   }
+               }
     }
 }
 
@@ -1811,22 +1817,20 @@ enum IdleAction {
     Shutdown,
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn process_idle_command(
     role: &mut LoopRole,
-    catalog: Option<&AgentCatalog>,
+    env: LoopEnv<'_>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     cmd: Command,
-    event_tx: &mpsc::Sender<AgentEvent>,
-    runtime_settings: &mut CallSettings,
-    prompt_modes: &PromptModeRegistry,
-    active_mode_id: &mut String,
-    work: &mut WorkState,
-    registry: &ToolRegistry,
-    tool_limits: &ToolLimits,
-    call: &mut CallState,
+    state: &mut LoopState,
 ) -> Result<IdleAction, AgentError> {
+    let LoopEnv {
+        event_tx,
+        prompt_modes,
+        ..
+    } = env;
+    let LoopState { work, call, mode } = state;
     let Some(cmd) = route_command(role.root_subagents_mut(), session.id(), cmd, event_tx).await
     else {
         return Ok(IdleAction::Continue);
@@ -1850,18 +1854,8 @@ async fn process_idle_command(
             submission_id,
             message,
         } => {
-            if !enqueue_user_message(
-                catalog,
-                session,
-                session_runtime,
-                event_tx,
-                work,
-                registry,
-                tool_limits,
-                submission_id,
-                message,
-            )
-            .await?
+            if !enqueue_user_message(env, session, session_runtime, work, submission_id, message)
+                .await?
             {
                 return Ok(IdleAction::Shutdown);
             }
@@ -2008,7 +2002,7 @@ async fn process_idle_command(
                 event_tx,
             )
             .await?;
-            *session = session_runtime.begin_new_session(runtime_settings.clone());
+            *session = session_runtime.begin_new_session(mode.settings.clone());
             work.allow_startup_call = false;
             if !send_approval_batch(event_tx, None).await {
                 return Ok(IdleAction::Shutdown);
@@ -2019,7 +2013,7 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::SetModel(model) => {
-            runtime_settings.model = model.clone();
+            mode.settings.model = model.clone();
             session.set_model(model);
             if !send_snapshot(event_tx, session).await {
                 return Ok(IdleAction::Shutdown);
@@ -2027,7 +2021,7 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::SetMode(mode_id) => {
-            match set_active_mode(prompt_modes, active_mode_id, mode_id) {
+            match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
                 Ok(mode_id) => {
                     if !send_mode_changed(event_tx, mode_id).await {
                         return Ok(IdleAction::Shutdown);
@@ -2053,21 +2047,20 @@ enum StreamCommandAction {
     Shutdown { emit_snapshot: bool },
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn process_stream_command(
     role: &mut LoopRole,
-    catalog: Option<&AgentCatalog>,
+    env: LoopEnv<'_>,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     cmd: Option<Command>,
-    event_tx: &mpsc::Sender<AgentEvent>,
-    runtime_settings: &mut CallSettings,
-    prompt_modes: &PromptModeRegistry,
-    active_mode_id: &mut String,
-    work: &mut WorkState,
-    registry: &ToolRegistry,
-    tool_limits: &ToolLimits,
+    state: &mut LoopState,
 ) -> Result<StreamCommandAction, AgentError> {
+    let LoopEnv {
+        event_tx,
+        prompt_modes,
+        ..
+    } = env;
+    let LoopState { work, mode, .. } = state;
     let cmd = match cmd {
         Some(command) => {
             match route_command(role.root_subagents_mut(), session.id(), command, event_tx).await {
@@ -2099,18 +2092,8 @@ async fn process_stream_command(
             submission_id,
             message,
         }) => {
-            if !enqueue_user_message(
-                catalog,
-                session,
-                session_runtime,
-                event_tx,
-                work,
-                registry,
-                tool_limits,
-                submission_id,
-                message,
-            )
-            .await?
+            if !enqueue_user_message(env, session, session_runtime, work, submission_id, message)
+                .await?
             {
                 return Ok(StreamCommandAction::Shutdown {
                     emit_snapshot: false,
@@ -2180,7 +2163,7 @@ async fn process_stream_command(
                 event_tx,
             )
             .await?;
-            *session = session_runtime.begin_new_session(runtime_settings.clone());
+            *session = session_runtime.begin_new_session(mode.settings.clone());
             work.allow_startup_call = false;
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown {
@@ -2190,7 +2173,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::DropStream)
         }
         Some(Command::SetModel(model)) => {
-            runtime_settings.model = model.clone();
+            mode.settings.model = model.clone();
             session.set_model(model);
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamCommandAction::Shutdown {
@@ -2200,7 +2183,7 @@ async fn process_stream_command(
             Ok(StreamCommandAction::Continue)
         }
         Some(Command::SetMode(mode_id)) => {
-            match set_active_mode(prompt_modes, active_mode_id, mode_id) {
+            match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
                 Ok(mode_id) => {
                     if !send_mode_changed(event_tx, mode_id).await {
                         return Ok(StreamCommandAction::Shutdown {
