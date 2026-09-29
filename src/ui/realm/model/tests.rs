@@ -6397,3 +6397,97 @@ fn question_command_disconnect_and_dismissal_never_send_cancel() {
     let _ = next;
     assert_eq!(model.app.focus(), Some(&Id::Question));
 }
+
+fn inserted_text(model: &Model<FakeTerminal>) -> String {
+    model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .inserted
+        .iter()
+        .flatten()
+        .map(|line| line.to_string().trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn resize_between_commits_never_duplicates_or_drops_scrollback() {
+    let terminal = FakeTerminal {
+        width: 40,
+        last_height: 24,
+        screen_height: Some(24),
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let long =
+        |tag: &str| format!("{tag} alpha beta gamma delta epsilon zeta eta theta iota kappa");
+    let mut session = Session::default();
+    session.turns.push(user_turn(&long("first")));
+    session
+        .turns
+        .push(assistant_turn(&long("reply-one"), TurnStatus::Finalized));
+    model.apply_session_snapshot(session.clone());
+
+    // Narrower, then continue with a new turn: only the new turn may be inserted.
+    model.terminal.as_mut().unwrap().width = 16;
+    session.turns.push(user_turn(&long("second")));
+    session
+        .turns
+        .push(assistant_turn(&long("reply-two"), TurnStatus::Finalized));
+    model.apply_session_snapshot(session.clone());
+
+    // Wider, with a streaming answer whose completed lines are stable.
+    model.terminal.as_mut().unwrap().width = 70;
+    session.turns.push(user_turn(&long("third")));
+    session.turns.push(assistant_turn(
+        "stream-line-one\nstream-line-two\npartial",
+        TurnStatus::Streaming,
+    ));
+    model.apply_session_snapshot(session.clone());
+    model.terminal.as_mut().unwrap().width = 30;
+    model.apply_session_snapshot(session.clone());
+
+    // Finalize the streamed answer at another width.
+    model.terminal.as_mut().unwrap().width = 50;
+    session.turns.pop();
+    session.turns.push(assistant_turn(
+        "stream-line-one\nstream-line-two\npartial done",
+        TurnStatus::Finalized,
+    ));
+    model.apply_session_snapshot(session.clone());
+
+    let history = inserted_text(&model);
+    let needles = [
+        "first alpha",
+        "reply-one",
+        "second alpha",
+        "reply-two",
+        "third alpha",
+        "stream-line-one",
+        "stream-line-two",
+        "partial done",
+    ];
+    let mut previous = 0;
+    for needle in needles {
+        assert_eq!(
+            history.matches(needle).count(),
+            1,
+            "{needle:?} must appear exactly once in scrollback:\n{history}"
+        );
+        let at = history.find(needle).unwrap();
+        assert!(at >= previous, "{needle:?} out of order:\n{history}");
+        previous = at;
+    }
+    assert!(model.projection.live_text.as_str().is_empty());
+
+    // A different session starts from an empty scrollback cursor.
+    let mut fresh = Session::default();
+    fresh.turns.push(user_turn("brand new session"));
+    model.terminal.as_mut().unwrap().width = 12;
+    model.apply_session_snapshot(fresh);
+    let history = inserted_text(&model);
+    assert_eq!(history.matches("brand new").count(), 1, "{history}");
+}
