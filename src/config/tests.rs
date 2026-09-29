@@ -132,6 +132,41 @@ fn provider_profiles_resolve_expected_model_catalogs() {
     assert!(models_for_provider("unknown").is_empty());
 }
 
+fn parse_with_env_provider(
+    contents: &str,
+    env_provider: Option<&str>,
+) -> Result<Config, ConfigError> {
+    let mut table = contents.parse::<toml::Table>().unwrap();
+    Config::parse_table(
+        Path::new("miso.toml"),
+        contents,
+        &mut table,
+        env_provider.map(str::to_string),
+    )
+}
+
+#[test]
+fn env_provider_replaces_an_unsupported_provider_in_the_file() {
+    let contents = "provider = \"anthropic\"\nmodel = \"m\"";
+
+    let config = parse_with_env_provider(contents, Some(OPENROUTER_PROVIDER)).unwrap();
+    assert_eq!(config.provider, ProviderKind::OpenRouter);
+    assert_eq!(config.model, "m");
+
+    // Without the override the file's bad provider is still rejected.
+    assert!(matches!(
+        parse_with_env_provider(contents, None),
+        Err(ConfigError::ParseError(..))
+    ));
+}
+
+#[test]
+fn invalid_env_provider_is_a_validation_error() {
+    let err = parse_with_env_provider("", Some("bogus")).unwrap_err();
+    assert!(matches!(err, ConfigError::Validation(_)), "{err}");
+    assert!(err.to_string().contains("unsupported provider 'bogus'"));
+}
+
 #[test]
 fn load_from_missing_file_returns_defaults() {
     let tempdir = tempfile::tempdir().unwrap();

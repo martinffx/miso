@@ -399,7 +399,7 @@ impl Config {
         }
         let contents = std::fs::read_to_string(path)
             .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))?;
-        let table = contents
+        let mut table = contents
             .parse::<toml::Table>()
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
         reject_removed_keys(&table)?;
@@ -411,11 +411,43 @@ impl Config {
             write_default_config(path)?;
             return Self::load_from(path);
         }
-        let mut config: Config = toml::from_str(&contents)
-            .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e))?;
+        let mut config = Self::parse_table(
+            path,
+            &contents,
+            &mut table,
+            std::env::var("MISO_PROVIDER").ok(),
+        )?;
         config.apply_env_overrides_from(|key| std::env::var(key).ok())?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// Parses the typed config. `MISO_PROVIDER` is applied to the raw table
+    /// first, so an env-supplied provider replaces (rather than trips over) an
+    /// unsupported one in the file - the provider is still parsed into
+    /// `ProviderKind` exactly once, and an invalid env value is a validation
+    /// error as it was before the provider became a typed field.
+    fn parse_table(
+        path: &Path,
+        contents: &str,
+        table: &mut toml::Table,
+        env_provider: Option<String>,
+    ) -> Result<Config, ConfigError> {
+        let parse_error = |e| ConfigError::ParseError(path.to_path_buf(), e);
+        match env_provider {
+            Some(raw) => {
+                let provider = ProviderKind::parse(&raw)
+                    .map_err(|err| ConfigError::Validation(err.to_string()))?;
+                table.insert(
+                    "provider".to_string(),
+                    toml::Value::String(provider.as_str().to_string()),
+                );
+                std::mem::take(table).try_into().map_err(parse_error)
+            }
+            // No override: parse the original text so errors keep their
+            // line/column spans.
+            None => toml::from_str(contents).map_err(parse_error),
+        }
     }
 
     fn apply_env_overrides_from<F>(&mut self, mut get_env: F) -> Result<(), ConfigError>
