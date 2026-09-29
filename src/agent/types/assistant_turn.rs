@@ -6,88 +6,14 @@ use uuid::Uuid;
 use super::tool_item::ToolItem;
 use super::{ItemId, TurnId};
 
-/// Mirrors `AssistantTurn`'s on-disk shape exactly: a `status` discriminant
-/// plus the `ended_at` field that used to vary independently of it. Parsing
-/// happens once, here, at the storage boundary — `TryFrom` rejects any
-/// combination where "status is terminal" and "ended_at is set" disagree,
-/// the same mismatch `Session::validate()` used to catch later.
-#[derive(Deserialize)]
-struct RawAssistantTurn {
-    id: TurnId,
-    started_at: DateTime<Utc>,
-    ended_at: Option<DateTime<Utc>>,
-    items: Vec<Item>,
-    status: TurnStatus,
-}
-
-impl TryFrom<RawAssistantTurn> for AssistantTurn {
-    type Error = String;
-
-    fn try_from(raw: RawAssistantTurn) -> Result<Self, Self::Error> {
-        let RawAssistantTurn {
-            id,
-            started_at,
-            ended_at,
-            items,
-            status,
-        } = raw;
-        let status = match (status, ended_at) {
-            (TurnStatus::Streaming, None) => AssistantTurnStatus::Streaming,
-            (TurnStatus::AwaitingToolResponse, None) => AssistantTurnStatus::AwaitingToolResponse,
-            (TurnStatus::Finalized, Some(ended_at)) => AssistantTurnStatus::Finalized { ended_at },
-            (TurnStatus::Interrupted, Some(ended_at)) => {
-                AssistantTurnStatus::Interrupted { ended_at }
-            }
-            (status, ended_at) => {
-                return Err(format!(
-                    "assistant turn status {status:?} disagrees with ended_at {ended_at:?}: \
-                     terminal statuses (Finalized, Interrupted) require ended_at set, \
-                     non-terminal statuses (Streaming, AwaitingToolResponse) require it absent"
-                ));
-            }
-        };
-        Ok(Self {
-            id,
-            started_at,
-            items,
-            status,
-        })
-    }
-}
-
-/// Borrowed serialization view of `AssistantTurn`: same field names and order
-/// as `RawAssistantTurn`, without cloning the items.
-#[derive(Serialize)]
-struct RawAssistantTurnRef<'a> {
-    id: TurnId,
-    started_at: DateTime<Utc>,
-    ended_at: Option<DateTime<Utc>>,
-    items: &'a [Item],
-    status: TurnStatus,
-}
-
-impl Serialize for AssistantTurn {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        RawAssistantTurnRef {
-            id: self.id,
-            started_at: self.started_at,
-            ended_at: self.status.ended_at(),
-            items: &self.items,
-            status: self.status.tag(),
-        }
-        .serialize(serializer)
-    }
-}
-
 /// An assistant turn's lifecycle state, replacing a `status: TurnStatus`
 /// field plus an independently-optional `ended_at: Option<DateTime<Utc>>`
 /// field whose agreement ("terminal status iff ended_at set") was kept only
 /// by `Session::validate()` (miso-0ff.21). The terminal variants now carry
 /// their `ended_at` directly, so the two can no longer drift out of sync —
-/// there is no separate field to drift from. The on-disk shape (a `status`
-/// tag plus a separate `ended_at` key) is preserved exactly via
-/// `RawAssistantTurn` above.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// there is no separate field to drift from. Serialized externally tagged
+/// (`"Streaming"` or `{"Finalized":{"ended_at":..}}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum AssistantTurnStatus {
     Streaming,
     AwaitingToolResponse,
@@ -115,8 +41,7 @@ impl AssistantTurnStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawAssistantTurn")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantTurn {
     pub(super) id: TurnId,
     pub(super) started_at: DateTime<Utc>,
@@ -173,16 +98,6 @@ impl AssistantTurn {
         self.status = status;
     }
 
-    pub(crate) fn with_id(mut self, id: TurnId) -> Self {
-        self.id = id;
-        self
-    }
-
-    pub(crate) fn with_status(mut self, status: AssistantTurnStatus) -> Self {
-        self.status = status;
-        self
-    }
-
     /// A turn started at `at` in `status` (a terminal status ends at `at`).
     pub(crate) fn for_test(status: TurnStatus, at: DateTime<Utc>, items: Vec<Item>) -> Self {
         Self {
@@ -209,11 +124,6 @@ pub struct ResponseItem {
 
 #[cfg(test)]
 impl ResponseItem {
-    pub(crate) fn with_id(mut self, id: ItemId) -> Self {
-        self.id = id;
-        self
-    }
-
     pub(crate) fn push_text_for_test(&mut self, more: &str) {
         self.text.push_str(more);
     }

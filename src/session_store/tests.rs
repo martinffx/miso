@@ -37,10 +37,14 @@ fn skill_results_round_trip_without_an_installed_package() {
         "text":"/review @src", "skill_request":{"name":"review", "arguments":"@src"}
     });
     value["session"]["turns"][0]["User"]["tool_items"] = serde_json::json!([{
-        "format":"miso-tool-v1", "id":Uuid::new_v4(), "name":"skill", "call_id":"skill_1",
-        "provider_item_id":null, "status":"Completed", "input":"{\"name\":\"review\"}",
-        "output":{"status":"completed", "code":null, "message":null, "output":{
-            "text":"Stored instructions", "data":{"name":"review", "base_directory":"/deleted/skills/review", "arguments":"@src"}
+        "id":Uuid::new_v4(), "name":"skill",
+        "origin":{"kind":"user_context", "call_id":"skill_1"},
+        "input":"{\"name\":\"review\"}",
+        "lifecycle":{"Settled":{
+            "result":{"status":"completed", "output":{
+                "text":"Stored instructions", "data":{"name":"review", "base_directory":"/deleted/skills/review", "arguments":"@src"}
+            }},
+            "preparation":"Unprepared"
         }}
     }]);
     let record: SessionRecord = serde_json::from_value(value).unwrap();
@@ -243,6 +247,7 @@ fn session_record_deserializes_legacy_user_turns_without_tool_items() {
         "created_at": now,
         "updated_at": now,
         "session": {
+            "kind": "Root",
             "id": session_id,
             "turns": [{
                 "User": {
@@ -264,35 +269,33 @@ fn session_record_deserializes_legacy_user_turns_without_tool_items() {
 }
 
 #[test]
-fn explicit_and_latest_loading_reject_legacy_tools_without_rewriting_records() {
-    for status in ["Pending", "Completed"] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(dir.path().into(), project());
-        let mut record = session_record(Utc::now());
-        record.session.start_assistant_turn().unwrap();
-        record
-            .session
-            .append_provider_tool_call("p", "c", "retired_tool", "{}")
-            .unwrap();
-        store.write(&record).unwrap();
-        let path = store.session_path(record.id());
-        let mut value = serde_json::to_value(&record).unwrap();
-        let turns = value["session"]["turns"].as_array_mut().unwrap();
-        let tool = &mut turns.last_mut().unwrap()["Assistant"]["items"][0]["Tool"];
-        tool.as_object_mut().unwrap().remove("format");
-        tool["status"] = serde_json::json!(status);
-        let legacy = serde_json::to_vec(&value).unwrap();
-        fs::write(&path, &legacy).unwrap();
-        assert!(
-            store
-                .read(record.id())
-                .unwrap_err()
-                .to_string()
-                .contains("format")
-        );
-        assert!(store.latest().unwrap_err().to_string().contains("format"));
-        assert_eq!(fs::read(path).unwrap(), legacy);
-    }
+fn explicit_and_latest_loading_reject_a_stale_tool_key_without_rewriting_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().into(), project());
+    let mut record = session_record(Utc::now());
+    record.session.start_assistant_turn().unwrap();
+    record
+        .session
+        .append_provider_tool_call("p", "c", "retired_tool", "{}")
+        .unwrap();
+    store.write(&record).unwrap();
+    let path = store.session_path(record.id());
+    let mut value = serde_json::to_value(&record).unwrap();
+    let turns = value["session"]["turns"].as_array_mut().unwrap();
+    let tool = &mut turns.last_mut().unwrap()["Assistant"]["items"][0]["Tool"];
+    // The key the removed per-item format marker used to occupy.
+    tool["format"] = serde_json::json!("miso-tool-v1");
+    let stale = serde_json::to_vec(&value).unwrap();
+    fs::write(&path, &stale).unwrap();
+    assert!(
+        store
+            .read(record.id())
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field `format`")
+    );
+    assert!(store.latest().unwrap_err().to_string().contains("format"));
+    assert_eq!(fs::read(path).unwrap(), stale);
 }
 
 #[test]

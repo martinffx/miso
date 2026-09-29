@@ -387,7 +387,8 @@ pub(crate) fn paused_tool_session(
     // `ToolResult` for any terminal status) -- reach `Completed` through the
     // same Pending -> AwaitingToolResponse -> Completed transition the
     // runtime itself uses, rather than constructing an already-terminal
-    // state directly.
+    // state directly. A provider call is only completed once the scheduler
+    // has resolved its canonical arguments, so a pending item is prepared.
     let tool_item_id = session
         .append_tool_call(
             "approval",
@@ -399,6 +400,17 @@ pub(crate) fn paused_tool_session(
             },
         )
         .expect("streaming assistant turn should accept tool items");
+    if matches!(
+        tool_status,
+        ToolItemStatus::Pending | ToolItemStatus::Completed
+    ) {
+        session
+            .prepare_provider_tool(
+                tool_item_id,
+                miso::tool::GateRequest::new(serde_json::json!({})),
+            )
+            .expect("a pending provider call can be prepared");
+    }
     let _ = session.await_tool_response();
     if tool_status == ToolItemStatus::Completed {
         session

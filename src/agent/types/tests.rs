@@ -1,3 +1,4 @@
+use super::tool_item::ToolPreparation;
 use super::*;
 use chrono::Duration;
 
@@ -16,23 +17,12 @@ fn user_turn(status: UserTurnStatus) -> Turn {
     })
 }
 
-fn session_with_user_tool_item(tool_item: serde_json::Value) -> Session {
-    Session::from_value_for_test(session_json_with_user_tool_item(tool_item)).unwrap()
-}
-
-fn session_json_with_user_tool_item(mut tool_item: serde_json::Value) -> serde_json::Value {
+fn session_json_with_user_tool_item(tool_item: &ToolItem) -> serde_json::Value {
     let now = Utc::now();
-    tool_item["id"] = serde_json::json!(Uuid::new_v4());
-    tool_item["format"] = serde_json::json!("miso-tool-v1");
-    if let Some(text) = tool_item["output"].as_str() {
-        let result = fixture_tool_result(
-            serde_json::from_value(tool_item["status"].clone()).unwrap(),
-            text.to_string(),
-        );
-        tool_item["output"] = serde_json::to_value(result).unwrap();
-    }
     serde_json::json!({
+        "kind": "Root",
         "id": Uuid::new_v4(),
+        "todos": [],
         "turns": [{
             "User": {
                 "id": Uuid::new_v4(),
@@ -133,7 +123,7 @@ fn user_skill_results_attach_and_replay_without_catalog() {
 
 #[test]
 fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
-    for variant in 0..4 {
+    for variant in 0..3 {
         let mut session = Session::default();
         let turn = session
             .create_pending_user_turn(UserMessage::new("/review"))
@@ -143,13 +133,12 @@ fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
         tool.name = "skill".into();
         match variant {
             0 => tool.origin = ToolItemOrigin::provider("provider", "skill_1"),
-            1 => tool.origin = ToolItemOrigin::Legacy,
             // A settled-but-not-Completed result: `ToolItemLifecycle`
             // (miso-0ff.27) no longer lets a `status` tag disagree with the
             // actual result it carries, so "Failed instead of Completed" is
             // now exercised via a genuine `Failed` result rather than a
             // status field poked independently of its output.
-            2 => {
+            1 => {
                 tool.lifecycle = tool
                     .lifecycle
                     .settled(crate::tool::ToolResult::from_execution(
@@ -252,7 +241,7 @@ fn create_pending_user_turn_creates_pending_user_turn() {
 fn session_serde_omits_runtime_settings() {
     let base = Utc::now();
     let session = Session {
-        delegation: SessionKind::Root,
+        kind: SessionKind::Root,
         todos: Vec::new(),
         id: Uuid::new_v4(),
         turns: vec![
@@ -293,6 +282,7 @@ fn session_serde_omits_runtime_settings() {
 #[test]
 fn session_serde_accepts_records_without_runtime_settings() {
     let json = serde_json::json!({
+        "kind": "Root",
         "id": Uuid::nil(),
         "turns": []
     });
@@ -301,6 +291,72 @@ fn session_serde_accepts_records_without_runtime_settings() {
 
     assert_eq!(session.id(), Uuid::nil());
     assert_eq!(session.settings(), &CallSettings::default());
+}
+
+/// `kind` is required, so a delegated child can never load as a root because
+/// its `delegation` key went missing.
+#[test]
+fn session_without_a_kind_is_rejected() {
+    let error = Session::from_value_for_test(serde_json::json!({"id": Uuid::nil(), "turns": []}))
+        .unwrap_err();
+
+    assert!(error.contains("missing field `kind`"), "{error}");
+}
+
+#[test]
+fn session_kind_round_trips_every_variant() {
+    use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+    let delegated = SessionKind::Delegated(Box::new(DelegationMetadata::new(
+        Uuid::new_v4(),
+        "spawn-1".into(),
+        "general".into(),
+        None,
+        DelegatedAssignment {
+            provenance: AssignmentProvenance::DelegatingAssistant,
+            text: "Inspect".into(),
+        },
+        "Inspection".into(),
+    )));
+    for kind in [SessionKind::Root, delegated] {
+        let encoded = serde_json::to_value(&kind).unwrap();
+        assert_eq!(
+            serde_json::from_value::<SessionKind>(encoded).unwrap(),
+            kind
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(SessionKind::Root).unwrap(),
+        serde_json::json!("Root")
+    );
+}
+
+#[test]
+fn assistant_turn_status_round_trips_every_variant_and_needs_ended_at_when_terminal() {
+    let ended_at = Utc::now();
+    for status in [
+        AssistantTurnStatus::Streaming,
+        AssistantTurnStatus::AwaitingToolResponse,
+        AssistantTurnStatus::Finalized { ended_at },
+        AssistantTurnStatus::Interrupted { ended_at },
+    ] {
+        let encoded = serde_json::to_value(status).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AssistantTurnStatus>(encoded).unwrap(),
+            status
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(AssistantTurnStatus::Streaming).unwrap(),
+        serde_json::json!("Streaming")
+    );
+    // A terminal status without its `ended_at` is not a value of the type.
+    for raw in [
+        serde_json::json!("Finalized"),
+        serde_json::json!({"Interrupted": {}}),
+    ] {
+        serde_json::from_value::<AssistantTurnStatus>(raw.clone())
+            .expect_err(&format!("expected {raw} to be rejected"));
+    }
 }
 
 #[test]
@@ -654,6 +710,7 @@ fn validate_accepts_multiple_submitting_user_turns() {
 fn user_turn_sidecar_defaults_when_deserializing_legacy_records() {
     let now = Utc::now();
     let session = Session::from_value_for_test(serde_json::json!({
+        "kind": "Root",
         "id": Uuid::new_v4(),
         "turns": [{
             "User": {
@@ -677,15 +734,10 @@ fn user_turn_sidecar_defaults_when_deserializing_legacy_records() {
 
 #[test]
 fn validate_accepts_completed_user_owned_read_tool_items() {
-    let session = session_with_user_tool_item(serde_json::json!({
-        "id": Uuid::new_v4(),
-        "provider_item_id": null,
-        "call_id": "user_read_1",
-        "name": "read",
-        "status": "Completed",
-        "input": "{\"path\":\"README.md\"}",
-        "output": "Read lines 1-1 from README.md."
-    }));
+    let session = Session::from_value_for_test(session_json_with_user_tool_item(
+        &user_read_tool_item("user_read_1"),
+    ))
+    .unwrap();
 
     assert!(session.validate().is_ok());
     assert_eq!(
@@ -798,80 +850,39 @@ fn validate_rejects_duplicate_tool_call_ids_across_user_and_assistant_turns() {
 
 #[test]
 fn validate_rejects_invalid_user_owned_tool_items() {
-    for tool_item in [
-        serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "write", "status": "Completed", "input": "{}", "output": "done" }),
-        serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Pending", "input": "{}", "output": null }),
-        // A terminal status other than Completed -- covers the "not
-        // Completed" case a status of `Completed` with `output: null` used
-        // to cover before `ToolItemLifecycle` made that combination
-        // unconstructable (parse now rejects it before `Session::validate`
-        // ever runs; see `malformed_tool_item_lifecycle_raw_shapes_are_
-        // rejected_at_the_parse_boundary`).
-        serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Failed", "input": "{}", "output": "done" }),
-        // Provider-origin items carry canonical arguments once completed
-        // (else they fail to parse at all); the placement rule still rejects
-        // them inside a user turn.
-        serde_json::json!({ "provider_item_id": "fc_1", "call_id": "user_read_1", "canonical_arguments": {}, "name": "read", "status": "Completed", "input": "{}", "output": "done" }),
-    ] {
-        // The placement rule now runs inside `Session`'s parse boundary, so
-        // these shapes never become a `Session` at all.
-        let error =
-            Session::from_value_for_test(session_json_with_user_tool_item(tool_item)).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("user-owned tool items must be completed read or skill results"),
-            "{error}"
+    let wrong_name = {
+        let mut tool = user_read_tool_item("user_read_1");
+        tool.name = "write".into();
+        tool
+    };
+    let still_open = {
+        let mut tool = user_read_tool_item("user_read_1");
+        tool.lifecycle = ToolItemLifecycle::pending();
+        tool
+    };
+    let failed = {
+        let mut tool = user_read_tool_item("user_read_1");
+        tool.lifecycle = ToolItemLifecycle::fixture_lifecycle(
+            ToolItemStatus::Failed,
+            Some(crate::agent::types::fixture_tool_result(
+                ToolItemStatus::Failed,
+                "boom".into(),
+            )),
         );
-    }
-}
-
-/// A raw tool-item shape carrying a `provider_item_id` without a `call_id`
-/// (the one combination `ToolItemOrigin` cannot represent), or either id
-/// present but empty, is rejected at the parse boundary instead of loading
-/// successfully and only failing later when `Session::validate()` happens
-/// to run. This is the type-level replacement for the runtime checks
-/// `Session::validate()` used to perform on `provider_item_id`/`call_id`
-/// (miso-0ff.22) — including the case previously covered by
-/// `validate_rejects_invalid_user_owned_tool_items`'s empty-`call_id` entry,
-/// which a `session_with_user_tool_item(...).validate()` call can no longer
-/// reach (deserialization now fails first).
-#[test]
-fn malformed_tool_item_origin_raw_shapes_are_rejected_at_the_parse_boundary() {
-    let base = serde_json::json!({
-        "format": "miso-tool-v1",
-        "canonical_arguments": null,
-        "approval": null,
-        "id": Uuid::new_v4(),
-        "name": "read",
-        "status": "Pending",
-        "input": "{}",
-        "output": null,
-    });
-    let malformed = [
-        {
-            let mut raw = base.clone();
-            raw["provider_item_id"] = serde_json::json!("fc_1");
-            raw
-        },
-        {
-            let mut raw = base.clone();
-            raw["call_id"] = serde_json::json!("");
-            raw
-        },
-        {
-            let mut raw = base.clone();
-            raw["provider_item_id"] = serde_json::json!("");
-            raw["call_id"] = serde_json::json!("call_1");
-            raw
-        },
-    ];
-    for raw in malformed {
-        let error = serde_json::from_value::<ToolItem>(raw.clone())
-            .expect_err(&format!("expected {raw} to be rejected"));
+        tool
+    };
+    // Provider-origin items are legal values, but the placement rule rejects
+    // them inside a user turn.
+    let provider_origin = user_read_tool_item("user_read_1")
+        .with_origin(ToolItemOrigin::provider("fc_1", "user_read_1"));
+    for tool_item in [wrong_name, still_open, failed, provider_origin] {
+        // The placement rule runs inside `Session`'s parse boundary, so these
+        // shapes never become a `Session` at all.
+        let error =
+            Session::from_value_for_test(session_json_with_user_tool_item(&tool_item)).unwrap_err();
         assert!(
-            error.to_string().contains("call_id") || error.to_string().contains("provider_item_id"),
-            "unexpected error for {raw}: {error}"
+            error.contains("user-owned tool items must be completed read or skill results"),
+            "{error}"
         );
     }
 }
@@ -957,67 +968,6 @@ fn validate_rejects_mixed_active_assistant_turns() {
     ));
 }
 
-/// A raw tool-item shape whose `status` disagrees with its `output` -- an
-/// open status carrying a result, a terminal status carrying none, or a
-/// terminal status wrapping a mismatched `ToolResult` variant (e.g.
-/// `Completed` wrapping a `Denied` result) -- is rejected at the parse
-/// boundary instead of loading successfully and only failing later when
-/// `Session::validate()` happens to run. This is the type-level replacement
-/// for the runtime "tool status and output do not agree" check
-/// `ToolItem::validate_result` used to perform, mirroring the
-/// `ToolItemOrigin` precedent (miso-0ff.22, b6a486c).
-#[test]
-fn malformed_tool_item_lifecycle_raw_shapes_are_rejected_at_the_parse_boundary() {
-    let base = serde_json::json!({
-        "format": "miso-tool-v1",
-        "canonical_arguments": null,
-        "approval": null,
-        "id": Uuid::new_v4(),
-        "provider_item_id": null,
-        "call_id": null,
-        "name": "runtime_tool",
-        "input": "{}",
-    });
-    let completed_output =
-        serde_json::json!({"status":"completed","output":{"text":"ok"},"code":null,"message":null});
-    let denied_output = serde_json::json!({
-        "status":"denied","output":null,"code":null,"message":"denied by user"
-    });
-    let malformed = [
-        // Open status (Pending) carrying a result.
-        {
-            let mut raw = base.clone();
-            raw["status"] = serde_json::json!("Pending");
-            raw["output"] = completed_output.clone();
-            raw
-        },
-        // Terminal status (Completed) carrying no result.
-        {
-            let mut raw = base.clone();
-            raw["status"] = serde_json::json!("Completed");
-            raw["output"] = serde_json::Value::Null;
-            raw
-        },
-        // Terminal status (Completed) wrapping a mismatched result variant
-        // (Denied) -- the exact contradiction this test used to construct by
-        // hand before `ToolItemLifecycle` made it unconstructable.
-        {
-            let mut raw = base.clone();
-            raw["status"] = serde_json::json!("Completed");
-            raw["output"] = denied_output.clone();
-            raw
-        },
-    ];
-    for raw in malformed {
-        let error = serde_json::from_value::<ToolItem>(raw.clone())
-            .expect_err(&format!("expected {raw} to be rejected"));
-        assert!(
-            error.to_string().contains("disagrees with its output"),
-            "unexpected error for {raw}: {error}"
-        );
-    }
-}
-
 #[test]
 fn validate_accepts_domain_specific_failure_codes() {
     let (_, item) = tool_item(
@@ -1077,43 +1027,6 @@ fn validate_accepts_denial_for_any_tool() {
     };
 
     assert!(session.validate().is_ok());
-}
-
-/// A raw assistant-turn shape whose `status` disagrees with whether
-/// `ended_at` is set is rejected at the parse boundary instead of loading
-/// successfully and only failing later when `Session::validate()` happens to
-/// run. This is the type-level replacement for the runtime "assistant turn
-/// status and ended_at do not agree" check `Session::validate()` used to
-/// perform (miso-0ff.21).
-#[test]
-fn malformed_assistant_turn_raw_shapes_are_rejected_at_the_parse_boundary() {
-    let base = serde_json::json!({
-        "id": Uuid::new_v4(),
-        "started_at": Utc::now(),
-        "items": [],
-    });
-    let malformed = ["Streaming", "AwaitingToolResponse"]
-        .into_iter()
-        .map(|status| {
-            let mut raw = base.clone();
-            raw["status"] = serde_json::json!(status);
-            raw["ended_at"] = serde_json::json!(Utc::now());
-            raw
-        })
-        .chain(["Finalized", "Interrupted"].into_iter().map(|status| {
-            let mut raw = base.clone();
-            raw["status"] = serde_json::json!(status);
-            raw["ended_at"] = serde_json::Value::Null;
-            raw
-        }));
-    for raw in malformed {
-        let error = serde_json::from_value::<AssistantTurn>(raw.clone())
-            .expect_err(&format!("expected {raw} to be rejected"));
-        assert!(
-            error.to_string().contains("disagrees with ended_at"),
-            "unexpected error for {raw}: {error}"
-        );
-    }
 }
 
 #[test]
@@ -1181,7 +1094,12 @@ fn multiple_response_items_concatenate_without_separator() {
 
 #[test]
 fn complete_tool_item_updates_matching_output_and_status() {
-    let (tool_id, tool) = tool_item(ToolItemStatus::Pending, None);
+    let (tool_id, mut tool) = tool_item(ToolItemStatus::Pending, None);
+    let Item::Tool(prepared) = &mut tool else {
+        unreachable!()
+    };
+    prepared.lifecycle =
+        ToolItemLifecycle::Pending(ToolPreparation::Prepared(serde_json::json!({})));
     let mut session = Session {
         turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![tool])],
         ..Session::default()
@@ -1356,20 +1274,6 @@ fn provider_tool_item_lookup_uses_the_open_assistant_turn() {
             .map(|tool| tool.id),
         Some(second)
     );
-}
-
-#[test]
-fn unfinished_legacy_tool_records_are_rejected() {
-    let error = serde_json::from_value::<ToolItem>(serde_json::json!({
-        "id": Uuid::nil(),
-        "name": "approval",
-        "status": "Pending",
-        "input": "approve?",
-        "output": null
-    }))
-    .unwrap_err();
-
-    assert!(error.to_string().contains("format"));
 }
 
 #[test]
@@ -1903,18 +1807,4 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
         );
     }
     session.assert_round_trips_for_test();
-}
-
-#[test]
-fn completed_legacy_tool_records_are_rejected() {
-    let error = serde_json::from_value::<ToolItem>(serde_json::json!({
-        "id": Uuid::nil(),
-        "name": "shell",
-        "status": "Completed",
-        "input": "pwd",
-        "output": null
-    }))
-    .unwrap_err();
-
-    assert!(error.to_string().contains("format"));
 }

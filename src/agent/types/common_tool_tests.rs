@@ -1,3 +1,4 @@
+use super::tool_item::ToolPreparation;
 use super::*;
 use crate::tool::{GateRequest, ToolApproval, ToolError, ToolResult};
 use serde_json::json;
@@ -60,122 +61,131 @@ fn generic_settlement_rejects_invalid_transitions_and_payloads_atomically() {
     assert_eq!(session, before);
 }
 
-/// Approval facts that don't fit a tool item's status are rejected when the
-/// record is parsed, not later by `Session::validate`.
+/// A session with one provider tool item in an open assistant turn, as JSON
+/// whose `lifecycle` the caller replaces.
+fn session_json_with_lifecycle(lifecycle: serde_json::Value) -> serde_json::Value {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "runtime", "{}")
+        .unwrap();
+    let mut value = serde_json::to_value(&session).unwrap();
+    value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = lifecycle;
+    value
+}
+
+fn completed_settlement(preparation: serde_json::Value) -> serde_json::Value {
+    json!({"Settled": {
+        "result": {"status": "completed", "output": {"text": "ok"}},
+        "preparation": preparation,
+    }})
+}
+
+fn denied_settlement(preparation: serde_json::Value) -> serde_json::Value {
+    json!({"Settled": {
+        "result": {"status": "denied", "message": "no"},
+        "preparation": preparation,
+    }})
+}
+
+fn gated() -> serde_json::Value {
+    json!({"Gated": {"arguments": {}, "approval": {"title": "approve", "details": {}}}})
+}
+
+/// The two rules derived deserialization cannot express are enforced when a
+/// stored session is parsed.
 #[test]
-fn malformed_approval_facts_are_rejected_at_the_parse_boundary() {
-    let denied = json!({"status":"denied","output":null,"code":null,"message":"no"});
-    let completed = json!({"status":"completed","output":{"text":"ok"},"code":null,"message":null});
-    let approval = json!({"title":"approve","details":{}});
-    let record = |status: &str,
-                  output: serde_json::Value,
-                  canonical: serde_json::Value,
-                  approval: serde_json::Value,
-                  provider: bool| {
-        json!({
-            "format": "miso-tool-v1",
-            "canonical_arguments": canonical,
-            "approval": approval,
-            "id": Uuid::new_v4(),
-            "provider_item_id": provider.then_some("p"),
-            "call_id": provider.then_some("c"),
-            "name": "runtime",
-            "status": status,
-            "input": "{}",
-            "output": output,
-        })
+fn a_provider_call_that_ran_without_canonical_arguments_is_rejected_at_parse() {
+    for lifecycle in [
+        json!({"Running": "Unprepared"}),
+        completed_settlement(json!("Unprepared")),
+        json!({"Settled": {
+            "result": {"status": "interrupted"},
+            "preparation": "Unprepared",
+        }}),
+    ] {
+        let error = Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
+            .expect_err(&format!("{lifecycle} was accepted"));
+        assert!(error.contains("canonical arguments"), "{error}");
+    }
+    for lifecycle in [
+        json!({"Running": {"Prepared": {}}}),
+        completed_settlement(json!({"Prepared": {}})),
+        // Not every status needs the facts: a pending call has none yet.
+        json!({"Pending": "Unprepared"}),
+    ] {
+        Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
+            .unwrap_or_else(|error| panic!("{lifecycle} was rejected: {error}"));
+    }
+}
+
+#[test]
+fn a_denied_result_without_an_approval_gate_is_rejected_at_parse() {
+    for preparation in [json!("Unprepared"), json!({"Prepared": {}})] {
+        let lifecycle = denied_settlement(preparation);
+        let error = Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
+            .expect_err(&format!("{lifecycle} was accepted"));
+        assert!(
+            error.contains("denied call needs an approval gate"),
+            "{error}"
+        );
+    }
+    Session::from_value_for_test(session_json_with_lifecycle(denied_settlement(gated()))).unwrap();
+}
+
+fn session_violating_provider_arguments_rule() -> Session {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("p", "c", "runtime", "{}")
+        .unwrap();
+    let Some(Turn::Assistant(assistant)) = session.turns.last_mut() else {
+        unreachable!()
     };
-    let null = serde_json::Value::Null;
-    let args = json!({});
-    let rejected = [
-        // Approval-gated statuses need both the approval and canonical arguments.
-        record(
-            "AwaitingApproval",
-            null.clone(),
-            args.clone(),
-            null.clone(),
-            true,
-        ),
-        record(
-            "AwaitingApproval",
-            null.clone(),
-            null.clone(),
-            approval.clone(),
-            true,
-        ),
-        record(
-            "AwaitingApproval",
-            null.clone(),
-            null.clone(),
-            null.clone(),
-            false,
-        ),
-        record("Approved", null.clone(), args.clone(), null.clone(), true),
-        record(
-            "Approved",
-            null.clone(),
-            null.clone(),
-            approval.clone(),
-            true,
-        ),
-        record("Denied", denied.clone(), args.clone(), null.clone(), true),
-        record(
-            "Denied",
-            denied.clone(),
-            null.clone(),
-            approval.clone(),
-            true,
-        ),
-        // An approval never exists without canonical arguments.
-        record(
-            "Running",
-            null.clone(),
-            null.clone(),
-            approval.clone(),
-            false,
-        ),
-        record(
-            "Pending",
-            null.clone(),
-            null.clone(),
-            approval.clone(),
-            false,
-        ),
-        // A provider call needs canonical arguments once it runs or completes.
-        record("Running", null.clone(), null.clone(), null.clone(), true),
-        record(
-            "Completed",
-            completed.clone(),
-            null.clone(),
-            null.clone(),
-            true,
-        ),
-    ];
-    for (index, raw) in rejected.into_iter().enumerate() {
-        assert!(
-            serde_json::from_value::<ToolItem>(raw).is_err(),
-            "malformed record {index} was accepted"
-        );
-    }
-    let accepted = [
-        record(
-            "AwaitingApproval",
-            null.clone(),
-            args.clone(),
-            approval.clone(),
-            true,
-        ),
-        record("Denied", denied, args.clone(), approval, true),
-        record("Running", null.clone(), args.clone(), null.clone(), true),
-        record("Running", null.clone(), null.clone(), null.clone(), false),
-        record("Completed", completed, null.clone(), null, false),
-    ];
-    for (index, raw) in accepted.into_iter().enumerate() {
-        assert!(
-            serde_json::from_value::<ToolItem>(raw).is_ok(),
-            "well-formed record {index} was rejected"
-        );
-    }
+    let Item::Tool(tool) = &mut assistant.items[0] else {
+        unreachable!()
+    };
+    assert_eq!(tool.id, id);
+    tool.lifecycle = ToolItemLifecycle::Running(ToolPreparation::Unprepared);
+    session
+}
+
+fn session_violating_denied_gate_rule() -> Session {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "runtime", "{}")
+        .unwrap();
+    let Some(Turn::Assistant(assistant)) = session.turns.last_mut() else {
+        unreachable!()
+    };
+    let Item::Tool(tool) = &mut assistant.items[0] else {
+        unreachable!()
+    };
+    tool.lifecycle = ToolItemLifecycle::ungated_denial_for_test();
+    session
+}
+
+#[test]
+#[should_panic(expected = "session violates an invariant")]
+fn debug_assert_valid_catches_a_provider_call_that_ran_without_arguments() {
+    session_violating_provider_arguments_rule().debug_assert_valid();
+}
+
+#[test]
+#[should_panic(expected = "session violates an invariant")]
+fn debug_assert_valid_catches_a_denied_result_without_a_gate() {
+    session_violating_denied_gate_rule().debug_assert_valid();
+}
+
+/// Shapes the lifecycle types make impossible are rejected by derive alone.
+#[test]
+fn a_gated_lifecycle_without_its_approval_is_rejected_at_parse() {
+    let error = Session::from_value_for_test(session_json_with_lifecycle(
+        json!({"AwaitingApproval": {"arguments": {}}}),
+    ))
+    .unwrap_err();
+    assert!(error.contains("approval"), "{error}");
 }
 
 #[test]
@@ -199,18 +209,74 @@ fn provider_transitions_cannot_reach_a_state_missing_approval_facts() {
     session.assert_round_trips_for_test();
 }
 
-// `contradictory_terminal_result_fields_are_rejected_atomically` used to
-// construct a `ToolResult { status, output, code, message }` with a status
-// that disagreed with its output/code/message combination and assert that
-// `settle_provider_tool` rejected it. `ToolResult` becoming an outcome enum
-// (miso-0ff.20) makes that combination impossible to construct in the first
-// place — there is no longer a struct literal with independently settable
-// fields. The equivalent coverage now lives at the parse boundary:
-// `tool::protocol::tests::malformed_raw_shapes_are_rejected_at_the_parse_boundary`.
+#[test]
+fn tool_items_reject_unknown_keys_and_empty_correlation_ids() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "read", "{}")
+        .unwrap();
+    let item = serde_json::to_value(&session).unwrap()["turns"][0]["Assistant"]["items"][0]["Tool"]
+        .clone();
+    serde_json::from_value::<ToolItem>(item.clone()).unwrap();
+
+    // A key from the removed per-item format is not silently ignored.
+    let mut with_format = item.clone();
+    with_format["format"] = json!("miso-tool-v1");
+    let error = serde_json::from_value::<ToolItem>(with_format).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `format`"),
+        "{error}"
+    );
+
+    for (key, origin) in [
+        (
+            "call_id",
+            json!({"kind": "provider", "provider_item_id": "p", "call_id": ""}),
+        ),
+        (
+            "provider_item_id",
+            json!({"kind": "provider", "provider_item_id": "", "call_id": "c"}),
+        ),
+        ("call_id", json!({"kind": "user_context", "call_id": ""})),
+    ] {
+        let mut empty = item.clone();
+        empty["origin"] = origin;
+        let error = serde_json::from_value::<ToolItem>(empty).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{key} is present but empty")),
+            "{error}"
+        );
+    }
+
+    let mut foreign_origin_key = item;
+    foreign_origin_key["origin"]["extra"] = json!(true);
+    assert!(serde_json::from_value::<ToolItem>(foreign_origin_key).is_err());
+}
 
 #[test]
-fn tool_records_require_the_new_format_even_when_unfinished() {
-    let record = json!({"id":Uuid::new_v4(),"provider_item_id":"p","call_id":"c","name":"read","status":"Pending","input":"{}","output":null});
-    let error = serde_json::from_value::<ToolItem>(record).unwrap_err();
-    assert!(error.to_string().contains("format"));
+fn complete_tool_item_refuses_a_provider_call_that_was_never_prepared() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("fc_1", "call_1", "read", "{}")
+        .unwrap();
+    session.await_tool_response();
+    let before = session.clone();
+
+    let result = session.complete_tool_item(id, UserMessage::new("done"));
+
+    assert_eq!(result, Err(ToolItemUpdateError::InvalidToolStatus));
+    assert_eq!(session, before);
+    session.assert_round_trips_for_test();
+
+    session
+        .prepare_provider_tool(id, GateRequest::new(json!({})))
+        .unwrap();
+    session
+        .complete_tool_item(id, UserMessage::new("done"))
+        .unwrap();
+    session.assert_round_trips_for_test();
 }

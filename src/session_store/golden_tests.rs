@@ -1,10 +1,9 @@
 //! Golden-fixture round-trip tests for on-disk `SessionRecord` JSON.
 //!
-//! These fixtures capture real on-disk shapes as they exist today, on this
-//! branch. They are the safety net for the Phase 3b raw-mirror changes
-//! (`ToolResult` outcome enum, `AssistantTurn.ended_at`, `ToolItem`
-//! origin/lifecycle, and derived `SessionRecord.id`): each of those changes
-//! must keep these fixtures loading and round-tripping without loss.
+//! These fixtures capture the `miso-session-v2` on-disk shape: every state the
+//! derived `Serialize`/`Deserialize` on the domain types can produce. They
+//! are generated from real serialized values and reviewed by eye; a change to
+//! the shape must regenerate them and bump the format marker.
 //!
 //! A fixture is loaded, deserialized into `SessionRecord`, and re-serialized;
 //! the result is compared *structurally* (`serde_json::Value` equality)
@@ -12,24 +11,16 @@
 //! differences never cause a false failure, while a dropped, renamed, or
 //! retyped field does. Key order is deliberately not checked here: `serde_json`
 //! objects in this comparison are order-insensitive maps.
-//!
-//! Key order is now pinned by the exact string comparison in
-//! `pinned_serialization_tests`: `ToolResult`, `ToolItem` and `AssistantTurn`
-//! serialize through hand-written borrowed views, and that test compares
-//! `serde_json::to_string` output against strings captured from the previous
-//! `into = "Raw*"` implementation.
 
 use super::*;
 use crate::agent::types::{
     AgentColor, AssignmentProvenance, Item, ResultDeliveryState, RunOutcome, SessionKind,
-    ToolItemStatus, ToolRecordFormat, Turn, TurnStatus, UserTurnStatus,
+    ToolItemStatus, Turn, TurnStatus, UserTurnStatus,
 };
 
 const MINIMAL_ROOT_SESSION: &str = include_str!("fixtures/minimal_root_session.json");
 const ROOT_SESSION_WITH_TURNS: &str = include_str!("fixtures/root_session_with_turns.json");
 const DELEGATED_CHILD_SESSION: &str = include_str!("fixtures/delegated_child_session.json");
-const LEGACY_USER_TURN_WITHOUT_TOOL_ITEMS: &str =
-    include_str!("fixtures/legacy_user_turn_without_tool_items.json");
 
 /// Loads a fixture, deserializes it into `SessionRecord`, and asserts that
 /// re-serializing produces the exact same JSON structure (proving a lossless
@@ -173,15 +164,13 @@ fn root_session_with_turns_round_trips() {
     for item in finalized.items() {
         if let Item::Tool(tool) = item {
             assert_eq!(tool.status(), ToolItemStatus::Completed);
-            assert_eq!(tool.format, ToolRecordFormat::V1);
             assert!(tool.result().is_some());
         }
     }
 
     // Turn 3: an Interrupted assistant turn whose tool items cover every
     // terminal `ToolResult`/`ToolStatus` variant this fixture is meant to
-    // pin down for miso-0ff.20, plus a Legacy-origin item (neither
-    // provider_item_id nor call_id set) for miso-0ff.22.
+    // pin down for miso-0ff.20.
     let Turn::Assistant(interrupted) = &turns[3] else {
         panic!("turn 3 must be an assistant turn");
     };
@@ -204,11 +193,11 @@ fn root_session_with_turns_round_trips() {
             ToolItemStatus::Cancelled,
         ]
     );
-    let Item::Tool(legacy) = &interrupted.items()[3] else {
-        panic!("expected the legacy tool item last");
+    let Item::Tool(cancelled) = &interrupted.items()[3] else {
+        panic!("expected the cancelled tool item last");
     };
-    assert_eq!(legacy.provider_item_id(), None);
-    assert_eq!(legacy.call_id(), None);
+    assert_eq!(cancelled.provider_item_id(), Some("fc_shell_cancelled"));
+    assert_eq!(cancelled.call_id(), Some("call_shell_cancelled"));
 
     // Turn 4: a DelegatedResult turn, never root assistant speech.
     let Turn::DelegatedResult(delegated) = &turns[4] else {
@@ -263,33 +252,4 @@ fn delegated_child_session_round_trips() {
     ));
 
     assert_eq!(record.session.turns().len(), 2);
-}
-
-#[test]
-fn legacy_user_turn_without_tool_items_deserializes_with_empty_tool_items() {
-    // This fixture is deliberately NOT run through `assert_round_trips`
-    // structural-equality: re-serializing fills in the now-required
-    // `tool_items: []` key that the legacy file omits, so the round trip is
-    // lossless in meaning (an empty list either way) but not byte-for-byte
-    // identical in the JSON `Value` sense. The `#[serde(default)]` on
-    // `UserTurn.tool_items` is exactly the backward-compat gap this fixture
-    // pins down.
-    let record: SessionRecord = serde_json::from_str(LEGACY_USER_TURN_WITHOUT_TOOL_ITEMS)
-        .expect("legacy record without tool_items must still deserialize");
-
-    assert!(matches!(record.session.kind(), SessionKind::Root));
-    assert_eq!(record.session.turns().len(), 1);
-    let Turn::User(user) = &record.session.turns()[0] else {
-        panic!("expected a user turn");
-    };
-    assert_eq!(user.status(), UserTurnStatus::Done);
-    assert!(user.tool_items().is_empty());
-    assert_eq!(user.text(), "hello from before tool_items existed");
-
-    // Re-serializing and reloading must still be internally consistent, even
-    // though the bytes differ from the legacy file (it now carries an
-    // explicit empty `tool_items` array).
-    let rehydrated: SessionRecord =
-        serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
-    assert_eq!(rehydrated, record);
 }

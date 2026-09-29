@@ -33,7 +33,7 @@ fn identity_color_survives_import_and_legacy_records_default_to_automatic() {
         }),
     );
     let encoded = serde_json::to_value(&child).unwrap();
-    assert_eq!(encoded["delegation"]["color"], "purple");
+    assert_eq!(encoded["kind"]["Delegated"]["color"], "purple");
     let restored = Session::from_value_for_test(encoded).unwrap();
     assert!(parent.import_child_result(&restored));
     let encoded = serde_json::to_value(&parent).unwrap();
@@ -175,11 +175,11 @@ fn delegation_metadata_and_delivery_round_trip() {
 }
 
 #[test]
-fn legacy_sessions_and_locally_authored_turns_have_no_metadata() {
+fn root_sessions_and_locally_authored_turns_have_no_metadata() {
     let mut session = Session::new();
     session.start_assistant_turn().unwrap();
     let value = serde_json::to_value(&session).unwrap();
-    assert!(value.get("delegation").is_none());
+    assert_eq!(value["kind"], "Root");
     assert!(value["turns"][0]["Assistant"].get("attribution").is_none());
     let decoded = Session::from_value_for_test(value).unwrap();
     assert!(decoded.delegation().is_none());

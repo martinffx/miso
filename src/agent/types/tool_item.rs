@@ -4,9 +4,9 @@ use super::ItemId;
 
 /// A tool call's provider-assigned correlation id (`provider_item_id` on
 /// disk): the id the model provider assigns a function-call item, paired
-/// with its `call_id`. Never empty — enforced where it is parsed
-/// (`ToolItemOrigin::parse`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// with its `call_id`. Never empty: an empty id is rejected at parse.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub(crate) struct ProviderItemId(String);
 
 impl ProviderItemId {
@@ -19,11 +19,25 @@ impl ProviderItemId {
     }
 }
 
+impl TryFrom<String> for ProviderItemId {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        if id.is_empty() {
+            Err("tool item provider_item_id is present but empty".to_string())
+        } else {
+            Ok(Self(id))
+        }
+    }
+}
+
 /// A tool call's client-assigned correlation id (`call_id` on disk): set by
 /// whichever side originated the call — the provider (paired with a
 /// `ProviderItemId`) or this crate's own user-context tooling (`read`/
-/// `skill` snapshots attached ahead of a user turn). Never empty.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// `skill` snapshots attached ahead of a user turn). Never empty: an empty id
+/// is rejected at parse.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub(crate) struct CallId(String);
 
 impl CallId {
@@ -36,20 +50,25 @@ impl CallId {
     }
 }
 
-/// Where a `ToolItem`'s correlation ids came from, replacing two
-/// independently-optional `provider_item_id`/`call_id` fields whose valid
-/// combinations used to be re-derived, ad hoc, at every read site that
-/// needed to tell a provider-correlated call apart from a user-context
-/// snapshot or a pre-correlation legacy record. The fourth combination (a
-/// `provider_item_id` without a `call_id`) never occurs in practice and is
-/// rejected in `parse` below, so it can no longer be constructed by loading
-/// old data — this is the type-level replacement for half of the
-/// `UnpairedToolCorrelation` check `Session::validate()` used to perform.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl TryFrom<String> for CallId {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        if id.is_empty() {
+            Err("tool item call_id is present but empty".to_string())
+        } else {
+            Ok(Self(id))
+        }
+    }
+}
+
+/// Where a `ToolItem`'s correlation ids came from. The two real origins carry
+/// exactly the ids they have, so a `provider_item_id` without a `call_id`
+/// cannot be constructed. Serialized internally tagged by `kind`; unknown keys
+/// are rejected at parse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ToolItemOrigin {
-    /// Neither id set: a record from before tool calls carried correlation
-    /// ids, or a tool cancelled before it was ever admitted.
-    Legacy,
     /// Correlated with a provider-issued function call.
     Provider {
         provider_item_id: ProviderItemId,
@@ -65,36 +84,6 @@ pub(crate) enum ToolItemOrigin {
 }
 
 impl ToolItemOrigin {
-    /// Parses the raw on-disk `(provider_item_id, call_id)` pair, rejecting
-    /// the one combination `ToolItemOrigin` cannot represent (a
-    /// `provider_item_id` without a `call_id`) and either id being present
-    /// but empty — the same shapes `Session::validate()` used to reject
-    /// later, now caught once at the parse boundary.
-    fn parse(provider_item_id: Option<String>, call_id: Option<String>) -> Result<Self, String> {
-        fn non_empty(label: &str, value: String) -> Result<String, String> {
-            if value.is_empty() {
-                Err(format!("tool item {label} is present but empty"))
-            } else {
-                Ok(value)
-            }
-        }
-        match (provider_item_id, call_id) {
-            (None, None) => Ok(Self::Legacy),
-            (None, Some(call_id)) => Ok(Self::user_context(non_empty("call_id", call_id)?)),
-            (Some(provider_item_id), Some(call_id)) => Ok(Self::provider(
-                non_empty("provider_item_id", provider_item_id)?,
-                non_empty("call_id", call_id)?,
-            )),
-            (Some(_), None) => {
-                Err("tool item carries a provider_item_id without a call_id".to_string())
-            }
-        }
-    }
-
-    fn as_raw(&self) -> (Option<&str>, Option<&str>) {
-        (self.provider_item_id(), self.call_id())
-    }
-
     pub(crate) fn provider(
         provider_item_id: impl Into<String>,
         call_id: impl Into<String>,
@@ -116,7 +105,7 @@ impl ToolItemOrigin {
             Self::Provider {
                 provider_item_id, ..
             } => Some(provider_item_id.as_str()),
-            Self::Legacy | Self::UserContext { .. } => None,
+            Self::UserContext { .. } => None,
         }
     }
 
@@ -125,7 +114,6 @@ impl ToolItemOrigin {
             Self::Provider { call_id, .. } | Self::UserContext { call_id } => {
                 Some(call_id.as_str())
             }
-            Self::Legacy => None,
         }
     }
 
@@ -142,7 +130,7 @@ impl ToolItemOrigin {
 /// the scheduler resolved plus the approval prompt shown to the user. The two
 /// always travel together: an approval prompt without canonical arguments is
 /// not a state the type can represent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ToolGate {
     arguments: serde_json::Value,
     approval: crate::tool::ToolApproval,
@@ -161,7 +149,7 @@ impl ToolGate {
 /// replacing the sibling `canonical_arguments: Option<Value>` and
 /// `approval: Option<ToolApproval>` fields. The invalid combination
 /// (`approval` present without `canonical_arguments`) cannot be built.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ToolPreparation {
     /// Not yet prepared: neither canonical arguments nor an approval prompt.
     Unprepared,
@@ -172,23 +160,6 @@ pub(crate) enum ToolPreparation {
 }
 
 impl ToolPreparation {
-    /// Parses the raw on-disk `(canonical_arguments, approval)` pair.
-    fn parse(
-        arguments: Option<serde_json::Value>,
-        approval: Option<crate::tool::ToolApproval>,
-    ) -> Result<Self, String> {
-        match (arguments, approval) {
-            (None, None) => Ok(Self::Unprepared),
-            (Some(arguments), None) => Ok(Self::Prepared(arguments)),
-            (Some(arguments), Some(approval)) => {
-                Ok(Self::Gated(ToolGate::new(arguments, approval)))
-            }
-            (None, Some(_)) => {
-                Err("tool item carries an approval without canonical_arguments".to_string())
-            }
-        }
-    }
-
     fn arguments(&self) -> Option<&serde_json::Value> {
         match self {
             Self::Unprepared => None,
@@ -203,19 +174,14 @@ impl ToolPreparation {
             Self::Gated(gate) => Some(&gate.approval),
         }
     }
-
-    fn into_gate(self) -> Option<ToolGate> {
-        match self {
-            Self::Gated(gate) => Some(gate),
-            Self::Unprepared | Self::Prepared(_) => None,
-        }
-    }
 }
 
 /// A settled tool call: its terminal result plus the preparation it settled
 /// with. A `Denied` result is only constructible with a `Gated` preparation
-/// (a call can only be denied at its approval prompt).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// (a call can only be denied at its approval prompt): `Settlement::new`
+/// refuses it for transitions, and `Session::validate()` refuses it for parsed
+/// input, since derived deserialization cannot express the rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Settlement {
     result: crate::tool::ToolResult,
     preparation: ToolPreparation,
@@ -246,16 +212,16 @@ impl Settlement {
 ///
 /// A single `Settled` variant (not one per terminal status) is correct here:
 /// `ToolResult` (miso-0ff.20) already has one variant per terminal status with
-/// `status()` computed from it. The on-disk shape (a `status` tag plus
-/// separate `output`, `approval` and `canonical_arguments` keys) is preserved
-/// exactly via `RawToolItem` below.
+/// `status()` computed from it. Serialized externally tagged by variant.
 ///
-/// One rule stays outside the type because it depends on the item's origin,
-/// which lives in a sibling field: a provider-origin call may only be
-/// `Running`/`Completed`/`Interrupted` with canonical arguments. It is
-/// enforced at the parse boundary (`parse`) and at the only transition into
-/// `Running` (`started`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Two rules stay outside the type because derived deserialization cannot
+/// express them: a provider-origin call may only be `Running`/`Completed`/
+/// `Interrupted` with canonical arguments (it depends on the item's origin,
+/// which lives in a sibling field), and a `Denied` result needs a `Gated`
+/// preparation. `Session::validate()` enforces both on parsed input; the
+/// transitions (`started`, `settled`, `Session::complete_tool_item`) refuse
+/// them at runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ToolItemLifecycle {
     Pending(ToolPreparation),
     AwaitingApproval(ToolGate),
@@ -268,6 +234,12 @@ impl ToolItemLifecycle {
     /// A fresh, unprepared call.
     pub(super) fn pending() -> Self {
         Self::Pending(ToolPreparation::Unprepared)
+    }
+
+    /// A `Running` call with empty canonical arguments, for tests that need
+    /// a running provider item without driving the scheduler.
+    pub(super) fn running_without_gate() -> Self {
+        Self::Running(ToolPreparation::Prepared(serde_json::json!({})))
     }
 
     /// A completed call that was never gated, as the user-context snapshots
@@ -329,6 +301,18 @@ impl ToolItemLifecycle {
         }
     }
 
+    /// A `Denied` result on a call that was never gated: not constructible
+    /// through `settled`, but derived deserialization can produce it.
+    pub(super) fn is_denied_without_gate(&self) -> bool {
+        matches!(
+            self,
+            Self::Settled(Settlement {
+                result: crate::tool::ToolResult::Denied { .. },
+                preparation: ToolPreparation::Unprepared | ToolPreparation::Prepared(_),
+            })
+        )
+    }
+
     /// True while the lifecycle hasn't reached a terminal state: it can
     /// still be approved, start running, or be cancelled. Mirrors
     /// `ToolItemStatus::is_open`.
@@ -345,66 +329,6 @@ impl ToolItemLifecycle {
             Self::Pending(preparation) | Self::Running(preparation) => preparation.clone(),
             Self::Settled(settlement) => settlement.preparation.clone(),
         }
-    }
-
-    /// Parses the raw on-disk `(status, output, canonical_arguments,
-    /// approval)` tuple, rejecting any combination that doesn't match a known
-    /// lifecycle shape: status/output disagreement, an approval without
-    /// canonical arguments, an approval-requiring status (`AwaitingApproval`,
-    /// `Approved`, `Denied`) without both, and, for provider-origin calls, a
-    /// `Running`/`Completed`/`Interrupted` status without canonical
-    /// arguments. `pub(crate)` because `Session::append_tool_call` also needs
-    /// it.
-    pub(crate) fn parse(
-        status: ToolItemStatus,
-        output: Option<crate::tool::ToolResult>,
-        canonical_arguments: Option<serde_json::Value>,
-        approval: Option<crate::tool::ToolApproval>,
-        provider_origin: bool,
-    ) -> Result<Self, String> {
-        let preparation = ToolPreparation::parse(canonical_arguments, approval)?;
-        let requires_gate =
-            || format!("tool item status {status:?} requires an approval and canonical arguments");
-        let lifecycle = match (status, output) {
-            (ToolItemStatus::Pending, None) => Self::Pending(preparation),
-            (ToolItemStatus::AwaitingApproval, None) => {
-                Self::AwaitingApproval(preparation.into_gate().ok_or_else(requires_gate)?)
-            }
-            (ToolItemStatus::Approved, None) => {
-                Self::Approved(preparation.into_gate().ok_or_else(requires_gate)?)
-            }
-            (ToolItemStatus::Running, None) => Self::Running(preparation),
-            // Any output makes the item settled; it only parses if the settled
-            // status (derived from the result) is the status that was stored.
-            // A non-terminal status can never equal a settled one.
-            (_, Some(result)) => {
-                if Self::settled_status(&result) != status {
-                    return Err(Self::mismatch(status, Some(&result)));
-                }
-                Self::Settled(Settlement::new(result, preparation).map_err(|_| requires_gate())?)
-            }
-            (_, None) => return Err(Self::mismatch(status, None)),
-        };
-        if provider_origin
-            && matches!(
-                status,
-                ToolItemStatus::Running | ToolItemStatus::Completed | ToolItemStatus::Interrupted
-            )
-            && lifecycle.canonical_arguments().is_none()
-        {
-            return Err(format!(
-                "provider tool item status {status:?} requires canonical arguments"
-            ));
-        }
-        Ok(lifecycle)
-    }
-
-    fn mismatch(status: ToolItemStatus, output: Option<&crate::tool::ToolResult>) -> String {
-        format!(
-            "tool item status {status:?} disagrees with its output {output:?}: non-terminal \
-             statuses (Pending, AwaitingApproval, Approved, Running) require no output, and \
-             each terminal status requires output whose own status matches"
-        )
     }
 
     /// Settles this lifecycle with `result`, keeping its preparation. Fails
@@ -455,30 +379,24 @@ impl ToolItemLifecycle {
             Self::Settled(_) => Err(ToolItemUpdateError::TerminalToolItem),
         }
     }
-
-    fn as_raw(
-        &self,
-    ) -> (
-        ToolItemStatus,
-        Option<&crate::tool::ToolResult>,
-        Option<&serde_json::Value>,
-        Option<&crate::tool::ToolApproval>,
-    ) {
-        (
-            self.status(),
-            self.result(),
-            self.canonical_arguments(),
-            self.approval(),
-        )
-    }
 }
 
 /// Test-only fixture construction, mirroring `ToolItem::fixture` below.
 #[cfg(test)]
 impl ToolItemLifecycle {
+    /// A `Denied` settlement without the approval gate `settled` requires,
+    /// for tests that need a value the transitions refuse to build.
+    pub(super) fn ungated_denial_for_test() -> Self {
+        Self::Settled(Settlement {
+            result: crate::tool::ToolResult::Denied {
+                message: "no".into(),
+            },
+            preparation: ToolPreparation::Unprepared,
+        })
+    }
+
     /// Builds a lifecycle value directly from a `(status, output)` pair,
-    /// panicking if the pairing isn't valid. Convenience for tests that want
-    /// a `ToolItemLifecycle` without handling `parse`'s `Result` themselves.
+    /// panicking if the pairing isn't valid.
     pub(super) fn fixture_lifecycle(
         status: ToolItemStatus,
         output: Option<crate::tool::ToolResult>,
@@ -486,315 +404,55 @@ impl ToolItemLifecycle {
         // Approval-gated states cannot exist without their facts, so the
         // fixture supplies a default gate for them; use `fixture_gated` to
         // choose the arguments and prompt.
-        let gated = matches!(
-            status,
-            ToolItemStatus::AwaitingApproval | ToolItemStatus::Approved | ToolItemStatus::Denied
-        );
-        Self::parse(
-            status,
-            output,
-            gated.then(|| serde_json::json!({})),
-            gated.then(|| crate::tool::ToolApproval {
-                title: "approve".into(),
-                details: serde_json::json!({}),
-            }),
-            false,
-        )
-        .expect("fixture status/output must be a valid lifecycle pairing")
-    }
-}
-
-#[cfg(test)]
-mod lifecycle_tests {
-    use super::*;
-
-    #[test]
-    fn parse_and_into_raw_round_trip_every_valid_pairing() {
-        let cases = [
-            (ToolItemStatus::Pending, None),
-            (ToolItemStatus::Running, None),
-            (
-                ToolItemStatus::Completed,
-                Some(crate::tool::ToolResult::Completed {
-                    output: crate::tool::ToolOutput::from("done"),
-                }),
-            ),
-            (
-                ToolItemStatus::Failed,
-                Some(crate::tool::ToolResult::Failed {
-                    code: "e".into(),
-                    message: "bad".into(),
-                }),
-            ),
-            (
-                ToolItemStatus::Cancelled,
-                Some(crate::tool::ToolResult::Cancelled { output: None }),
-            ),
-            (
-                ToolItemStatus::Interrupted,
-                Some(crate::tool::ToolResult::Interrupted {
-                    output: Some(crate::tool::ToolOutput::from("partial")),
-                }),
-            ),
-        ];
-        for (status, output) in cases {
-            let lifecycle = ToolItemLifecycle::parse(status, output.clone(), None, None, false)
-                .unwrap_or_else(|error| panic!("expected {status:?}/{output:?} to parse: {error}"));
-            assert_eq!(lifecycle.status(), status);
-            assert_eq!(lifecycle.as_raw(), (status, output.as_ref(), None, None));
-        }
-    }
-
-    #[test]
-    fn parse_rejects_mismatched_status_and_output_pairings() {
-        let malformed = [
-            (ToolItemStatus::Pending, {
-                Some(crate::tool::ToolResult::Completed {
-                    output: crate::tool::ToolOutput::from("done"),
-                })
-            }),
-            (ToolItemStatus::Running, {
-                Some(crate::tool::ToolResult::Completed {
-                    output: crate::tool::ToolOutput::from("done"),
-                })
-            }),
-            (ToolItemStatus::Completed, None),
-            (ToolItemStatus::Failed, None),
-            (
-                ToolItemStatus::Completed,
-                Some(crate::tool::ToolResult::Denied {
-                    message: "no".into(),
-                }),
-            ),
-        ];
-        for (status, output) in malformed {
-            let error = ToolItemLifecycle::parse(status, output.clone(), None, None, false)
-                .expect_err(&format!("expected {status:?}/{output:?} to be rejected"));
-            assert!(
-                error.contains("disagrees with its output"),
-                "unexpected error for {status:?}/{output:?}: {error}"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod approval_fact_tests {
-    use super::*;
-    use crate::tool::{ToolApproval, ToolResult};
-    use serde_json::json;
-
-    fn approval() -> ToolApproval {
-        ToolApproval {
-            title: "approve".into(),
-            details: json!({}),
-        }
-    }
-
-    fn denied() -> ToolResult {
-        ToolResult::Denied {
-            message: "no".into(),
-        }
-    }
-
-    fn completed() -> ToolResult {
-        ToolResult::Completed {
-            output: crate::tool::ToolOutput::from("done"),
-        }
-    }
-
-    fn parse(
-        status: ToolItemStatus,
-        output: Option<ToolResult>,
-        arguments: bool,
-        approval: bool,
-        provider: bool,
-    ) -> Result<ToolItemLifecycle, String> {
-        ToolItemLifecycle::parse(
-            status,
-            output,
-            arguments.then(|| json!({"k": 1})),
-            approval.then(self::approval),
-            provider,
-        )
-    }
-
-    #[test]
-    fn gated_statuses_require_both_approval_and_canonical_arguments() {
-        for status in [ToolItemStatus::AwaitingApproval, ToolItemStatus::Approved] {
-            assert!(parse(status, None, true, true, true).is_ok());
-            assert!(parse(status, None, true, false, true).is_err());
-            assert!(parse(status, None, false, false, false).is_err());
-        }
-        assert!(parse(ToolItemStatus::Denied, Some(denied()), true, true, false).is_ok());
-        assert!(parse(ToolItemStatus::Denied, Some(denied()), true, false, false).is_err());
-        assert!(parse(ToolItemStatus::Denied, Some(denied()), false, false, false).is_err());
-    }
-
-    #[test]
-    fn an_approval_without_canonical_arguments_is_rejected_in_every_status() {
-        for status in [ToolItemStatus::Pending, ToolItemStatus::Running] {
-            assert!(parse(status, None, false, true, false).is_err());
-        }
-        assert!(
-            parse(
-                ToolItemStatus::Completed,
-                Some(completed()),
-                false,
-                true,
-                false
+        let gate = || {
+            ToolGate::new(
+                serde_json::json!({}),
+                crate::tool::ToolApproval {
+                    title: "approve".into(),
+                    details: serde_json::json!({}),
+                },
             )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn provider_calls_need_canonical_arguments_to_run_or_finish() {
-        assert!(parse(ToolItemStatus::Running, None, false, false, true).is_err());
-        assert!(parse(ToolItemStatus::Running, None, true, false, true).is_ok());
-        assert!(
-            parse(
-                ToolItemStatus::Completed,
-                Some(completed()),
-                false,
-                false,
-                true
-            )
-            .is_err()
-        );
-        // Non-provider origins and non-running statuses keep the facts optional.
-        assert!(parse(ToolItemStatus::Running, None, false, false, false).is_ok());
-        assert!(parse(ToolItemStatus::Pending, None, false, false, true).is_ok());
-    }
-
-    #[test]
-    fn preparation_round_trips_through_the_raw_shape() {
-        let lifecycle =
-            parse(ToolItemStatus::Approved, None, true, true, true).expect("approved parses");
-        let (status, output, arguments, approval) = lifecycle.as_raw();
-        assert_eq!(status, ToolItemStatus::Approved);
-        assert!(output.is_none());
-        assert_eq!(arguments, Some(&json!({"k": 1})));
-        assert!(approval.is_some());
-    }
-}
-
-/// Mirrors `ToolItem`'s on-disk shape exactly: separate `provider_item_id`
-/// and `call_id` fields, parsed once at the storage boundary into
-/// `ToolItemOrigin` via `TryFrom` rather than re-derived at every call site
-/// that needs to know which kind of correlation (or none) a tool item
-/// carries.
-#[derive(Deserialize)]
-struct RawToolItem {
-    format: ToolRecordFormat,
-    canonical_arguments: Option<serde_json::Value>,
-    approval: Option<crate::tool::ToolApproval>,
-    id: ItemId,
-    #[serde(default)]
-    provider_item_id: Option<String>,
-    #[serde(default)]
-    call_id: Option<String>,
-    name: String,
-    status: ToolItemStatus,
-    input: String,
-    output: Option<crate::tool::ToolResult>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_sha256: Option<String>,
-}
-
-impl TryFrom<RawToolItem> for ToolItem {
-    type Error = String;
-
-    fn try_from(raw: RawToolItem) -> Result<Self, Self::Error> {
-        let RawToolItem {
-            format,
-            canonical_arguments,
-            approval,
-            id,
-            provider_item_id,
-            call_id,
-            name,
-            status,
-            input,
-            output,
-            source_sha256,
-        } = raw;
-        let origin = ToolItemOrigin::parse(provider_item_id, call_id)?;
-        let lifecycle = ToolItemLifecycle::parse(
-            status,
-            output,
-            canonical_arguments,
-            approval,
-            origin.is_provider(),
-        )?;
-        Ok(Self {
-            format,
-            id,
-            origin,
-            name,
-            lifecycle,
-            input,
-            source_sha256,
-        })
-    }
-}
-
-/// Borrowed serialization view of `ToolItem`: same field names, order and
-/// skip behavior as `RawToolItem`, without cloning the item.
-#[derive(Serialize)]
-struct RawToolItemRef<'a> {
-    format: ToolRecordFormat,
-    canonical_arguments: Option<&'a serde_json::Value>,
-    approval: Option<&'a crate::tool::ToolApproval>,
-    id: ItemId,
-    provider_item_id: Option<&'a str>,
-    call_id: Option<&'a str>,
-    name: &'a str,
-    status: ToolItemStatus,
-    input: &'a str,
-    output: Option<&'a crate::tool::ToolResult>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_sha256: Option<&'a str>,
-}
-
-impl Serialize for ToolItem {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (provider_item_id, call_id) = self.origin.as_raw();
-        let (status, output, canonical_arguments, approval) = self.lifecycle.as_raw();
-        RawToolItemRef {
-            format: self.format,
-            canonical_arguments,
-            approval,
-            id: self.id,
-            provider_item_id,
-            call_id,
-            name: &self.name,
-            status,
-            input: &self.input,
-            output,
-            source_sha256: self.source_sha256.as_deref(),
+        };
+        match (status, output) {
+            (ToolItemStatus::Pending, None) => Self::pending(),
+            (ToolItemStatus::Running, None) => Self::running_without_gate(),
+            (ToolItemStatus::AwaitingApproval, None) => Self::AwaitingApproval(gate()),
+            (ToolItemStatus::Approved, None) => Self::Approved(gate()),
+            (status, Some(result)) => {
+                assert_eq!(
+                    Self::settled_status(&result),
+                    status,
+                    "fixture status must match its result"
+                );
+                // A provider call that ran needs canonical arguments; a
+                // denial needs its gate.
+                let preparation = match status {
+                    ToolItemStatus::Denied => ToolPreparation::Gated(gate()),
+                    ToolItemStatus::Completed | ToolItemStatus::Interrupted => {
+                        ToolPreparation::Prepared(serde_json::json!({}))
+                    }
+                    _ => ToolPreparation::Unprepared,
+                };
+                Self::Settled(Settlement {
+                    result,
+                    preparation,
+                })
+            }
+            (status, None) => panic!("fixture status {status:?} needs a result"),
         }
-        .serialize(serializer)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawToolItem")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolItem {
-    pub(crate) format: ToolRecordFormat,
     pub(crate) id: ItemId,
     pub(crate) origin: ToolItemOrigin,
     pub(crate) name: String,
     pub(crate) lifecycle: ToolItemLifecycle,
     pub(crate) input: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_sha256: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ToolRecordFormat {
-    #[serde(rename = "miso-tool-v1")]
-    V1,
 }
 
 /// The tool names that receive bespoke projection or prompt handling.
@@ -830,6 +488,20 @@ impl ToolKind {
 }
 
 impl ToolItem {
+    /// The rules between a tool item's own fields that derived
+    /// deserialization cannot express: a provider-origin call that is
+    /// `Running`/`Completed`/`Interrupted` needs canonical arguments, and a
+    /// `Denied` result needs a `Gated` preparation.
+    pub(super) fn lifecycle_agrees_with_origin(&self) -> bool {
+        let needs_arguments = self.origin.is_provider()
+            && matches!(
+                self.status(),
+                ToolItemStatus::Running | ToolItemStatus::Completed | ToolItemStatus::Interrupted
+            )
+            && self.canonical_arguments().is_none();
+        !needs_arguments && !self.lifecycle.is_denied_without_gate()
+    }
+
     pub(super) fn cancel(&mut self) {
         let result = crate::tool::ToolResult::from_execution(
             Err(crate::tool::ToolError::cancelled()),
@@ -938,8 +610,9 @@ impl ToolItemStatus {
 /// `provider_item_id`/`call_id` (miso-0ff.22).
 #[cfg(test)]
 impl ToolItem {
-    /// Builds a fixture with Legacy origin and no canonical_arguments/
-    /// approval/source_sha256 — the common case at most call sites. Use the
+    /// Builds a fixture with a unique synthetic provider origin and no
+    /// canonical_arguments/approval/source_sha256 — the common case at most
+    /// call sites. Use the
     /// `with_*` builders below to override any of those.
     pub(crate) fn fixture(
         name: impl Into<String>,
@@ -947,10 +620,13 @@ impl ToolItem {
         status: ToolItemStatus,
         output: Option<crate::tool::ToolResult>,
     ) -> Self {
+        let id = uuid::Uuid::new_v4();
         Self {
-            format: ToolRecordFormat::V1,
-            id: uuid::Uuid::new_v4(),
-            origin: ToolItemOrigin::Legacy,
+            id,
+            origin: ToolItemOrigin::provider(
+                format!("fc_fixture_{id}"),
+                format!("call_fixture_{id}"),
+            ),
             name: name.into(),
             lifecycle: ToolItemLifecycle::fixture_lifecycle(status, output),
             input: input.into(),
@@ -1018,6 +694,17 @@ impl ToolItem {
     /// `ToolResult` in hand (e.g. from `ToolResult::from_execution`) rather
     /// than a bare status/output pair.
     pub(crate) fn with_result(mut self, result: crate::tool::ToolResult) -> Self {
+        // A provider call that ran has canonical arguments; prepare an
+        // unprepared fixture the way the scheduler would.
+        if self.origin.is_provider()
+            && matches!(
+                self.lifecycle,
+                ToolItemLifecycle::Pending(ToolPreparation::Unprepared)
+            )
+        {
+            self.lifecycle =
+                ToolItemLifecycle::Pending(ToolPreparation::Prepared(serde_json::json!({})));
+        }
         self.lifecycle = self
             .lifecycle
             .settled(result)
@@ -1033,4 +720,90 @@ pub enum ToolItemUpdateError {
     RunningToolItem,
     TerminalToolItem,
     InvalidToolStatus,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::{ToolApproval, ToolOutput, ToolResult};
+    use serde_json::json;
+
+    fn gate() -> ToolGate {
+        ToolGate::new(
+            json!({"command": "ls"}),
+            ToolApproval {
+                title: "Run".into(),
+                details: json!({}),
+            },
+        )
+    }
+
+    #[test]
+    fn every_lifecycle_variant_round_trips_through_serde() {
+        let settled = |result, preparation| Settlement {
+            result,
+            preparation,
+        };
+        let lifecycles = [
+            ToolItemLifecycle::Pending(ToolPreparation::Unprepared),
+            ToolItemLifecycle::Pending(ToolPreparation::Prepared(json!({"a": 1}))),
+            ToolItemLifecycle::Pending(ToolPreparation::Gated(gate())),
+            ToolItemLifecycle::AwaitingApproval(gate()),
+            ToolItemLifecycle::Approved(gate()),
+            ToolItemLifecycle::Running(ToolPreparation::Prepared(json!({}))),
+            ToolItemLifecycle::Settled(settled(
+                ToolResult::Completed {
+                    output: ToolOutput::from("done"),
+                },
+                ToolPreparation::Prepared(json!({})),
+            )),
+            ToolItemLifecycle::Settled(settled(
+                ToolResult::Denied {
+                    message: "no".into(),
+                },
+                ToolPreparation::Gated(gate()),
+            )),
+            ToolItemLifecycle::Settled(settled(
+                ToolResult::Cancelled { output: None },
+                ToolPreparation::Unprepared,
+            )),
+        ];
+        for lifecycle in lifecycles {
+            let encoded = serde_json::to_value(&lifecycle).unwrap();
+            assert_eq!(
+                serde_json::from_value::<ToolItemLifecycle>(encoded.clone()).unwrap(),
+                lifecycle,
+                "{encoded}"
+            );
+        }
+    }
+
+    #[test]
+    fn origins_serialize_internally_tagged_and_round_trip() {
+        for (origin, expected) in [
+            (
+                ToolItemOrigin::provider("fc_1", "call_1"),
+                json!({"kind": "provider", "provider_item_id": "fc_1", "call_id": "call_1"}),
+            ),
+            (
+                ToolItemOrigin::user_context("call_2"),
+                json!({"kind": "user_context", "call_id": "call_2"}),
+            ),
+        ] {
+            let encoded = serde_json::to_value(&origin).unwrap();
+            assert_eq!(encoded, expected);
+            assert_eq!(
+                serde_json::from_value::<ToolItemOrigin>(encoded).unwrap(),
+                origin
+            );
+        }
+    }
+
+    #[test]
+    fn a_provider_origin_without_a_call_id_is_rejected() {
+        serde_json::from_value::<ToolItemOrigin>(
+            json!({"kind": "provider", "provider_item_id": "fc_1"}),
+        )
+        .unwrap_err();
+    }
 }

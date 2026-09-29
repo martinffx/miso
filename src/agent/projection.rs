@@ -10,11 +10,6 @@ use crate::instructions::InstructionSet;
 use crate::prompt::{PromptMode, SystemContext};
 use crate::tool::{ReadArguments, ToolDefinition, ToolRegistry};
 
-#[cfg(test)]
-const MAX_TOOL_INPUT_CHARS: usize = 8_000;
-#[cfg(test)]
-const MAX_TOOL_OUTPUT_CHARS: usize = 24_000;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptTurn {
     User {

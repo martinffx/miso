@@ -921,9 +921,16 @@ async fn tool_response_completes_the_matching_tool_item_output() {
                 content: "first".to_string(),
             },
             PromptTurn::Assistant {
-                content:
-                    "assistant asks: \n\n[tool: approval]\ninput: Need approval?\noutput: approved"
-                        .to_string(),
+                content: "assistant asks: ".to_string(),
+            },
+            PromptTurn::ToolCall {
+                call_id: format!("call_append_{tool_item_id}"),
+                name: "approval".to_string(),
+                arguments: "Need approval?".to_string(),
+            },
+            PromptTurn::ToolOutput {
+                call_id: format!("call_append_{tool_item_id}"),
+                output: "approved".to_string(),
             },
         ]
     );

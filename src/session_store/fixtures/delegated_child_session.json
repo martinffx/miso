@@ -4,19 +4,21 @@
   "created_at": "2023-11-14T22:13:40Z",
   "updated_at": "2023-11-14T22:13:45Z",
   "session": {
-    "delegation": {
-      "delegating_session_id": "00000000-0000-0000-0000-000000000384",
-      "spawn_tool_call_id": "spawn_call_1",
-      "definition": "investigator",
-      "color": "purple",
-      "assignment": {
-        "provenance": "DelegatingAssistant",
-        "text": "Investigate the flaky sort test"
-      },
-      "label": "Investigator",
-      "outcome": {
-        "Completed": {
-          "response": "Investigation complete: no issues found"
+    "kind": {
+      "Delegated": {
+        "delegating_session_id": "00000000-0000-0000-0000-000000000384",
+        "spawn_tool_call_id": "spawn_call_1",
+        "definition": "investigator",
+        "color": "purple",
+        "assignment": {
+          "provenance": "DelegatingAssistant",
+          "text": "Investigate the flaky sort test"
+        },
+        "label": "Investigator",
+        "outcome": {
+          "Completed": {
+            "response": "Investigation complete: no issues found"
+          }
         }
       }
     },
@@ -41,7 +43,6 @@
         "Assistant": {
           "id": "00000000-0000-0000-0000-000000000066",
           "started_at": "2023-11-14T22:13:41Z",
-          "ended_at": "2023-11-14T22:13:45Z",
           "items": [
             {
               "Response": {
@@ -50,7 +51,11 @@
               }
             }
           ],
-          "status": "Finalized"
+          "status": {
+            "Finalized": {
+              "ended_at": "2023-11-14T22:13:45Z"
+            }
+          }
         }
       }
     ]

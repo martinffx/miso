@@ -29,7 +29,7 @@ pub use assistant_turn::{
     ResponseItem, TurnStatus,
 };
 
-pub use tool_item::{ToolItem, ToolItemStatus, ToolItemUpdateError, ToolKind, ToolRecordFormat};
+pub use tool_item::{ToolItem, ToolItemStatus, ToolItemUpdateError, ToolKind};
 pub(crate) use tool_item::{ToolItemLifecycle, ToolItemOrigin};
 
 /// Unique identifier for a session turn.
@@ -46,8 +46,7 @@ pub type ItemId = Uuid;
 /// `Session::validate()`.
 #[derive(Deserialize)]
 pub(crate) struct RawSession {
-    #[serde(default)]
-    delegation: SessionKind,
+    kind: SessionKind,
     id: Uuid,
     #[serde(default)]
     todos: Vec<super::todo::TodoItem>,
@@ -61,14 +60,14 @@ impl TryFrom<RawSession> for Session {
 
     fn try_from(raw: RawSession) -> Result<Self, Self::Error> {
         let RawSession {
-            delegation,
+            kind,
             id,
             todos,
             turns,
             pending_restorations,
         } = raw;
         let session = Session {
-            delegation,
+            kind,
             id,
             todos,
             turns,
@@ -83,8 +82,7 @@ impl TryFrom<RawSession> for Session {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
-    #[serde(skip_serializing_if = "SessionKind::is_root")]
-    delegation: SessionKind,
+    kind: SessionKind,
     id: Uuid,
     todos: Vec<super::todo::TodoItem>,
     turns: Vec<Turn>,
@@ -200,7 +198,7 @@ pub enum Effort {
 impl Default for Session {
     fn default() -> Self {
         Self {
-            delegation: SessionKind::Root,
+            kind: SessionKind::Root,
             id: Uuid::new_v4(),
             turns: Vec::new(),
             todos: Vec::new(),
@@ -217,7 +215,7 @@ impl Session {
     /// needs to branch on root-vs-child, so an unhandled state is a compile
     /// error instead of a runtime `.expect()`/`.unwrap()`.
     pub(crate) fn kind(&self) -> &SessionKind {
-        &self.delegation
+        &self.kind
     }
 
     /// A root session holding exactly `turns`. Deliberately unvalidated:
@@ -260,7 +258,7 @@ impl Session {
     /// existing session into a child afterwards.
     pub(crate) fn delegated(settings: CallSettings, metadata: DelegationMetadata) -> Self {
         Self {
-            delegation: SessionKind::Delegated(Box::new(metadata)),
+            kind: SessionKind::Delegated(Box::new(metadata)),
             settings,
             ..Self::default()
         }
@@ -270,7 +268,7 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn delegated_from(base: Session, metadata: DelegationMetadata) -> Self {
         Self {
-            delegation: SessionKind::Delegated(Box::new(metadata)),
+            kind: SessionKind::Delegated(Box::new(metadata)),
             ..base
         }
     }
@@ -295,7 +293,7 @@ impl Session {
     }
 
     pub fn delegation(&self) -> Option<&DelegationMetadata> {
-        match &self.delegation {
+        match &self.kind {
             SessionKind::Root => None,
             SessionKind::Delegated(metadata) => Some(metadata),
         }
@@ -304,7 +302,7 @@ impl Session {
     /// Record the terminal outcome of a delegated child run. Forward-only: a
     /// settled child keeps its first outcome, and a root has none to settle.
     pub(crate) fn settle_delegation(&mut self, outcome: RunOutcome) -> Result<(), SettleError> {
-        match &mut self.delegation {
+        match &mut self.kind {
             SessionKind::Root => Err(SettleError::NotDelegated),
             SessionKind::Delegated(metadata) => Ok(metadata.settle(outcome)?),
         }
@@ -918,29 +916,33 @@ impl Session {
         assistant.items.push(Item::Reasoning(reasoning));
     }
 
-    /// Appends a tool item with `status` and no result. Only non-terminal
-    /// statuses (Pending, AwaitingApproval, Approved, Running) can be built
-    /// this way — a terminal status has no way to supply the `ToolResult`
-    /// its `ToolItemLifecycle` (miso-0ff.27) requires, so it is rejected at
-    /// runtime with `InvalidToolCall` rather than being made unconstructable
-    /// at the type level. Only tests call this with a terminal status today.
+    /// Appends a provider-origin tool item (with synthetic ids) in a
+    /// non-terminal status that needs no approval facts: `Pending`, or
+    /// `Running` with empty canonical arguments. `AwaitingApproval`/`Approved`
+    /// need a gate and a terminal status needs a `ToolResult`, so both are
+    /// rejected with `InvalidToolCall`. Only tests call this today.
     pub fn append_tool_call(
         &mut self,
         name: impl Into<String>,
         input: impl Into<String>,
         status: ToolItemStatus,
     ) -> Result<ItemId, AssistantTurnUpdateError> {
-        let lifecycle = ToolItemLifecycle::parse(status, None, None, None, false)
-            .map_err(|_| AssistantTurnUpdateError::InvalidToolCall)?;
+        let lifecycle = match status {
+            ToolItemStatus::Pending => ToolItemLifecycle::pending(),
+            ToolItemStatus::Running => ToolItemLifecycle::running_without_gate(),
+            _ => return Err(AssistantTurnUpdateError::InvalidToolCall),
+        };
         let assistant = self
             .streaming_assistant_turn_mut()
             .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
         let id = Uuid::new_v4();
         assistant.items.push(Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
             id,
             source_sha256: None,
-            origin: ToolItemOrigin::Legacy,
+            origin: ToolItemOrigin::provider(
+                format!("fc_append_{id}"),
+                format!("call_append_{id}"),
+            ),
             name: name.into(),
             lifecycle,
             input: input.into(),
@@ -974,7 +976,6 @@ impl Session {
         }
         let id = Uuid::new_v4();
         assistant.items.push(Item::Tool(ToolItem {
-            format: crate::agent::types::ToolRecordFormat::V1,
             id,
             source_sha256: None,
             origin: ToolItemOrigin::provider(provider_item_id, call_id),
@@ -1137,6 +1138,11 @@ impl Session {
             .ok_or(ToolItemUpdateError::UnknownToolItem)?;
 
         if tool.approval().is_some() {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        // A provider call settles as `Completed` only after the scheduler has
+        // resolved its canonical arguments; an unprepared one has none.
+        if tool.origin.is_provider() && tool.canonical_arguments().is_none() {
             return Err(ToolItemUpdateError::InvalidToolStatus);
         }
 
@@ -1500,10 +1506,8 @@ impl Session {
                     ) {
                         active_assistant_turns += 1;
                     }
-                    // The old "status is terminal iff ended_at is set" check
-                    // lived here; `AssistantTurnStatus` (miso-0ff.21) now
-                    // guarantees it structurally, via `RawAssistantTurn`'s
-                    // `TryFrom` at the parse boundary.
+                    // "Status is terminal iff ended_at is set" is guaranteed
+                    // structurally by `AssistantTurnStatus`.
                     if let Some(ended_at) = assistant.ended_at()
                         && assistant.started_at > ended_at
                     {
@@ -1515,14 +1519,12 @@ impl Session {
                         let Item::Tool(tool) = item else {
                             continue;
                         };
-                        // `tool.origin` (miso-0ff.22) can no longer represent
-                        // a `provider_item_id` without a `call_id`, or either
-                        // id present but empty — both are rejected at the
-                        // parse boundary now. A `UserContext`-origin item
-                        // (call_id only) is still a real `ToolItemOrigin`,
-                        // just not a legal one inside an `AssistantTurn`;
-                        // that placement rule is cross-type, so it stays
-                        // here rather than folding into the origin type.
+                        // `tool.origin` can't represent a `provider_item_id`
+                        // without a `call_id`, or an empty id. A
+                        // `UserContext`-origin item is a real
+                        // `ToolItemOrigin`, just not a legal one inside an
+                        // `AssistantTurn`; that placement rule is cross-type,
+                        // so it stays here.
                         if tool.origin.is_user_context() {
                             return Err(SessionValidationError::UnpairedToolCorrelation);
                         }
@@ -1535,6 +1537,9 @@ impl Session {
                                 || !tool_call_ids.insert(call_id.as_str()))
                         {
                             return Err(SessionValidationError::DuplicateToolCorrelation);
+                        }
+                        if !tool.lifecycle_agrees_with_origin() {
+                            return Err(SessionValidationError::InvalidToolLifecycle);
                         }
                         if tool.lifecycle.is_open()
                             && matches!(
@@ -1596,8 +1601,9 @@ pub enum SessionValidationError {
     #[error("provider tool correlation IDs must be unique within an assistant turn")]
     DuplicateToolCorrelation,
     #[error(
-        "tool item lifecycle is invalid: its approval facts don't agree with its status/origin, \
-         or it's still open inside a terminal assistant turn"
+        "tool item lifecycle is invalid: a provider call that ran needs canonical arguments, a \
+         denied call needs an approval gate, and no tool item may be open inside a terminal \
+         assistant turn"
     )]
     InvalidToolLifecycle,
     #[error("user-owned tool items must be completed read or skill results with a call ID")]

@@ -659,15 +659,18 @@ fn interrupted_assistant_history_stays_visible_before_promoted_steering_turn() {
             TurnStatus::Interrupted,
             vec![
                 response_item("assistant asks: "),
-                Item::Tool(ToolItem::fixture(
-                    "approval",
-                    "Need approval?",
-                    ToolItemStatus::Completed,
-                    Some(crate::agent::types::fixture_tool_result(
+                Item::Tool(
+                    ToolItem::fixture(
+                        "approval",
+                        "Need approval?",
                         ToolItemStatus::Completed,
-                        "approved".to_string(),
-                    )),
-                )),
+                        Some(crate::agent::types::fixture_tool_result(
+                            ToolItemStatus::Completed,
+                            "approved".to_string(),
+                        )),
+                    )
+                    .with_origin(ToolItemOrigin::provider("fc_1", "call_1")),
+                ),
             ],
         ),
         user_turn_with_items(&["follow up", "with detail"], UserTurnStatus::Submitting),
@@ -681,9 +684,16 @@ fn interrupted_assistant_history_stays_visible_before_promoted_steering_turn() {
                 content: "processed".to_string(),
             },
             PromptTurn::Assistant {
-                content:
-                    "assistant asks: \n\n[tool: approval]\ninput: Need approval?\noutput: approved"
-                        .to_string(),
+                content: "assistant asks: ".to_string(),
+            },
+            PromptTurn::ToolCall {
+                call_id: "call_1".to_string(),
+                name: "approval".to_string(),
+                arguments: "Need approval?".to_string(),
+            },
+            PromptTurn::ToolOutput {
+                call_id: "call_1".to_string(),
+                output: "approved".to_string(),
             },
             PromptTurn::User {
                 content: "follow up\n\nwith detail".to_string(),
@@ -733,25 +743,6 @@ fn summary_and_non_terminal_tool_placeholders_are_excluded() {
             content: Vec::new(),
             encrypted_content: Some("encrypted".to_string()),
         }]
-    );
-}
-
-#[test]
-fn denied_tool_items_project_their_denial_status() {
-    let tool = ToolItem::fixture(
-        "shell",
-        "pwd",
-        ToolItemStatus::Denied,
-        Some(crate::agent::types::fixture_tool_result(
-            ToolItemStatus::Denied,
-            "denied by user".to_string(),
-        )),
-    )
-    .with_id(Uuid::nil());
-
-    assert_eq!(
-        prompt_tool_item_text(&tool, &ToolLimits::default()),
-        Some("[tool: shell]\ninput: pwd\nstatus: denied".to_string())
     );
 }
 
@@ -1001,15 +992,18 @@ fn prompt_projection_preserves_turn_exclusion_rules() {
             TurnStatus::Finalized,
             vec![
                 reasoning_item("thinking", Some("encrypted")),
-                Item::Tool(ToolItem::fixture(
-                    "bash",
-                    "pwd",
-                    ToolItemStatus::Completed,
-                    Some(crate::agent::types::fixture_tool_result(
+                Item::Tool(
+                    ToolItem::fixture(
+                        "bash",
+                        "pwd",
                         ToolItemStatus::Completed,
-                        "/tmp".to_string(),
-                    )),
-                )),
+                        Some(crate::agent::types::fixture_tool_result(
+                            ToolItemStatus::Completed,
+                            "/tmp".to_string(),
+                        )),
+                    )
+                    .with_origin(ToolItemOrigin::provider("fc_1", "call_1")),
+                ),
             ],
         ),
     ]);
@@ -1032,8 +1026,14 @@ fn prompt_projection_preserves_turn_exclusion_rules() {
                 content: Vec::new(),
                 encrypted_content: Some("encrypted".to_string()),
             },
-            PromptTurn::Assistant {
-                content: "[tool: bash]\ninput: pwd\noutput: /tmp".to_string(),
+            PromptTurn::ToolCall {
+                call_id: "call_1".to_string(),
+                name: "bash".to_string(),
+                arguments: "pwd".to_string(),
+            },
+            PromptTurn::ToolOutput {
+                call_id: "call_1".to_string(),
+                output: "/tmp".to_string(),
             },
         ]
     );
@@ -1048,24 +1048,7 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
         "args",
         true,
     );
-    let mut fallback = skill.clone();
-    let Turn::Assistant(assistant) = &mut fallback else {
-        unreachable!()
-    };
-    let Item::Tool(tool) = &mut assistant.items_mut_for_test()[0] else {
-        unreachable!()
-    };
-    tool.name = "read".into();
-    tool.origin = ToolItemOrigin::Legacy;
-    tool.input = "abcdef".into();
-    tool.lifecycle = tool
-        .lifecycle
-        .settled(crate::agent::types::fixture_tool_result(
-            ToolItemStatus::Completed,
-            "output".into(),
-        ))
-        .unwrap();
-    let mut session = Session::with_turns_for_test(vec![skill, fallback]);
+    let mut session = Session::with_turns_for_test(vec![skill]);
     session
         .replace_todos(
             serde_json::from_value(serde_json::json!([
@@ -1092,77 +1075,7 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
         turn, PromptTurn::ToolOutput { output, .. }
             if output.contains("Stored instructions") && output.contains("args")
     )));
-    assert!(projection.turns().iter().any(|turn| matches!(
-        turn, PromptTurn::Assistant { content }
-            if content.contains("input: ab\n... [truncated, 4 chars omitted]")
-                && content.contains("output: out\n... [truncated,")
-    )));
     assert_eq!(session, before);
-}
-
-#[test]
-fn configured_projection_limits_only_bound_text_fallback() {
-    let limits = crate::config::ToolLimits {
-        projection_tool_input_chars: NonZeroUsize::new(2).unwrap(),
-        projection_tool_output_chars: NonZeroUsize::new(3).unwrap(),
-        ..Default::default()
-    };
-    for call_id in [None, Some("call".to_string())] {
-        let tool = ToolItem::fixture(
-            "read",
-            "éééé",
-            ToolItemStatus::Completed,
-            Some(crate::agent::types::fixture_tool_result(
-                ToolItemStatus::Completed,
-                "output".into(),
-            )),
-        )
-        .with_origin(match &call_id {
-            Some(call_id) => ToolItemOrigin::user_context(call_id.clone()),
-            None => ToolItemOrigin::Legacy,
-        });
-        let session = Session::with_turns_for_test(vec![assistant_turn(
-            TurnStatus::Finalized,
-            vec![Item::Tool(tool)],
-        )]);
-        let turns = prompt_turns_with_limits(&session, &limits);
-        if call_id.is_some() {
-            assert!(
-                matches!(&turns[0], PromptTurn::ToolCall {arguments, ..} if arguments == "éééé")
-            );
-            assert!(
-                matches!(&turns[1], PromptTurn::ToolOutput {output, ..} if output.contains("output") && !output.contains("truncated"))
-            );
-        } else {
-            assert!(
-                matches!(&turns[0], PromptTurn::Assistant {content} if content.contains("input: éé\n... [truncated, 2 chars omitted]") && content.contains("output: out\n... [truncated,"))
-            );
-        }
-    }
-}
-
-#[test]
-fn prompt_projection_bounds_large_tool_input_and_output() {
-    let session = Session::with_turns_for_test(vec![assistant_turn(
-        TurnStatus::Finalized,
-        vec![Item::Tool(ToolItem::fixture(
-            "read",
-            "i".repeat(MAX_TOOL_INPUT_CHARS + 2),
-            ToolItemStatus::Completed,
-            Some(crate::agent::types::fixture_tool_result(
-                ToolItemStatus::Completed,
-                "o".repeat(MAX_TOOL_OUTPUT_CHARS + 3),
-            )),
-        ))],
-    )]);
-
-    let prompt = prompt_turns_for_pending_call(&session);
-    let PromptTurn::Assistant { content } = &prompt[0] else {
-        panic!("expected assistant prompt turn");
-    };
-
-    assert!(content.contains("... [truncated, 2 chars omitted]"));
-    assert!(content.contains("... [truncated, 3 chars omitted]"));
 }
 
 #[test]

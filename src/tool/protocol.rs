@@ -161,10 +161,10 @@ pub enum ToolStatus {
 /// combination depended on which status was present. Each real state now
 /// carries only the data that is actually meaningful for it, so the
 /// combination cannot drift out of sync with the status — there is no status
-/// field to drift from. The on-disk shape (status + all four keys) is
-/// preserved exactly via `RawToolResult` below.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawToolResult")]
+/// field to drift from. Serialized internally tagged by `status`; unknown keys
+/// (e.g. a `code` on a completed result) are rejected at parse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolResult {
     Completed {
         output: ToolOutput,
@@ -181,10 +181,12 @@ pub enum ToolResult {
     /// with some (e.g. a tool that produced partial output before the
     /// runtime decided admission never happened).
     Cancelled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<ToolOutput>,
     },
     /// Cancelled after the tool's implementation had already started.
     Interrupted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<ToolOutput>,
     },
 }
@@ -259,113 +261,6 @@ impl ToolResult {
     }
 }
 
-/// Mirrors `ToolResult`'s on-disk shape exactly: a `status` discriminant
-/// plus the three fields that used to vary independently of it. Parsing
-/// happens once, here, at the storage boundary — `TryFrom` rejects any
-/// combination that doesn't match a known variant instead of leaving the
-/// mismatch to be caught later by `Session::validate()`.
-#[derive(Deserialize)]
-struct RawToolResult {
-    status: ToolStatus,
-    output: Option<ToolOutput>,
-    code: Option<String>,
-    message: Option<String>,
-}
-
-impl TryFrom<RawToolResult> for ToolResult {
-    type Error = String;
-
-    fn try_from(raw: RawToolResult) -> Result<Self, Self::Error> {
-        let RawToolResult {
-            status,
-            output,
-            code,
-            message,
-        } = raw;
-        match status {
-            ToolStatus::Completed => match (output, code, message) {
-                (Some(output), None, None) => Ok(Self::Completed { output }),
-                _ => Err(
-                    "tool result status is completed but its output/code/message fields don't \
-                     match the completed shape (expects output set, code and message absent)"
-                        .to_string(),
-                ),
-            },
-            ToolStatus::Failed => match (output, code, message) {
-                (None, Some(code), Some(message)) => Ok(Self::Failed { code, message }),
-                _ => Err(
-                    "tool result status is failed but its output/code/message fields don't \
-                     match the failed shape (expects output absent, code and message set)"
-                        .to_string(),
-                ),
-            },
-            ToolStatus::Denied => match (output, code, message) {
-                (None, None, Some(message)) => Ok(Self::Denied { message }),
-                _ => Err(
-                    "tool result status is denied but its output/code/message fields don't \
-                     match the denied shape (expects output and code absent, message set)"
-                        .to_string(),
-                ),
-            },
-            ToolStatus::Cancelled => match (code, message) {
-                (None, None) => Ok(Self::Cancelled { output }),
-                _ => {
-                    Err("tool result status is cancelled but carries a code or message".to_string())
-                }
-            },
-            ToolStatus::Interrupted => match (code, message) {
-                (None, None) => Ok(Self::Interrupted { output }),
-                _ => Err(
-                    "tool result status is interrupted but carries a code or message".to_string(),
-                ),
-            },
-        }
-    }
-}
-
-/// Borrowed serialization view of `ToolResult`: same field names and order as
-/// `RawToolResult`, without cloning the output.
-#[derive(Serialize)]
-struct RawToolResultRef<'a> {
-    status: ToolStatus,
-    output: Option<&'a ToolOutput>,
-    code: Option<&'a str>,
-    message: Option<&'a str>,
-}
-
-impl Serialize for ToolResult {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let status = self.status();
-        let raw = match self {
-            Self::Completed { output } => RawToolResultRef {
-                status,
-                output: Some(output),
-                code: None,
-                message: None,
-            },
-            Self::Failed { code, message } => RawToolResultRef {
-                status,
-                output: None,
-                code: Some(code),
-                message: Some(message),
-            },
-            Self::Denied { message } => RawToolResultRef {
-                status,
-                output: None,
-                code: None,
-                message: Some(message),
-            },
-            Self::Cancelled { output } | Self::Interrupted { output } => RawToolResultRef {
-                status,
-                output: output.as_ref(),
-                code: None,
-                message: None,
-            },
-        };
-        raw.serialize(serializer)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,47 +301,47 @@ mod tests {
         }
     }
 
-    /// Every legal (status, output, code, message) combination round-trips
-    /// through the raw-mirror boundary with the exact on-disk shape the
-    /// golden fixtures pin down: all four keys always present, `code`/
-    /// `message` explicit `null` rather than omitted.
     #[test]
-    fn wire_shape_always_carries_all_four_raw_fields() {
+    fn every_result_variant_round_trips_in_its_tagged_shape() {
         let cases = [
             (
                 ToolResult::Completed {
                     output: ToolOutput::from("done"),
                 },
-                json!({"status": "completed", "output": {"text": "done"}, "code": null, "message": null}),
+                json!({"status": "completed", "output": {"text": "done"}}),
             ),
             (
                 ToolResult::Failed {
                     code: "test_failure".into(),
                     message: "exit status 1".into(),
                 },
-                json!({"status": "failed", "output": null, "code": "test_failure", "message": "exit status 1"}),
+                json!({"status": "failed", "code": "test_failure", "message": "exit status 1"}),
             ),
             (
                 ToolResult::Denied {
                     message: "not authorized".into(),
                 },
-                json!({"status": "denied", "output": null, "code": null, "message": "not authorized"}),
+                json!({"status": "denied", "message": "not authorized"}),
             ),
             (
                 ToolResult::Cancelled {
                     output: Some(ToolOutput::from("cancelled before start")),
                 },
-                json!({"status": "cancelled", "output": {"text": "cancelled before start"}, "code": null, "message": null}),
+                json!({"status": "cancelled", "output": {"text": "cancelled before start"}}),
             ),
             (
                 ToolResult::Cancelled { output: None },
-                json!({"status": "cancelled", "output": null, "code": null, "message": null}),
+                json!({"status": "cancelled"}),
             ),
             (
                 ToolResult::Interrupted {
                     output: Some(ToolOutput::from("partial output")),
                 },
-                json!({"status": "interrupted", "output": {"text": "partial output"}, "code": null, "message": null}),
+                json!({"status": "interrupted", "output": {"text": "partial output"}}),
+            ),
+            (
+                ToolResult::Interrupted { output: None },
+                json!({"status": "interrupted"}),
             ),
         ];
         for (result, expected_json) in cases {
@@ -459,40 +354,24 @@ mod tests {
         }
     }
 
-    /// A raw shape whose status doesn't match its output/code/message
-    /// combination is rejected at the parse boundary instead of loading
-    /// successfully and only failing later when `Session::validate()` (or
-    /// an equivalent check) happens to run. This is the type-level
-    /// replacement for the runtime "contradictory terminal result fields"
-    /// check that `ToolItem::validate_result` used to perform.
+    /// The tagged enum carries only the keys its variant needs, so a result
+    /// mixing keys from different outcomes is rejected at parse.
     #[test]
-    fn malformed_raw_shapes_are_rejected_at_the_parse_boundary() {
+    fn results_with_keys_foreign_to_their_status_are_rejected() {
         let malformed = [
-            // Completed must carry output and nothing else.
-            json!({"status": "completed", "output": null, "code": null, "message": null}),
-            json!({"status": "completed", "output": {"text": "ok"}, "code": "x", "message": null}),
-            json!({"status": "completed", "output": {"text": "ok"}, "code": null, "message": "x"}),
-            // Failed must carry both code and message, never output.
-            json!({"status": "failed", "output": null, "code": null, "message": "oops"}),
-            json!({"status": "failed", "output": null, "code": "e", "message": null}),
-            json!({"status": "failed", "output": {"text": "ok"}, "code": "e", "message": "oops"}),
-            // Denied must carry only message.
-            json!({"status": "denied", "output": null, "code": "e", "message": "no"}),
-            json!({"status": "denied", "output": {"text": "ok"}, "code": null, "message": "no"}),
-            json!({"status": "denied", "output": null, "code": null, "message": null}),
-            // Cancelled/Interrupted must not carry code or message.
-            json!({"status": "cancelled", "output": null, "code": "e", "message": null}),
-            json!({"status": "cancelled", "output": null, "code": null, "message": "no"}),
-            json!({"status": "interrupted", "output": null, "code": "e", "message": null}),
-            json!({"status": "interrupted", "output": null, "code": null, "message": "no"}),
+            json!({"status": "completed", "output": {"text": "ok"}, "code": "x"}),
+            json!({"status": "failed", "code": "e", "message": "oops", "output": {"text": "ok"}}),
+            json!({"status": "denied", "message": "no", "code": "e"}),
+            json!({"status": "cancelled", "message": "no"}),
+            // Missing required keys.
+            json!({"status": "completed"}),
+            json!({"status": "failed", "code": "e"}),
+            json!({"status": "denied"}),
+            json!({"status": "no-such-status"}),
         ];
         for raw in malformed {
-            let error = serde_json::from_value::<ToolResult>(raw.clone())
+            serde_json::from_value::<ToolResult>(raw.clone())
                 .expect_err(&format!("expected {raw} to be rejected"));
-            assert!(
-                error.to_string().contains("shape") || error.to_string().contains("carries"),
-                "unexpected error for {raw}: {error}"
-            );
         }
     }
 

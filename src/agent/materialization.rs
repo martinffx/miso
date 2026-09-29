@@ -277,7 +277,6 @@ impl MaterializationCoordinator {
                     self.stored_paths.insert(normalized_path);
                 }
                 ToolItem {
-                    format: crate::agent::types::ToolRecordFormat::V1,
                     id: read.pending.item_id,
                     source_sha256: read.output.source_sha256.clone(),
                     origin: ToolItemOrigin::user_context(format!(

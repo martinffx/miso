@@ -36,46 +36,13 @@ pub enum AgentColor {
 /// `Option<DelegationMetadata>` at every call site, so treating a root as a
 /// child (or vice versa) is a compile error rather than a runtime `.expect()`
 /// panic or a `.is_some()` check that can drift out of sync with reality.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Serialized externally tagged (`"Root"` or `{"Delegated":{..}}`) as a
+/// required field, so a child can never load as a root by omission.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) enum SessionKind {
     #[default]
     Root,
     Delegated(Box<DelegationMetadata>),
-}
-
-impl SessionKind {
-    pub(super) fn is_root(&self) -> bool {
-        matches!(self, SessionKind::Root)
-    }
-}
-
-/// Mirrors `Option<Box<DelegationMetadata>>` on the wire: a root session
-/// serializes with no `"delegation"` key at all, and a delegated session
-/// serializes `"delegation": { ...DelegationMetadata fields... }`, exactly as
-/// before this type existed.
-impl Serialize for SessionKind {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            SessionKind::Root => serializer.serialize_none(),
-            SessionKind::Delegated(metadata) => serializer.serialize_some(metadata),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for SessionKind {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let metadata = Option::<Box<DelegationMetadata>>::deserialize(deserializer)?;
-        Ok(match metadata {
-            Some(metadata) => SessionKind::Delegated(metadata),
-            None => SessionKind::Root,
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
