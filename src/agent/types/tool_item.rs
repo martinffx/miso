@@ -31,7 +31,7 @@ impl CallId {
         Self(id.into())
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -111,7 +111,7 @@ impl ToolItemOrigin {
         }
     }
 
-    pub(crate) fn provider_item_id(&self) -> Option<&str> {
+    pub(super) fn provider_item_id(&self) -> Option<&str> {
         match self {
             Self::Provider {
                 provider_item_id, ..
@@ -120,7 +120,7 @@ impl ToolItemOrigin {
         }
     }
 
-    pub(crate) fn call_id(&self) -> Option<&str> {
+    pub(super) fn call_id(&self) -> Option<&str> {
         match self {
             Self::Provider { call_id, .. } | Self::UserContext { call_id } => {
                 Some(call_id.as_str())
@@ -133,7 +133,7 @@ impl ToolItemOrigin {
         matches!(self, Self::Provider { .. })
     }
 
-    pub(crate) fn is_user_context(&self) -> bool {
+    pub(super) fn is_user_context(&self) -> bool {
         matches!(self, Self::UserContext { .. })
     }
 }
@@ -149,7 +149,7 @@ pub(crate) struct ToolGate {
 }
 
 impl ToolGate {
-    pub(crate) fn new(arguments: serde_json::Value, approval: crate::tool::ToolApproval) -> Self {
+    pub(super) fn new(arguments: serde_json::Value, approval: crate::tool::ToolApproval) -> Self {
         Self {
             arguments,
             approval,
@@ -266,7 +266,7 @@ pub(crate) enum ToolItemLifecycle {
 
 impl ToolItemLifecycle {
     /// A fresh, unprepared call.
-    pub(crate) fn pending() -> Self {
+    pub(super) fn pending() -> Self {
         Self::Pending(ToolPreparation::Unprepared)
     }
 
@@ -281,7 +281,7 @@ impl ToolItemLifecycle {
 
     /// The wire/public status tag, derived from the variant rather than
     /// stored redundantly alongside it.
-    pub(crate) fn status(&self) -> ToolItemStatus {
+    pub(super) fn status(&self) -> ToolItemStatus {
         match self {
             Self::Pending(_) => ToolItemStatus::Pending,
             Self::AwaitingApproval(_) => ToolItemStatus::AwaitingApproval,
@@ -302,7 +302,7 @@ impl ToolItemLifecycle {
     }
 
     /// The settled result, when this lifecycle has reached a terminal state.
-    pub(crate) fn result(&self) -> Option<&crate::tool::ToolResult> {
+    pub(super) fn result(&self) -> Option<&crate::tool::ToolResult> {
         match self {
             Self::Settled(settlement) => Some(&settlement.result),
             Self::Pending(_) | Self::AwaitingApproval(_) | Self::Approved(_) | Self::Running(_) => {
@@ -312,7 +312,7 @@ impl ToolItemLifecycle {
     }
 
     /// The canonical arguments the call was prepared with, if any.
-    pub(crate) fn canonical_arguments(&self) -> Option<&serde_json::Value> {
+    pub(super) fn canonical_arguments(&self) -> Option<&serde_json::Value> {
         match self {
             Self::AwaitingApproval(gate) | Self::Approved(gate) => Some(&gate.arguments),
             Self::Pending(preparation) | Self::Running(preparation) => preparation.arguments(),
@@ -321,7 +321,7 @@ impl ToolItemLifecycle {
     }
 
     /// The approval prompt the call was gated on, if any.
-    pub(crate) fn approval(&self) -> Option<&crate::tool::ToolApproval> {
+    pub(super) fn approval(&self) -> Option<&crate::tool::ToolApproval> {
         match self {
             Self::AwaitingApproval(gate) | Self::Approved(gate) => Some(&gate.approval),
             Self::Pending(preparation) | Self::Running(preparation) => preparation.approval(),
@@ -332,7 +332,7 @@ impl ToolItemLifecycle {
     /// True while the lifecycle hasn't reached a terminal state: it can
     /// still be approved, start running, or be cancelled. Mirrors
     /// `ToolItemStatus::is_open`.
-    pub(crate) fn is_open(&self) -> bool {
+    pub(super) fn is_open(&self) -> bool {
         !matches!(self, Self::Settled(_))
     }
 
@@ -417,7 +417,7 @@ impl ToolItemLifecycle {
     /// `AwaitingApproval` when the request carries an approval, otherwise it
     /// stays `Pending` with canonical arguments. Only an unprepared call can
     /// be prepared.
-    pub(crate) fn prepared(
+    pub(super) fn prepared(
         &self,
         request: crate::tool::GateRequest,
     ) -> Result<Self, ToolItemUpdateError> {
@@ -432,7 +432,7 @@ impl ToolItemLifecycle {
         }
     }
 
-    pub(crate) fn approved(&self) -> Result<Self, ToolItemUpdateError> {
+    pub(super) fn approved(&self) -> Result<Self, ToolItemUpdateError> {
         match self {
             Self::AwaitingApproval(gate) => Ok(Self::Approved(gate.clone())),
             _ => Err(ToolItemUpdateError::InvalidToolStatus),
@@ -442,7 +442,7 @@ impl ToolItemLifecycle {
     /// Moves a prepared ungated call or an approved call to `Running`. A
     /// provider call must have canonical arguments before it runs, so an
     /// unprepared call cannot start.
-    pub(crate) fn started(&self) -> Result<Self, ToolItemUpdateError> {
+    pub(super) fn started(&self) -> Result<Self, ToolItemUpdateError> {
         match self {
             Self::Pending(preparation @ ToolPreparation::Prepared(_)) => {
                 Ok(Self::Running(preparation.clone()))
@@ -479,7 +479,7 @@ impl ToolItemLifecycle {
     /// Builds a lifecycle value directly from a `(status, output)` pair,
     /// panicking if the pairing isn't valid. Convenience for tests that want
     /// a `ToolItemLifecycle` without handling `parse`'s `Result` themselves.
-    pub(crate) fn fixture_lifecycle(
+    pub(super) fn fixture_lifecycle(
         status: ToolItemStatus,
         output: Option<crate::tool::ToolResult>,
     ) -> Self {
@@ -830,7 +830,7 @@ impl ToolKind {
 }
 
 impl ToolItem {
-    pub(crate) fn cancel(&mut self) {
+    pub(super) fn cancel(&mut self) {
         let result = crate::tool::ToolResult::from_execution(
             Err(crate::tool::ToolError::cancelled()),
             self.lifecycle.status() == ToolItemStatus::Running,

@@ -44,7 +44,7 @@ pub(crate) enum SessionKind {
 }
 
 impl SessionKind {
-    pub(crate) fn is_root(&self) -> bool {
+    pub(super) fn is_root(&self) -> bool {
         matches!(self, SessionKind::Root)
     }
 }
@@ -140,7 +140,7 @@ impl DelegationMetadata {
 
     /// The single forward-only lifecycle transition: in progress -> settled.
     /// A settled run keeps its first outcome.
-    pub(crate) fn settle(&mut self, outcome: RunOutcome) -> Result<(), AlreadySettled> {
+    pub(super) fn settle(&mut self, outcome: RunOutcome) -> Result<(), AlreadySettled> {
         if self.outcome.is_some() {
             return Err(AlreadySettled);
         }

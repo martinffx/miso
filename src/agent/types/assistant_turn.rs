@@ -98,7 +98,7 @@ pub(crate) enum AssistantTurnStatus {
 impl AssistantTurnStatus {
     /// The wire/public status tag, derived from the variant rather than
     /// stored redundantly alongside it.
-    pub(crate) fn tag(&self) -> TurnStatus {
+    pub(super) fn tag(&self) -> TurnStatus {
         match self {
             Self::Streaming => TurnStatus::Streaming,
             Self::AwaitingToolResponse => TurnStatus::AwaitingToolResponse,
@@ -107,7 +107,7 @@ impl AssistantTurnStatus {
         }
     }
 
-    pub(crate) fn ended_at(&self) -> Option<DateTime<Utc>> {
+    pub(super) fn ended_at(&self) -> Option<DateTime<Utc>> {
         match self {
             Self::Finalized { ended_at } | Self::Interrupted { ended_at } => Some(*ended_at),
             Self::Streaming | Self::AwaitingToolResponse => None,
@@ -173,10 +173,10 @@ impl ResponseItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReasoningItem {
-    pub(crate) id: ItemId,
+    pub(super) id: ItemId,
     pub(crate) provider_id: Option<String>,
-    pub(crate) summary: String,
-    pub(crate) content: Vec<String>,
+    pub(super) summary: String,
+    pub(super) content: Vec<String>,
     pub(crate) encrypted_content: Option<String>,
     pub(crate) status: ReasoningItemStatus,
     pub(crate) started_at: Option<SystemTime>,

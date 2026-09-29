@@ -21,25 +21,25 @@ pub(crate) enum Accumulation {
 }
 
 impl Accumulation {
-    pub(crate) fn turn_id(self) -> Option<TurnId> {
+    pub(super) fn turn_id(self) -> Option<TurnId> {
         match self {
             Accumulation::Closed => None,
             Accumulation::Open(id) => Some(id),
         }
     }
 
-    pub(crate) fn is_open_for(self, id: TurnId) -> bool {
+    pub(super) fn is_open_for(self, id: TurnId) -> bool {
         self == Accumulation::Open(id)
     }
 
     /// Closes the accumulation, unconditionally.
-    pub(crate) fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         *self = Accumulation::Closed;
     }
 
     /// Closes the accumulation if it is currently open on `id`; a no-op
     /// otherwise.
-    pub(crate) fn close_if(&mut self, id: TurnId) {
+    pub(super) fn close_if(&mut self, id: TurnId) {
         if self.is_open_for(id) {
             self.close();
         }
@@ -47,7 +47,7 @@ impl Accumulation {
 
     /// Closes the accumulation if it is currently open on one of `ids`; a
     /// no-op otherwise.
-    pub(crate) fn close_if_any(&mut self, ids: &[TurnId]) {
+    pub(super) fn close_if_any(&mut self, ids: &[TurnId]) {
         if let Accumulation::Open(id) = *self
             && ids.contains(&id)
         {
