@@ -448,11 +448,21 @@ pub enum SessionStoreError {
     #[error("invalid session record: {0}")]
     Validation(String),
     #[error(
-        "session record format {found:?} is not supported; it was written by an older miso and is not migrated"
+        "session record has {}; it was written by an older miso and is not migrated",
+        describe_format(.found)
     )]
     UnsupportedFormat { found: Option<String> },
     #[error("{count} session(s) from an older miso are not supported")]
     OnlyUnsupportedSessions { count: usize },
+}
+
+/// How an unsupported marker reads in an error: a missing one in words, a
+/// foreign one quoted.
+fn describe_format(found: &Option<String>) -> String {
+    match found {
+        Some(format) => format!("unsupported format {format:?}"),
+        None => "no format marker".to_string(),
+    }
 }
 
 /// Reads only the format marker, so an old file is reported as unsupported

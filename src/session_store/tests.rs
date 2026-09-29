@@ -840,7 +840,7 @@ fn read_reports_an_old_format_session_as_unsupported() {
     );
     assert_eq!(
         err.to_string(),
-        "session record format None is not supported; it was written by an older miso and is not migrated"
+        "session record has no format marker; it was written by an older miso and is not migrated"
     );
 }
 
@@ -860,6 +860,10 @@ fn read_reports_a_foreign_format_marker_as_unsupported() {
     assert!(
         matches!(&err, SessionStoreError::UnsupportedFormat { found: Some(found) } if found == "miso-session-v1"),
         "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "session record has unsupported format \"miso-session-v1\"; it was written by an older miso and is not migrated"
     );
 }
 
