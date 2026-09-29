@@ -784,18 +784,18 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     ] {
         let mut child = Session::delegated(
             Default::default(),
-            DelegationMetadata {
-                color: None,
-                delegating_session_id: root.id(),
-                spawn_tool_call_id: "spawn".into(),
-                definition: "general".into(),
-                label: label.into(),
-                assignment: DelegatedAssignment {
+            DelegationMetadata::new(
+                root.id(),
+                "spawn".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
                     provenance: AssignmentProvenance::DelegatingAssistant,
                     text: "Inspect files".into(),
                 },
-                outcome: Some(outcome),
-            },
+                label.into(),
+            )
+            .settled(outcome),
         );
         child
             .turns
@@ -988,20 +988,33 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
 }
 
 fn viewport_child(root: &Session, name: &str) -> Session {
+    viewport_child_labeled(
+        root,
+        name,
+        Some(crate::agent::types::AgentColor::Purple),
+        "Reviewing Authentication".into(),
+    )
+}
+
+fn viewport_child_labeled(
+    root: &Session,
+    name: &str,
+    color: Option<crate::agent::types::AgentColor>,
+    label: String,
+) -> Session {
     Session::delegated(
         Default::default(),
-        crate::agent::types::DelegationMetadata {
-            color: Some(crate::agent::types::AgentColor::Purple),
-            delegating_session_id: root.id(),
-            spawn_tool_call_id: "spawn".into(),
-            definition: name.into(),
-            label: "Reviewing Authentication".into(),
-            assignment: crate::agent::types::DelegatedAssignment {
+        crate::agent::types::DelegationMetadata::new(
+            root.id(),
+            "spawn".into(),
+            name.into(),
+            color,
+            crate::agent::types::DelegatedAssignment {
                 provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
                 text: "Assignment banner must not appear".into(),
             },
-            outcome: None,
-        },
+            label,
+        ),
     )
 }
 
@@ -1175,9 +1188,11 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     send_focused_key(&mut model, Key::Esc);
     assert!(rx.try_recv().is_err());
     // Hidden children still produce durable compact results.
-    child.delegation_mut().unwrap().outcome = Some(RunOutcome::Completed {
-        response: "Old line\nFirst finding\nSecond finding\nFinal finding".into(),
-    });
+    child
+        .settle_delegation(RunOutcome::Completed {
+            response: "Old line\nFirst finding\nSecond finding\nFinal finding".into(),
+        })
+        .unwrap();
     root.import_child_result(&child);
     // Root attribution wins even before a terminal child snapshot arrives.
     model.apply_session_snapshot(root.clone());
@@ -1245,18 +1260,22 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         .unwrap();
         let mut root = Session::new();
         model.apply_session_snapshot(root.clone());
-        let mut child = viewport_child(&root, "検証ReviewerWithALongName");
-        child.delegation_mut().unwrap().color = None;
-        child.delegation_mut().unwrap().label =
-            "検証 Authentication and session expiry handling ".repeat(5);
+        let mut child = viewport_child_labeled(
+            &root,
+            "検証ReviewerWithALongName",
+            None,
+            "検証 Authentication and session expiry handling ".repeat(5),
+        );
         model.update(scoped(
             root.id(),
             child.id(),
             AgentEvent::SessionSnapshot(child.clone()),
         ));
-        child.delegation_mut().unwrap().outcome = Some(RunOutcome::Completed {
-            response: "done".into(),
-        });
+        child
+            .settle_delegation(RunOutcome::Completed {
+                response: "done".into(),
+            })
+            .unwrap();
         model.update(scoped(
             root.id(),
             child.id(),
@@ -1351,12 +1370,13 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         let mut root = Session::new();
         model.apply_session_snapshot(root.clone());
         let mut child = viewport_child(&root, "Reviewer");
+        let unsettled = child.clone();
         model.update(scoped(
             root.id(),
             child.id(),
             AgentEvent::SessionSnapshot(child.clone()),
         ));
-        child.delegation_mut().unwrap().outcome = Some(outcome);
+        child.settle_delegation(outcome).unwrap();
         model.update(scoped(
             root.id(),
             child.id(),
@@ -1369,8 +1389,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         root.import_child_result(&child);
         model.apply_session_snapshot(root.clone());
         assert!(model.agent_viewport_lines(80, 10).is_empty());
-        let mut stale = child.clone();
-        stale.delegation_mut().unwrap().outcome = None;
+        let stale = unsettled;
         model.update(scoped(
             root.id(),
             child.id(),
@@ -1471,18 +1490,17 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     model.apply_session_snapshot(root.clone());
     let mut child = Session::delegated(
         Default::default(),
-        crate::agent::types::DelegationMetadata {
-            color: None,
-            delegating_session_id: root.id(),
-            spawn_tool_call_id: "spawn".into(),
-            definition: "Reviewer".into(),
-            label: "Reviewing Authentication".into(),
-            assignment: crate::agent::types::DelegatedAssignment {
+        crate::agent::types::DelegationMetadata::new(
+            root.id(),
+            "spawn".into(),
+            "Reviewer".into(),
+            None,
+            crate::agent::types::DelegatedAssignment {
                 provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
                 text: "Assignment banner must not appear".into(),
             },
-            outcome: None,
-        },
+            "Reviewing Authentication".into(),
+        ),
     );
     child.turns.push(assistant_turn(
         "Old line\nRead auth.rs\nRead session.rs\nChecking expiry",
@@ -1538,18 +1556,17 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     let root_id = harness.root(root.clone());
     let mut child = Session::delegated(
         Default::default(),
-        crate::agent::types::DelegationMetadata {
-            color: None,
-            delegating_session_id: root.id(),
-            spawn_tool_call_id: "spawn".into(),
-            definition: "general".into(),
-            label: "Inspect".into(),
-            assignment: crate::agent::types::DelegatedAssignment {
+        crate::agent::types::DelegationMetadata::new(
+            root.id(),
+            "spawn".into(),
+            "general".into(),
+            None,
+            crate::agent::types::DelegatedAssignment {
                 provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
                 text: "Child assignment".into(),
             },
-            outcome: None,
-        },
+            "Inspect".into(),
+        ),
     );
     child
         .turns

@@ -142,7 +142,7 @@ impl SessionRuntime {
             if record
                 .session
                 .delegation()
-                .is_some_and(|metadata| metadata.outcome.is_none())
+                .is_some_and(|metadata| !metadata.is_settled())
             {
                 let mut recovered = record.session.clone();
                 recovered.recover_open_tool_response_turns();
@@ -155,11 +155,11 @@ impl SessionRuntime {
                             .map(|assistant| assistant.response_text())
                     })
                     .unwrap_or_default();
-                if let Some(metadata) = recovered.delegation_mut() {
-                    metadata.outcome = Some(RunOutcome::Interrupted {
+                recovered
+                    .settle_delegation(RunOutcome::Interrupted {
                         incomplete_response,
-                    });
-                }
+                    })
+                    .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
                 self.store.checkpoint_recovery(record, recovered.clone())?;
                 record.session = recovered;
             }

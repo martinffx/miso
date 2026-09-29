@@ -96,11 +96,26 @@ struct ChildView {
     launch_seq: u64,
     hidden: bool,
     phase: ChildPhase,
+    /// The outcome the root recorded in its `DelegatedResult` attribution for
+    /// this child. Takes precedence over the outcome in the child's own
+    /// snapshot (see [`ChildView::outcome`]) so the view's cached `session` is
+    /// never rewritten.
+    delivered_outcome: Option<RunOutcome>,
     // RefCell: `viewport_lines` is called from both `&mut self`
     // (`Model::view`) and `&self` (`Model::todo_layout_metrics`, itself
     // called from both `&self` and `&mut self` paths) contexts; a cache
     // write must work from either.
     render_cache: RefCell<Option<ChildRenderCache>>,
+}
+
+impl ChildView {
+    /// The outcome to display: the root's delivered attribution if recorded,
+    /// otherwise whatever the child's own latest snapshot shows.
+    fn outcome(&self) -> Option<&RunOutcome> {
+        self.delivered_outcome
+            .as_ref()
+            .or_else(|| self.session.delegation().and_then(|d| d.outcome()))
+    }
 }
 
 /// What changed as a result of [`AgentViews::apply_child`].
@@ -175,15 +190,12 @@ impl AgentViews {
                     return ChildChange::Ignored;
                 }
                 let existing = self.children.get(&owner);
-                let stale = existing.is_some_and(|view| {
-                    view.session
-                        .delegation()
-                        .is_some_and(|d| d.outcome.is_some())
-                }) && session.delegation().is_some_and(|d| d.outcome.is_none());
+                let stale = existing.is_some_and(|view| view.outcome().is_some())
+                    && session.delegation().is_some_and(|d| !d.is_settled());
                 if stale {
                     return ChildChange::Ignored;
                 }
-                let settled = session.delegation().is_some_and(|d| d.outcome.is_some());
+                let settled = session.delegation().is_some_and(|d| d.is_settled());
                 let mut progress = existing
                     .map(|view| view.progress.clone())
                     .unwrap_or_default();
@@ -218,6 +230,7 @@ impl AgentViews {
                         launch_seq,
                         hidden,
                         phase,
+                        delivered_outcome: None,
                         render_cache: RefCell::new(None),
                     },
                 );
@@ -256,9 +269,7 @@ impl AgentViews {
                 let result = delegated.attribution();
                 if let Some(view) = self.children.get_mut(&result.child_session_id) {
                     view.phase = ChildPhase::Delivered;
-                    if let Some(delegation) = view.session.delegation_mut() {
-                        delegation.outcome = Some(result.outcome.clone());
-                    }
+                    view.delivered_outcome = Some(result.outcome.clone());
                 }
             }
         }
@@ -285,10 +296,7 @@ impl AgentViews {
         let Some(view) = self.children.get_mut(&id) else {
             return false;
         };
-        let can_toggle = view
-            .session
-            .delegation()
-            .is_some_and(|d| d.outcome.is_none());
+        let can_toggle = view.outcome().is_none();
         if can_toggle {
             view.hidden = !view.hidden;
         }
@@ -392,13 +400,13 @@ impl AgentViews {
             lines.push(Line::from(sanitize_terminal_text(error)));
         }
         let title = child
-            .and_then(|view| view.session.delegation())
-            .map(|d| {
+            .and_then(|view| Some((view, view.session.delegation()?)))
+            .map(|(view, d)| {
                 header(
                     &d.definition,
                     d.color,
                     &d.label,
-                    d.outcome.as_ref(),
+                    view.outcome(),
                     theme,
                     tick,
                     width,
@@ -433,13 +441,13 @@ impl AgentViews {
                     SessionKind::Delegated(metadata) => metadata,
                     SessionKind::Root => unreachable!("filtered to delegated sessions above"),
                 };
-                let description = if d.outcome.is_none() {
+                let description = if view.outcome().is_none() {
                     format!(
                         "running · {} · Space toggle · Enter inspect",
                         if view.hidden { "hidden" } else { "visible" }
                     )
                 } else {
-                    format!("{} · Enter inspect", status(&view.session))
+                    format!("{} · Enter inspect", status(view.outcome()))
                 };
                 let mut item =
                     PickerItem::new(view.session.id().to_string(), &d.label, description);
@@ -497,7 +505,7 @@ impl AgentViews {
                 .iter()
                 .map(|(id, progress)| (*id, progress_chunks(progress)))
                 .collect();
-            let content: Vec<Line<'static>> = if let Some(outcome) = &d.outcome {
+            let content: Vec<Line<'static>> = if let Some(outcome) = view.outcome() {
                 super::projection::split_and_wrap_lines(
                     outcome.response(),
                     usize::from(width.saturating_sub(4).max(1)),
@@ -558,7 +566,7 @@ impl AgentViews {
                     &d.definition,
                     d.color,
                     &d.label,
-                    d.outcome.as_ref(),
+                    view.outcome(),
                     theme,
                     tick,
                     width,
@@ -606,8 +614,8 @@ fn tool_is_running(session: &Session, item_id: uuid::Uuid) -> bool {
     })
 }
 
-pub(crate) fn status(session: &Session) -> &'static str {
-    match session.delegation().and_then(|d| d.outcome.as_ref()) {
+pub(crate) fn status(outcome: Option<&RunOutcome>) -> &'static str {
+    match outcome {
         None => "running",
         Some(RunOutcome::Completed { .. }) => "completed",
         Some(RunOutcome::Failed { .. }) => "failed · incomplete",
@@ -814,18 +822,18 @@ mod tests {
     ) -> Session {
         Session::delegated(
             Default::default(),
-            DelegationMetadata {
-                color: None,
-                delegating_session_id: root.id(),
-                spawn_tool_call_id: "spawn".into(),
-                definition: definition.into(),
-                label: format!("{definition} label"),
-                assignment: DelegatedAssignment {
+            DelegationMetadata::new(
+                root.id(),
+                "spawn".into(),
+                definition.into(),
+                None,
+                DelegatedAssignment {
                     provenance: AssignmentProvenance::DelegatingAssistant,
                     text: "assignment".into(),
                 },
-                outcome,
-            },
+                format!("{definition} label"),
+            )
+            .with_outcome(outcome),
         )
     }
 
@@ -834,11 +842,11 @@ mod tests {
     /// same child actually arrives in (never a fresh, differently-id'd
     /// `Session`).
     fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
-        let mut metadata = session
+        let metadata = session
             .delegation()
             .expect("session under test is always delegated")
-            .clone();
-        metadata.outcome = outcome;
+            .clone()
+            .with_outcome(outcome);
         Session::delegated_from(session.clone(), metadata)
     }
 

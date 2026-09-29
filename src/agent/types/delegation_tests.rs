@@ -1,33 +1,37 @@
 use super::*;
 
 fn child(parent: &Session, outcome: RunOutcome) -> Session {
+    child_with(parent, None, Some(outcome))
+}
+
+fn child_with(parent: &Session, color: Option<AgentColor>, outcome: Option<RunOutcome>) -> Session {
     Session::delegated(
         Default::default(),
-        DelegationMetadata {
-            delegating_session_id: parent.id(),
-            spawn_tool_call_id: "spawn-1".into(),
-            definition: "general".into(),
-            color: None,
-            assignment: DelegatedAssignment {
+        DelegationMetadata::new(
+            parent.id(),
+            "spawn-1".into(),
+            "general".into(),
+            color,
+            DelegatedAssignment {
                 provenance: AssignmentProvenance::DelegatingAssistant,
                 text: "Inspect the code".into(),
             },
-            label: "Inspection".into(),
-            outcome: Some(outcome),
-        },
+            "Inspection".into(),
+        )
+        .with_outcome(outcome),
     )
 }
 
 #[test]
 fn identity_color_survives_import_and_legacy_records_default_to_automatic() {
     let mut parent = Session::new();
-    let mut child = child(
+    let child = child_with(
         &parent,
-        RunOutcome::Completed {
+        Some(AgentColor::Purple),
+        Some(RunOutcome::Completed {
             response: "Full answer\nwith all details".into(),
-        },
+        }),
     );
-    child.delegation_mut().unwrap().color = Some(AgentColor::Purple);
     let encoded = serde_json::to_value(&child).unwrap();
     assert_eq!(encoded["delegation"]["color"], "purple");
     let restored: Session = serde_json::from_value(encoded).unwrap();
@@ -233,13 +237,7 @@ fn imported_results_never_become_active_continuations_or_interruption_targets() 
 #[test]
 fn unfinished_children_are_not_imported() {
     let mut parent = Session::new();
-    let mut child = child(
-        &parent,
-        RunOutcome::Completed {
-            response: String::new(),
-        },
-    );
-    child.delegation_mut().unwrap().outcome = None;
+    let child = child_with(&parent, None, None);
     let decoded: Session = serde_json::from_str(&serde_json::to_string(&child).unwrap()).unwrap();
     assert_eq!(decoded, child);
     assert!(!parent.import_child_result(&child));

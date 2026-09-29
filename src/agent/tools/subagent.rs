@@ -362,7 +362,7 @@ mod tests {
         };
         assert_eq!(metadata.spawn_tool_call_id, "provider-call-id");
         assert_eq!(metadata.assignment.text, "assignment @file");
-        assert!(metadata.outcome.is_none());
+        assert!(!metadata.is_settled());
         let original = receipt.clone();
         f.release.notify_one();
         loop {
@@ -513,7 +513,8 @@ mod tests {
                         .session
                         .delegation()
                         .unwrap()
-                        .outcome
+                        .outcome()
+                        .cloned()
                         .is_none()
                 );
             } else {
@@ -600,7 +601,8 @@ mod tests {
                 .session
                 .delegation()
                 .unwrap()
-                .outcome
+                .outcome()
+                .cloned()
                 .is_none()
         );
         release.notify_one();

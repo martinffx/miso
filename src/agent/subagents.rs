@@ -297,7 +297,7 @@ async fn coordinate<P, F, Fut>(
                 active.remove(&id);
                 if let Some(result) = result {
                     let outcome = match &result {
-                        Ok(session) => session.delegation().and_then(|metadata| metadata.outcome.clone()),
+                        Ok(session) => session.delegation().and_then(|metadata| metadata.outcome().cloned()),
                         Err(error) => Some(RunOutcome::Failed { error: error.to_string(), incomplete_response: String::new() }),
                     };
                     if let Some(outcome) = outcome { terminal.insert(id, outcome); }
@@ -338,18 +338,10 @@ async fn coordinate<P, F, Fut>(
                         continue;
                     }
                     let (definition_name, label) = (request.definition.clone(), request.label.clone());
-                    let session = Session::delegated(settings.call_settings.clone(), DelegationMetadata {
-                        delegating_session_id: config.delegating_session_id,
-                        spawn_tool_call_id: request.spawn_tool_call_id,
-                        definition: request.definition,
-                        color: definition.color,
-                        assignment: DelegatedAssignment {
+                    let session = Session::delegated(settings.call_settings.clone(), DelegationMetadata::new(config.delegating_session_id, request.spawn_tool_call_id, request.definition, definition.color, DelegatedAssignment {
                             provenance: AssignmentProvenance::DelegatingAssistant,
                             text: request.assignment,
-                        },
-                        label: request.label,
-                        outcome: None,
-                    });
+                        }, request.label));
                     let id = session.id();
                     let receipt = SpawnReceipt { child_session_id: id, definition: definition_name, label };
                     let parent = config.delegating_session_id;
@@ -388,7 +380,7 @@ async fn coordinate<P, F, Fut>(
                             let persisted = record.and_then(|record| {
                                 let metadata = record.session.delegation()?;
                                 (metadata.delegating_session_id == delegating_session_id)
-                                    .then(|| metadata.outcome.clone()).flatten()
+                                    .then(|| metadata.outcome().cloned()).flatten()
                             });
                             let outcome = persisted.map(StopStatus::Terminal).ok_or_else(unknown);
                             (id, reply, outcome)
@@ -459,10 +451,10 @@ where
     };
     let id = receipt.child_session_id;
     if reply.send(Ok(receipt)).is_err() {
-        if let Some(metadata) = session.delegation_mut() {
-            metadata.outcome = Some(crate::agent::types::RunOutcome::Cancelled {
-                incomplete_response: String::new(),
-            });
+        if let Err(error) = session.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
+            incomplete_response: String::new(),
+        }) {
+            return Some(Err(AgentError::Other(error.to_string())));
         }
         return Some(
             tokio::task::spawn_blocking(move || {

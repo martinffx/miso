@@ -87,8 +87,80 @@ pub struct DelegationMetadata {
     pub color: Option<AgentColor>,
     pub assignment: DelegatedAssignment,
     pub label: String,
-    /// None means the run has not reached a terminal outcome.
-    pub outcome: Option<RunOutcome>,
+    /// `None` until the run reaches a terminal outcome; written only by
+    /// [`DelegationMetadata::settle`], which is forward-only.
+    outcome: Option<RunOutcome>,
+}
+
+/// The child run had already reached a terminal outcome.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("delegated run is already settled")]
+pub(crate) struct AlreadySettled;
+
+/// Why [`Session::settle_delegation`] refused a terminal outcome.
+///
+/// [`Session::settle_delegation`]: super::Session::settle_delegation
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SettleError {
+    #[error("session is not a delegated child")]
+    NotDelegated,
+    #[error(transparent)]
+    AlreadySettled(#[from] AlreadySettled),
+}
+
+impl DelegationMetadata {
+    /// Metadata for a freshly assigned child run: not yet settled.
+    pub(crate) fn new(
+        delegating_session_id: Uuid,
+        spawn_tool_call_id: String,
+        definition: String,
+        color: Option<AgentColor>,
+        assignment: DelegatedAssignment,
+        label: String,
+    ) -> Self {
+        Self {
+            delegating_session_id,
+            spawn_tool_call_id,
+            definition,
+            color,
+            assignment,
+            label,
+            outcome: None,
+        }
+    }
+
+    /// The terminal outcome, or `None` while the run is still in progress.
+    pub fn outcome(&self) -> Option<&RunOutcome> {
+        self.outcome.as_ref()
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.outcome.is_some()
+    }
+
+    /// The single forward-only lifecycle transition: in progress -> settled.
+    /// A settled run keeps its first outcome.
+    pub(crate) fn settle(&mut self, outcome: RunOutcome) -> Result<(), AlreadySettled> {
+        if self.outcome.is_some() {
+            return Err(AlreadySettled);
+        }
+        self.outcome = Some(outcome);
+        Ok(())
+    }
+
+    /// Test fixture: metadata for a run that already reached `outcome`.
+    #[cfg(test)]
+    pub(crate) fn settled(self, outcome: RunOutcome) -> Self {
+        self.with_outcome(Some(outcome))
+    }
+
+    /// Test fixture: metadata with `outcome` forced, including back to in
+    /// progress (a stale snapshot of the same child).
+    #[cfg(test)]
+    pub(crate) fn with_outcome(mut self, outcome: Option<RunOutcome>) -> Self {
+        self.outcome = outcome;
+        self
+    }
 }
 
 /// Execution outcome, independent of whether the assignment was solved.

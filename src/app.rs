@@ -431,7 +431,7 @@ mod tests {
                 }
                 if let AgentEvent::SessionEvent { session_id, event, .. } = event
                     && let AgentEvent::SessionSnapshot(session) = *event {
-                    if session_id != root_id && session.delegation().is_some_and(|d| d.outcome.is_some()) {
+                    if session_id != root_id && session.delegation().is_some_and(|d| d.is_settled()) {
                         completed_children.insert(session_id);
                     }
                     if session_id == root_id {

@@ -779,18 +779,17 @@ fn delegated_session(parent: Uuid) -> Session {
     use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
     Session::delegated(
         Default::default(),
-        DelegationMetadata {
-            delegating_session_id: parent,
-            spawn_tool_call_id: "spawn-1".into(),
-            definition: "general".into(),
-            color: None,
-            assignment: DelegatedAssignment {
+        DelegationMetadata::new(
+            parent,
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
                 provenance: AssignmentProvenance::DelegatingAssistant,
                 text: "Inspect the code".into(),
             },
-            label: "Inspection".into(),
-            outcome: None,
-        },
+            "Inspection".into(),
+        ),
     )
 }
 

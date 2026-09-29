@@ -74,7 +74,7 @@ pub(crate) fn render_session_content(
             "Assignment from agent {} ({})\n{}",
             delegation.delegating_session_id, delegation.label, delegation.assignment.text
         );
-        if let Some(crate::agent::types::RunOutcome::Failed { error, .. }) = &delegation.outcome {
+        if let Some(crate::agent::types::RunOutcome::Failed { error, .. }) = delegation.outcome() {
             text.push_str(&format!("\nRun failed: {error}"));
         }
         let lines = render_blocks_to_lines(

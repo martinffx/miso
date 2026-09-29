@@ -257,7 +257,7 @@ fn delegated_child_session_round_trips() {
     // A terminal outcome: this is the shape the parent's `import_child_result`
     // reads to build a `DelegatedResultTurn`.
     assert!(matches!(
-        &delegation.outcome,
+        delegation.outcome(),
         Some(RunOutcome::Completed { response })
             if response == "Investigation complete: no issues found"
     ));

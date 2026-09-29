@@ -11,6 +11,7 @@ mod tool_item;
 mod user_turn;
 
 pub(crate) use delegation::SessionKind;
+pub(crate) use delegation::SettleError;
 pub use delegation::{
     AgentColor, AssignmentProvenance, DelegatedAssignment, DelegatedResultTurn, DelegationMetadata,
     ResultAttribution, ResultDeliveryState, RunOutcome,
@@ -191,10 +192,12 @@ impl Session {
         }
     }
 
-    pub fn delegation_mut(&mut self) -> Option<&mut DelegationMetadata> {
+    /// Record the terminal outcome of a delegated child run. Forward-only: a
+    /// settled child keeps its first outcome, and a root has none to settle.
+    pub(crate) fn settle_delegation(&mut self, outcome: RunOutcome) -> Result<(), SettleError> {
         match &mut self.delegation {
-            SessionKind::Root => None,
-            SessionKind::Delegated(metadata) => Some(metadata),
+            SessionKind::Root => Err(SettleError::NotDelegated),
+            SessionKind::Delegated(metadata) => Ok(metadata.settle(outcome)?),
         }
     }
 
@@ -203,7 +206,7 @@ impl Session {
         let Some(delegation) = child.delegation() else {
             return false;
         };
-        let Some(outcome) = &delegation.outcome else {
+        let Some(outcome) = delegation.outcome() else {
             return false;
         };
         if delegation.delegating_session_id != self.id || self.turns.iter().any(|turn| {

@@ -89,18 +89,18 @@ fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session {
 
     Session::delegated(
         Default::default(),
-        DelegationMetadata {
-            delegating_session_id: parent,
-            spawn_tool_call_id: "receipt-unchanged".into(),
-            definition: "general".into(),
-            color: None,
-            label: "Inspector".into(),
-            assignment: DelegatedAssignment {
+        DelegationMetadata::new(
+            parent,
+            "receipt-unchanged".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
                 provenance: AssignmentProvenance::DelegatingAssistant,
                 text: "inspect".into(),
             },
-            outcome: Some(outcome),
-        },
+            "Inspector".into(),
+        )
+        .settled(outcome),
     )
 }
 
@@ -785,7 +785,8 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 .session
                 .delegation()
                 .unwrap()
-                .outcome
+                .outcome()
+                .cloned()
                 .is_none()
         );
         let command = match action {
@@ -834,7 +835,8 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                     .session
                     .delegation()
                     .unwrap()
-                    .outcome,
+                    .outcome()
+                    .cloned(),
                 Some(RunOutcome::Cancelled { .. })
             ),
             "{action}"
@@ -1457,7 +1459,8 @@ async fn new_session_signals_drains_persists_then_drains_children() {
                 .record(child)
                 .delegation()
                 .unwrap()
-                .outcome
+                .outcome()
+                .cloned()
                 .is_none(),
             "child settled before the root's persist ({case})"
         );
@@ -1501,7 +1504,12 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         );
         assert!(
             matches!(
-                harness.record(child).delegation().unwrap().outcome,
+                harness
+                    .record(child)
+                    .delegation()
+                    .unwrap()
+                    .outcome()
+                    .cloned(),
                 Some(RunOutcome::Cancelled { .. })
             ),
             "{case}"

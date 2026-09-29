@@ -376,7 +376,7 @@ pub(crate) async fn child_task<P: Provider>(
 ) -> Result<Session, AgentError> {
     if session
         .delegation()
-        .is_none_or(|metadata| metadata.outcome.is_some())
+        .is_none_or(|metadata| metadata.is_settled())
         || !session.turns().is_empty()
     {
         return Err(AgentError::Config(
@@ -1221,9 +1221,9 @@ async fn run_agent_loop<P: Provider>(
             response,
         );
         session.interrupt_assistant_turn();
-        if let Some(metadata) = session.delegation_mut() {
-            metadata.outcome = Some(outcome);
-        }
+        session
+            .settle_delegation(outcome)
+            .map_err(|error| AgentError::Other(error.to_string()))?;
         persist_required(&mut session_runtime, session, &event_tx).await?;
         let _ = send_snapshot(&event_tx, session).await;
         return Ok(());
@@ -2826,7 +2826,7 @@ fn has_user_turn_provider_start(session: &Session) -> bool {
 fn fresh_child_assignment(session: &Session) -> bool {
     session
         .delegation()
-        .is_some_and(|metadata| metadata.outcome.is_none())
+        .is_some_and(|metadata| !metadata.is_settled())
         && session.turns().is_empty()
 }
 

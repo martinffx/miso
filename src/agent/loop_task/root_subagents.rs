@@ -262,7 +262,7 @@ pub(super) async fn forward_child_event(
         let _ = send_snapshot(events, parent).await;
         wake = child.delegation().is_some_and(|metadata| {
             matches!(
-                metadata.outcome,
+                metadata.outcome().cloned(),
                 Some(
                     crate::agent::types::RunOutcome::Completed { .. }
                         | crate::agent::types::RunOutcome::Failed { .. }

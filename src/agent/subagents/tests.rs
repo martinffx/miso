@@ -90,7 +90,8 @@ async fn concurrent_launches_reserve_four_slots_and_reject_fifth() {
                 .session
                 .delegation()
                 .unwrap()
-                .outcome
+                .outcome()
+                .cloned()
                 .is_none()
         );
     }
@@ -103,7 +104,8 @@ async fn concurrent_launches_reserve_four_slots_and_reject_fifth() {
                 .session
                 .delegation()
                 .unwrap()
-                .outcome,
+                .outcome()
+                .cloned(),
             Some(RunOutcome::Cancelled { .. })
         ));
     }
@@ -179,7 +181,8 @@ async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
             .session
             .delegation()
             .unwrap()
-            .outcome
+            .outcome()
+            .cloned()
             .is_some()
     );
     let b = handle.spawn(request(), context()).await.unwrap();
@@ -333,7 +336,8 @@ async fn root_owner_drop_closes_cloned_handles_and_drains_children() {
             .session
             .delegation()
             .unwrap()
-            .outcome
+            .outcome()
+            .cloned()
             .is_some()
     );
     assert!(handle.spawn(request(), context()).await.is_err());
@@ -434,7 +438,7 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
         {
             assert_eq!(child_session_id, first.child_session_id);
             assert!(
-                matches!(result.unwrap().delegation().unwrap().outcome, Some(RunOutcome::Completed { ref response }) if response == "done")
+                matches!(result.unwrap().delegation().unwrap().outcome().cloned(), Some(RunOutcome::Completed { ref response }) if response == "done")
             );
             break;
         }
@@ -510,7 +514,7 @@ async fn rapid_child_deltas_coalesce_into_fewer_snapshots_but_deliver_the_final_
                 ..
             } => {
                 assert_eq!(child_session_id, receipt.child_session_id);
-                let outcome = result.unwrap().delegation().unwrap().outcome.clone();
+                let outcome = result.unwrap().delegation().unwrap().outcome().cloned();
                 if let Some(RunOutcome::Completed { response }) = outcome {
                     last_response = response;
                 }
@@ -561,7 +565,8 @@ async fn terminal_stop_survives_coordinator_recreation_without_accepting_foreign
                 .session
                 .delegation()
                 .unwrap()
-                .outcome
+                .outcome()
+                .cloned()
                 .clone()
                 .unwrap()
         )

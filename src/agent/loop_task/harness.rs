@@ -177,18 +177,17 @@ impl LoopHarness {
         let parent = uuid::Uuid::new_v4();
         let session = Session::delegated_from(
             session,
-            DelegationMetadata {
-                delegating_session_id: parent,
-                spawn_tool_call_id: "spawn-1".into(),
-                definition: "general".into(),
-                color: None,
-                assignment: DelegatedAssignment {
+            DelegationMetadata::new(
+                parent,
+                "spawn-1".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
                     provenance: AssignmentProvenance::DelegatingAssistant,
                     text: assignment.into(),
                 },
-                label: "inspection".into(),
-                outcome: None,
-            },
+                "inspection".into(),
+            ),
         );
         let id = session.id();
         runtime.persist(&session).unwrap();

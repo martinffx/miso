@@ -30,18 +30,17 @@ fn child_session(session: &mut Session) -> uuid::Uuid {
     let parent = uuid::Uuid::new_v4();
     *session = Session::delegated_from(
         std::mem::take(session),
-        DelegationMetadata {
-            delegating_session_id: parent,
-            spawn_tool_call_id: "spawn-1".into(),
-            definition: "general".into(),
-            color: None,
-            assignment: DelegatedAssignment {
+        DelegationMetadata::new(
+            parent,
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
                 provenance: AssignmentProvenance::DelegatingAssistant,
                 text: "Inspect literal @secret.txt".into(),
             },
-            label: "inspection".into(),
-            outcome: None,
-        },
+            "inspection".into(),
+        ),
     );
     parent
 }
@@ -129,7 +128,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
         .unwrap();
         drain.await.unwrap();
         assert_eq!(
-            final_session.delegation().unwrap().outcome.as_ref(),
+            final_session.delegation().unwrap().outcome(),
             Some(&expected)
         );
         assert_eq!(
@@ -139,7 +138,8 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
                 .session
                 .delegation()
                 .unwrap()
-                .outcome
+                .outcome()
+                .cloned()
                 .as_ref(),
             Some(&expected)
         );
@@ -266,7 +266,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
     let session = task.await.unwrap().unwrap();
     assert!(approved);
     assert!(matches!(
-        session.delegation().unwrap().outcome,
+        session.delegation().unwrap().outcome().cloned(),
         Some(RunOutcome::Completed { .. })
     ));
     assert_eq!(
@@ -368,7 +368,8 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
             .session
             .delegation()
             .unwrap()
-            .outcome
+            .outcome()
+            .cloned()
             .is_none()
     );
     release.notify_one();
@@ -379,7 +380,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         .unwrap();
     drain.await.unwrap();
     assert_eq!(
-        session.delegation().unwrap().outcome,
+        session.delegation().unwrap().outcome().cloned(),
         Some(RunOutcome::Cancelled {
             incomplete_response: "working".into()
         })
@@ -459,7 +460,7 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
             .unwrap();
         drain.await.unwrap();
         assert_eq!(
-            final_session.delegation().unwrap().outcome,
+            final_session.delegation().unwrap().outcome().cloned(),
             Some(RunOutcome::Cancelled {
                 incomplete_response: if startup { "" } else { "partial" }.into()
             })
@@ -476,9 +477,11 @@ async fn recovered_child_cannot_restart() {
     );
     let (runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
     child_session(&mut session);
-    session.delegation_mut().unwrap().outcome = Some(RunOutcome::Interrupted {
-        incomplete_response: "old".into(),
-    });
+    session
+        .settle_delegation(RunOutcome::Interrupted {
+            incomplete_response: "old".into(),
+        })
+        .unwrap();
     let (_commands, rx) = mpsc::unbounded_channel();
     let (tx, _events) = mpsc::channel(64);
     let prompts = Arc::new(Mutex::new(Vec::new()));
@@ -554,7 +557,10 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
         error: "provider protocol error: provider tool call limit exceeded".into(),
         incomplete_response: "working".into(),
     });
-    assert_eq!(final_session.delegation().unwrap().outcome, expected);
+    assert_eq!(
+        final_session.delegation().unwrap().outcome().cloned(),
+        expected
+    );
     assert_eq!(
         store
             .read_child(parent, id)
@@ -562,7 +568,8 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
             .session
             .delegation()
             .unwrap()
-            .outcome,
+            .outcome()
+            .cloned(),
         expected
     );
     assert_eq!(prompts.lock().unwrap().len(), 1);
@@ -649,15 +656,19 @@ async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
         .record(harness.id)
         .delegation()
         .unwrap()
-        .outcome
+        .outcome()
+        .cloned()
         .clone();
-    assert_eq!(final_session.delegation().unwrap().outcome, record_outcome);
+    assert_eq!(
+        final_session.delegation().unwrap().outcome().cloned(),
+        record_outcome
+    );
 
-    let Some(RunOutcome::Failed { error, .. }) = &final_session.delegation().unwrap().outcome
+    let Some(RunOutcome::Failed { error, .. }) = final_session.delegation().unwrap().outcome()
     else {
         panic!(
             "expected a Failed outcome, got {:?}",
-            final_session.delegation().unwrap().outcome
+            final_session.delegation().unwrap().outcome().cloned()
         );
     };
     assert!(

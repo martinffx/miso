@@ -69,18 +69,17 @@ fn delegated(session: Session, parent: Uuid) -> Session {
     use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
     Session::delegated_from(
         session,
-        DelegationMetadata {
-            delegating_session_id: parent,
-            spawn_tool_call_id: "spawn-1".into(),
-            definition: "general".into(),
-            color: None,
-            assignment: DelegatedAssignment {
+        DelegationMetadata::new(
+            parent,
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
                 provenance: AssignmentProvenance::DelegatingAssistant,
                 text: "Inspect the code".into(),
             },
-            label: "Inspection".into(),
-            outcome: None,
-        },
+            "Inspection".into(),
+        ),
     )
 }
 
@@ -128,9 +127,12 @@ fn child_recovery_preserves_history_and_terminal_outcomes_without_restarting() {
         delegated(finalized_session("finished"), root.id()),
         Utc::now(),
     );
-    terminal.session.delegation_mut().unwrap().outcome = Some(RunOutcome::Completed {
-        response: "done".into(),
-    });
+    terminal
+        .session
+        .settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+        .unwrap();
     for record in [&root, &unfinished, &terminal] {
         store.write(record).unwrap();
     }
@@ -138,7 +140,7 @@ fn child_recovery_preserves_history_and_terminal_outcomes_without_restarting() {
         SessionRuntime::start(store.clone(), StartupSessionMode::Resume(root.id())).unwrap();
     let recovered = store.read_child(root.id(), unfinished.id()).unwrap();
     assert!(matches!(
-        recovered.session.delegation().unwrap().outcome,
+        recovered.session.delegation().unwrap().outcome().cloned(),
         Some(RunOutcome::Interrupted { .. })
     ));
     assert_eq!(recovered.session.turns()[..2], committed_turns);
@@ -190,7 +192,7 @@ fn fresh_child_checkpoint_needs_no_human_turn_and_lookup_is_parent_scoped() {
     let recovered = runtime.recover_children(parent).unwrap();
     assert_eq!(recovered.len(), 1);
     assert!(recovered[0].session.turns().is_empty());
-    assert!(recovered[0].session.delegation().unwrap().outcome.is_some());
+    assert!(recovered[0].session.delegation().unwrap().is_settled());
     assert_eq!(store.read_child(other_parent, other.id()).unwrap(), other);
     assert_eq!(
         recovered[0].session.delegation().unwrap().assignment,
@@ -218,10 +220,12 @@ fn child_checkpoint_keeps_terminal_response_and_discards_uncommitted_streaming_t
             .is_empty()
     );
     child.interrupt_assistant_turn();
-    child.delegation_mut().unwrap().outcome = Some(RunOutcome::Failed {
-        error: "connection lost".into(),
-        incomplete_response: "uncommitted".into(),
-    });
+    child
+        .settle_delegation(RunOutcome::Failed {
+            error: "connection lost".into(),
+            incomplete_response: "uncommitted".into(),
+        })
+        .unwrap();
     runtime.persist(&child).unwrap();
     assert_eq!(store.read_child(parent, child.id()).unwrap().session, child);
     assert_eq!(runtime.recover_children(parent).unwrap()[0].session, child);
@@ -233,9 +237,12 @@ fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
     let store = SessionStore::new(temp.path().to_path_buf(), project());
     let parent = record_for(finalized_session("launch"), Utc::now());
     let mut child = record_for(delegated(Session::new(), parent.id()), Utc::now());
-    child.session.delegation_mut().unwrap().outcome = Some(RunOutcome::Completed {
-        response: "child answer".into(),
-    });
+    child
+        .session
+        .settle_delegation(RunOutcome::Completed {
+            response: "child answer".into(),
+        })
+        .unwrap();
     store.write(&parent).unwrap();
     store.write(&child).unwrap();
     for _ in 0..2 {
@@ -294,7 +301,8 @@ fn resume_tolerates_a_corrupt_sibling_session_file() {
             .session
             .delegation()
             .unwrap()
-            .outcome
+            .outcome()
+            .cloned()
             .is_some()
     );
 
@@ -329,7 +337,7 @@ fn child_terminal_outcomes_survive_repeated_recovery_unchanged() {
             delegated(finalized_session("assignment"), parent),
             Utc::now(),
         );
-        child.session.delegation_mut().unwrap().outcome = Some(outcome);
+        child.session.settle_delegation(outcome).unwrap();
         store.write(&child).unwrap();
         let bytes = std::fs::read(store.child_session_path(parent, child.id())).unwrap();
         runtime.recover_children(parent).unwrap();
