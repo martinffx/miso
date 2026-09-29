@@ -172,22 +172,25 @@ impl LoopHarness {
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, mut session) =
+        let (mut runtime, session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
         let parent = uuid::Uuid::new_v4();
-        let id = session.id();
-        session.set_delegation(Box::new(DelegationMetadata {
-            delegating_session_id: parent,
-            spawn_tool_call_id: "spawn-1".into(),
-            definition: "general".into(),
-            color: None,
-            assignment: DelegatedAssignment {
-                provenance: AssignmentProvenance::DelegatingAssistant,
-                text: assignment.into(),
+        let session = Session::delegated_from(
+            session,
+            DelegationMetadata {
+                delegating_session_id: parent,
+                spawn_tool_call_id: "spawn-1".into(),
+                definition: "general".into(),
+                color: None,
+                assignment: DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: assignment.into(),
+                },
+                label: "inspection".into(),
+                outcome: None,
             },
-            label: "inspection".into(),
-            outcome: None,
-        }));
+        );
+        let id = session.id();
         runtime.persist(&session).unwrap();
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();

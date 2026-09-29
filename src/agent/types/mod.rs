@@ -165,16 +165,23 @@ impl Session {
         &self.delegation
     }
 
-    /// Mutable counterpart to `kind()`, for the rare call site that needs to
-    /// update fields on a confirmed-delegated session's metadata in place.
-    pub(crate) fn kind_mut(&mut self) -> &mut SessionKind {
-        &mut self.delegation
+    /// A delegated child session, born `Delegated`: there is no way to turn an
+    /// existing session into a child afterwards.
+    pub(crate) fn delegated(settings: CallSettings, metadata: DelegationMetadata) -> Self {
+        Self {
+            delegation: SessionKind::Delegated(Box::new(metadata)),
+            settings,
+            ..Self::default()
+        }
     }
 
-    /// Constructs a delegated child session in one step, so callers never
-    /// need to reach into `delegation` directly to go from root to child.
-    pub(crate) fn set_delegation(&mut self, metadata: Box<DelegationMetadata>) {
-        self.delegation = SessionKind::Delegated(metadata);
+    /// Test fixture: a delegated session that keeps `base`'s id and history.
+    #[cfg(test)]
+    pub(crate) fn delegated_from(base: Session, metadata: DelegationMetadata) -> Self {
+        Self {
+            delegation: SessionKind::Delegated(Box::new(metadata)),
+            ..base
+        }
     }
 
     pub fn delegation(&self) -> Option<&DelegationMetadata> {

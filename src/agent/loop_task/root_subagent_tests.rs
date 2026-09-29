@@ -86,20 +86,22 @@ impl Provider for DeliveryProvider {
 
 fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session {
     use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
-    let mut child = Session::new();
-    child.set_delegation(Box::new(DelegationMetadata {
-        delegating_session_id: parent,
-        spawn_tool_call_id: "receipt-unchanged".into(),
-        definition: "general".into(),
-        color: None,
-        label: "Inspector".into(),
-        assignment: DelegatedAssignment {
-            provenance: AssignmentProvenance::DelegatingAssistant,
-            text: "inspect".into(),
+
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata {
+            delegating_session_id: parent,
+            spawn_tool_call_id: "receipt-unchanged".into(),
+            definition: "general".into(),
+            color: None,
+            label: "Inspector".into(),
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "inspect".into(),
+            },
+            outcome: Some(outcome),
         },
-        outcome: Some(outcome),
-    }));
-    child
+    )
 }
 
 async fn next_delivery_event(

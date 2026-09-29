@@ -28,18 +28,21 @@ impl Provider for Scripted {
 
 fn child_session(session: &mut Session) -> uuid::Uuid {
     let parent = uuid::Uuid::new_v4();
-    session.set_delegation(Box::new(DelegationMetadata {
-        delegating_session_id: parent,
-        spawn_tool_call_id: "spawn-1".into(),
-        definition: "general".into(),
-        color: None,
-        assignment: DelegatedAssignment {
-            provenance: AssignmentProvenance::DelegatingAssistant,
-            text: "Inspect literal @secret.txt".into(),
+    *session = Session::delegated_from(
+        std::mem::take(session),
+        DelegationMetadata {
+            delegating_session_id: parent,
+            spawn_tool_call_id: "spawn-1".into(),
+            definition: "general".into(),
+            color: None,
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect literal @secret.txt".into(),
+            },
+            label: "inspection".into(),
+            outcome: None,
         },
-        label: "inspection".into(),
-        outcome: None,
-    }));
+    );
     parent
 }
 

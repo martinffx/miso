@@ -782,19 +782,21 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
             },
         ),
     ] {
-        let mut child = Session::new();
-        child.set_delegation(Box::new(DelegationMetadata {
-            color: None,
-            delegating_session_id: root.id(),
-            spawn_tool_call_id: "spawn".into(),
-            definition: "general".into(),
-            label: label.into(),
-            assignment: DelegatedAssignment {
-                provenance: AssignmentProvenance::DelegatingAssistant,
-                text: "Inspect files".into(),
+        let mut child = Session::delegated(
+            Default::default(),
+            DelegationMetadata {
+                color: None,
+                delegating_session_id: root.id(),
+                spawn_tool_call_id: "spawn".into(),
+                definition: "general".into(),
+                label: label.into(),
+                assignment: DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "Inspect files".into(),
+                },
+                outcome: Some(outcome),
             },
-            outcome: Some(outcome),
-        }));
+        );
         child
             .turns
             .push(assistant_turn(&transcript, TurnStatus::Finalized));
@@ -986,20 +988,21 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
 }
 
 fn viewport_child(root: &Session, name: &str) -> Session {
-    let mut child = Session::new();
-    child.set_delegation(Box::new(crate::agent::types::DelegationMetadata {
-        color: Some(crate::agent::types::AgentColor::Purple),
-        delegating_session_id: root.id(),
-        spawn_tool_call_id: "spawn".into(),
-        definition: name.into(),
-        label: "Reviewing Authentication".into(),
-        assignment: crate::agent::types::DelegatedAssignment {
-            provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
-            text: "Assignment banner must not appear".into(),
+    Session::delegated(
+        Default::default(),
+        crate::agent::types::DelegationMetadata {
+            color: Some(crate::agent::types::AgentColor::Purple),
+            delegating_session_id: root.id(),
+            spawn_tool_call_id: "spawn".into(),
+            definition: name.into(),
+            label: "Reviewing Authentication".into(),
+            assignment: crate::agent::types::DelegatedAssignment {
+                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                text: "Assignment banner must not appear".into(),
+            },
+            outcome: None,
         },
-        outcome: None,
-    }));
-    child
+    )
 }
 
 #[test]
@@ -1466,19 +1469,21 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     .unwrap();
     let root = Session::new();
     model.apply_session_snapshot(root.clone());
-    let mut child = Session::new();
-    child.set_delegation(Box::new(crate::agent::types::DelegationMetadata {
-        color: None,
-        delegating_session_id: root.id(),
-        spawn_tool_call_id: "spawn".into(),
-        definition: "Reviewer".into(),
-        label: "Reviewing Authentication".into(),
-        assignment: crate::agent::types::DelegatedAssignment {
-            provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
-            text: "Assignment banner must not appear".into(),
+    let mut child = Session::delegated(
+        Default::default(),
+        crate::agent::types::DelegationMetadata {
+            color: None,
+            delegating_session_id: root.id(),
+            spawn_tool_call_id: "spawn".into(),
+            definition: "Reviewer".into(),
+            label: "Reviewing Authentication".into(),
+            assignment: crate::agent::types::DelegatedAssignment {
+                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                text: "Assignment banner must not appear".into(),
+            },
+            outcome: None,
         },
-        outcome: None,
-    }));
+    );
     child.turns.push(assistant_turn(
         "Old line\nRead auth.rs\nRead session.rs\nChecking expiry",
         TurnStatus::Streaming,
@@ -1531,19 +1536,21 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     });
     let mut root = Session::new();
     let root_id = harness.root(root.clone());
-    let mut child = Session::new();
-    child.set_delegation(Box::new(crate::agent::types::DelegationMetadata {
-        color: None,
-        delegating_session_id: root.id(),
-        spawn_tool_call_id: "spawn".into(),
-        definition: "general".into(),
-        label: "Inspect".into(),
-        assignment: crate::agent::types::DelegatedAssignment {
-            provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
-            text: "Child assignment".into(),
+    let mut child = Session::delegated(
+        Default::default(),
+        crate::agent::types::DelegationMetadata {
+            color: None,
+            delegating_session_id: root.id(),
+            spawn_tool_call_id: "spawn".into(),
+            definition: "general".into(),
+            label: "Inspect".into(),
+            assignment: crate::agent::types::DelegatedAssignment {
+                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                text: "Child assignment".into(),
+            },
+            outcome: None,
         },
-        outcome: None,
-    }));
+    );
     child
         .turns
         .push(assistant_turn("Child only", TurnStatus::Finalized));

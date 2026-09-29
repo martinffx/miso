@@ -265,22 +265,24 @@ fn delegated_assignment_and_imported_failure_show_their_origin() {
         AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
     };
     let mut root = Session::new();
-    let mut child = Session::new();
-    child.set_delegation(Box::new(DelegationMetadata {
-        color: None,
-        delegating_session_id: root.id(),
-        spawn_tool_call_id: "spawn".into(),
-        definition: "general".into(),
-        label: "Research".into(),
-        assignment: DelegatedAssignment {
-            provenance: AssignmentProvenance::DelegatingAssistant,
-            text: "Find facts".into(),
+    let child = Session::delegated(
+        Default::default(),
+        DelegationMetadata {
+            color: None,
+            delegating_session_id: root.id(),
+            spawn_tool_call_id: "spawn".into(),
+            definition: "general".into(),
+            label: "Research".into(),
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Find facts".into(),
+            },
+            outcome: Some(RunOutcome::Failed {
+                error: "provider unavailable".into(),
+                incomplete_response: "partial findings".into(),
+            }),
         },
-        outcome: Some(RunOutcome::Failed {
-            error: "provider unavailable".into(),
-            incomplete_response: "partial findings".into(),
-        }),
-    }));
+    );
     let child_text = render_session_lines(&child)
         .lines
         .iter()

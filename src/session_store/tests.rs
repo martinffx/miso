@@ -777,20 +777,21 @@ fn latest_fails_on_invalid_records_and_filename_mismatches() {
 
 fn delegated_session(parent: Uuid) -> Session {
     use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
-    let mut session = Session::default();
-    session.set_delegation(Box::new(DelegationMetadata {
-        delegating_session_id: parent,
-        spawn_tool_call_id: "spawn-1".into(),
-        definition: "general".into(),
-        color: None,
-        assignment: DelegatedAssignment {
-            provenance: AssignmentProvenance::DelegatingAssistant,
-            text: "Inspect the code".into(),
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata {
+            delegating_session_id: parent,
+            spawn_tool_call_id: "spawn-1".into(),
+            definition: "general".into(),
+            color: None,
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect the code".into(),
+            },
+            label: "Inspection".into(),
+            outcome: None,
         },
-        label: "Inspection".into(),
-        outcome: None,
-    }));
-    session
+    )
 }
 
 #[test]

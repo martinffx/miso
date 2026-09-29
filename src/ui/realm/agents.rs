@@ -812,20 +812,21 @@ mod tests {
         definition: &str,
         outcome: Option<RunOutcome>,
     ) -> Session {
-        let mut child = Session::new();
-        child.set_delegation(Box::new(DelegationMetadata {
-            color: None,
-            delegating_session_id: root.id(),
-            spawn_tool_call_id: "spawn".into(),
-            definition: definition.into(),
-            label: format!("{definition} label"),
-            assignment: DelegatedAssignment {
-                provenance: AssignmentProvenance::DelegatingAssistant,
-                text: "assignment".into(),
+        Session::delegated(
+            Default::default(),
+            DelegationMetadata {
+                color: None,
+                delegating_session_id: root.id(),
+                spawn_tool_call_id: "spawn".into(),
+                definition: definition.into(),
+                label: format!("{definition} label"),
+                assignment: DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "assignment".into(),
+                },
+                outcome,
             },
-            outcome,
-        }));
-        child
+        )
     }
 
     /// A clone of `session` with its delegation outcome replaced, keeping
@@ -833,14 +834,12 @@ mod tests {
     /// same child actually arrives in (never a fresh, differently-id'd
     /// `Session`).
     fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
-        let mut clone = session.clone();
         let mut metadata = session
             .delegation()
             .expect("session under test is always delegated")
             .clone();
         metadata.outcome = outcome;
-        clone.set_delegation(Box::new(metadata));
-        clone
+        Session::delegated_from(session.clone(), metadata)
     }
 
     fn assistant_turn_with_tool(item_id: uuid::Uuid, status: ToolItemStatus) -> Turn {

@@ -1,20 +1,21 @@
 use super::*;
 
 fn child(parent: &Session, outcome: RunOutcome) -> Session {
-    let mut child = Session::new();
-    child.set_delegation(Box::new(DelegationMetadata {
-        delegating_session_id: parent.id(),
-        spawn_tool_call_id: "spawn-1".into(),
-        definition: "general".into(),
-        color: None,
-        assignment: DelegatedAssignment {
-            provenance: AssignmentProvenance::DelegatingAssistant,
-            text: "Inspect the code".into(),
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata {
+            delegating_session_id: parent.id(),
+            spawn_tool_call_id: "spawn-1".into(),
+            definition: "general".into(),
+            color: None,
+            assignment: DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect the code".into(),
+            },
+            label: "Inspection".into(),
+            outcome: Some(outcome),
         },
-        label: "Inspection".into(),
-        outcome: Some(outcome),
-    }));
-    child
+    )
 }
 
 #[test]

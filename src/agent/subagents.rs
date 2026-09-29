@@ -3,7 +3,7 @@ use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
-    Session, SessionKind,
+    Session,
 };
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
@@ -337,9 +337,8 @@ async fn coordinate<P, F, Fut>(
                         let _ = reply.send(Err(AgentError::Config("child model must not be empty".into())));
                         continue;
                     }
-                    let mut session = Session::with_settings(settings.call_settings.clone());
-                    let id = session.id();
-                    session.set_delegation(Box::new(DelegationMetadata {
+                    let (definition_name, label) = (request.definition.clone(), request.label.clone());
+                    let session = Session::delegated(settings.call_settings.clone(), DelegationMetadata {
                         delegating_session_id: config.delegating_session_id,
                         spawn_tool_call_id: request.spawn_tool_call_id,
                         definition: request.definition,
@@ -350,7 +349,10 @@ async fn coordinate<P, F, Fut>(
                         },
                         label: request.label,
                         outcome: None,
-                    }));
+                    });
+                    let id = session.id();
+                    let receipt = SpawnReceipt { child_session_id: id, definition: definition_name, label };
+                    let parent = config.delegating_session_id;
                     let (command_tx, command_rx) = mpsc::unbounded_channel();
                     // Registration is the reservation: startup and cleanup both count.
                     active.insert(id, command_tx);
@@ -362,7 +364,7 @@ async fn coordinate<P, F, Fut>(
                     tasks.spawn(async move {
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
-                            session, settings, store, resolve, command_rx, reply,
+                            session, receipt, parent, settings, store, resolve, command_rx, reply,
                             events, limits, admission,
                         )).catch_unwind().await;
                         (id, result.unwrap_or_else(|_| Some(Err(AgentError::Other("child task panicked".into())))))
@@ -411,6 +413,8 @@ async fn coordinate<P, F, Fut>(
 #[allow(clippy::too_many_arguments)]
 async fn launch<P, F, Fut>(
     mut session: Session,
+    receipt: SpawnReceipt,
+    parent: uuid::Uuid,
     settings: crate::agent::definitions::ChildSettings,
     store: SessionStore,
     resolve: Arc<F>,
@@ -453,30 +457,12 @@ where
             return None;
         }
     };
-    let (parent, definition, label) = match session.kind() {
-        SessionKind::Delegated(metadata) => (
-            metadata.delegating_session_id,
-            metadata.definition.clone(),
-            metadata.label.clone(),
-        ),
-        SessionKind::Root => unreachable!("coordinator only spawns delegated child sessions"),
-    };
-    let id = session.id();
-    if reply
-        .send(Ok(SpawnReceipt {
-            child_session_id: id,
-            definition,
-            label,
-        }))
-        .is_err()
-    {
-        match session.kind_mut() {
-            SessionKind::Delegated(metadata) => {
-                metadata.outcome = Some(crate::agent::types::RunOutcome::Cancelled {
-                    incomplete_response: String::new(),
-                });
-            }
-            SessionKind::Root => unreachable!("coordinator only spawns delegated child sessions"),
+    let id = receipt.child_session_id;
+    if reply.send(Ok(receipt)).is_err() {
+        if let Some(metadata) = session.delegation_mut() {
+            metadata.outcome = Some(crate::agent::types::RunOutcome::Cancelled {
+                incomplete_response: String::new(),
+            });
         }
         return Some(
             tokio::task::spawn_blocking(move || {
