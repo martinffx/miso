@@ -765,7 +765,7 @@ impl Session {
         input: impl Into<String>,
         status: ToolItemStatus,
     ) -> Result<ItemId, AssistantTurnUpdateError> {
-        let lifecycle = ToolItemLifecycle::parse(status, None)
+        let lifecycle = ToolItemLifecycle::parse(status, None, None, None, false)
             .map_err(|_| AssistantTurnUpdateError::InvalidToolCall)?;
         let assistant = self
             .streaming_assistant_turn_mut()
@@ -773,8 +773,6 @@ impl Session {
         let id = Uuid::new_v4();
         assistant.items.push(Item::Tool(ToolItem {
             format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
             id,
             source_sha256: None,
             origin: ToolItemOrigin::Legacy,
@@ -808,13 +806,11 @@ impl Session {
         let id = Uuid::new_v4();
         assistant.items.push(Item::Tool(ToolItem {
             format: crate::agent::types::ToolRecordFormat::V1,
-            canonical_arguments: None,
-            approval: None,
             id,
             source_sha256: None,
             origin: ToolItemOrigin::provider(provider_item_id, call_id),
             name: name.into(),
-            lifecycle: ToolItemLifecycle::Pending,
+            lifecycle: ToolItemLifecycle::pending(),
             input: input.into(),
         }));
         Ok(id)
@@ -825,28 +821,7 @@ impl Session {
         tool_item_id: ItemId,
     ) -> Result<(), ToolItemUpdateError> {
         let tool = self.provider_tool_item_mut(tool_item_id)?;
-        match tool.status() {
-            ToolItemStatus::Pending | ToolItemStatus::Approved => {}
-            ToolItemStatus::AwaitingApproval => {
-                return Err(ToolItemUpdateError::InvalidToolStatus);
-            }
-            ToolItemStatus::Running => return Err(ToolItemUpdateError::RunningToolItem),
-            ToolItemStatus::Completed
-            | ToolItemStatus::Failed
-            | ToolItemStatus::Cancelled
-            | ToolItemStatus::Denied
-            | ToolItemStatus::Interrupted => {
-                return Err(ToolItemUpdateError::TerminalToolItem);
-            }
-        }
-        if tool.approval.is_some() {
-            if tool.status() != ToolItemStatus::Approved {
-                return Err(ToolItemUpdateError::InvalidToolStatus);
-            }
-        } else if tool.status() != ToolItemStatus::Pending {
-            return Err(ToolItemUpdateError::InvalidToolStatus);
-        }
-        tool.lifecycle = ToolItemLifecycle::Running;
+        tool.lifecycle = tool.lifecycle.started()?;
         Ok(())
     }
 
@@ -856,23 +831,13 @@ impl Session {
         request: crate::tool::GateRequest,
     ) -> Result<(), ToolItemUpdateError> {
         let tool = self.provider_tool_item_mut(id)?;
-        if tool.status() != ToolItemStatus::Pending || tool.canonical_arguments.is_some() {
-            return Err(ToolItemUpdateError::InvalidToolStatus);
-        }
-        tool.canonical_arguments = Some(request.arguments);
-        tool.approval = request.approval;
-        if tool.approval.is_some() {
-            tool.lifecycle = ToolItemLifecycle::AwaitingApproval;
-        }
+        tool.lifecycle = tool.lifecycle.prepared(request)?;
         Ok(())
     }
 
     pub fn approve_provider_tool(&mut self, id: ItemId) -> Result<(), ToolItemUpdateError> {
         let tool = self.provider_tool_item_mut(id)?;
-        if tool.status() != ToolItemStatus::AwaitingApproval || tool.approval.is_none() {
-            return Err(ToolItemUpdateError::InvalidToolStatus);
-        }
-        tool.lifecycle = ToolItemLifecycle::Approved;
+        tool.lifecycle = tool.lifecycle.approved()?;
         Ok(())
     }
 
@@ -890,24 +855,22 @@ impl Session {
             ToolStatus::Completed | ToolStatus::Interrupted => {
                 tool.status() == ToolItemStatus::Running
             }
-            ToolStatus::Denied => {
-                tool.status() == ToolItemStatus::AwaitingApproval && tool.approval.is_some()
-            }
+            ToolStatus::Denied => tool.status() == ToolItemStatus::AwaitingApproval,
             ToolStatus::Cancelled => tool.status() != ToolItemStatus::Running,
             ToolStatus::Failed => true,
         };
         if !allowed {
             return Err(ToolItemUpdateError::InvalidToolStatus);
         }
-        let mut settled = tool.clone();
-        settled.source_sha256 = result
-            .output()
-            .and_then(|output| output.source_sha256.clone());
-        settled.lifecycle = result.into();
-        settled
-            .validate_approval_facts()
+        let lifecycle = tool
+            .lifecycle
+            .settled(result)
             .map_err(|_| ToolItemUpdateError::InvalidToolStatus)?;
-        *tool = settled;
+        tool.source_sha256 = lifecycle
+            .result()
+            .and_then(|result| result.output())
+            .and_then(|output| output.source_sha256.clone());
+        tool.lifecycle = lifecycle;
         Ok(())
     }
 
@@ -1004,7 +967,7 @@ impl Session {
             })
             .ok_or(ToolItemUpdateError::UnknownToolItem)?;
 
-        if tool.approval.is_some() {
+        if tool.approval().is_some() {
             return Err(ToolItemUpdateError::InvalidToolStatus);
         }
 
@@ -1021,8 +984,13 @@ impl Session {
             ToolItemStatus::Approved => return Err(ToolItemUpdateError::InvalidToolStatus),
         }
 
-        tool.lifecycle =
-            crate::tool::ToolResult::from_execution(Ok(message.content.into()), false).into();
+        tool.lifecycle = tool
+            .lifecycle
+            .settled(crate::tool::ToolResult::from_execution(
+                Ok(message.content.into()),
+                false,
+            ))
+            .map_err(|_| ToolItemUpdateError::InvalidToolStatus)?;
         Ok(())
     }
 
@@ -1293,7 +1261,6 @@ impl Session {
                     }
                     let mut call_ids = HashSet::new();
                     for tool in &user.tool_items {
-                        tool.validate_approval_facts()?;
                         // `tool.origin` (miso-0ff.22) already guarantees a
                         // `UserContext` item's `call_id` is set and
                         // non-empty; a user turn's tool items must all be
@@ -1307,10 +1274,8 @@ impl Session {
                         // single match on the settled variant is enough.
                         if !matches!(tool.name.as_str(), "read" | "skill")
                             || !matches!(
-                                tool.lifecycle,
-                                ToolItemLifecycle::Settled(
-                                    crate::tool::ToolResult::Completed { .. }
-                                )
+                                tool.result(),
+                                Some(crate::tool::ToolResult::Completed { .. })
                             )
                             || !tool.origin.is_user_context()
                         {
@@ -1378,7 +1343,6 @@ impl Session {
                         {
                             return Err(SessionValidationError::InvalidToolLifecycle);
                         }
-                        tool.validate_approval_facts()?;
                     }
                 }
                 Turn::DelegatedResult(_) => {}
@@ -1402,10 +1366,9 @@ impl Session {
 
 fn is_user_context_result(tool: &ToolItem) -> bool {
     matches!(tool.name.as_str(), "read" | "skill")
-        && tool.validate_approval_facts().is_ok()
         && matches!(
-            tool.lifecycle,
-            ToolItemLifecycle::Settled(crate::tool::ToolResult::Completed { .. })
+            tool.result(),
+            Some(crate::tool::ToolResult::Completed { .. })
         )
         && tool.origin.is_user_context()
 }

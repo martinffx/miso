@@ -8,7 +8,7 @@
 
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemLifecycle,
-    ToolItemOrigin, ToolRecordFormat,
+    ToolItemOrigin, ToolItemStatus, ToolRecordFormat,
 };
 use crate::tool::{ToolApproval, ToolOutput, ToolResult};
 use chrono::{TimeZone, Utc};
@@ -50,14 +50,41 @@ fn results() -> Vec<ToolResult> {
     ]
 }
 
-fn tool_item(origin: ToolItemOrigin, lifecycle: ToolItemLifecycle, with_extras: bool) -> ToolItem {
-    ToolItem {
-        format: ToolRecordFormat::V1,
-        canonical_arguments: with_extras.then(|| json!({"path": "a.txt"})),
-        approval: with_extras.then(|| ToolApproval {
+/// Builds a tool item from its raw `(status, output)` pair through the same
+/// lifecycle parse the deserializer uses. `with_extras` attaches canonical
+/// arguments, an approval and a source hash; the facts each state cannot do
+/// without (a gate for awaiting/approved/denied calls, canonical arguments for
+/// provider calls that are running or finished) are attached regardless,
+/// because the lifecycle cannot represent those states without them.
+fn tool_item(
+    origin: ToolItemOrigin,
+    status: ToolItemStatus,
+    output: Option<ToolResult>,
+    with_extras: bool,
+) -> ToolItem {
+    let gated = matches!(
+        status,
+        ToolItemStatus::AwaitingApproval | ToolItemStatus::Approved | ToolItemStatus::Denied
+    );
+    let needs_arguments = origin.is_provider()
+        && matches!(
+            status,
+            ToolItemStatus::Running | ToolItemStatus::Completed | ToolItemStatus::Interrupted
+        );
+    let with_facts = with_extras || gated;
+    let lifecycle = ToolItemLifecycle::parse(
+        status,
+        output,
+        (with_facts || needs_arguments).then(|| json!({"path": "a.txt"})),
+        with_facts.then(|| ToolApproval {
             title: "Run?".into(),
             details: json!({"cmd": "ls"}),
         }),
+        origin.is_provider(),
+    )
+    .expect("pinned fixture must be a representable lifecycle");
+    ToolItem {
+        format: ToolRecordFormat::V1,
         id: Uuid::from_u128(7),
         origin,
         name: "read".into(),
@@ -69,11 +96,11 @@ fn tool_item(origin: ToolItemOrigin, lifecycle: ToolItemLifecycle, with_extras: 
 
 fn tool_items() -> Vec<ToolItem> {
     let mut items = Vec::new();
-    for (i, lifecycle) in [
-        ToolItemLifecycle::Pending,
-        ToolItemLifecycle::AwaitingApproval,
-        ToolItemLifecycle::Approved,
-        ToolItemLifecycle::Running,
+    for (i, status) in [
+        ToolItemStatus::Pending,
+        ToolItemStatus::AwaitingApproval,
+        ToolItemStatus::Approved,
+        ToolItemStatus::Running,
     ]
     .into_iter()
     .enumerate()
@@ -83,7 +110,7 @@ fn tool_items() -> Vec<ToolItem> {
             1 => ToolItemOrigin::provider("prov_1", "call_1"),
             _ => ToolItemOrigin::user_context("call_2"),
         };
-        items.push(tool_item(origin, lifecycle, i % 2 == 0));
+        items.push(tool_item(origin, status, None, i % 2 == 0));
     }
     for (i, result) in results().into_iter().enumerate() {
         let origin = match i % 3 {
@@ -91,11 +118,14 @@ fn tool_items() -> Vec<ToolItem> {
             1 => ToolItemOrigin::user_context("call_2"),
             _ => ToolItemOrigin::Legacy,
         };
-        items.push(tool_item(
-            origin,
-            ToolItemLifecycle::Settled(result),
-            i % 2 == 1,
-        ));
+        let status = match result.status() {
+            crate::tool::ToolStatus::Completed => ToolItemStatus::Completed,
+            crate::tool::ToolStatus::Failed => ToolItemStatus::Failed,
+            crate::tool::ToolStatus::Denied => ToolItemStatus::Denied,
+            crate::tool::ToolStatus::Cancelled => ToolItemStatus::Cancelled,
+            crate::tool::ToolStatus::Interrupted => ToolItemStatus::Interrupted,
+        };
+        items.push(tool_item(origin, status, Some(result), i % 2 == 1));
     }
     items
 }
@@ -120,7 +150,8 @@ fn turns() -> Vec<AssistantTurn> {
             }),
             Item::Tool(tool_item(
                 ToolItemOrigin::provider("prov_1", "call_1"),
-                ToolItemLifecycle::Settled(ToolResult::Failed {
+                ToolItemStatus::Failed,
+                Some(ToolResult::Failed {
                     code: "c".into(),
                     message: "m".into(),
                 }),
@@ -145,16 +176,16 @@ const RESULTS: &[&str] = &[
 
 const ITEMS: &[&str] = &[
     r#"{"format":"miso-tool-v1","canonical_arguments":{"path":"a.txt"},"approval":{"title":"Run?","details":{"cmd":"ls"}},"id":"00000000-0000-0000-0000-000000000007","provider_item_id":null,"call_id":null,"name":"read","status":"Pending","input":"{\"path\":\"a.txt\"}","output":null,"source_sha256":"deadbeef"}"#,
-    r#"{"format":"miso-tool-v1","canonical_arguments":null,"approval":null,"id":"00000000-0000-0000-0000-000000000007","provider_item_id":"prov_1","call_id":"call_1","name":"read","status":"AwaitingApproval","input":"{\"path\":\"a.txt\"}","output":null}"#,
+    r#"{"format":"miso-tool-v1","canonical_arguments":{"path":"a.txt"},"approval":{"title":"Run?","details":{"cmd":"ls"}},"id":"00000000-0000-0000-0000-000000000007","provider_item_id":"prov_1","call_id":"call_1","name":"read","status":"AwaitingApproval","input":"{\"path\":\"a.txt\"}","output":null}"#,
     r#"{"format":"miso-tool-v1","canonical_arguments":{"path":"a.txt"},"approval":{"title":"Run?","details":{"cmd":"ls"}},"id":"00000000-0000-0000-0000-000000000007","provider_item_id":null,"call_id":"call_2","name":"read","status":"Approved","input":"{\"path\":\"a.txt\"}","output":null,"source_sha256":"deadbeef"}"#,
     r#"{"format":"miso-tool-v1","canonical_arguments":null,"approval":null,"id":"00000000-0000-0000-0000-000000000007","provider_item_id":null,"call_id":null,"name":"read","status":"Running","input":"{\"path\":\"a.txt\"}","output":null}"#,
-    r#"{"format":"miso-tool-v1","canonical_arguments":null,"approval":null,"id":"00000000-0000-0000-0000-000000000007","provider_item_id":"prov_1","call_id":"call_1","name":"read","status":"Completed","input":"{\"path\":\"a.txt\"}","output":{"status":"completed","output":{"text":"done","data":{"k":[1,2]},"ui":{"view":"x"},"source_sha256":"abc"},"code":null,"message":null}}"#,
+    r#"{"format":"miso-tool-v1","canonical_arguments":{"path":"a.txt"},"approval":null,"id":"00000000-0000-0000-0000-000000000007","provider_item_id":"prov_1","call_id":"call_1","name":"read","status":"Completed","input":"{\"path\":\"a.txt\"}","output":{"status":"completed","output":{"text":"done","data":{"k":[1,2]},"ui":{"view":"x"},"source_sha256":"abc"},"code":null,"message":null}}"#,
     r#"{"format":"miso-tool-v1","canonical_arguments":{"path":"a.txt"},"approval":{"title":"Run?","details":{"cmd":"ls"}},"id":"00000000-0000-0000-0000-000000000007","provider_item_id":null,"call_id":"call_2","name":"read","status":"Completed","input":"{\"path\":\"a.txt\"}","output":{"status":"completed","output":{"text":"plain"},"code":null,"message":null},"source_sha256":"deadbeef"}"#,
     r#"{"format":"miso-tool-v1","canonical_arguments":null,"approval":null,"id":"00000000-0000-0000-0000-000000000007","provider_item_id":null,"call_id":null,"name":"read","status":"Failed","input":"{\"path\":\"a.txt\"}","output":{"status":"failed","output":null,"code":"boom","message":"it broke"}}"#,
     r#"{"format":"miso-tool-v1","canonical_arguments":{"path":"a.txt"},"approval":{"title":"Run?","details":{"cmd":"ls"}},"id":"00000000-0000-0000-0000-000000000007","provider_item_id":"prov_1","call_id":"call_1","name":"read","status":"Denied","input":"{\"path\":\"a.txt\"}","output":{"status":"denied","output":null,"code":null,"message":"no"},"source_sha256":"deadbeef"}"#,
     r#"{"format":"miso-tool-v1","canonical_arguments":null,"approval":null,"id":"00000000-0000-0000-0000-000000000007","provider_item_id":null,"call_id":"call_2","name":"read","status":"Cancelled","input":"{\"path\":\"a.txt\"}","output":{"status":"cancelled","output":null,"code":null,"message":null}}"#,
     r#"{"format":"miso-tool-v1","canonical_arguments":{"path":"a.txt"},"approval":{"title":"Run?","details":{"cmd":"ls"}},"id":"00000000-0000-0000-0000-000000000007","provider_item_id":null,"call_id":null,"name":"read","status":"Cancelled","input":"{\"path\":\"a.txt\"}","output":{"status":"cancelled","output":{"text":"partial","data":{"k":[1,2]},"ui":{"view":"x"},"source_sha256":"abc"},"code":null,"message":null},"source_sha256":"deadbeef"}"#,
-    r#"{"format":"miso-tool-v1","canonical_arguments":null,"approval":null,"id":"00000000-0000-0000-0000-000000000007","provider_item_id":"prov_1","call_id":"call_1","name":"read","status":"Interrupted","input":"{\"path\":\"a.txt\"}","output":{"status":"interrupted","output":null,"code":null,"message":null}}"#,
+    r#"{"format":"miso-tool-v1","canonical_arguments":{"path":"a.txt"},"approval":null,"id":"00000000-0000-0000-0000-000000000007","provider_item_id":"prov_1","call_id":"call_1","name":"read","status":"Interrupted","input":"{\"path\":\"a.txt\"}","output":{"status":"interrupted","output":null,"code":null,"message":null}}"#,
     r#"{"format":"miso-tool-v1","canonical_arguments":{"path":"a.txt"},"approval":{"title":"Run?","details":{"cmd":"ls"}},"id":"00000000-0000-0000-0000-000000000007","provider_item_id":null,"call_id":"call_2","name":"read","status":"Interrupted","input":"{\"path\":\"a.txt\"}","output":{"status":"interrupted","output":{"text":"partial"},"code":null,"message":null},"source_sha256":"deadbeef"}"#,
 ];
 

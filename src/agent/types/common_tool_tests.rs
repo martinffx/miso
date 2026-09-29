@@ -44,6 +44,9 @@ fn generic_settlement_rejects_invalid_transitions_and_payloads_atomically() {
             .is_err()
     );
     assert_eq!(session, before);
+    session
+        .prepare_provider_tool(id, GateRequest::new(json!({})))
+        .unwrap();
     session.start_provider_tool_item(id).unwrap();
     let before = session.clone();
     assert!(
@@ -57,44 +60,143 @@ fn generic_settlement_rejects_invalid_transitions_and_payloads_atomically() {
     assert_eq!(session, before);
 }
 
+/// Approval facts that don't fit a tool item's status are rejected when the
+/// record is parsed, not later by `Session::validate`.
 #[test]
-fn malformed_approval_facts_are_rejected() {
-    for status in [
-        ToolItemStatus::AwaitingApproval,
-        ToolItemStatus::Approved,
-        ToolItemStatus::Running,
-        ToolItemStatus::Denied,
-    ] {
-        for missing_approval in [false, true] {
-            if status == ToolItemStatus::Running && !missing_approval {
-                continue;
-            }
-            let mut session = Session::default();
-            session.start_assistant_turn();
-            let id = session
-                .append_provider_tool_call("p", "c", "runtime", "{}")
-                .unwrap();
-            let tool = session.provider_tool_item_mut(id).unwrap();
-            tool.lifecycle = match status {
-                ToolItemStatus::AwaitingApproval => ToolItemLifecycle::AwaitingApproval,
-                ToolItemStatus::Approved => ToolItemLifecycle::Approved,
-                ToolItemStatus::Running => ToolItemLifecycle::Running,
-                ToolItemStatus::Denied => {
-                    ToolResult::from_execution(Err(ToolError::denied("no")), false).into()
-                }
-                _ => unreachable!("status is one of the four cases listed above"),
-            };
-            tool.canonical_arguments = (!missing_approval).then(|| json!({}));
-            tool.approval = missing_approval.then(|| ToolApproval {
-                title: "approve".into(),
-                details: json!({}),
-            });
-            assert!(
-                session.validate().is_err(),
-                "{status:?}, missing canonical: {missing_approval}"
-            );
-        }
+fn malformed_approval_facts_are_rejected_at_the_parse_boundary() {
+    let denied = json!({"status":"denied","output":null,"code":null,"message":"no"});
+    let completed = json!({"status":"completed","output":{"text":"ok"},"code":null,"message":null});
+    let approval = json!({"title":"approve","details":{}});
+    let record = |status: &str,
+                  output: serde_json::Value,
+                  canonical: serde_json::Value,
+                  approval: serde_json::Value,
+                  provider: bool| {
+        json!({
+            "format": "miso-tool-v1",
+            "canonical_arguments": canonical,
+            "approval": approval,
+            "id": Uuid::new_v4(),
+            "provider_item_id": provider.then_some("p"),
+            "call_id": provider.then_some("c"),
+            "name": "runtime",
+            "status": status,
+            "input": "{}",
+            "output": output,
+        })
+    };
+    let null = serde_json::Value::Null;
+    let args = json!({});
+    let rejected = [
+        // Approval-gated statuses need both the approval and canonical arguments.
+        record(
+            "AwaitingApproval",
+            null.clone(),
+            args.clone(),
+            null.clone(),
+            true,
+        ),
+        record(
+            "AwaitingApproval",
+            null.clone(),
+            null.clone(),
+            approval.clone(),
+            true,
+        ),
+        record(
+            "AwaitingApproval",
+            null.clone(),
+            null.clone(),
+            null.clone(),
+            false,
+        ),
+        record("Approved", null.clone(), args.clone(), null.clone(), true),
+        record(
+            "Approved",
+            null.clone(),
+            null.clone(),
+            approval.clone(),
+            true,
+        ),
+        record("Denied", denied.clone(), args.clone(), null.clone(), true),
+        record(
+            "Denied",
+            denied.clone(),
+            null.clone(),
+            approval.clone(),
+            true,
+        ),
+        // An approval never exists without canonical arguments.
+        record(
+            "Running",
+            null.clone(),
+            null.clone(),
+            approval.clone(),
+            false,
+        ),
+        record(
+            "Pending",
+            null.clone(),
+            null.clone(),
+            approval.clone(),
+            false,
+        ),
+        // A provider call needs canonical arguments once it runs or completes.
+        record("Running", null.clone(), null.clone(), null.clone(), true),
+        record(
+            "Completed",
+            completed.clone(),
+            null.clone(),
+            null.clone(),
+            true,
+        ),
+    ];
+    for (index, raw) in rejected.into_iter().enumerate() {
+        assert!(
+            serde_json::from_value::<ToolItem>(raw).is_err(),
+            "malformed record {index} was accepted"
+        );
     }
+    let accepted = [
+        record(
+            "AwaitingApproval",
+            null.clone(),
+            args.clone(),
+            approval.clone(),
+            true,
+        ),
+        record("Denied", denied, args.clone(), approval, true),
+        record("Running", null.clone(), args.clone(), null.clone(), true),
+        record("Running", null.clone(), null.clone(), null.clone(), false),
+        record("Completed", completed, null.clone(), null, false),
+    ];
+    for (index, raw) in accepted.into_iter().enumerate() {
+        assert!(
+            serde_json::from_value::<ToolItem>(raw).is_ok(),
+            "well-formed record {index} was rejected"
+        );
+    }
+}
+
+#[test]
+fn provider_transitions_cannot_reach_a_state_missing_approval_facts() {
+    let mut session = Session::default();
+    session.start_assistant_turn();
+    let id = session
+        .append_provider_tool_call("p", "c", "runtime", "{}")
+        .unwrap();
+    // Unprepared: cannot be approved, started, or denied.
+    assert!(session.approve_provider_tool(id).is_err());
+    assert!(session.start_provider_tool_item(id).is_err());
+    assert!(
+        session
+            .settle_provider_tool(
+                id,
+                ToolResult::from_execution(Err(ToolError::denied("no")), false)
+            )
+            .is_err()
+    );
+    session.validate().unwrap();
 }
 
 // `contradictory_terminal_result_fields_are_rejected_atomically` used to

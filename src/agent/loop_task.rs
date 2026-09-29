@@ -2743,7 +2743,7 @@ impl ToolCallAssembly {
             || self.executed
             || self.item_ids.values().any(|id| {
                 session.provider_tool_item(*id).is_some_and(|tool| {
-                    tool.status() == ToolItemStatus::Pending && tool.canonical_arguments.is_none()
+                    tool.status() == ToolItemStatus::Pending && tool.canonical_arguments().is_none()
                 })
             })
         {

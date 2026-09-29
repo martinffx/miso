@@ -278,8 +278,6 @@ impl MaterializationCoordinator {
                 }
                 ToolItem {
                     format: crate::agent::types::ToolRecordFormat::V1,
-                    canonical_arguments: None,
-                    approval: None,
                     id: read.pending.item_id,
                     source_sha256: read.output.source_sha256.clone(),
                     origin: ToolItemOrigin::user_context(format!(
@@ -288,10 +286,7 @@ impl MaterializationCoordinator {
                         read.pending.item_id.simple()
                     )),
                     name: label.to_string(),
-                    lifecycle: ToolItemLifecycle::Settled(crate::tool::ToolResult::from_execution(
-                        Ok(read.output),
-                        true,
-                    )),
+                    lifecycle: ToolItemLifecycle::completed_snapshot(read.output),
                     input: read.pending.input,
                 }
             })

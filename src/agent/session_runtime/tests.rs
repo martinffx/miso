@@ -750,14 +750,18 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
             started_at: Utc::now(),
             items: vec![
                 Item::Tool(
-                    ToolItem::fixture("shell", "pwd", ToolItemStatus::AwaitingApproval, None)
-                        .with_id(shell_id)
-                        .with_origin(ToolItemOrigin::provider("fc_shell", "call_shell"))
-                        .with_canonical_arguments(serde_json::json!({"command":"pwd"}))
-                        .with_approval(crate::tool::ToolApproval {
+                    ToolItem::fixture_gated(
+                        "shell",
+                        "pwd",
+                        ToolItemStatus::AwaitingApproval,
+                        serde_json::json!({"command":"pwd"}),
+                        crate::tool::ToolApproval {
                             title: "Run shell command".into(),
                             details: serde_json::json!({}),
-                        }),
+                        },
+                    )
+                    .with_id(shell_id)
+                    .with_origin(ToolItemOrigin::provider("fc_shell", "call_shell")),
                 ),
                 Item::Tool(
                     ToolItem::fixture("approval", "Need approval?", ToolItemStatus::Pending, None)
@@ -802,19 +806,28 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
             .zip(shell_ids)
             .enumerate()
             .map(|(index, (status, id))| {
-                Item::Tool(
-                    ToolItem::fixture("shell", r#"{"command":"pwd"}"#, status, None)
-                        .with_id(id)
-                        .with_origin(ToolItemOrigin::provider(
-                            format!("fc_shell_{index}"),
-                            format!("call_shell_{index}"),
-                        ))
-                        .with_canonical_arguments(serde_json::json!({"command":"pwd"}))
-                        .with_approval(crate::tool::ToolApproval {
-                            title: "Run shell command".into(),
-                            details: serde_json::json!({}),
-                        }),
-                )
+                let arguments = serde_json::json!({"command":"pwd"});
+                let approval = crate::tool::ToolApproval {
+                    title: "Run shell command".into(),
+                    details: serde_json::json!({}),
+                };
+                let item = match status {
+                    ToolItemStatus::Running => {
+                        ToolItem::fixture("shell", r#"{"command":"pwd"}"#, status, None)
+                            .with_gate(arguments, approval)
+                    }
+                    _ => ToolItem::fixture_gated(
+                        "shell",
+                        r#"{"command":"pwd"}"#,
+                        status,
+                        arguments,
+                        approval,
+                    ),
+                };
+                Item::Tool(item.with_id(id).with_origin(ToolItemOrigin::provider(
+                    format!("fc_shell_{index}"),
+                    format!("call_shell_{index}"),
+                )))
             })
             .collect(),
             status: AssistantTurnStatus::AwaitingToolResponse,

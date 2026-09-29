@@ -18,18 +18,20 @@ fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant
     tool.name = "skill".into();
     tool.input = serde_json::json!({"name":name,"arguments":args}).to_string();
     tool.source_sha256 = Some(format!("{:x}", sha2::Sha256::digest(body)));
-    tool.lifecycle = crate::tool::ToolResult::from_execution(
-        Ok(crate::tool::ToolOutput {
-            text: body.into(),
-            data: Some(Box::new(
-                serde_json::json!({"name":name,"base_directory":directory,"arguments":args}),
-            )),
-            source_sha256: tool.source_sha256.clone(),
-            ui: None,
-        }),
-        true,
-    )
-    .into();
+    tool.lifecycle = tool
+        .lifecycle
+        .settled(crate::tool::ToolResult::from_execution(
+            Ok(crate::tool::ToolOutput {
+                text: body.into(),
+                data: Some(Box::new(
+                    serde_json::json!({"name":name,"base_directory":directory,"arguments":args}),
+                )),
+                source_sha256: tool.source_sha256.clone(),
+                ui: None,
+            }),
+            true,
+        ))
+        .unwrap();
     if assistant {
         assistant_turn(TurnStatus::Finalized, vec![Item::Tool(tool.clone())])
     } else {
@@ -1145,8 +1147,13 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
     tool.name = "read".into();
     tool.origin = ToolItemOrigin::Legacy;
     tool.input = "abcdef".into();
-    tool.lifecycle =
-        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, "output".into()).into();
+    tool.lifecycle = tool
+        .lifecycle
+        .settled(crate::agent::types::fixture_tool_result(
+            ToolItemStatus::Completed,
+            "output".into(),
+        ))
+        .unwrap();
     let session = Session {
         turns: vec![skill, fallback],
         todos: serde_json::from_value(serde_json::json!([

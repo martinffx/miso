@@ -144,17 +144,19 @@ fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
             // now exercised via a genuine `Failed` result rather than a
             // status field poked independently of its output.
             2 => {
-                tool.lifecycle = crate::tool::ToolResult::from_execution(
-                    Err(crate::tool::ToolError::failure("test_failure", "boom")),
-                    true,
-                )
-                .into();
+                tool.lifecycle = tool
+                    .lifecycle
+                    .settled(crate::tool::ToolResult::from_execution(
+                        Err(crate::tool::ToolError::failure("test_failure", "boom")),
+                        true,
+                    ))
+                    .unwrap();
             }
             // A still-open lifecycle (no result yet) is likewise invalid for
             // a user-owned snapshot, for the same reason `output = None`
             // used to be: `is_user_context_result` requires a settled
             // `Completed` result.
-            _ => tool.lifecycle = ToolItemLifecycle::Pending,
+            _ => tool.lifecycle = ToolItemLifecycle::pending(),
         }
         assert_eq!(
             session.attach_user_turn_snapshots(turn, vec![tool]),
@@ -444,7 +446,7 @@ fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
     // A still-open lifecycle (no result yet) is invalid for a user-owned
     // snapshot, the same as the pre-lifecycle `output = None` it replaces:
     // `is_user_context_result` requires a settled `Completed` result.
-    invalid.lifecycle = ToolItemLifecycle::Pending;
+    invalid.lifecycle = ToolItemLifecycle::pending();
 
     let result =
         session.attach_user_turn_snapshots(turn_id, vec![user_read_tool_item("read_1"), invalid]);
@@ -757,7 +759,10 @@ fn validate_rejects_invalid_user_owned_tool_items() {
         // ever runs; see `malformed_tool_item_lifecycle_raw_shapes_are_
         // rejected_at_the_parse_boundary`).
         serde_json::json!({ "provider_item_id": null, "call_id": "user_read_1", "name": "read", "status": "Failed", "input": "{}", "output": "done" }),
-        serde_json::json!({ "provider_item_id": "fc_1", "call_id": "user_read_1", "name": "read", "status": "Completed", "input": "{}", "output": "done" }),
+        // Provider-origin items carry canonical arguments once completed
+        // (else they fail to parse at all); the placement rule still rejects
+        // them inside a user turn.
+        serde_json::json!({ "provider_item_id": "fc_1", "call_id": "user_read_1", "canonical_arguments": {}, "name": "read", "status": "Completed", "input": "{}", "output": "done" }),
     ] {
         assert!(session_with_user_tool_item(tool_item).validate().is_err());
     }
@@ -986,11 +991,8 @@ fn validate_accepts_denial_for_any_tool() {
     let Item::Tool(tool) = &mut item else {
         unreachable!()
     };
-    tool.canonical_arguments = Some(serde_json::json!({}));
-    tool.approval = Some(crate::tool::ToolApproval {
-        title: "approve".into(),
-        details: serde_json::json!({}),
-    });
+    // A denial always carries the gate it was denied at.
+    assert!(tool.approval().is_some() && tool.canonical_arguments().is_some());
     let session = Session {
         turns: vec![assistant_turn(TurnStatus::Finalized, vec![item])],
         ..Session::default()
