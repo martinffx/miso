@@ -718,6 +718,37 @@ fn multiple_response_items_concatenate_without_inserted_separator() {
 }
 
 #[test]
+fn response_text_around_an_unprojected_tool_joins_into_one_turn_with_a_blank_line() {
+    for status in [
+        ToolItemStatus::Cancelled,
+        ToolItemStatus::Running,
+        ToolItemStatus::Interrupted,
+    ] {
+        let output = matches!(
+            status,
+            ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
+        )
+        .then(|| crate::agent::types::fixture_tool_result(status, "partial".to_string()));
+        let session = Session::with_turns_for_test(vec![assistant_turn(
+            TurnStatus::Finalized,
+            vec![
+                response_item("a"),
+                Item::Tool(ToolItem::fixture("shell", "pwd", status, output)),
+                response_item("b"),
+            ],
+        )]);
+
+        assert_eq!(
+            prompt_turns_for_pending_call(&session),
+            vec![PromptTurn::Assistant {
+                content: "a\n\nb".to_string(),
+            }],
+            "status {status:?}"
+        );
+    }
+}
+
+#[test]
 fn summary_and_non_terminal_tool_placeholders_are_excluded() {
     let session = Session::with_turns_for_test(vec![
         Turn::Summary(SummaryTurn::for_test(timestamp(), "summary")),
