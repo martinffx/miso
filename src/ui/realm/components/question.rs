@@ -1,6 +1,6 @@
 use super::composer::{COMPOSER_TEXT_ATTR, Composer};
 use crate::agent::protocol::{AgentEvent, QuestionId, QuestionResponse};
-use crate::agent::question::QuestionRequest;
+use crate::agent::question::ValidatedQuestionRequest;
 use crate::ui::realm::projection::wrap_logical_line;
 use crate::ui::realm::question::Questionnaire;
 use crate::ui::realm::text::sanitize_terminal_text;
@@ -37,7 +37,7 @@ pub struct QuestionPanel {
 }
 
 impl QuestionPanel {
-    pub fn new(id: QuestionId, request: QuestionRequest, theme: UiTheme) -> Self {
+    pub fn new(id: QuestionId, request: ValidatedQuestionRequest, theme: UiTheme) -> Self {
         Self {
             wrapped: None,
             #[cfg(test)]
@@ -370,14 +370,21 @@ impl AppComponent<UiMsg, AgentEvent> for QuestionPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::question::QuestionRequest;
     use tuirealm::event::{KeyEvent, KeyModifiers};
 
     fn panel() -> QuestionPanel {
-        let request = serde_json::from_value(serde_json::json!({"questions": [
+        panel_with(|_| {})
+    }
+
+    fn panel_with(edit: impl FnOnce(&mut QuestionRequest)) -> QuestionPanel {
+        let mut request: QuestionRequest = serde_json::from_value(serde_json::json!({"questions": [
             {"id":"a","question":"Choose café", "options":[{"label":"First"}, {"label":"Second"}]},
             {"id":"b","question":"Choose b", "options":[{"label":"Yes"}]}
         ]}))
         .unwrap();
+        edit(&mut request);
+        let request = request.validated().unwrap();
         QuestionPanel::new(
             QuestionId {
                 session_id: uuid::Uuid::nil(),
@@ -441,16 +448,19 @@ mod tests {
             };
             10
         ];
-        p.draft = Questionnaire::new(QuestionRequest {
-            questions: (0..10)
-                .map(|i| {
-                    let mut q = question.clone();
-                    q.id = i.to_string();
-                    q
-                })
-                .collect(),
-        });
-        p.draft.request.validate().unwrap();
+        p.draft = Questionnaire::new(
+            QuestionRequest {
+                questions: (0..10)
+                    .map(|i| {
+                        let mut q = question.clone();
+                        q.id = i.to_string();
+                        q
+                    })
+                    .collect(),
+            }
+            .validated()
+            .unwrap(),
+        );
         p.draft.drafts[0].notes = vec!["n".repeat(32_000); 11];
         for width in [80, 8] {
             let mut terminal =
@@ -545,9 +555,10 @@ mod tests {
 
     #[test]
     fn question_panel_scrolls_long_content_and_survives_resize() {
-        let mut p = panel();
-        p.draft.request.questions[0].question =
-            format!("{}\u{1b}]52;c;secret\u{7}end", "界 long line ".repeat(100));
+        let mut p = panel_with(|request| {
+            request.questions[0].question =
+                format!("{}\u{1b}]52;c;secret\u{7}end", "界 long line ".repeat(100));
+        });
         for (width, height) in [(24, 12), (8, 5), (1, 1), (80, 24)] {
             let mut terminal =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();

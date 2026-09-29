@@ -20,7 +20,7 @@ pub struct QuestionClient {
 
 pub struct QuestionMessage {
     pub(crate) item_id: Uuid,
-    pub(crate) request: QuestionRequest,
+    pub(crate) request: ValidatedQuestionRequest,
     pub(crate) reply: oneshot::Sender<Result<QuestionResult, ToolError>>,
 }
 
@@ -32,7 +32,7 @@ impl QuestionClient {
 
     pub(crate) async fn ask(
         &self,
-        request: QuestionRequest,
+        request: ValidatedQuestionRequest,
         context: &ToolContext,
     ) -> Result<QuestionResult, ToolError> {
         let (reply, response) = oneshot::channel();
@@ -133,7 +133,14 @@ pub enum QuestionResult {
 }
 
 impl QuestionRequest {
-    pub fn validate(&self) -> Result<(), ToolError> {
+    /// Checks the live input limits once; the result is the only request type the
+    /// agent-to-UI channel carries.
+    pub fn validated(self) -> Result<ValidatedQuestionRequest, ToolError> {
+        self.validate()?;
+        Ok(ValidatedQuestionRequest(self))
+    }
+
+    fn validate(&self) -> Result<(), ToolError> {
         self.validate_structure()?;
         if self.questions.len() > MAX_QUESTIONS {
             return Err(invalid("questions must contain at most 10 items"));
@@ -183,9 +190,23 @@ impl QuestionRequest {
         }
         Ok(())
     }
+}
 
+/// A `QuestionRequest` that passed live input limits. Stored history keeps the
+/// lenient `QuestionRequest`; only fresh requests are wrapped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedQuestionRequest(QuestionRequest);
+
+impl std::ops::Deref for ValidatedQuestionRequest {
+    type Target = QuestionRequest;
+
+    fn deref(&self) -> &QuestionRequest {
+        &self.0
+    }
+}
+
+impl ValidatedQuestionRequest {
     pub fn normalize(&self, reply: QuestionReply) -> Result<QuestionResult, ToolError> {
-        self.validate()?;
         let QuestionReply::Answered { mut answers } = reply else {
             return Ok(QuestionResult::Declined {});
         };
@@ -251,7 +272,7 @@ fn invalid(message: &str) -> ToolError {
 
 struct PendingQuestion {
     id: QuestionId,
-    request: QuestionRequest,
+    request: ValidatedQuestionRequest,
     reply: Option<oneshot::Sender<Result<QuestionResult, ToolError>>>,
     presented: bool,
 }
@@ -477,7 +498,10 @@ mod tests {
                     json!({"outcome":"answered", "answers":{r.questions[0].id.clone():answer}}),
                 )
                 .unwrap();
-                assert_eq!(r.normalize(reply).is_ok(), count == 32_000);
+                assert_eq!(
+                    r.clone().validated().unwrap().normalize(reply).is_ok(),
+                    count == 32_000
+                );
             }
         }
     }
@@ -529,7 +553,7 @@ mod tests {
                 "scope":{"kind":"none", "note":" \t"}, "later":{"kind":"skipped"}
             }}))
             .unwrap();
-        let result = request().normalize(reply).unwrap();
+        let result = request().validated().unwrap().normalize(reply).unwrap();
         assert_eq!(
             serde_json::to_value(result).unwrap(),
             json!({"outcome":"answered", "answers": {
@@ -537,7 +561,11 @@ mod tests {
                 "scope":{"kind":"none"}, "later":{"kind":"skipped"}
             }})
         );
-        let result = request().normalize(QuestionReply::Declined {}).unwrap();
+        let result = request()
+            .validated()
+            .unwrap()
+            .normalize(QuestionReply::Declined {})
+            .unwrap();
         assert_eq!(
             serde_json::to_value(result).unwrap(),
             json!({"outcome":"declined"})
@@ -559,6 +587,8 @@ mod tests {
         for value in [missing, unknown, index] {
             assert!(
                 request()
+                    .validated()
+                    .unwrap()
                     .normalize(serde_json::from_value(value).unwrap())
                     .is_err()
             );
@@ -573,6 +603,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(
                 request()
+                    .validated()
+                    .unwrap()
                     .normalize(serde_json::from_value(valid).unwrap())
                     .unwrap()
             )
@@ -607,7 +639,7 @@ mod tests {
         (
             QuestionMessage {
                 item_id,
-                request,
+                request: request.validated().unwrap(),
                 reply,
             },
             receiver,

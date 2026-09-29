@@ -1152,7 +1152,6 @@ impl<T: MisoTerminal> Model<T> {
                         .latest_session
                         .as_ref()
                         .is_some_and(|session| session.id() != id.session_id)
-                    || request.validate().is_err()
                 {
                     return;
                 }

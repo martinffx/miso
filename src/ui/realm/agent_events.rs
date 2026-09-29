@@ -173,7 +173,8 @@ mod tests {
             tool_item_id: uuid::Uuid::new_v4(),
             ..id
         };
-        let request = serde_json::from_value(serde_json::json!({"questions":[{"id":"a", "question":"Which?", "options":[{"label":"One"}]}]})).unwrap();
+        let request: crate::agent::question::QuestionRequest = serde_json::from_value(serde_json::json!({"questions":[{"id":"a", "question":"Which?", "options":[{"label":"One"}]}]})).unwrap();
+        let request = request.validated().unwrap();
         let expected = vec![
             AgentEvent::SessionSnapshot(session.clone()),
             AgentEvent::Question(QuestionEvent::Completed { id }),

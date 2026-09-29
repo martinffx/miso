@@ -22,7 +22,7 @@ pub struct QuestionResponse {
 pub enum QuestionEvent {
     Presented {
         id: QuestionId,
-        request: crate::agent::question::QuestionRequest,
+        request: crate::agent::question::ValidatedQuestionRequest,
     },
     Completed {
         id: QuestionId,

@@ -5954,7 +5954,8 @@ fn present_question<T: MisoTerminal>(model: &mut Model<T>) -> crate::agent::prot
             .map_or(uuid::Uuid::nil(), Session::id),
         tool_item_id: uuid::Uuid::new_v4(),
     };
-    let request = serde_json::from_value(serde_json::json!({"questions":[{"id":"a","question":"Choose language", "options":[{"label":"Rust"}]}]})).unwrap();
+    let request: crate::agent::question::QuestionRequest = serde_json::from_value(serde_json::json!({"questions":[{"id":"a","question":"Choose language", "options":[{"label":"Rust"}]}]})).unwrap();
+    let request = request.validated().unwrap();
     model.update(UiMsg::Agent(AgentEvent::Question(
         crate::agent::protocol::QuestionEvent::Presented { id, request },
     )));
