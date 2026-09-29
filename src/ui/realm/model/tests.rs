@@ -6630,3 +6630,155 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
         previous = at;
     }
 }
+
+fn scrollback_model(width: u16) -> Model<FakeTerminal> {
+    let terminal = FakeTerminal {
+        width,
+        last_height: 24,
+        screen_height: Some(24),
+        ..FakeTerminal::default()
+    };
+    Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+        .unwrap()
+}
+
+fn assert_once_in_order(history: &str, needles: &[&str]) {
+    let mut previous = 0;
+    for needle in needles {
+        assert_eq!(
+            history.matches(needle).count(),
+            1,
+            "{needle:?} must appear exactly once:\n{history}"
+        );
+        let at = history.find(needle).unwrap();
+        assert!(at >= previous, "{needle:?} out of order:\n{history}");
+        previous = at;
+    }
+}
+
+#[test]
+fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback() {
+    let mut model = scrollback_model(40);
+    let mut root = Session::new();
+    root.turns
+        .push(user_turn("ask q1 alpha beta gamma delta epsilon"));
+    root.turns.push(assistant_turn(
+        "answer a1 alpha beta gamma delta epsilon zeta",
+        TurnStatus::Finalized,
+    ));
+    model.apply_session_snapshot(root.clone());
+
+    let child = completed_child_of(&root, "Z9");
+    assert!(root.import_child_result(&child));
+    model.terminal.as_mut().unwrap().width = 16;
+    model.apply_session_snapshot(root.clone());
+
+    root.turns
+        .push(user_turn("ask q2 alpha beta gamma delta epsilon"));
+    root.select_child_results(true);
+    model.terminal.as_mut().unwrap().width = 70;
+    model.apply_session_snapshot(root.clone());
+    root.accept_child_results();
+    model.terminal.as_mut().unwrap().width = 18;
+    model.apply_session_snapshot(root.clone());
+    root.turns.push(assistant_turn(
+        "answer a2 alpha beta gamma delta epsilon zeta",
+        TurnStatus::Finalized,
+    ));
+    model.terminal.as_mut().unwrap().width = 33;
+    model.apply_session_snapshot(root.clone());
+    model.terminal.as_mut().unwrap().width = 12;
+    model.apply_session_snapshot(root.clone());
+    model.terminal.as_mut().unwrap().width = 80;
+    model.apply_session_snapshot(root);
+
+    // Needles are short enough to survive wrapping at every width used.
+    assert_once_in_order(&inserted_text(&model), &["q1", "a1", "q2", "Z9", "a2"]);
+}
+
+#[test]
+fn resize_inside_streaming_answer_after_item_cards_keeps_scrollback_exact() {
+    let mut model = scrollback_model(50);
+    let mut root = Session::new();
+    root.turns.push(user_turn("ask q1"));
+    let items = |answer: &str| {
+        vec![
+            Item::Reasoning(ReasoningItem::new(
+                "considering",
+                ReasoningItemStatus::Completed,
+            )),
+            Item::Response(ResponseItem {
+                id: uuid::Uuid::new_v4(),
+                text: answer.to_string(),
+            }),
+        ]
+    };
+    let streaming = |answer: &str| assistant_turn_with_items(TurnStatus::Streaming, items(answer));
+    root.turns.push(streaming(
+        "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npart",
+    ));
+    model.apply_session_snapshot(root.clone());
+
+    for (width, answer) in [
+        (
+            14,
+            "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npart",
+        ),
+        (
+            60,
+            "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npartial\ns3 iota\ntail",
+        ),
+        (
+            22,
+            "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npartial\ns3 iota\ntail",
+        ),
+    ] {
+        model.terminal.as_mut().unwrap().width = width;
+        *root.turns.last_mut().unwrap() = streaming(answer);
+        model.apply_session_snapshot(root.clone());
+    }
+    model.terminal.as_mut().unwrap().width = 11;
+    *root.turns.last_mut().unwrap() = assistant_turn_with_items(
+        TurnStatus::Finalized,
+        items("s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npartial\ns3 iota\ntail\nend"),
+    );
+    model.apply_session_snapshot(root);
+
+    assert_once_in_order(
+        &inserted_text(&model),
+        &["q1", "considering", "s1", "s2", "s3", "end"],
+    );
+}
+
+#[test]
+fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
+    let mut model = scrollback_model(40);
+    let mut old = Session::new();
+    old.turns.push(user_turn("old q1"));
+    old.turns.push(assistant_turn(
+        "old a1 alpha beta gamma delta",
+        TurnStatus::Finalized,
+    ));
+    model.apply_session_snapshot(old);
+
+    let mut fresh = Session::new();
+    fresh.turns.push(user_turn("new q1"));
+    fresh.turns.push(assistant_turn(
+        "new a1 alpha beta gamma delta",
+        TurnStatus::Finalized,
+    ));
+    model.apply_session_snapshot(fresh.clone());
+    model.terminal.as_mut().unwrap().width = 13;
+    model.apply_session_snapshot(fresh.clone());
+    fresh.turns.push(assistant_turn(
+        "new a2 alpha beta gamma delta",
+        TurnStatus::Finalized,
+    ));
+    model.terminal.as_mut().unwrap().width = 50;
+    model.apply_session_snapshot(fresh);
+
+    assert_once_in_order(
+        &inserted_text(&model),
+        &["old q1", "old a1", "new q1", "new a1", "new a2"],
+    );
+}
