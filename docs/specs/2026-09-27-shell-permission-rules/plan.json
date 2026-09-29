@@ -245,7 +245,7 @@
             "T5"
           ],
           "inputs": [
-            "Session/RawSession/TryFrom/validate in src/agent/types/mod.rs:41-95,1450-1611 and replace_todos (:475) as the transition precedent",
+            "Session/RawSession/TryFrom/validate in src/agent/types/mod.rs:41-95,1448-1608 and replace_todos (:476) as the transition precedent",
             "SessionKind::Delegated in src/agent/types/delegation.rs; D1: delegated Sessions must never carry rules",
             "src/session_store/golden_tests.rs and fixtures/*.json (existing fixtures must not change)"
           ],
@@ -284,11 +284,11 @@
             "T5"
           ],
           "inputs": [
-            "ToolsConfig / AgentsConfig shape in src/config.rs:153-198 as the precedent",
+            "ToolsConfig / AgentsConfig shape in src/config.rs:151-196 as the precedent",
             "operational_limits_reject_zero_with_setting_name (src/config/tests.rs:42) as the span-snippet precedent",
             "Confirmed config path: ~/.config/miso/miso.toml"
           ],
-          "description": "Add pub permissions: PermissionsConfig to Config (src/config.rs:177-198) with #[serde(default)], following the ToolsConfig/AgentsConfig shape, and add it to Default for Config. PermissionsConfig { shell: ShellRules }. Rule and bound errors are raised by ShellRules' TryFrom inside toml::from_str, so they surface as ConfigError::ParseError with the file path and TOML line snippet, matching the NonZeroUsize limits precedent; no separate validate step. Do not add a [permissions] section to the first-run scaffold (default_config_toml, config.rs:521) — an absent key already deserializes to an empty rule set.",
+          "description": "Add pub permissions: PermissionsConfig to Config (src/config.rs:175-196) with #[serde(default)], following the ToolsConfig/AgentsConfig shape, and add it to Default for Config. PermissionsConfig { shell: ShellRules }. Rule and bound errors are raised by ShellRules' TryFrom inside toml::from_str, so they surface as ConfigError::ParseError with the file path and TOML line snippet, matching the NonZeroUsize limits precedent; no separate validate step. Do not add a [permissions] section to the first-run scaffold (default_config_toml, config.rs:515) — an absent key already deserializes to an empty rule set.",
           "files": {
             "create": [],
             "modify": [
@@ -324,10 +324,10 @@
             "T7"
           ],
           "inputs": [
-            "Current ShellTool::execute in src/agent/tools/shell.rs:62-101 (gate.approval always Some)",
-            "The model-facing sentence at src/agent/shell.rs:242"
+            "Current ShellTool::execute in src/agent/tools/shell.rs:63-102 (gate.approval always Some)",
+            "The model-facing sentence at src/agent/shell.rs:235"
           ],
-          "description": "Add ShellTool::with_permissions(workspace_root, shell, limits, permissions: ShellPermissions). ShellTool::new and with_limits keep using ShellPermissions::prompt_always() so existing tests that expect a prompt (including for 'pwd') pass unchanged. In execute (src/agent/tools/shell.rs:62-101): after parse_shell_input_with_limits, run shell_segments::parse on ShellInput.command; if Segments and permits, leave gate.approval None (unchanged Stage::Ready path); if Segments but not fully permitted, attach the approval with details.propose_rules populated; if Rejected, attach the approval with propose_rules: []. Rewrite the sentence at src/agent/shell.rs:242 so it no longer claims every command requires approval.",
+          "description": "Add ShellTool::with_permissions(workspace_root, shell, limits, permissions: ShellPermissions). ShellTool::with_limits and the already #[cfg(test)] ShellTool::new (also tools/mod.rs shell_tools()) become #[cfg(test)] wrappers over with_permissions using ShellPermissions::prompt_always(), so existing tests that expect a prompt (including for 'pwd') pass unchanged and no production-dead constructor remains. In execute (src/agent/tools/shell.rs:63-102): after parse_shell_input_with_limits, run shell_segments::parse on ShellInput.command; if Segments and permits, leave gate.approval None (unchanged Stage::Ready path); if Segments but not fully permitted, attach the approval with details.propose_rules populated; if Rejected, attach the approval with propose_rules: []. Rewrite the sentence at src/agent/shell.rs:235 so it no longer claims every command requires approval.",
           "files": {
             "create": [],
             "modify": [
@@ -363,7 +363,7 @@
             "Current wiring: MisoApp::new -> MisoAgent::new/spawn (src/app.rs:185-264) -> runtime_tools (loop_task.rs:149-191) -> agent_task_with_subagents_and_questions (:266)",
             "agent_task_with_skills (:116) as the legacy/test entry point"
           ],
-          "description": "Add a shell_rules field to MisoAgent next to tool_limits (src/app.rs:162-178; MisoAgent stores tool_limits, not Config). In MisoAgent::new build ShellPermissions::new(config.permissions.shell, initial_session.permissions().shell) and keep the read handle and root-only SessionRuleWriter. Change runtime_tools (loop_task.rs:149-191) to take a ShellPermissions and pass it to ShellTool::with_permissions; MisoAgent::spawn threads it. Legacy entry points (agent_task_with_skills and the other test-only constructors) pass ShellPermissions::prompt_always().",
+          "description": "Add a shell_rules field to MisoAgent next to tool_limits (src/app.rs:162-178; MisoAgent stores tool_limits, not Config). In MisoAgent::new build ShellPermissions::new(config.permissions.shell, initial_session.permissions().shell) and keep the read handle and root-only SessionRuleWriter. Change runtime_tools (loop_task.rs:149-191) to take a ShellPermissions and pass it to ShellTool::with_permissions; MisoAgent::spawn threads it. Legacy entry points (agent_task_with_skills and the other test-only constructors) pass ShellPermissions::prompt_always(). runtime_tools now calls ShellTool::with_permissions (with_limits is test-only after T10).",
           "files": {
             "create": [],
             "modify": [
@@ -608,7 +608,7 @@
           ],
           "inputs": [
             "ApprovalQueue (src/ui/realm/approval_queue.rs:104, scope() :251, command_for :266) and ApprovalSurface (components/approval.rs:18, on() :212)",
-            "decide_approval in model.rs (:1477); there is no approval_command function any more"
+            "decide_approval in model.rs (:1478); there is no approval_command function any more"
           ],
           "description": "Add a third action alongside Approve/Deny, shown only when the selected call's propose_rules is non-empty. ApprovalQueue (approval_queue.rs) parses details.propose_rules once into Vec<PermissionRule> on receipt (a missing or unparsable value means no offer) and gains remember_command(index) next to command_for, building an owner-scoped Command::ToolApproval{approved: true, remember} through the existing scope() (:251) so a child's approval still reaches the child. Add UiMsg::ApprovalRemember, a new key in ApprovalSurface::on (components/approval.rs:212), routing in model.rs beside decide_approval, and updated footer/help text. Copy lists the proposed rules and says they apply to 'this session and all its agents'.",
           "files": {
@@ -694,10 +694,10 @@
             "T21"
           ],
           "inputs": [
-            "QuestionPanel (components/question.rs:26, mounted at model.rs:1179) as the on-demand panel precedent; TodoView (components/todos.rs:11) as the Model-drawn precedent",
+            "QuestionPanel (components/question.rs:26, mounted at model.rs:1180) as the on-demand panel precedent; TodoView (components/todos.rs:11) as the Model-drawn precedent",
             "US-5: Session rules editable; Config and Default read-only, Config annotated with its file path"
           ],
-          "description": "Create a new panel component rendering three grouped sections: Session (editable — add via text entry, remove per row), Config (read-only, annotated with the resolved miso.toml path), Default (read-only). Register a new Id::Permissions, mounted and unmounted on demand like QuestionPanel (model.rs:1179/1151). Session add/remove send the root-scoped AddSessionShellRule/RemoveSessionShellRule commands. The panel renders from the root latest_session (model.rs:223), so it always reflects the root Session's effective rules, even while a child's approval is on screen.",
+          "description": "Create a new panel component rendering three grouped sections: Session (editable — add via text entry, remove per row), Config (read-only, annotated with the resolved miso.toml path), Default (read-only). Register a new Id::Permissions, mounted and unmounted on demand like QuestionPanel (model.rs:1180/1152). Session add/remove send the root-scoped AddSessionShellRule/RemoveSessionShellRule commands. The panel renders from the root latest_session (model.rs:223), so it always reflects the root Session's effective rules, even while a child's approval is on screen.",
           "files": {
             "create": [
               "src/ui/realm/components/permissions.rs"
