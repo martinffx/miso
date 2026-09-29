@@ -415,6 +415,7 @@ impl Session {
         changed
     }
 
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -563,6 +564,7 @@ impl Session {
             .unwrap_or(false)
     }
 
+    #[cfg(test)]
     pub fn has_running_tool_item(&self) -> bool {
         self.open_assistant_turn()
             .map(|assistant| {
@@ -917,6 +919,7 @@ impl Session {
     /// `Running` with empty canonical arguments. `AwaitingApproval`/`Approved`
     /// need a gate and a terminal status needs a `ToolResult`, so both are
     /// rejected with `InvalidToolCall`. Only tests call this today.
+    #[doc(hidden)]
     pub fn append_tool_call(
         &mut self,
         name: impl Into<String>,
@@ -1054,6 +1057,7 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     pub fn provider_tool_item_by_provider_item_id(
         &self,
         provider_item_id: &str,
@@ -1270,6 +1274,7 @@ impl Session {
         recovered_any
     }
 
+    #[cfg(test)]
     pub fn recover_awaiting_tool_response_turns(&mut self) -> bool {
         self.recover_open_tool_response_turns()
     }

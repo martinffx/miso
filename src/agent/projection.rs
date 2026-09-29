@@ -92,6 +92,7 @@ impl PromptProjection {
     }
 }
 
+#[cfg(test)]
 pub fn prompt_projection_for_pending_call_with_instructions(
     mode: &PromptMode,
     instructions: &InstructionSet,
@@ -123,6 +124,7 @@ pub fn prompt_projection_with_limits(
         .with_tool_definitions(registry.eligible_definitions(mode.id()).cloned().collect())
 }
 
+#[cfg(test)]
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     prompt_turns_with_limits(session, &ToolLimits::default())
 }

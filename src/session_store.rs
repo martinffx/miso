@@ -252,6 +252,7 @@ impl SessionStore {
     /// from an older miso is skipped with a warning. Children live in their own
     /// root's subdirectory (see `child_session_path`), so this scan never
     /// encounters them, corrupt or otherwise.
+    #[cfg(test)]
     pub fn roots(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
         Ok(self.scan_roots()?.records)
     }

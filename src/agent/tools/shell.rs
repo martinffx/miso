@@ -32,6 +32,7 @@ pub struct ShellTool {
 }
 
 impl ShellTool {
+    #[cfg(test)]
     pub fn new(workspace_root: PathBuf, shell: PathBuf) -> Self {
         Self::with_limits(workspace_root, shell, &ToolLimits::default())
     }
@@ -113,7 +114,6 @@ pub(crate) fn shell_execution_result(result: ShellResult) -> Result<ToolOutput, 
             ..ToolOutput::default()
         })),
         ShellResult::Error { code, message } => Err(ToolError::failure(code.to_string(), message)),
-        ShellResult::Denied { message } => Err(ToolError::denied(message)),
     }
 }
 
@@ -368,6 +368,7 @@ impl StreamCapture {
     }
 }
 
+#[cfg(test)]
 pub async fn execute_shell(
     input: &ShellInput,
     workspace_root: &std::path::Path,
@@ -382,6 +383,7 @@ pub async fn execute_shell(
     .await
 }
 
+#[cfg(test)]
 pub async fn execute_shell_with_cancellation(
     input: &ShellInput,
     workspace_root: &std::path::Path,

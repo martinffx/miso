@@ -72,10 +72,12 @@ impl UserTurn {
         self.id
     }
 
+    #[cfg(test)]
     pub fn started_at(&self) -> DateTime<Utc> {
         self.started_at
     }
 
+    #[cfg(test)]
     pub fn ended_at(&self) -> DateTime<Utc> {
         self.ended_at
     }

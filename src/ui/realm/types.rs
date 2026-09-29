@@ -56,6 +56,7 @@ pub enum UiMsg {
     Agent(AgentEvent),
     Tick,
     Redraw,
+    #[cfg(test)]
     Quit,
 }
 

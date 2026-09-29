@@ -448,7 +448,6 @@ fn shell_body(
             }
             (!details.is_empty()).then(|| details.join(", "))
         }
-        ShellResult::Denied { message } => Some(format!("denied: {message}")),
         ShellResult::Error { code, message } => Some(format!("{code}: {message}")),
         ShellResult::Interrupted { .. } => Some("interrupted".to_string()),
     };
