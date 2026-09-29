@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::types::{
     AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Session, SummaryTurn,
-    ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnStatus, UserItem, UserTurn, UserTurnStatus,
+    ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnStatus, UserTurn, UserTurnStatus,
 };
 use crate::prompt::PromptMode;
 use chrono::{DateTime, Utc};
@@ -14,7 +14,7 @@ fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant
     let Turn::User(user) = &mut turn else {
         unreachable!()
     };
-    let tool = &mut user.tool_items[0];
+    let tool = &mut user.tool_items_mut_for_test()[0];
     tool.name = "skill".into();
     tool.input = serde_json::json!({"name":name,"arguments":args}).to_string();
     tool.source_sha256 = Some(format!("{:x}", sha2::Sha256::digest(body)));
@@ -49,10 +49,7 @@ fn skill_projection_references_unchanged_bodies_across_origins_with_current_argu
         skill_snapshot("review", "/other/review", "UNIQUE BODY A", "fifth", false),
         skill_snapshot("other", "/deleted/review", "UNIQUE BODY A", "sixth", true),
     ];
-    let session = Session {
-        turns,
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(turns);
     let original = serde_json::to_string(&session).unwrap();
     let projection = prompt_turns_for_pending_call(&session);
     let outputs: Vec<_> = projection
@@ -82,7 +79,7 @@ fn skill_projection_references_unchanged_bodies_across_origins_with_current_argu
     );
     assert_eq!(serde_json::to_string(&session).unwrap(), original);
     // A projection with no predecessor must include its first body in full.
-    assert!(projected_outputs(vec![session.turns[1].clone()])[0].contains("UNIQUE BODY A"));
+    assert!(projected_outputs(vec![session.turns()[1].clone()])[0].contains("UNIQUE BODY A"));
     // No serde replay here: this fixture deliberately places user-context
     // tool items in assistant turns to exercise cross-origin dedup, which is
     // not a legal stored Session and is rejected at `Session`'s parse boundary.
@@ -99,7 +96,7 @@ fn unprojected_skill_predecessors_do_not_suppress_body() {
         let Turn::User(user) = &mut first else {
             unreachable!()
         };
-        user.status = status;
+        user.set_status_for_test(status);
         let outputs = projected_outputs(vec![
             first,
             skill_snapshot("review", "/review", "body", "", true),
@@ -148,12 +145,12 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
             )
             .unwrap();
     }
-    session.todos = TodoUpdate::decode(snapshots[0].clone()).unwrap().todos;
+    session.replace_todos(TodoUpdate::decode(snapshots[0].clone()).unwrap().todos);
     session.await_tool_response();
     let mode = PromptMode::new("code", "Code", "stable instructions").unwrap();
     for cleared in [false, true] {
         if cleared {
-            session.todos.clear();
+            session.todos_mut_for_test().clear();
         }
         // Projection also works on a deserialized Session without replaying its history.
         let restored: Session =
@@ -189,10 +186,10 @@ fn child_results_are_attributed_input_only_after_selection() {
     };
     let full_answer =
         "First finding\nSecond finding\nThird finding\nFourth finding\nFinal recommendation";
-    let result = Turn::DelegatedResult(DelegatedResultTurn {
-        id: Uuid::new_v4(),
-        delivered_at: Utc::now(),
-        attribution: ResultAttribution {
+    let result = Turn::DelegatedResult(DelegatedResultTurn::for_test(
+        Uuid::new_v4(),
+        Utc::now(),
+        ResultAttribution {
             child_session_id: Uuid::new_v4(),
             definition: "general".into(),
             color: Some(crate::agent::types::AgentColor::Purple),
@@ -203,11 +200,8 @@ fn child_results_are_attributed_input_only_after_selection() {
             },
             delivery: ResultDeliveryState::Pending,
         },
-    });
-    let mut session = Session {
-        turns: vec![result],
-        ..Session::default()
-    };
+    ));
+    let mut session = Session::with_turns_for_test(vec![result]);
     assert!(prompt_turns_for_pending_call(&session).is_empty());
     session.select_child_results(true);
     let projected = prompt_turns_for_pending_call(&session);
@@ -223,10 +217,10 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
     };
     let huge_answer = "a".repeat(50);
     let child_session_id = Uuid::new_v4();
-    let result = Turn::DelegatedResult(DelegatedResultTurn {
-        id: Uuid::new_v4(),
-        delivered_at: Utc::now(),
-        attribution: ResultAttribution {
+    let result = Turn::DelegatedResult(DelegatedResultTurn::for_test(
+        Uuid::new_v4(),
+        Utc::now(),
+        ResultAttribution {
             child_session_id,
             definition: "general".into(),
             color: None,
@@ -236,11 +230,8 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
             },
             delivery: ResultDeliveryState::Submitting,
         },
-    });
-    let session = Session {
-        turns: vec![result],
-        ..Session::default()
-    };
+    ));
+    let session = Session::with_turns_for_test(vec![result]);
     let limits = crate::config::ToolLimits {
         projection_tool_output_chars: NonZeroUsize::new(10).unwrap(),
         ..Default::default()
@@ -312,61 +303,36 @@ fn timestamp() -> DateTime<Utc> {
 }
 
 fn user_turn(text: &str, status: UserTurnStatus) -> Turn {
-    Turn::User(UserTurn {
-        id: Uuid::new_v4(),
-        started_at: timestamp(),
-        ended_at: timestamp(),
-        items: vec![UserItem {
-            skill_request: None,
-            text: text.to_string(),
-        }],
-        tool_items: Vec::new(),
-        status,
-    })
+    user_turn_with_items(&[text], status)
 }
 
 fn user_turn_with_items(items: &[&str], status: UserTurnStatus) -> Turn {
-    Turn::User(UserTurn {
-        id: Uuid::new_v4(),
-        started_at: timestamp(),
-        ended_at: timestamp(),
-        items: items
-            .iter()
-            .map(|text| UserItem {
-                skill_request: None,
-                text: (*text).to_string(),
-            })
-            .collect(),
-        tool_items: Vec::new(),
+    Turn::User(UserTurn::for_test(
+        Uuid::new_v4(),
+        timestamp(),
+        items,
         status,
-    })
+    ))
 }
 
 fn response_item(text: &str) -> Item {
-    Item::Response(ResponseItem {
-        id: Uuid::new_v4(),
-        text: text.to_string(),
-    })
+    Item::Response(ResponseItem::for_test(text))
 }
 
 fn reasoning_item(summary: &str, encrypted_content: Option<&str>) -> Item {
-    let mut item = ReasoningItem::new(summary, ReasoningItemStatus::Completed);
-    item.provider_id = Some("rs_1".to_string());
-    item.encrypted_content = encrypted_content.map(str::to_string);
-    Item::Reasoning(item)
+    Item::Reasoning(
+        ReasoningItem::new(summary, ReasoningItemStatus::Completed)
+            .with_provider_id("rs_1")
+            .with_encrypted_content(encrypted_content),
+    )
 }
 
 fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
-    Turn::Assistant(AssistantTurn {
-        id: Uuid::new_v4(),
-        started_at: timestamp(),
-        items,
-        status: status.at(timestamp()),
-    })
+    Turn::Assistant(AssistantTurn::for_test(status, timestamp(), items))
 }
 
 fn snapshot_turn(path: &str, hash: Option<&str>, output: &str, status: UserTurnStatus) -> Turn {
-    let Turn::User(mut user) = user_turn(&format!("use @{path}"), status) else {
+    let Turn::User(user) = user_turn(&format!("use @{path}"), status) else {
         unreachable!()
     };
     let mut tool = ToolItem::fixture(
@@ -382,38 +348,31 @@ fn snapshot_turn(path: &str, hash: Option<&str>, output: &str, status: UserTurnS
     if let Some(hash) = hash {
         tool = tool.with_source_sha256(hash);
     }
-    user.tool_items.push(tool);
-    Turn::User(user)
+    Turn::User(user.with_tool_item(tool))
 }
 
 fn projected_outputs(turns: Vec<Turn>) -> Vec<String> {
-    prompt_turns_for_pending_call(&Session {
-        turns,
-        ..Session::default()
-    })
-    .into_iter()
-    .filter_map(|turn| match turn {
-        PromptTurn::ToolOutput { output, .. } => Some(output),
-        _ => None,
-    })
-    .collect()
+    prompt_turns_for_pending_call(&Session::with_turns_for_test(turns))
+        .into_iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::ToolOutput { output, .. } => Some(output),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
 fn unchanged_snapshots_reuse_normalized_path_across_submitting_turns_and_replay() {
-    let session = Session {
-        turns: vec![
-            snapshot_turn("missing/file", Some("a"), "A", UserTurnStatus::Done),
-            snapshot_turn(
-                "./missing//file",
-                Some("a"),
-                "A",
-                UserTurnStatus::Submitting,
-            ),
-            snapshot_turn("missing/file", Some("a"), "A", UserTurnStatus::Submitting),
-        ],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![
+        snapshot_turn("missing/file", Some("a"), "A", UserTurnStatus::Done),
+        snapshot_turn(
+            "./missing//file",
+            Some("a"),
+            "A",
+            UserTurnStatus::Submitting,
+        ),
+        snapshot_turn("missing/file", Some("a"), "A", UserTurnStatus::Submitting),
+    ]);
     let restored: Session =
         serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
     let prompt = prompt_turns_for_pending_call(&restored);
@@ -446,12 +405,14 @@ fn snapshots_require_matching_options_output_and_whole_file_hash() {
     let Turn::User(user) = &mut offset else {
         unreachable!()
     };
-    user.tool_items[0].input = r#"{"path":"file","offset":2,"limit":2000}"#.to_string();
+    user.tool_items_mut_for_test()[0].input =
+        r#"{"path":"file","offset":2,"limit":2000}"#.to_string();
     let mut limit = snapshot_turn("file", Some("b"), "A", UserTurnStatus::Done);
     let Turn::User(user) = &mut limit else {
         unreachable!()
     };
-    user.tool_items[0].input = r#"{"path":"file","offset":2,"limit":100}"#.to_string();
+    user.tool_items_mut_for_test()[0].input =
+        r#"{"path":"file","offset":2,"limit":100}"#.to_string();
     assert_eq!(
         projected_outputs(vec![
             snapshot_turn("file", Some("a"), "A", UserTurnStatus::Done),
@@ -575,7 +536,7 @@ fn user_snapshots_project_as_ordered_native_pairs_without_rereading() {
             let input =
                 format!(r#"{{"path":"missing-{index}-{sequence}.txt","offset":1,"limit":2000}}"#);
             let output = format!("stored snapshot {index}-{sequence}\n{}", "x".repeat(25_000));
-            user.tool_items.push(
+            user.tool_items_mut_for_test().push(
                 ToolItem::fixture(
                     "read",
                     input.clone(),
@@ -598,10 +559,7 @@ fn user_snapshots_project_as_ordered_native_pairs_without_rereading() {
         }
         turns.push(Turn::User(user));
     }
-    let session = Session {
-        turns,
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(turns);
     let serialized = serde_json::to_string(&session).unwrap();
     let resumed: Session = serde_json::from_str(&serialized).unwrap();
     assert_eq!(prompt_turns_for_pending_call(&session), expected);
@@ -610,10 +568,7 @@ fn user_snapshots_project_as_ordered_native_pairs_without_rereading() {
 
 #[test]
 fn processed_user_turns_become_prompt_user_turns() {
-    let session = Session {
-        turns: vec![user_turn("hello", UserTurnStatus::Done)],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![user_turn("hello", UserTurnStatus::Done)]);
 
     assert_eq!(
         prompt_turns_for_pending_call(&session),
@@ -625,13 +580,10 @@ fn processed_user_turns_become_prompt_user_turns() {
 
 #[test]
 fn multi_item_user_turns_join_with_blank_lines() {
-    let session = Session {
-        turns: vec![user_turn_with_items(
-            &["first", "second", "third"],
-            UserTurnStatus::Done,
-        )],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![user_turn_with_items(
+        &["first", "second", "third"],
+        UserTurnStatus::Done,
+    )]);
 
     assert_eq!(
         prompt_turns_for_pending_call(&session),
@@ -643,13 +595,10 @@ fn multi_item_user_turns_join_with_blank_lines() {
 
 #[test]
 fn finalized_and_interrupted_assistant_turns_become_prompt_assistant_turns() {
-    let session = Session {
-        turns: vec![
-            assistant_turn(TurnStatus::Finalized, vec![response_item("done")]),
-            assistant_turn(TurnStatus::Interrupted, vec![response_item("partial")]),
-        ],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![
+        assistant_turn(TurnStatus::Finalized, vec![response_item("done")]),
+        assistant_turn(TurnStatus::Interrupted, vec![response_item("partial")]),
+    ]);
 
     assert_eq!(
         prompt_turns_for_pending_call(&session),
@@ -666,30 +615,24 @@ fn finalized_and_interrupted_assistant_turns_become_prompt_assistant_turns() {
 
 #[test]
 fn streaming_assistant_turns_are_excluded() {
-    let session = Session {
-        turns: vec![assistant_turn(
-            TurnStatus::Streaming,
-            vec![response_item("live")],
-        )],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Streaming,
+        vec![response_item("live")],
+    )]);
 
     assert!(prompt_turns_for_pending_call(&session).is_empty());
 }
 
 #[test]
 fn unprepared_user_turns_are_excluded_from_current_prompt() {
-    let session = Session {
-        turns: vec![
-            user_turn("processed", UserTurnStatus::Done),
-            assistant_turn(TurnStatus::Finalized, vec![response_item("reply")]),
-            user_turn("submitting one", UserTurnStatus::Submitting),
-            user_turn("future", UserTurnStatus::Pending),
-            user_turn("reading", UserTurnStatus::Materializing),
-            user_turn("ready", UserTurnStatus::Ready),
-        ],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![
+        user_turn("processed", UserTurnStatus::Done),
+        assistant_turn(TurnStatus::Finalized, vec![response_item("reply")]),
+        user_turn("submitting one", UserTurnStatus::Submitting),
+        user_turn("future", UserTurnStatus::Pending),
+        user_turn("reading", UserTurnStatus::Materializing),
+        user_turn("ready", UserTurnStatus::Ready),
+    ]);
 
     assert_eq!(
         prompt_turns_for_pending_call(&session),
@@ -709,29 +652,26 @@ fn unprepared_user_turns_are_excluded_from_current_prompt() {
 
 #[test]
 fn interrupted_assistant_history_stays_visible_before_promoted_steering_turn() {
-    let session = Session {
-        turns: vec![
-            user_turn("processed", UserTurnStatus::Done),
-            assistant_turn(
-                TurnStatus::Interrupted,
-                vec![
-                    response_item("assistant asks: "),
-                    Item::Tool(ToolItem::fixture(
-                        "approval",
-                        "Need approval?",
+    let session = Session::with_turns_for_test(vec![
+        user_turn("processed", UserTurnStatus::Done),
+        assistant_turn(
+            TurnStatus::Interrupted,
+            vec![
+                response_item("assistant asks: "),
+                Item::Tool(ToolItem::fixture(
+                    "approval",
+                    "Need approval?",
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
                         ToolItemStatus::Completed,
-                        Some(crate::agent::types::fixture_tool_result(
-                            ToolItemStatus::Completed,
-                            "approved".to_string(),
-                        )),
+                        "approved".to_string(),
                     )),
-                ],
-            ),
-            user_turn_with_items(&["follow up", "with detail"], UserTurnStatus::Submitting),
-            user_turn("future", UserTurnStatus::Pending),
-        ],
-        ..Session::default()
-    };
+                )),
+            ],
+        ),
+        user_turn_with_items(&["follow up", "with detail"], UserTurnStatus::Submitting),
+        user_turn("future", UserTurnStatus::Pending),
+    ]);
 
     assert_eq!(
         prompt_turns_for_pending_call(&session),
@@ -753,13 +693,10 @@ fn interrupted_assistant_history_stays_visible_before_promoted_steering_turn() {
 
 #[test]
 fn multiple_response_items_concatenate_without_inserted_separator() {
-    let session = Session {
-        turns: vec![assistant_turn(
-            TurnStatus::Finalized,
-            vec![response_item("hello"), response_item(" world")],
-        )],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Finalized,
+        vec![response_item("hello"), response_item(" world")],
+    )]);
 
     assert_eq!(
         prompt_turns_for_pending_call(&session),
@@ -771,29 +708,21 @@ fn multiple_response_items_concatenate_without_inserted_separator() {
 
 #[test]
 fn summary_and_non_terminal_tool_placeholders_are_excluded() {
-    let session = Session {
-        turns: vec![
-            Turn::Summary(SummaryTurn {
-                id: Uuid::new_v4(),
-                started_at: timestamp(),
-                ended_at: timestamp(),
-                summary: "summary".to_string(),
-            }),
-            assistant_turn(
-                TurnStatus::Finalized,
-                vec![
-                    reasoning_item("hidden", Some("encrypted")),
-                    Item::Tool(ToolItem::fixture(
-                        "bash",
-                        "pwd",
-                        ToolItemStatus::Running,
-                        None,
-                    )),
-                ],
-            ),
-        ],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![
+        Turn::Summary(SummaryTurn::for_test(timestamp(), "summary")),
+        assistant_turn(
+            TurnStatus::Finalized,
+            vec![
+                reasoning_item("hidden", Some("encrypted")),
+                Item::Tool(ToolItem::fixture(
+                    "bash",
+                    "pwd",
+                    ToolItemStatus::Running,
+                    None,
+                )),
+            ],
+        ),
+    ]);
 
     assert_eq!(
         prompt_turns_for_pending_call(&session),
@@ -827,50 +756,47 @@ fn denied_tool_items_project_their_denial_status() {
 
 #[test]
 fn correlated_settled_tool_items_project_native_call_and_result_pairs() {
-    let session = Session {
-        turns: vec![assistant_turn(
-            TurnStatus::Finalized,
-            vec![
-                Item::Tool(
-                    ToolItem::fixture(
-                        "shell",
-                        r#"{"command":"pwd"}"#,
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Finalized,
+        vec![
+            Item::Tool(
+                ToolItem::fixture(
+                    "shell",
+                    r#"{"command":"pwd"}"#,
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
                         ToolItemStatus::Completed,
-                        Some(crate::agent::types::fixture_tool_result(
-                            ToolItemStatus::Completed,
-                            r#"{"status":"completed"}"#.to_string(),
-                        )),
-                    )
-                    .with_origin(ToolItemOrigin::user_context("call_completed".to_string())),
-                ),
-                Item::Tool(
-                    ToolItem::fixture(
-                        "shell",
-                        r#"{"command":"rm -rf /"}"#,
+                        r#"{"status":"completed"}"#.to_string(),
+                    )),
+                )
+                .with_origin(ToolItemOrigin::user_context("call_completed".to_string())),
+            ),
+            Item::Tool(
+                ToolItem::fixture(
+                    "shell",
+                    r#"{"command":"rm -rf /"}"#,
+                    ToolItemStatus::Denied,
+                    Some(crate::agent::types::fixture_tool_result(
                         ToolItemStatus::Denied,
-                        Some(crate::agent::types::fixture_tool_result(
-                            ToolItemStatus::Denied,
-                            "denied by user".to_string(),
-                        )),
-                    )
-                    .with_origin(ToolItemOrigin::user_context("call_denied".to_string())),
-                ),
-                Item::Tool(
-                    ToolItem::fixture(
-                        "shell",
-                        "invalid json",
+                        "denied by user".to_string(),
+                    )),
+                )
+                .with_origin(ToolItemOrigin::user_context("call_denied".to_string())),
+            ),
+            Item::Tool(
+                ToolItem::fixture(
+                    "shell",
+                    "invalid json",
+                    ToolItemStatus::Failed,
+                    Some(crate::agent::types::fixture_tool_result(
                         ToolItemStatus::Failed,
-                        Some(crate::agent::types::fixture_tool_result(
-                            ToolItemStatus::Failed,
-                            r#"{"status":"error"}"#.to_string(),
-                        )),
-                    )
-                    .with_origin(ToolItemOrigin::user_context("call_failed".to_string())),
-                ),
-            ],
-        )],
-        ..Session::default()
-    };
+                        r#"{"status":"error"}"#.to_string(),
+                    )),
+                )
+                .with_origin(ToolItemOrigin::user_context("call_failed".to_string())),
+            ),
+        ],
+    )]);
 
     assert_eq!(
         prompt_turns_for_pending_call(&session),
@@ -908,58 +834,52 @@ fn correlated_settled_tool_items_project_native_call_and_result_pairs() {
 
 #[test]
 fn correlated_in_flight_and_interrupted_tool_items_are_excluded() {
-    let session = Session {
-        turns: vec![assistant_turn(
-            TurnStatus::Finalized,
-            [
-                ToolItemStatus::AwaitingApproval,
-                ToolItemStatus::Running,
-                ToolItemStatus::Cancelled,
-                ToolItemStatus::Interrupted,
-            ]
-            .into_iter()
-            .map(|status| {
-                // Only the terminal statuses here (Cancelled/Interrupted) can
-                // carry a result; the non-terminal ones (AwaitingApproval/
-                // Running) are exercised without one. Exclusion from the
-                // projection depends only on `status`, not on whether a
-                // result is present, so this preserves the test's intent
-                // exactly.
-                let output = matches!(
-                    status,
-                    ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
-                )
-                .then(|| crate::agent::types::fixture_tool_result(status, "partial".to_string()));
-                Item::Tool(
-                    ToolItem::fixture("shell", "pwd", status, output)
-                        .with_origin(ToolItemOrigin::user_context("call_123".to_string())),
-                )
-            })
-            .collect(),
-        )],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Finalized,
+        [
+            ToolItemStatus::AwaitingApproval,
+            ToolItemStatus::Running,
+            ToolItemStatus::Cancelled,
+            ToolItemStatus::Interrupted,
+        ]
+        .into_iter()
+        .map(|status| {
+            // Only the terminal statuses here (Cancelled/Interrupted) can
+            // carry a result; the non-terminal ones (AwaitingApproval/
+            // Running) are exercised without one. Exclusion from the
+            // projection depends only on `status`, not on whether a
+            // result is present, so this preserves the test's intent
+            // exactly.
+            let output = matches!(
+                status,
+                ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
+            )
+            .then(|| crate::agent::types::fixture_tool_result(status, "partial".to_string()));
+            Item::Tool(
+                ToolItem::fixture("shell", "pwd", status, output)
+                    .with_origin(ToolItemOrigin::user_context("call_123".to_string())),
+            )
+        })
+        .collect(),
+    )]);
 
     assert!(prompt_turns_for_pending_call(&session).is_empty());
 }
 
 #[test]
 fn correlated_open_tool_items_without_results_are_excluded() {
-    let session = Session {
-        turns: vec![assistant_turn(
-            TurnStatus::Finalized,
-            // A terminal status always carries a result once
-            // `ToolItemLifecycle` (miso-0ff.27) backs it, so "no result yet"
-            // is exercised here via a still-open status instead — the
-            // exclusion this test pins down (`model_output()` returning
-            // `None`) is the same either way.
-            vec![Item::Tool(
-                ToolItem::fixture("shell", "invalid json", ToolItemStatus::Running, None)
-                    .with_origin(ToolItemOrigin::user_context("call_123".to_string())),
-            )],
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Finalized,
+        // A terminal status always carries a result once
+        // `ToolItemLifecycle` (miso-0ff.27) backs it, so "no result yet"
+        // is exercised here via a still-open status instead — the
+        // exclusion this test pins down (`model_output()` returning
+        // `None`) is the same either way.
+        vec![Item::Tool(
+            ToolItem::fixture("shell", "invalid json", ToolItemStatus::Running, None)
+                .with_origin(ToolItemOrigin::user_context("call_123".to_string())),
         )],
-        ..Session::default()
-    };
+    )]);
 
     assert!(prompt_turns_for_pending_call(&session).is_empty());
 }
@@ -1039,15 +959,12 @@ fn prompt_projection_composes_instruction_files_into_system_context() {
 
 #[test]
 fn prompt_projection_keeps_session_turns_dynamic_and_ordered() {
-    let session = Session {
-        turns: vec![
-            user_turn("processed", UserTurnStatus::Done),
-            assistant_turn(TurnStatus::Finalized, vec![response_item("reply")]),
-            user_turn("selected", UserTurnStatus::Submitting),
-            user_turn("future", UserTurnStatus::Pending),
-        ],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![
+        user_turn("processed", UserTurnStatus::Done),
+        assistant_turn(TurnStatus::Finalized, vec![response_item("reply")]),
+        user_turn("selected", UserTurnStatus::Submitting),
+        user_turn("future", UserTurnStatus::Pending),
+    ]);
     let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
 
     let instructions = InstructionSet::default();
@@ -1076,33 +993,25 @@ fn prompt_projection_keeps_session_turns_dynamic_and_ordered() {
 
 #[test]
 fn prompt_projection_preserves_turn_exclusion_rules() {
-    let session = Session {
-        turns: vec![
-            Turn::Summary(SummaryTurn {
-                id: Uuid::new_v4(),
-                started_at: timestamp(),
-                ended_at: timestamp(),
-                summary: "summary".to_string(),
-            }),
-            assistant_turn(TurnStatus::Streaming, vec![response_item("live")]),
-            assistant_turn(
-                TurnStatus::Finalized,
-                vec![
-                    reasoning_item("thinking", Some("encrypted")),
-                    Item::Tool(ToolItem::fixture(
-                        "bash",
-                        "pwd",
+    let session = Session::with_turns_for_test(vec![
+        Turn::Summary(SummaryTurn::for_test(timestamp(), "summary")),
+        assistant_turn(TurnStatus::Streaming, vec![response_item("live")]),
+        assistant_turn(
+            TurnStatus::Finalized,
+            vec![
+                reasoning_item("thinking", Some("encrypted")),
+                Item::Tool(ToolItem::fixture(
+                    "bash",
+                    "pwd",
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
                         ToolItemStatus::Completed,
-                        Some(crate::agent::types::fixture_tool_result(
-                            ToolItemStatus::Completed,
-                            "/tmp".to_string(),
-                        )),
+                        "/tmp".to_string(),
                     )),
-                ],
-            ),
-        ],
-        ..Session::default()
-    };
+                )),
+            ],
+        ),
+    ]);
     let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
 
     let instructions = InstructionSet::default();
@@ -1142,7 +1051,7 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
     let Turn::Assistant(assistant) = &mut fallback else {
         unreachable!()
     };
-    let Item::Tool(tool) = &mut assistant.items[0] else {
+    let Item::Tool(tool) = &mut assistant.items_mut_for_test()[0] else {
         unreachable!()
     };
     tool.name = "read".into();
@@ -1155,14 +1064,13 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
             "output".into(),
         ))
         .unwrap();
-    let session = Session {
-        turns: vec![skill, fallback],
-        todos: serde_json::from_value(serde_json::json!([
+    let mut session = Session::with_turns_for_test(vec![skill, fallback]);
+    session.replace_todos(
+        serde_json::from_value(serde_json::json!([
             {"content": "Current task", "status": "in_progress"}
         ]))
         .unwrap(),
-        ..Default::default()
-    };
+    );
     let before = session.clone();
     let limits = ToolLimits {
         projection_tool_input_chars: NonZeroUsize::new(2).unwrap(),
@@ -1210,13 +1118,10 @@ fn configured_projection_limits_only_bound_text_fallback() {
             Some(call_id) => ToolItemOrigin::user_context(call_id.clone()),
             None => ToolItemOrigin::Legacy,
         });
-        let session = Session {
-            turns: vec![assistant_turn(
-                TurnStatus::Finalized,
-                vec![Item::Tool(tool)],
-            )],
-            ..Default::default()
-        };
+        let session = Session::with_turns_for_test(vec![assistant_turn(
+            TurnStatus::Finalized,
+            vec![Item::Tool(tool)],
+        )]);
         let turns = prompt_turns_with_limits(&session, &limits);
         if call_id.is_some() {
             assert!(
@@ -1235,21 +1140,18 @@ fn configured_projection_limits_only_bound_text_fallback() {
 
 #[test]
 fn prompt_projection_bounds_large_tool_input_and_output() {
-    let session = Session {
-        turns: vec![assistant_turn(
-            TurnStatus::Finalized,
-            vec![Item::Tool(ToolItem::fixture(
-                "read",
-                "i".repeat(MAX_TOOL_INPUT_CHARS + 2),
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Finalized,
+        vec![Item::Tool(ToolItem::fixture(
+            "read",
+            "i".repeat(MAX_TOOL_INPUT_CHARS + 2),
+            ToolItemStatus::Completed,
+            Some(crate::agent::types::fixture_tool_result(
                 ToolItemStatus::Completed,
-                Some(crate::agent::types::fixture_tool_result(
-                    ToolItemStatus::Completed,
-                    "o".repeat(MAX_TOOL_OUTPUT_CHARS + 3),
-                )),
-            ))],
-        )],
-        ..Session::default()
-    };
+                "o".repeat(MAX_TOOL_OUTPUT_CHARS + 3),
+            )),
+        ))],
+    )]);
 
     let prompt = prompt_turns_for_pending_call(&session);
     let PromptTurn::Assistant { content } = &prompt[0] else {
@@ -1262,46 +1164,43 @@ fn prompt_projection_bounds_large_tool_input_and_output() {
 
 #[test]
 fn provider_tool_items_project_native_call_and_output_in_item_order() {
-    let session = Session {
-        turns: vec![assistant_turn(
-            TurnStatus::Finalized,
-            vec![
-                response_item("before"),
-                Item::Tool(
-                    ToolItem::fixture(
-                        "read",
-                        "{\"path\":\"src/lib.rs\"}",
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Finalized,
+        vec![
+            response_item("before"),
+            Item::Tool(
+                ToolItem::fixture(
+                    "read",
+                    "{\"path\":\"src/lib.rs\"}",
+                    ToolItemStatus::Completed,
+                    Some(crate::agent::types::fixture_tool_result(
                         ToolItemStatus::Completed,
-                        Some(crate::agent::types::fixture_tool_result(
-                            ToolItemStatus::Completed,
-                            "Read lines 1-1 from src/lib.rs.".to_string(),
-                        )),
-                    )
-                    .with_origin(ToolItemOrigin::provider(
-                        "fc_1".to_string(),
-                        "call_1".to_string(),
+                        "Read lines 1-1 from src/lib.rs.".to_string(),
                     )),
-                ),
-                response_item("after"),
-                Item::Tool(
-                    ToolItem::fixture(
-                        "write",
-                        "{\"path\":\"src/lib.rs\",\"content\":\"x\"}",
-                        ToolItemStatus::Failed,
-                        Some(crate::tool::ToolResult::from_execution(
-                            Err(crate::tool::ToolError::failure("io", "failed")),
-                            true,
-                        )),
-                    )
-                    .with_origin(ToolItemOrigin::provider(
-                        "fc_2".to_string(),
-                        "call_2".to_string(),
+                )
+                .with_origin(ToolItemOrigin::provider(
+                    "fc_1".to_string(),
+                    "call_1".to_string(),
+                )),
+            ),
+            response_item("after"),
+            Item::Tool(
+                ToolItem::fixture(
+                    "write",
+                    "{\"path\":\"src/lib.rs\",\"content\":\"x\"}",
+                    ToolItemStatus::Failed,
+                    Some(crate::tool::ToolResult::from_execution(
+                        Err(crate::tool::ToolError::failure("io", "failed")),
+                        true,
                     )),
-                ),
-            ],
-        )],
-        ..Session::default()
-    };
+                )
+                .with_origin(ToolItemOrigin::provider(
+                    "fc_2".to_string(),
+                    "call_2".to_string(),
+                )),
+            ),
+        ],
+    )]);
 
     assert_eq!(
         prompt_turns_for_pending_call(&session),

@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::types::{
-    AssistantTurn, AssistantTurnStatus, Item, RestoredUserTurn, ToolItem, ToolItemOrigin,
-    ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
+    AssistantTurn, Item, RestoredUserTurn, ToolItem, ToolItemOrigin, ToolItemStatus, Turn,
+    TurnStatus, UserMessage, UserTurnStatus,
 };
 use crate::project::Project;
 use chrono::Duration;
@@ -26,15 +26,16 @@ fn finalized_session(text: &str) -> Session {
 fn awaiting_tool_response_session() -> (Session, crate::agent::types::ItemId) {
     let mut session = finalized_session("first");
     let tool_id = Uuid::new_v4();
-    session.turns.push(Turn::Assistant(AssistantTurn {
-        id: Uuid::new_v4(),
-        started_at: Utc::now(),
-        items: vec![Item::Tool(
-            ToolItem::fixture("approval", "Need approval?", ToolItemStatus::Pending, None)
-                .with_id(tool_id),
-        )],
-        status: AssistantTurnStatus::AwaitingToolResponse,
-    }));
+    session
+        .turns_mut_for_test()
+        .push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::AwaitingToolResponse,
+            Utc::now(),
+            vec![Item::Tool(
+                ToolItem::fixture("approval", "Need approval?", ToolItemStatus::Pending, None)
+                    .with_id(tool_id),
+            )],
+        )));
     (session, tool_id)
 }
 
@@ -394,9 +395,10 @@ fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
     let store = SessionStore::new(state.path().to_path_buf(), project());
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.todos =
+    session.replace_todos(
         serde_json::from_value(serde_json::json!([{"content": "saved", "status": "in_progress"}]))
-            .unwrap();
+            .unwrap(),
+    );
     session.start_assistant_turn();
     let id = session
         .append_provider_tool_call("unfinished", "unfinished", "todo", r#"{"todos":[]}"#)
@@ -754,34 +756,30 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let shell_id = Uuid::new_v4();
     let other_id = Uuid::new_v4();
-    let session = Session {
-        turns: vec![Turn::Assistant(AssistantTurn {
-            id: Uuid::new_v4(),
-            started_at: Utc::now(),
-            items: vec![
-                Item::Tool(
-                    ToolItem::fixture_gated(
-                        "shell",
-                        "pwd",
-                        ToolItemStatus::AwaitingApproval,
-                        serde_json::json!({"command":"pwd"}),
-                        crate::tool::ToolApproval {
-                            title: "Run shell command".into(),
-                            details: serde_json::json!({}),
-                        },
-                    )
-                    .with_id(shell_id)
-                    .with_origin(ToolItemOrigin::provider("fc_shell", "call_shell")),
-                ),
-                Item::Tool(
-                    ToolItem::fixture("approval", "Need approval?", ToolItemStatus::Pending, None)
-                        .with_id(other_id),
-                ),
-            ],
-            status: AssistantTurnStatus::AwaitingToolResponse,
-        })],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::AwaitingToolResponse,
+        Utc::now(),
+        vec![
+            Item::Tool(
+                ToolItem::fixture_gated(
+                    "shell",
+                    "pwd",
+                    ToolItemStatus::AwaitingApproval,
+                    serde_json::json!({"command":"pwd"}),
+                    crate::tool::ToolApproval {
+                        title: "Run shell command".into(),
+                        details: serde_json::json!({}),
+                    },
+                )
+                .with_id(shell_id)
+                .with_origin(ToolItemOrigin::provider("fc_shell", "call_shell")),
+            ),
+            Item::Tool(
+                ToolItem::fixture("approval", "Need approval?", ToolItemStatus::Pending, None)
+                    .with_id(other_id),
+            ),
+        ],
+    ))]);
     let record = record_for(session, Utc::now());
     store.write(&record).unwrap();
 
@@ -803,47 +801,43 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let shell_ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-    let session = Session {
-        turns: vec![Turn::Assistant(AssistantTurn {
-            id: Uuid::new_v4(),
-            started_at: Utc::now(),
-            items: [
-                ToolItemStatus::AwaitingApproval,
-                ToolItemStatus::Approved,
-                ToolItemStatus::Running,
-            ]
-            .into_iter()
-            .zip(shell_ids)
-            .enumerate()
-            .map(|(index, (status, id))| {
-                let arguments = serde_json::json!({"command":"pwd"});
-                let approval = crate::tool::ToolApproval {
-                    title: "Run shell command".into(),
-                    details: serde_json::json!({}),
-                };
-                let item = match status {
-                    ToolItemStatus::Running => {
-                        ToolItem::fixture("shell", r#"{"command":"pwd"}"#, status, None)
-                            .with_gate(arguments, approval)
-                    }
-                    _ => ToolItem::fixture_gated(
-                        "shell",
-                        r#"{"command":"pwd"}"#,
-                        status,
-                        arguments,
-                        approval,
-                    ),
-                };
-                Item::Tool(item.with_id(id).with_origin(ToolItemOrigin::provider(
-                    format!("fc_shell_{index}"),
-                    format!("call_shell_{index}"),
-                )))
-            })
-            .collect(),
-            status: AssistantTurnStatus::AwaitingToolResponse,
-        })],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::AwaitingToolResponse,
+        Utc::now(),
+        [
+            ToolItemStatus::AwaitingApproval,
+            ToolItemStatus::Approved,
+            ToolItemStatus::Running,
+        ]
+        .into_iter()
+        .zip(shell_ids)
+        .enumerate()
+        .map(|(index, (status, id))| {
+            let arguments = serde_json::json!({"command":"pwd"});
+            let approval = crate::tool::ToolApproval {
+                title: "Run shell command".into(),
+                details: serde_json::json!({}),
+            };
+            let item = match status {
+                ToolItemStatus::Running => {
+                    ToolItem::fixture("shell", r#"{"command":"pwd"}"#, status, None)
+                        .with_gate(arguments, approval)
+                }
+                _ => ToolItem::fixture_gated(
+                    "shell",
+                    r#"{"command":"pwd"}"#,
+                    status,
+                    arguments,
+                    approval,
+                ),
+            };
+            Item::Tool(item.with_id(id).with_origin(ToolItemOrigin::provider(
+                format!("fc_shell_{index}"),
+                format!("call_shell_{index}"),
+            )))
+        })
+        .collect(),
+    ))]);
     let record = record_for(session, Utc::now());
     store.write(&record).unwrap();
 

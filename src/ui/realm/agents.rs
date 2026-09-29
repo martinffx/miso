@@ -795,8 +795,8 @@ mod tests {
     use super::*;
     use crate::agent::protocol::AgentError;
     use crate::agent::types::{
-        AssignmentProvenance, AssistantTurn, AssistantTurnStatus, DelegatedAssignment,
-        DelegationMetadata, ToolItem,
+        AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, ToolItem,
+        TurnStatus,
     };
     use tuirealm::event::{Key, KeyModifiers};
 
@@ -851,14 +851,13 @@ mod tests {
     }
 
     fn assistant_turn_with_tool(item_id: uuid::Uuid, status: ToolItemStatus) -> Turn {
-        Turn::Assistant(AssistantTurn {
-            id: uuid::Uuid::new_v4(),
-            started_at: timestamp(),
-            items: vec![Item::Tool(
+        Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Streaming,
+            timestamp(),
+            vec![Item::Tool(
                 ToolItem::fixture("shell", "{}", status, None).with_id(item_id),
             )],
-            status: AssistantTurnStatus::Streaming,
-        })
+        ))
     }
 
     fn line_text(line: &Line<'_>) -> String {
@@ -963,7 +962,7 @@ mod tests {
         let item_id = uuid::Uuid::new_v4();
         let mut child = child_with_outcome(&root, "general", None);
         child
-            .turns
+            .turns_mut_for_test()
             .push(assistant_turn_with_tool(item_id, ToolItemStatus::Running));
         let id = child.id();
         let mut views = AgentViews::default();
@@ -1341,7 +1340,7 @@ mod tests {
         let item_id = uuid::Uuid::new_v4();
         let mut child = child_with_outcome(&root, "general", None);
         child
-            .turns
+            .turns_mut_for_test()
             .push(assistant_turn_with_tool(item_id, ToolItemStatus::Running));
         let id = child.id();
         let mut views = AgentViews::default();

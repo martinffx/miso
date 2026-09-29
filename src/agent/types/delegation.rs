@@ -229,6 +229,21 @@ pub struct DelegatedResultTurn {
     pub(crate) attribution: ResultAttribution,
 }
 
+#[cfg(test)]
+impl DelegatedResultTurn {
+    pub(crate) fn for_test(
+        id: TurnId,
+        delivered_at: DateTime<Utc>,
+        attribution: ResultAttribution,
+    ) -> Self {
+        Self {
+            id,
+            delivered_at,
+            attribution,
+        }
+    }
+}
+
 impl DelegatedResultTurn {
     pub fn attribution(&self) -> &ResultAttribution {
         &self.attribution

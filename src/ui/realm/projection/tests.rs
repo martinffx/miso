@@ -4,9 +4,8 @@ use super::item::*;
 use super::render::*;
 use crate::agent::shell::{ShellOutputChunk, ShellResult};
 use crate::agent::types::{
-    AssistantTurn, AssistantTurnStatus, Item, ReasoningItem, ReasoningItemStatus, ResponseItem,
-    Session, SummaryTurn, ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnId, TurnStatus,
-    UserItem, UserTurn, UserTurnStatus,
+    AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Session, SummaryTurn,
+    ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnId, TurnStatus, UserTurn, UserTurnStatus,
 };
 use crate::ui::theme::default_theme;
 use chrono::{DateTime, Utc};
@@ -74,10 +73,10 @@ fn skill_receipts_show_name_arguments_and_source_without_body_for_both_origins()
         ui: None, source_sha256: Some("hash".into()),
     }), true)).unwrap();
     session.finalize_assistant_turn().unwrap();
-    let Turn::Assistant(assistant) = &session.turns[0] else {
+    let Turn::Assistant(assistant) = &session.turns()[0] else {
         unreachable!()
     };
-    let Item::Tool(tool) = &assistant.items[0] else {
+    let Item::Tool(tool) = &assistant.items()[0] else {
         unreachable!()
     };
     let mut user = user_turn(Uuid::new_v4(), "/review focus");
@@ -87,8 +86,8 @@ fn skill_receipts_show_name_arguments_and_source_without_body_for_both_origins()
     let mut user_tool = tool.clone();
     user_tool.id = Uuid::new_v4();
     user_tool.origin = ToolItemOrigin::user_context("user-call");
-    turn.tool_items.push(user_tool);
-    session.turns.push(user);
+    turn.tool_items_mut_for_test().push(user_tool);
+    session.turns_mut_for_test().push(user);
     let replay: Session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
     let rendered = render_session_lines(&replay);
     let text = line_texts(&rendered.lines).join("\n");
@@ -170,34 +169,11 @@ fn todo_history_shows_acknowledgements_and_errors_without_checklist_bodies() {
 }
 
 fn user_turn(id: TurnId, text: &str) -> Turn {
-    Turn::User(UserTurn {
-        id,
-        started_at: timestamp(),
-        ended_at: timestamp(),
-        items: vec![UserItem {
-            skill_request: None,
-            text: text.to_string(),
-        }],
-        tool_items: Vec::new(),
-        status: UserTurnStatus::Done,
-    })
+    user_turn_with_items(id, &[text], UserTurnStatus::Done)
 }
 
 fn user_turn_with_items(id: TurnId, items: &[&str], status: UserTurnStatus) -> Turn {
-    Turn::User(UserTurn {
-        id,
-        started_at: timestamp(),
-        ended_at: timestamp(),
-        items: items
-            .iter()
-            .map(|text| UserItem {
-                skill_request: None,
-                text: (*text).to_string(),
-            })
-            .collect(),
-        tool_items: Vec::new(),
-        status,
-    })
+    Turn::User(UserTurn::for_test(id, timestamp(), items, status))
 }
 
 fn assistant_turn(status: TurnStatus, chunks: &[&str]) -> Turn {
@@ -205,23 +181,13 @@ fn assistant_turn(status: TurnStatus, chunks: &[&str]) -> Turn {
         status,
         chunks
             .iter()
-            .map(|text| {
-                Item::Response(ResponseItem {
-                    id: Uuid::new_v4(),
-                    text: (*text).to_string(),
-                })
-            })
+            .map(|text| Item::Response(ResponseItem::for_test(text)))
             .collect(),
     )
 }
 
 fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
-    Turn::Assistant(AssistantTurn {
-        id: Uuid::new_v4(),
-        started_at: timestamp(),
-        items,
-        status: status.at(timestamp()),
-    })
+    Turn::Assistant(AssistantTurn::for_test(status, timestamp(), items))
 }
 
 fn thinking_item(text: &str, status: ReasoningItemStatus) -> Item {
@@ -229,12 +195,7 @@ fn thinking_item(text: &str, status: ReasoningItemStatus) -> Item {
 }
 
 fn summary_turn(text: &str) -> Turn {
-    Turn::Summary(SummaryTurn {
-        id: Uuid::new_v4(),
-        started_at: timestamp(),
-        ended_at: timestamp(),
-        summary: text.to_string(),
-    })
+    Turn::Summary(SummaryTurn::for_test(timestamp(), text))
 }
 
 fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
@@ -314,12 +275,12 @@ fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
     ] {
         let mut session = Session::default();
         session.create_pending_user_turn(crate::agent::types::UserMessage::new("rejectable"));
-        let Turn::User(user) = &mut session.turns[0] else {
+        let Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
             panic!("user");
         };
-        user.status = status;
+        user.set_status_for_test(status);
         session
-            .turns
+            .turns_mut_for_test()
             .push(assistant_turn(TurnStatus::Finalized, &["later"]));
         let rendered = render_session_lines_with_style_and_tick(
             &session,
@@ -329,7 +290,7 @@ fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
         );
         assert_eq!(rendered.stable_line_count, 0);
         assert!(!rendered.lines.is_empty());
-        session.turns.remove(0);
+        session.turns_mut_for_test().remove(0);
         let after = render_session_lines_with_style_and_tick(
             &session,
             &crate::ui::theme::default_theme(),
@@ -343,9 +304,11 @@ fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
 #[test]
 fn finalized_user_and_assistant_turns_render_as_stable_lines() {
     let mut session = Session::default();
-    session.turns.push(user_turn(Uuid::new_v4(), "hello"));
     session
-        .turns
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "hello"));
+    session
+        .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Finalized, &["hi\nthere"]));
 
     let rendered = render_session_lines(&session);
@@ -360,13 +323,17 @@ fn finalized_user_and_assistant_turns_render_as_stable_lines() {
 #[test]
 fn finalized_exchanges_are_separated_by_blank_lines() {
     let mut session = Session::default();
-    session.turns.push(user_turn(Uuid::new_v4(), "hello"));
-    session.turns.push(assistant_turn(
+    session
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "hello"));
+    session.turns_mut_for_test().push(assistant_turn(
         TurnStatus::Finalized,
         &["Hello! How can I help?"],
     ));
-    session.turns.push(user_turn(Uuid::new_v4(), "hi!"));
-    session.turns.push(assistant_turn(
+    session
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "hi!"));
+    session.turns_mut_for_test().push(assistant_turn(
         TurnStatus::Finalized,
         &["Hi! What would you like to work on?"],
     ));
@@ -391,7 +358,7 @@ fn finalized_exchanges_are_separated_by_blank_lines() {
 #[test]
 fn multi_item_user_turns_render_in_submission_order() {
     let mut session = Session::default();
-    session.turns.push(user_turn_with_items(
+    session.turns_mut_for_test().push(user_turn_with_items(
         Uuid::new_v4(),
         &["first", "second", "third"],
         UserTurnStatus::Done,
@@ -409,7 +376,7 @@ fn multi_item_user_turns_render_in_submission_order() {
 #[test]
 fn streaming_assistant_trailing_partial_line_is_not_stable() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn(
+    session.turns_mut_for_test().push(assistant_turn(
         TurnStatus::Streaming,
         &["complete one\ncomplete two\npartial"],
     ));
@@ -426,8 +393,10 @@ fn streaming_assistant_trailing_partial_line_is_not_stable() {
 #[test]
 fn streaming_response_separator_stays_with_unstable_partial() {
     let mut session = Session::default();
-    session.turns.push(user_turn(Uuid::new_v4(), "hello"));
-    session.turns.push(assistant_turn(
+    session
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "hello"));
+    session.turns_mut_for_test().push(assistant_turn(
         TurnStatus::Streaming,
         &["Hello! How can I help?"],
     ));
@@ -449,7 +418,7 @@ fn streaming_response_separator_stays_with_unstable_partial() {
 #[test]
 fn rendered_lines_are_sanitized() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn(
+    session.turns_mut_for_test().push(assistant_turn(
         TurnStatus::Finalized,
         &["safe\u{1b}[31munsafe"],
     ));
@@ -463,7 +432,7 @@ fn rendered_lines_are_sanitized() {
 #[test]
 fn commit_plan_commits_all_stable_lines_immediately() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn(
+    session.turns_mut_for_test().push(assistant_turn(
         TurnStatus::Finalized,
         &["one\ntwo\nthree\nfour"],
     ));
@@ -483,7 +452,7 @@ fn commit_plan_commits_all_stable_lines_immediately() {
 fn commit_plan_never_moves_cursor_backward() {
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Finalized, &["one\ntwo"]));
     let rendered = render_session_lines(&session);
 
@@ -531,7 +500,7 @@ fn commit_plan_clips_the_viewport_but_retains_unstable_lines_for_later_commit() 
 fn interrupted_assistant_turns_are_stable() {
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Interrupted, &["cut off"]));
 
     let rendered = render_session_lines(&session);
@@ -543,28 +512,24 @@ fn interrupted_assistant_turns_are_stable() {
 #[test]
 fn interrupted_assistant_tool_output_renders_with_assistant_history() {
     let mut session = Session::default();
-    session.turns.push(Turn::Assistant(AssistantTurn {
-        id: Uuid::new_v4(),
-        started_at: timestamp(),
-        items: vec![
-            Item::Response(ResponseItem {
-                id: Uuid::new_v4(),
-                text: "assistant asks:".to_string(),
-            }),
-            Item::Tool(ToolItem::fixture(
-                "approval",
-                "Need approval?",
-                ToolItemStatus::Completed,
-                Some(crate::agent::types::fixture_tool_result(
+    session
+        .turns_mut_for_test()
+        .push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Interrupted,
+            timestamp(),
+            vec![
+                Item::Response(ResponseItem::for_test("assistant asks:")),
+                Item::Tool(ToolItem::fixture(
+                    "approval",
+                    "Need approval?",
                     ToolItemStatus::Completed,
-                    "approved".to_string(),
+                    Some(crate::agent::types::fixture_tool_result(
+                        ToolItemStatus::Completed,
+                        "approved".to_string(),
+                    )),
                 )),
-            )),
-        ],
-        status: AssistantTurnStatus::Interrupted {
-            ended_at: timestamp(),
-        },
-    }));
+            ],
+        )));
 
     let rendered = render_session_lines(&session);
 
@@ -584,11 +549,15 @@ fn interrupted_assistant_tool_output_renders_with_assistant_history() {
 #[test]
 fn pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
     let mut session = Session::default();
-    session.turns.push(user_turn(Uuid::new_v4(), "first"));
     session
-        .turns
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "first"));
+    session
+        .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Streaming, &["stable\npartial"]));
-    session.turns.push(user_turn(Uuid::new_v4(), "follow up"));
+    session
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "follow up"));
 
     let rendered = render_session_lines(&session);
 
@@ -602,11 +571,13 @@ fn pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
 #[test]
 fn multi_item_pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
     let mut session = Session::default();
-    session.turns.push(user_turn(Uuid::new_v4(), "first"));
     session
-        .turns
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "first"));
+    session
+        .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Streaming, &["stable\npartial"]));
-    session.turns.push(user_turn_with_items(
+    session.turns_mut_for_test().push(user_turn_with_items(
         Uuid::new_v4(),
         &["follow up", "with detail"],
         UserTurnStatus::Pending,
@@ -633,11 +604,15 @@ fn multi_item_pending_user_turns_after_streaming_tail_remain_visible_but_uncommi
 #[test]
 fn pending_user_turns_after_empty_streaming_assistant_remain_uncommitted() {
     let mut session = Session::default();
-    session.turns.push(user_turn(Uuid::new_v4(), "first"));
     session
-        .turns
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "first"));
+    session
+        .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Streaming, &[""]));
-    session.turns.push(user_turn(Uuid::new_v4(), "follow up"));
+    session
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "follow up"));
 
     let rendered = render_session_lines(&session);
 
@@ -652,11 +627,15 @@ fn pending_user_turns_after_empty_streaming_assistant_remain_uncommitted() {
 #[test]
 fn later_assistant_deltas_stay_above_later_pending_user_turns() {
     let mut session = Session::default();
-    session.turns.push(user_turn(Uuid::new_v4(), "first"));
     session
-        .turns
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "first"));
+    session
+        .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Streaming, &["stable\npartial"]));
-    session.turns.push(user_turn(Uuid::new_v4(), "follow up"));
+    session
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "follow up"));
 
     let rendered = render_session_lines(&session);
     assert_eq!(
@@ -664,13 +643,13 @@ fn later_assistant_deltas_stay_above_later_pending_user_turns() {
         ["> first", "", "⏺ stable", "  partial", "", "> follow up"]
     );
 
-    let Turn::Assistant(assistant) = &mut session.turns[1] else {
+    let Turn::Assistant(assistant) = &mut session.turns_mut_for_test()[1] else {
         panic!("expected assistant turn");
     };
-    let Item::Response(response) = &mut assistant.items[0] else {
+    let Item::Response(response) = &mut assistant.items_mut_for_test()[0] else {
         panic!("expected response item");
     };
-    response.text.push_str(" more");
+    response.push_text_for_test(" more");
 
     let rendered = render_session_lines(&session);
     assert_eq!(
@@ -690,7 +669,7 @@ fn later_assistant_deltas_stay_above_later_pending_user_turns() {
 fn consecutive_response_items_merge_into_one_answer_block() {
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Finalized, &["hello", " world"]));
 
     let rendered = render_session_lines(&session);
@@ -723,7 +702,7 @@ fn tool_name_mapping_covers_known_and_unknown_prefixes() {
 #[test]
 fn write_and_edit_tool_cards_are_visibly_distinct() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![
             Item::Tool(
@@ -797,7 +776,7 @@ fn status_to_badge_mapping_covers_all_tool_statuses() {
 #[test]
 fn tool_pre_blocks_are_sanitized_before_rendering() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![Item::Tool(ToolItem::fixture(
             "bash",
@@ -825,7 +804,7 @@ fn tool_pre_blocks_are_sanitized_before_rendering() {
 #[test]
 fn only_edit_tool_pre_blocks_classify_diff_lines() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![
             Item::Tool(ToolItem::fixture(
@@ -873,7 +852,9 @@ fn only_edit_tool_pre_blocks_classify_diff_lines() {
 #[test]
 fn user_turns_produce_user_blocks() {
     let mut session = Session::default();
-    session.turns.push(user_turn(Uuid::new_v4(), "ship it"));
+    session
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "ship it"));
 
     let projected = project_session_blocks(&session);
 
@@ -888,17 +869,11 @@ fn user_turns_produce_user_blocks() {
 #[test]
 fn assistant_response_items_produce_answer_blocks_in_item_order() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![
-            Item::Response(ResponseItem {
-                id: Uuid::new_v4(),
-                text: "first".to_string(),
-            }),
-            Item::Response(ResponseItem {
-                id: Uuid::new_v4(),
-                text: "second".to_string(),
-            }),
+            Item::Response(ResponseItem::for_test("first")),
+            Item::Response(ResponseItem::for_test("second")),
         ],
     ));
 
@@ -917,7 +892,7 @@ fn assistant_response_items_produce_answer_blocks_in_item_order() {
 #[test]
 fn thinking_items_produce_thinking_item_cards() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![thinking_item(
             "inspect the scrollback model",
@@ -942,7 +917,7 @@ fn thinking_items_produce_thinking_item_cards() {
 #[test]
 fn running_thinking_items_use_spinner_prefix() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![thinking_item(
             "inspect the live turn",
@@ -967,7 +942,7 @@ fn running_thinking_items_use_spinner_prefix() {
 #[test]
 fn running_empty_thinking_items_use_status_placeholder() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![thinking_item("", ReasoningItemStatus::Running)],
     ));
@@ -989,7 +964,7 @@ fn running_empty_thinking_items_use_status_placeholder() {
 #[test]
 fn completed_empty_thinking_items_are_hidden() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![thinking_item("", ReasoningItemStatus::Completed)],
     ));
@@ -1002,7 +977,7 @@ fn completed_empty_thinking_items_are_hidden() {
 #[test]
 fn tool_items_produce_item_cards_with_input_and_output_content() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![Item::Tool(ToolItem::fixture(
             "bash",
@@ -1051,7 +1026,7 @@ fn tool_items_produce_item_cards_with_input_and_output_content() {
 #[test]
 fn summary_turns_are_ignored() {
     let mut session = Session::default();
-    session.turns.push(summary_turn("summary"));
+    session.turns_mut_for_test().push(summary_turn("summary"));
 
     let projected = project_session_blocks(&session);
 
@@ -1061,7 +1036,7 @@ fn summary_turns_are_ignored() {
 #[test]
 fn multiple_assistant_items_retain_original_order() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![
             thinking_item("first", ReasoningItemStatus::Completed),
@@ -1071,10 +1046,7 @@ fn multiple_assistant_items_retain_original_order() {
                 ToolItemStatus::Running,
                 None,
             )),
-            Item::Response(ResponseItem {
-                id: Uuid::new_v4(),
-                text: "done".to_string(),
-            }),
+            Item::Response(ResponseItem::for_test("done")),
         ],
     ));
 
@@ -1174,7 +1146,7 @@ fn wrapped_session_text_uses_terminal_display_width() {
 #[test]
 fn streaming_response_stable_count_matches_wrapped_answer_indent() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn(
+    session.turns_mut_for_test().push(assistant_turn(
         TurnStatus::Streaming,
         &["123456789\npartial"],
     ));
@@ -1191,7 +1163,7 @@ fn streaming_response_stable_count_matches_wrapped_answer_indent() {
 #[test]
 fn streaming_running_tool_items_remain_unstable() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![Item::Tool(ToolItem::fixture(
             "bash",
@@ -1210,7 +1182,7 @@ fn streaming_running_tool_items_remain_unstable() {
 fn live_shell_output_is_rendered_without_persisting_streams() {
     let mut session = Session::default();
     let tool_id = Uuid::new_v4();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![Item::Tool(
             ToolItem::fixture(
@@ -1253,7 +1225,7 @@ fn live_shell_output_is_rendered_without_persisting_streams() {
 fn runtime_tool_progress_uses_generic_fallback() {
     let mut session = Session::default();
     let tool_id = Uuid::new_v4();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![Item::Tool(
             ToolItem::fixture(
@@ -1295,7 +1267,7 @@ fn runtime_tool_progress_uses_generic_fallback() {
 #[test]
 fn restored_shell_result_renders_like_the_persisted_session() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![Item::Tool(ToolItem::fixture(
             "shell",
@@ -1333,7 +1305,7 @@ fn restored_shell_result_renders_like_the_persisted_session() {
 #[test]
 fn malformed_shell_result_has_safe_fallback() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![Item::Tool(ToolItem::fixture(
             "shell",
@@ -1357,7 +1329,7 @@ fn malformed_shell_result_has_safe_fallback() {
 #[test]
 fn streaming_completed_thinking_items_remain_stable() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![thinking_item(
             "done thinking",
@@ -1373,7 +1345,7 @@ fn streaming_completed_thinking_items_remain_stable() {
 #[test]
 fn streaming_running_thinking_items_remain_unstable() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![thinking_item(
             "inspect the live turn",
@@ -1389,13 +1361,10 @@ fn streaming_running_thinking_items_remain_unstable() {
 #[test]
 fn empty_streaming_response_placeholder_blocks_later_stable_cards() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![
-            Item::Response(ResponseItem {
-                id: Uuid::new_v4(),
-                text: String::new(),
-            }),
+            Item::Response(ResponseItem::for_test("")),
             Item::Tool(ToolItem::fixture(
                 "bash",
                 "ls",
@@ -1705,11 +1674,11 @@ fn user_blocks_and_answer_blocks_do_not_truncate() {
 #[test]
 fn representative_session_renders_user_cards_and_answer_in_order() {
     let mut session = Session::default();
-    session.turns.push(user_turn(
+    session.turns_mut_for_test().push(user_turn(
         Uuid::new_v4(),
         "Fix the failing auth tests and explain what changed.",
     ));
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![
             Item::Reasoning(ReasoningItem::new(
@@ -1734,10 +1703,7 @@ fn representative_session_renders_user_cards_and_answer_in_order() {
                     "- reject before optional auth\n+ allow optional auth routes\n context line".to_string(),
                 )),
             )),
-            Item::Response(ResponseItem {
-                id: Uuid::new_v4(),
-                text: "Fixed. Optional-session routes no longer reject requests before checking auth.".to_string(),
-            }),
+            Item::Response(ResponseItem::for_test("Fixed. Optional-session routes no longer reject requests before checking auth.")),
         ],
     ));
 
@@ -1785,7 +1751,7 @@ fn question_history(result: Result<serde_json::Value, crate::tool::ToolError>) -
     ]})
     .to_string();
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![Item::Tool(
             ToolItem::fixture("question", input, ToolItemStatus::Pending, None).with_result(common),
@@ -1820,10 +1786,10 @@ fn question_history_replays_structured_answers_without_registration() {
 #[test]
 fn legacy_question_history_keeps_text_above_new_limits() {
     let mut session = question_history(Ok(serde_json::json!({"outcome":"declined"})));
-    let Turn::Assistant(turn) = &mut session.turns[0] else {
+    let Turn::Assistant(turn) = &mut session.turns_mut_for_test()[0] else {
         panic!()
     };
-    let Item::Tool(tool) = &mut turn.items[0] else {
+    let Item::Tool(tool) = &mut turn.items_mut_for_test()[0] else {
         panic!()
     };
     let mut input: serde_json::Value = serde_json::from_str(&tool.input).unwrap();

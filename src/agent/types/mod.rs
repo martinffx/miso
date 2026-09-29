@@ -152,6 +152,18 @@ pub struct SummaryTurn {
     pub(crate) summary: String,
 }
 
+#[cfg(test)]
+impl SummaryTurn {
+    pub(crate) fn for_test(at: DateTime<Utc>, summary: &str) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            started_at: at,
+            ended_at: at,
+            summary: summary.to_string(),
+        }
+    }
+}
+
 /// Per-call settings that can change mid-session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallSettings {
@@ -208,6 +220,42 @@ impl Session {
     /// error instead of a runtime `.expect()`/`.unwrap()`.
     pub(crate) fn kind(&self) -> &SessionKind {
         &self.delegation
+    }
+
+    /// A root session holding exactly `turns`. Deliberately unvalidated:
+    /// tests use it both for well-formed histories and for the rule-violating
+    /// ones that exercise `validate()` at the storage boundary.
+    #[cfg(test)]
+    pub(crate) fn with_turns_for_test(turns: Vec<Turn>) -> Self {
+        Self {
+            turns,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_todos_for_test(todos: Vec<super::todo::TodoItem>) -> Self {
+        Self {
+            todos,
+            ..Self::default()
+        }
+    }
+
+    /// Test-only escape hatch: tests stage histories that no transition
+    /// sequence would produce (and rule-violating ones for `validate()`).
+    #[cfg(test)]
+    pub(crate) fn turns_mut_for_test(&mut self) -> &mut Vec<Turn> {
+        &mut self.turns
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_id_for_test(&mut self, id: Uuid) {
+        self.id = id;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn todos_mut_for_test(&mut self) -> &mut Vec<super::todo::TodoItem> {
+        &mut self.todos
     }
 
     /// A delegated child session, born `Delegated`: there is no way to turn an

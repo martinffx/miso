@@ -108,6 +108,81 @@ pub struct UserItem {
     pub(crate) skill_request: Option<SkillRequest>,
 }
 
+#[cfg(test)]
+impl UserTurn {
+    /// A turn holding one plain (no skill request) item per entry of
+    /// `texts`, started and ended at `at`.
+    pub(crate) fn for_test(
+        id: TurnId,
+        at: DateTime<Utc>,
+        texts: &[&str],
+        status: UserTurnStatus,
+    ) -> Self {
+        Self {
+            id,
+            started_at: at,
+            ended_at: at,
+            items: texts
+                .iter()
+                .map(|text| UserItem {
+                    text: (*text).to_string(),
+                    skill_request: None,
+                })
+                .collect(),
+            tool_items: Vec::new(),
+            status,
+        }
+    }
+
+    pub(crate) fn items_mut_for_test(&mut self) -> &mut Vec<UserItem> {
+        &mut self.items
+    }
+
+    pub(crate) fn tool_items_mut_for_test(&mut self) -> &mut Vec<ToolItem> {
+        &mut self.tool_items
+    }
+
+    pub(crate) fn set_status_for_test(&mut self, status: UserTurnStatus) {
+        self.status = status;
+    }
+
+    /// Attaches `request` to every item already on the turn.
+    pub(crate) fn with_skill_request(mut self, request: SkillRequest) -> Self {
+        for item in &mut self.items {
+            item.skill_request = Some(request.clone());
+        }
+        self
+    }
+
+    pub(crate) fn with_tool_item(mut self, tool_item: ToolItem) -> Self {
+        self.tool_items.push(tool_item);
+        self
+    }
+
+    /// Appends a copy of the first item (skill request included).
+    pub(crate) fn with_first_item_repeated(mut self) -> Self {
+        let first = self.items[0].clone();
+        self.items.push(first);
+        self
+    }
+
+    /// Appends a plain item, as a later `append_to_user_turn` would.
+    pub(crate) fn with_item(mut self, text: &str) -> Self {
+        self.items.push(UserItem {
+            text: text.to_string(),
+            skill_request: None,
+        });
+        self
+    }
+}
+
+#[cfg(test)]
+impl UserItem {
+    pub(crate) fn set_text_for_test(&mut self, text: String) {
+        self.text = text;
+    }
+}
+
 impl UserItem {
     pub fn text(&self) -> &str {
         &self.text

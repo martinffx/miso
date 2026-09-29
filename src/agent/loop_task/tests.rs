@@ -37,8 +37,8 @@ fn inert_provider() -> ChannelProvider {
 #[test]
 fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
     use crate::agent::types::{
-        AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemOrigin,
-        ToolItemStatus, fixture_tool_result,
+        AssistantTurn, Item, ResponseItem, ToolItem, ToolItemOrigin, ToolItemStatus, TurnStatus,
+        fixture_tool_result,
     };
     let now = chrono::Utc::now();
     let tool = ToolItem::fixture(
@@ -51,26 +51,16 @@ fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
         )),
     )
     .with_origin(ToolItemOrigin::user_context("call-1"));
-    let turn = AssistantTurn {
-        id: uuid::Uuid::new_v4(),
-        started_at: now,
-        items: vec![
-            Item::Response(ResponseItem {
-                id: uuid::Uuid::new_v4(),
-                text: "Let me check the file.".into(),
-            }),
+    let turn = AssistantTurn::for_test(
+        TurnStatus::Finalized,
+        now,
+        vec![
+            Item::Response(ResponseItem::for_test("Let me check the file.")),
             Item::Tool(tool),
-            Item::Response(ResponseItem {
-                id: uuid::Uuid::new_v4(),
-                text: "Based on that, the answer is 42.".into(),
-            }),
+            Item::Response(ResponseItem::for_test("Based on that, the answer is 42.")),
         ],
-        status: AssistantTurnStatus::Finalized { ended_at: now },
-    };
-    let session = Session {
-        turns: vec![Turn::Assistant(turn)],
-        ..Session::default()
-    };
+    );
+    let session = Session::with_turns_for_test(vec![Turn::Assistant(turn)]);
 
     // A completed outcome keeps only the text after the last tool call.
     assert_eq!(
@@ -87,8 +77,8 @@ fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
 #[test]
 fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_call() {
     use crate::agent::types::{
-        AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemOrigin,
-        ToolItemStatus, fixture_tool_result,
+        AssistantTurn, Item, ResponseItem, ToolItem, ToolItemOrigin, ToolItemStatus, TurnStatus,
+        fixture_tool_result,
     };
     let now = chrono::Utc::now();
     let tool = ToolItem::fixture(
@@ -101,22 +91,15 @@ fn child_response_falls_back_to_whole_turn_when_nothing_follows_the_last_tool_ca
         )),
     )
     .with_origin(ToolItemOrigin::user_context("call-1"));
-    let turn = AssistantTurn {
-        id: uuid::Uuid::new_v4(),
-        started_at: now,
-        items: vec![
-            Item::Response(ResponseItem {
-                id: uuid::Uuid::new_v4(),
-                text: "Let me check the file.".into(),
-            }),
+    let turn = AssistantTurn::for_test(
+        TurnStatus::Finalized,
+        now,
+        vec![
+            Item::Response(ResponseItem::for_test("Let me check the file.")),
             Item::Tool(tool),
         ],
-        status: AssistantTurnStatus::Finalized { ended_at: now },
-    };
-    let session = Session {
-        turns: vec![Turn::Assistant(turn)],
-        ..Session::default()
-    };
+    );
+    let session = Session::with_turns_for_test(vec![Turn::Assistant(turn)]);
 
     assert_eq!(child_response(&session, true), "Let me check the file.");
 }
@@ -508,8 +491,9 @@ async fn todo_settlement_retries_save_before_updating_live_state_and_continuatio
     );
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
-    session.todos =
-        serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap();
+    session.replace_todos(
+        serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
+    );
     let id = running_todo(&mut session, "failure");
     runtime.persist(&session).unwrap();
     let path = store.session_path(session.id());
@@ -581,9 +565,10 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         Project::from_cwd(state.path()).unwrap(),
     );
     let (mut runtime, mut session) = SessionRuntime::start(store, StartupSessionMode::New).unwrap();
-    session.todos =
-        serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap();
-    let before = session.todos.clone();
+    session.replace_todos(
+        serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
+    );
+    let before = session.todos().to_vec();
     let (tx, _rx) = mpsc::channel(32);
     let cases = [
         todo_success(serde_json::json!({"todos": [{"content": " ", "status": "todo"}]})),
@@ -609,7 +594,7 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         finish_todo(&mut session, &mut runtime, &tx, &mut false, id, result)
             .await
             .unwrap();
-        assert_eq!(session.todos, before);
+        assert_eq!(session.todos(), before);
         if index < 3 {
             assert_eq!(
                 session
@@ -1019,12 +1004,14 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
             .turns()
             .iter()
             .find_map(|turn| match turn {
-                Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
-                    crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => {
-                        Some(tool.status())
-                    }
-                    _ => None,
-                }),
+                Turn::Assistant(assistant) => {
+                    assistant.items().iter().find_map(|item| match item {
+                        crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => {
+                            Some(tool.status())
+                        }
+                        _ => None,
+                    })
+                }
                 _ => None,
             });
         if status == Some(ToolItemStatus::Completed) {
@@ -1045,7 +1032,7 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
     // not a blank or re-derived one.
     let stored = harness.record(harness.id);
     let persisted_output = stored.turns().iter().find_map(|turn| match turn {
-        Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
+        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
             crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => tool.output(),
             _ => None,
         }),
@@ -1152,7 +1139,7 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
     let Turn::User(user) = &session.turns()[0] else {
         unreachable!()
     };
-    assert_eq!(user.items[0].text, "Ask @general to inspect this");
+    assert_eq!(user.items()[0].text(), "Ask @general to inspect this");
     assert_eq!(
         user.status(),
         UserTurnStatus::Ready,
@@ -1222,7 +1209,7 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
         .events_until(|event| {
             matches!(event, AgentEvent::SessionSnapshot(session)
                 if matches!(session.turns(), [Turn::User(user)]
-                    if user.status() == UserTurnStatus::Ready && user.items.len() == 2))
+                    if user.status() == UserTurnStatus::Ready && user.items().len() == 2))
         })
         .await;
     let AgentEvent::SessionSnapshot(session) = ready else {
@@ -1231,9 +1218,9 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     let Turn::User(user) = &session.turns()[0] else {
         unreachable!()
     };
-    assert_eq!(user.id, turn_id);
+    assert_eq!(user.id(), turn_id);
     assert_eq!(user.status(), UserTurnStatus::Ready);
-    assert_eq!(user.items.len(), 2);
+    assert_eq!(user.items().len(), 2);
     assert_eq!(user.tool_items().len(), 2);
     assert!(session.validate().is_ok());
 }
@@ -1325,7 +1312,7 @@ fn provider_tool<'a>(
     name: &str,
 ) -> Option<&'a crate::agent::types::ToolItem> {
     session.turns().iter().find_map(|turn| match turn {
-        Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
+        Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match item {
             crate::agent::types::Item::Tool(tool) if tool.name() == name => Some(tool),
             _ => None,
         }),

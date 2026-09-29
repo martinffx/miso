@@ -152,6 +152,37 @@ impl AssistantTurn {
     }
 }
 
+#[cfg(test)]
+impl AssistantTurn {
+    pub(crate) fn items_mut_for_test(&mut self) -> &mut Vec<Item> {
+        &mut self.items
+    }
+
+    pub(crate) fn set_status_for_test(&mut self, status: AssistantTurnStatus) {
+        self.status = status;
+    }
+
+    pub(crate) fn with_id(mut self, id: TurnId) -> Self {
+        self.id = id;
+        self
+    }
+
+    pub(crate) fn with_status(mut self, status: AssistantTurnStatus) -> Self {
+        self.status = status;
+        self
+    }
+
+    /// A turn started at `at` in `status` (a terminal status ends at `at`).
+    pub(crate) fn for_test(status: TurnStatus, at: DateTime<Utc>, items: Vec<Item>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            started_at: at,
+            items,
+            status: status.at(at),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
     Response(ResponseItem),
@@ -163,6 +194,25 @@ pub enum Item {
 pub struct ResponseItem {
     pub(crate) id: ItemId,
     pub(crate) text: String,
+}
+
+#[cfg(test)]
+impl ResponseItem {
+    pub(crate) fn with_id(mut self, id: ItemId) -> Self {
+        self.id = id;
+        self
+    }
+
+    pub(crate) fn push_text_for_test(&mut self, more: &str) {
+        self.text.push_str(more);
+    }
+
+    pub(crate) fn for_test(text: &str) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            text: text.to_string(),
+        }
+    }
 }
 
 impl ResponseItem {
@@ -181,6 +231,19 @@ pub struct ReasoningItem {
     pub(crate) status: ReasoningItemStatus,
     pub(crate) started_at: Option<SystemTime>,
     pub(crate) ended_at: Option<SystemTime>,
+}
+
+#[cfg(test)]
+impl ReasoningItem {
+    pub(crate) fn with_provider_id(mut self, provider_id: &str) -> Self {
+        self.provider_id = Some(provider_id.to_string());
+        self
+    }
+
+    pub(crate) fn with_encrypted_content(mut self, encrypted_content: Option<&str>) -> Self {
+        self.encrypted_content = encrypted_content.map(str::to_string);
+        self
+    }
 }
 
 impl ReasoningItem {

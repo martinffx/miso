@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::protocol::PreparationFailureReason;
-use crate::agent::types::{ToolItemStatus, UserItem, UserTurn, UserTurnStatus};
+use crate::agent::types::{ToolItemStatus, UserTurn, UserTurnStatus};
 use crate::config::ToolLimits;
 use crate::tool::{Scheduler, SchedulerEvent, ToolFailure};
 use chrono::Utc;
@@ -13,7 +13,7 @@ use uuid::Uuid;
 #[test]
 fn agent_mentions_schedule_no_read_and_preserve_assignment_text() {
     let turn = user_turn(&["Ask @general to review this naturally"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare_with_catalog(
         &turn,
         &ToolRegistry::default(),
@@ -25,7 +25,10 @@ fn agent_mentions_schedule_no_read_and_preserve_assignment_text() {
         update.outcome,
         Some(MaterializationOutcome::Ready(Vec::new()))
     );
-    assert_eq!(turn.items[0].text, "Ask @general to review this naturally");
+    assert_eq!(
+        turn.items()[0].text(),
+        "Ask @general to review this naturally"
+    );
 }
 
 fn test_result(result: Result<ToolOutput, ToolFailure>) -> ToolResult {
@@ -33,21 +36,12 @@ fn test_result(result: Result<ToolOutput, ToolFailure>) -> ToolResult {
 }
 
 fn user_turn(texts: &[&str]) -> UserTurn {
-    let now = Utc::now();
-    UserTurn {
-        id: Uuid::new_v4(),
-        started_at: now,
-        ended_at: now,
-        items: texts
-            .iter()
-            .map(|text| UserItem {
-                skill_request: None,
-                text: (*text).to_string(),
-            })
-            .collect(),
-        tool_items: Vec::new(),
-        status: UserTurnStatus::Materializing,
-    }
+    UserTurn::for_test(
+        Uuid::new_v4(),
+        Utc::now(),
+        texts,
+        UserTurnStatus::Materializing,
+    )
 }
 
 fn limits(calls_per_turn: usize) -> ToolLimits {
@@ -94,14 +88,10 @@ fn one_started_item(invocations: Vec<crate::tool::ToolInvocation>) -> Uuid {
 }
 
 fn skill_turn(texts: &[&str]) -> UserTurn {
-    let mut turn = user_turn(texts);
-    for item in &mut turn.items {
-        item.skill_request = Some(crate::agent::types::SkillRequest {
-            name: "review".into(),
-            arguments: "@file".into(),
-        });
-    }
-    turn
+    user_turn(texts).with_skill_request(crate::agent::types::SkillRequest {
+        name: "review".into(),
+        arguments: "@file".into(),
+    })
 }
 
 fn skill_registry(root: &std::path::Path) -> ToolRegistry {
@@ -133,7 +123,7 @@ fn skill_preparation_distinguishes_agent_mentions_from_explicit_files() {
     std::fs::write(workspace.path().join("general"), "explicit file").unwrap();
     let registry = skill_registry(workspace.path());
     let turn = skill_turn(&["/review @general @./general"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let catalog = crate::agent::definitions::AgentCatalog::default();
     let update = coordinator.prepare_with_catalog(&turn, &registry, &limits(2), Some(&catalog));
     assert_eq!(
@@ -166,11 +156,11 @@ fn mixed_skill_preparation_preserves_order_and_repeated_invocations() {
     let workspace = tempdir().unwrap();
     let registry = skill_registry(workspace.path());
     let mut turn = skill_turn(&["/review @file"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let first = coordinator.prepare(&turn, &registry, &limits(3));
     assert_eq!(first.invocations.len(), 2);
     let started = started_items(first.invocations);
-    turn.items.push(turn.items[0].clone());
+    turn = turn.with_first_item_repeated();
     let second = coordinator.prepare(&turn, &registry, &limits(3));
     assert_eq!(second.invocations.len(), 1, "only file reads deduplicate");
     let later = one_started_item(second.invocations);
@@ -202,7 +192,7 @@ fn skills_share_call_and_output_limits_and_failure_order_with_reads() {
     let workspace = tempdir().unwrap();
     let registry = skill_registry(workspace.path());
     let turn = skill_turn(&["/review @file"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &registry, &limits(1));
     let item = one_started_item(update.invocations);
     let Some(MaterializationOutcome::Rejected(failures)) =
@@ -216,7 +206,7 @@ fn skills_share_call_and_output_limits_and_failure_order_with_reads() {
         PreparationFailureReason::CallLimitExceeded
     );
 
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let small = ToolLimits {
         materialization_output_bytes: NonZeroUsize::new(5).unwrap(),
         ..limits(2)
@@ -234,7 +224,7 @@ fn skills_share_call_and_output_limits_and_failure_order_with_reads() {
         PreparationFailureReason::AggregateLimitExceeded
     );
 
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let started = started_items(
         coordinator
             .prepare(&turn, &registry, &limits(2))
@@ -272,7 +262,7 @@ fn configured_preparation_uses_read_defaults_and_shared_output_budget() {
         .register_all(crate::tool::file_tools(workspace.path(), &limits).unwrap())
         .unwrap();
     let turn = user_turn(&["@first @second"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &registry, &limits);
     assert_eq!(update.invocations.len(), 2);
     let started = started_items(update.invocations);
@@ -299,11 +289,11 @@ fn prepare_without_references_succeeds_without_tool_items() {
     let workspace = tempdir().unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let turn = user_turn(&["hello"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
 
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
 
-    assert_eq!(coordinator.turn_id(), turn.id);
+    assert_eq!(coordinator.turn_id(), turn.id());
     assert!(update.invocations.is_empty());
     assert_eq!(
         update.outcome,
@@ -318,7 +308,7 @@ fn settled_reads_become_completed_snapshots_in_textual_order() {
     fs::write(workspace.path().join("second.txt"), "second").unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let turn = user_turn(&["@first.txt @second.txt"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
     let started = started_items(update.invocations);
 
@@ -370,7 +360,7 @@ async fn scheduled_invocation_uses_existing_bounded_read_behavior() {
     .unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let turn = user_turn(&["@many.txt"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
     let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::MAX);
     for invocation in update.invocations {
@@ -411,14 +401,11 @@ fn prepare_deduplicates_stored_and_in_flight_paths_across_user_items() {
     fs::write(workspace.path().join("b.txt"), "b").unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let mut turn = user_turn(&["@a.txt"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
 
     let first = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
     let first_id = one_started_item(first.invocations);
-    turn.items.push(UserItem {
-        skill_request: None,
-        text: "@./a.txt @b.txt".to_string(),
-    });
+    turn = turn.with_item("@./a.txt @b.txt");
     let second = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
     let second_id = one_started_item(second.invocations);
 
@@ -441,10 +428,7 @@ fn prepare_deduplicates_stored_and_in_flight_paths_across_user_items() {
         ["a", "b"]
     );
 
-    turn.items.push(UserItem {
-        skill_request: None,
-        text: "@a.txt".to_string(),
-    });
+    turn = turn.with_item("@a.txt");
     let duplicate = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
     assert!(duplicate.invocations.is_empty());
     assert_eq!(
@@ -453,7 +437,7 @@ fn prepare_deduplicates_stored_and_in_flight_paths_across_user_items() {
     );
 
     let later = user_turn(&["@a.txt"]);
-    let mut later_coordinator = MaterializationCoordinator::new(later.id);
+    let mut later_coordinator = MaterializationCoordinator::new(later.id());
     let reread = later_coordinator.prepare(&later, &resolver, &ToolLimits::default());
     assert_eq!(started_items(reread.invocations).len(), 1);
 }
@@ -466,7 +450,7 @@ fn distinct_lexical_aliases_are_scheduled_independently() {
     std::os::unix::fs::symlink("file.txt", workspace.path().join("alias.txt")).unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let turn = user_turn(&["@file.txt @alias.txt"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
 
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
 
@@ -478,7 +462,7 @@ fn rejection_collects_parser_and_read_failures_in_textual_order() {
     let workspace = tempdir().unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let turn = user_turn(&["@../bad @missing.txt @directory @bytes.bin"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
     let started = started_items(update.invocations);
 
@@ -528,7 +512,7 @@ async fn canonical_workspace_escape_is_rejected_before_gate_admission() {
     std::os::unix::fs::symlink(outside.path(), workspace.path().join("escape")).unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let turn = user_turn(&["@escape/secret.txt"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
 
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
 
@@ -559,7 +543,7 @@ fn call_limit_rejects_excess_unique_paths_without_partial_snapshots() {
     fs::write(workspace.path().join("a.txt"), "a").unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let turn = user_turn(&["@a.txt @b.txt"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &limits(1));
     let item_id = one_started_item(update.invocations);
 
@@ -586,7 +570,7 @@ fn aggregate_limit_accepts_exact_limit_and_rejects_first_crossing_reference() {
     fs::write(workspace.path().join("b.txt"), "b").unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let mut turn = user_turn(&["@a.txt"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let first = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
     let first_id = one_started_item(first.invocations);
 
@@ -595,10 +579,7 @@ fn aggregate_limit_accepts_exact_limit_and_rejects_first_crossing_reference() {
         .unwrap();
     assert!(matches!(first_outcome, MaterializationOutcome::Ready(_)));
 
-    turn.items.push(UserItem {
-        skill_request: None,
-        text: "@b.txt".to_string(),
-    });
+    turn = turn.with_item("@b.txt");
     let second = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
     let second_id = one_started_item(second.invocations);
     let outcome = coordinator
@@ -619,7 +600,7 @@ fn cancellation_wins_over_other_failures_without_rejecting_the_turn() {
     let workspace = tempdir().unwrap();
     let resolver = crate::agent::projection::test_registry_at(workspace.path());
     let turn = user_turn(&["@missing.txt @cancelled.txt"]);
-    let mut coordinator = MaterializationCoordinator::new(turn.id);
+    let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
     let started = started_items(update.invocations);
 

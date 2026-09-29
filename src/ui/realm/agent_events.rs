@@ -100,7 +100,7 @@ mod tests {
         let mut first = Session::default();
         first.create_pending_user_turn(UserMessage::new("first"));
         let mut second = first.clone();
-        second.turns.clear();
+        second.turns_mut_for_test().clear();
         second.create_pending_user_turn(UserMessage::new("second"));
         tx.try_send(AgentEvent::SessionSnapshot(first)).unwrap();
         tx.try_send(AgentEvent::SessionSnapshot(second)).unwrap();
@@ -112,7 +112,7 @@ mod tests {
         let AgentEvent::SessionSnapshot(session) = &drain.events[0] else {
             panic!("expected latest session snapshot");
         };
-        let Some(crate::agent::types::Turn::User(user)) = session.turns.first() else {
+        let Some(crate::agent::types::Turn::User(user)) = session.turns().first() else {
             panic!("expected user turn");
         };
         assert_eq!(user.text(), "second");

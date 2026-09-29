@@ -8,7 +8,7 @@
 
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, Item, ResponseItem, ToolItem, ToolItemLifecycle,
-    ToolItemOrigin, ToolItemStatus, ToolRecordFormat,
+    ToolItemOrigin, ToolItemStatus, ToolRecordFormat, TurnStatus,
 };
 use crate::tool::{ToolApproval, ToolOutput, ToolResult};
 use chrono::{TimeZone, Utc};
@@ -140,25 +140,25 @@ fn turns() -> Vec<AssistantTurn> {
         AssistantTurnStatus::Interrupted { ended_at },
     ]
     .into_iter()
-    .map(|status| AssistantTurn {
-        id: Uuid::from_u128(1),
-        started_at,
-        items: vec![
-            Item::Response(ResponseItem {
-                id: Uuid::from_u128(2),
-                text: "hi".into(),
-            }),
-            Item::Tool(tool_item(
-                ToolItemOrigin::provider("prov_1", "call_1"),
-                ToolItemStatus::Failed,
-                Some(ToolResult::Failed {
-                    code: "c".into(),
-                    message: "m".into(),
-                }),
-                true,
-            )),
-        ],
-        status,
+    .map(|status| {
+        AssistantTurn::for_test(
+            TurnStatus::Streaming,
+            started_at,
+            vec![
+                Item::Response(ResponseItem::for_test("hi").with_id(Uuid::from_u128(2))),
+                Item::Tool(tool_item(
+                    ToolItemOrigin::provider("prov_1", "call_1"),
+                    ToolItemStatus::Failed,
+                    Some(ToolResult::Failed {
+                        code: "c".into(),
+                        message: "m".into(),
+                    }),
+                    true,
+                )),
+            ],
+        )
+        .with_id(Uuid::from_u128(1))
+        .with_status(status)
     })
     .collect()
 }

@@ -22,7 +22,7 @@ struct AssistantProjectionState {
 pub(crate) fn project_session_blocks(session: &Session) -> RenderedBlocks {
     let mut blocks = Vec::new();
 
-    for turn in &session.turns {
+    for turn in session.turns() {
         blocks.extend(project_turn_blocks(turn, 0));
     }
 
@@ -33,7 +33,7 @@ pub(crate) fn project_session_blocks(session: &Session) -> RenderedBlocks {
 fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
     match turn {
         Turn::User(user) => project_user_blocks(user),
-        Turn::Assistant(assistant) => project_assistant_blocks(&assistant.items, thinking_tick)
+        Turn::Assistant(assistant) => project_assistant_blocks(assistant.items(), thinking_tick)
             .into_iter()
             .map(|projected| projected.block)
             .collect(),

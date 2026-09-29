@@ -2,8 +2,8 @@ use super::*;
 use crate::agent::protocol::Command;
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
-    ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserItem, UserMessage,
-    UserTurn, UserTurnStatus,
+    ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
+    UserTurnStatus,
 };
 use crate::ui::realm::projection::render_session_lines_with_style;
 use crate::ui::realm::types::{Id, UiMsg};
@@ -601,7 +601,7 @@ fn tool_progress_refreshes_the_childs_viewport_block() {
     let root_id = harness.root(root.clone());
     let mut child = viewport_child(&root, "Reviewer");
     let item = uuid::Uuid::new_v4();
-    child.turns.push(assistant_turn_with_items(
+    child.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![Item::Tool(
             ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item),
@@ -798,7 +798,7 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
             .settled(outcome),
         );
         child
-            .turns
+            .turns_mut_for_test()
             .push(assistant_turn(&transcript, TurnStatus::Finalized));
         harness.child(root_id, child);
     }
@@ -922,7 +922,7 @@ fn child_inspector_renders_owned_live_tool_progress() {
     let root_id = harness.root(root.clone());
     let mut child = viewport_child(&root, "Reviewer");
     let item = uuid::Uuid::new_v4();
-    child.turns.push(assistant_turn_with_items(
+    child.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![Item::Tool(
             ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item),
@@ -968,7 +968,7 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
         ..Default::default()
     });
     let mut root = Session::new();
-    root.turns.push(assistant_turn(
+    root.turns_mut_for_test().push(assistant_turn(
         "Already committed long root response with many words wrapping after a resize",
         TurnStatus::Finalized,
     ));
@@ -1088,11 +1088,11 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     .unwrap();
     let mut root = Session::new();
     // A streaming root prevents the compact result from entering scrollback yet.
-    root.turns
+    root.turns_mut_for_test()
         .push(assistant_turn("Root still working", TurnStatus::Streaming));
     model.apply_session_snapshot(root.clone());
     let mut child = viewport_child(&root, "Reviewer");
-    child.turns.push(assistant_turn(
+    child.turns_mut_for_test().push(assistant_turn(
         "Old line\nFirst finding\nSecond finding\nFinal finding",
         TurnStatus::Streaming,
     ));
@@ -1210,10 +1210,10 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     assert!(model.agent_viewport_lines(80, 10).is_empty());
     model.view().unwrap();
     assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
-    if let Turn::Assistant(turn) = &mut root.turns[0] {
-        turn.status = AssistantTurnStatus::Finalized {
+    if let Turn::Assistant(turn) = &mut root.turns_mut_for_test()[0] {
+        turn.set_status_for_test(AssistantTurnStatus::Finalized {
             ended_at: chrono::Utc::now(),
-        };
+        });
     }
     model.apply_session_snapshot(root.clone());
     let history = model.terminal.as_ref().unwrap().inserted.clone();
@@ -1407,7 +1407,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
             AgentEvent::SessionSnapshot(child.clone()),
         ));
         let mut compacted = root.clone();
-        compacted.turns.clear();
+        compacted.turns_mut_for_test().clear();
         model.apply_session_snapshot(compacted);
         // With the durable `DelegatedResult` turn now gone, the viewport
         // would show this child again (`pending && !delivered`, see
@@ -1441,7 +1441,7 @@ fn viewport_shrinks_tails_before_headers_and_protects_controls_on_small_screens(
     for name in ["First", "Second", "Third"] {
         let mut child = viewport_child(&root, name);
         child
-            .turns
+            .turns_mut_for_test()
             .push(assistant_turn("one\ntwo\nthree", TurnStatus::Streaming));
         model.update(scoped(
             root.id(),
@@ -1508,7 +1508,7 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
             "Reviewing Authentication".into(),
         ),
     );
-    child.turns.push(assistant_turn(
+    child.turns_mut_for_test().push(assistant_turn(
         "Old line\nRead auth.rs\nRead session.rs\nChecking expiry",
         TurnStatus::Streaming,
     ));
@@ -1575,7 +1575,7 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
         ),
     );
     child
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("Child only", TurnStatus::Finalized));
     let child_id = harness.child(root_id, child);
 
@@ -1591,7 +1591,7 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
     assert!(harness.commands().is_empty());
 
-    root.turns
+    root.turns_mut_for_test()
         .push(assistant_turn("Root accumulated", TurnStatus::Finalized));
     harness.root(root);
     harness.frame();
@@ -1657,7 +1657,7 @@ fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
     let root_id = harness.root(root.clone());
     let item = uuid::Uuid::new_v4();
     let mut child = viewport_child(&root, "general");
-    child.turns.push(assistant_turn_with_items(
+    child.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![Item::Tool(
             ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item),
@@ -1776,7 +1776,7 @@ fn agents_sort_by_launch_order_not_uuid() {
     let mut children = Vec::new();
     for (id, name) in ids.into_iter().zip(names) {
         let mut child = viewport_child(&root, name);
-        child.id = id;
+        child.set_id_for_test(id);
         harness.child(root_id, child.clone());
         children.push(child);
     }
@@ -2192,7 +2192,7 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
 
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("done", TurnStatus::Finalized));
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
     assert_eq!(status_text(&model), "");
@@ -2253,7 +2253,7 @@ fn drain_agent_events_updates_model_from_session_snapshot() {
     let (tx, rx) = tokio::sync::mpsc::channel(4);
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("", TurnStatus::Streaming));
     tx.try_send(AgentEvent::SessionSnapshot(session.clone()))
         .unwrap();
@@ -2332,38 +2332,20 @@ fn drain_agent_events_quits_when_agent_channel_disconnects() {
 }
 
 fn user_turn(text: &str) -> Turn {
-    Turn::User(UserTurn {
-        id: uuid::Uuid::new_v4(),
-        started_at: timestamp(),
-        ended_at: timestamp(),
-        items: vec![UserItem {
-            skill_request: None,
-            text: text.to_string(),
-        }],
-        tool_items: Vec::new(),
-        status: UserTurnStatus::Done,
-    })
+    Turn::User(UserTurn::for_test(
+        uuid::Uuid::new_v4(),
+        timestamp(),
+        &[text],
+        UserTurnStatus::Done,
+    ))
 }
 
 fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
-    Turn::Assistant(AssistantTurn {
-        id: uuid::Uuid::new_v4(),
-        started_at: timestamp(),
-        items: vec![Item::Response(ResponseItem {
-            id: uuid::Uuid::new_v4(),
-            text: text.to_string(),
-        })],
-        status: status.at(timestamp()),
-    })
+    assistant_turn_with_items(status, vec![Item::Response(ResponseItem::for_test(text))])
 }
 
 fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
-    Turn::Assistant(AssistantTurn {
-        id: uuid::Uuid::new_v4(),
-        started_at: timestamp(),
-        items,
-        status: status.at(timestamp()),
-    })
+    Turn::Assistant(AssistantTurn::for_test(status, timestamp(), items))
 }
 
 fn assistant_turn_with_thinking(thinking: &str, response: &str, status: TurnStatus) -> Turn {
@@ -2371,10 +2353,7 @@ fn assistant_turn_with_thinking(thinking: &str, response: &str, status: TurnStat
         status,
         vec![
             Item::Reasoning(ReasoningItem::new(thinking, ReasoningItemStatus::Running)),
-            Item::Response(ResponseItem {
-                id: uuid::Uuid::new_v4(),
-                text: response.to_string(),
-            }),
+            Item::Response(ResponseItem::for_test(response)),
         ],
     )
 }
@@ -2385,8 +2364,8 @@ fn timestamp() -> DateTime<Utc> {
 
 fn todo_session(count: usize) -> Session {
     use crate::agent::todo::{TodoItem, TodoStatus};
-    Session {
-        todos: (0..count)
+    Session::with_todos_for_test(
+        (0..count)
             .map(|index| TodoItem {
                 content: format!("Task {index:02}: {}", "description ".repeat(10)),
                 status: if index == 0 {
@@ -2396,8 +2375,7 @@ fn todo_session(count: usize) -> Session {
                 },
             })
             .collect(),
-        ..Session::default()
-    }
+    )
 }
 
 fn todo_model() -> Model<FakeTerminal> {
@@ -2538,7 +2516,7 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
         "a streaming update with unchanged todos must not reset scroll"
     );
 
-    session.todos[1].content = "replacement".into();
+    session.todos_mut_for_test()[1].content = "replacement".into();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
     assert_eq!(
         rendered_todos(&mut model),
@@ -2582,7 +2560,7 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     );
 
     model.update(UiMsg::ToggleTodos);
-    session.todos.clear();
+    session.todos_mut_for_test().clear();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
     assert!(
         rendered_todos(&mut model).is_empty(),
@@ -2699,9 +2677,9 @@ fn todo_full_paging_reaches_last_description_and_focus_view_is_compact() {
 #[test]
 fn streaming_snapshot_updates_live_projection_without_committed_history() {
     let mut session = Session::default();
-    session.turns.push(user_turn("hello"));
+    session.turns_mut_for_test().push(user_turn("hello"));
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("partial", TurnStatus::Streaming));
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -2730,11 +2708,13 @@ fn streaming_snapshot_updates_live_projection_without_committed_history() {
 #[test]
 fn streaming_snapshot_renders_thinking_items_in_live_projection() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_thinking(
-        "I think",
-        "answer",
-        TurnStatus::Streaming,
-    ));
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn_with_thinking(
+            "I think",
+            "answer",
+            TurnStatus::Streaming,
+        ));
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
@@ -2754,7 +2734,7 @@ fn streaming_snapshot_renders_thinking_items_in_live_projection() {
 #[test]
 fn streaming_snapshot_sanitizes_live_projection() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn(
+    session.turns_mut_for_test().push(assistant_turn(
         "safe\u{1b}[31munsafe",
         TurnStatus::Streaming,
     ));
@@ -2773,9 +2753,9 @@ fn streaming_snapshot_sanitizes_live_projection() {
 #[test]
 fn finalized_assistant_snapshot_without_terminal_commits_stable_projection() {
     let mut session = Session::default();
-    session.turns.push(user_turn("hello"));
+    session.turns_mut_for_test().push(user_turn("hello"));
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("hi\nthere", TurnStatus::Finalized));
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -2792,7 +2772,7 @@ fn finalized_snapshot_commits_history_through_terminal() {
     let terminal = FakeTerminal::default();
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("hi\nthere", TurnStatus::Finalized));
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
@@ -2810,11 +2790,11 @@ fn finalized_snapshot_commits_history_through_terminal() {
 fn new_session_snapshot_resets_stale_committed_cursor_state() {
     let mut old_session = Session::default();
     old_session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("old", TurnStatus::Finalized));
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("fresh", TurnStatus::Finalized));
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -2834,7 +2814,7 @@ fn new_session_snapshot_resets_stale_committed_cursor_state() {
 fn empty_new_session_clears_previous_stream_content() {
     let mut old_session = Session::default();
     old_session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("old", TurnStatus::Finalized));
     let new_session = Session::default();
     let mut model =
@@ -2858,9 +2838,9 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
     let mut session = Session::default();
-    session.turns.push(user_turn("ok"));
+    session.turns_mut_for_test().push(user_turn("ok"));
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("Ready when you are.", TurnStatus::Finalized));
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
     model.view().unwrap();
@@ -2888,13 +2868,15 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
     );
     assert_eq!(model.projection.committed_line_count, committed);
 
-    let Turn::User(user) = session.turns.last_mut().unwrap() else {
+    let Turn::User(user) = session.turns_mut_for_test().last_mut().unwrap() else {
         unreachable!()
     };
-    user.items[0].text = (0..20)
-        .map(|n| format!("line {n}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    user.items_mut_for_test()[0].set_text_for_test(
+        (0..20)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
     model.view().unwrap();
     let terminal = model.terminal.as_ref().unwrap();
@@ -2947,7 +2929,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
     let mut session = Session::default();
-    session.turns.push(user_turn("ok"));
+    session.turns_mut_for_test().push(user_turn("ok"));
     let id = session.create_pending_user_turn(UserMessage::new(
         "a long message that must wrap across several rows in a narrow terminal\nlast",
     ));
@@ -2999,7 +2981,7 @@ fn finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails() {
     };
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("hi", TurnStatus::Finalized));
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
@@ -3029,7 +3011,7 @@ fn snapshot_handling_uses_terminal_width_for_stream_lines() {
         ..FakeTerminal::default()
     };
     let mut session = Session::default();
-    session.turns.push(user_turn("hello"));
+    session.turns_mut_for_test().push(user_turn("hello"));
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
@@ -3052,7 +3034,7 @@ fn streaming_text_tick_updates_activity_without_replanning_projection() {
     };
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("partial", TurnStatus::Streaming));
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
@@ -3077,7 +3059,7 @@ fn running_thinking_tick_replans_projection_on_throttled_spinner_tick() {
         ..FakeTerminal::default()
     };
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![Item::Reasoning(ReasoningItem::new(
             "checking files",
@@ -3116,7 +3098,7 @@ fn flush_stable_uncommitted_lines_use_same_projection_params_as_live_render() {
         ..FakeTerminal::default()
     };
     let mut session = Session::default();
-    session.turns.push(user_turn("hello"));
+    session.turns_mut_for_test().push(user_turn("hello"));
     let mut model =
         Model::new_test(ModelOpts::test(theme.clone()).with_terminal(terminal)).unwrap();
 
@@ -3143,10 +3125,10 @@ fn representative_session_history_matches_previously_streamed_stable_lines() {
         ..FakeTerminal::default()
     };
     let mut session = Session::default();
-    session.turns.push(user_turn(
+    session.turns_mut_for_test().push(user_turn(
         "Fix the failing auth tests and explain what changed.",
     ));
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![
             Item::Reasoning(ReasoningItem::new(
@@ -3171,10 +3153,7 @@ fn representative_session_history_matches_previously_streamed_stable_lines() {
                     "- reject before optional auth\n+ allow optional auth routes\n context line".to_string(),
                 )),
             )),
-            Item::Response(ResponseItem {
-                id: uuid::Uuid::new_v4(),
-                text: "Fixed. Optional-session routes no longer reject requests before checking auth.".to_string(),
-            }),
+            Item::Response(ResponseItem::for_test("Fixed. Optional-session routes no longer reject requests before checking auth.")),
         ],
     ));
     let mut model =
@@ -3200,7 +3179,7 @@ fn composer_changed_replans_latest_session_without_new_snapshot() {
         ..FakeTerminal::default()
     };
     let mut session = Session::default();
-    session.turns.push(assistant_turn(
+    session.turns_mut_for_test().push(assistant_turn(
         "one\ntwo\nthree\nfour\nfive",
         TurnStatus::Finalized,
     ));
@@ -3229,7 +3208,7 @@ fn composer_changed_does_not_commit_streaming_partial_tail() {
     };
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("stable\npartial", TurnStatus::Streaming));
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
@@ -3254,7 +3233,7 @@ fn restore_flushes_stable_uncommitted_lines() {
     };
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("one\ntwo", TurnStatus::Finalized));
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
@@ -3280,7 +3259,7 @@ fn restore_does_not_flush_unstable_streaming_partial() {
     };
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("stable\npartial", TurnStatus::Streaming));
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
@@ -3307,7 +3286,7 @@ fn restore_does_not_flush_unstable_streaming_partial() {
 fn interrupted_session_snapshot_sets_interrupted_status() {
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("partial", TurnStatus::Interrupted));
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -3356,7 +3335,7 @@ fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
 #[test]
 fn awaiting_tool_response_snapshot_sets_active_waiting_status() {
     let mut session = Session::default();
-    session.turns.push(assistant_turn(
+    session.turns_mut_for_test().push(assistant_turn(
         "assistant asks",
         TurnStatus::AwaitingToolResponse,
     ));
@@ -3472,10 +3451,10 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
     .unwrap();
     let mut session = Session::default();
     session.create_pending_user_turn(UserMessage::new("@file"));
-    let Turn::User(user) = &mut session.turns[0] else {
+    let Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
         panic!("user");
     };
-    user.status = UserTurnStatus::Materializing;
+    user.set_status_for_test(UserTurnStatus::Materializing);
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
     model.update(UiMsg::Agent(AgentEvent::Error(
         crate::agent::protocol::AgentError::Other("provider".into()),
@@ -3705,7 +3684,7 @@ fn validation_model_can_hold_command_sink_and_agent_events_together() {
     let (event_tx, event_rx) = tokio::sync::mpsc::channel(4);
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("", TurnStatus::Streaming));
     event_tx
         .try_send(AgentEvent::SessionSnapshot(session))
@@ -4110,7 +4089,7 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
             .unwrap();
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("hello from stream", TurnStatus::Finalized));
     model.apply_session_snapshot(session);
     let before_projection = model.projection.clone();
@@ -4959,7 +4938,7 @@ fn closing_picker_clears_picker_state_and_redraws() {
 fn picker_state_changes_do_not_affect_projection_state() {
     let mut session = Session::default();
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn("hello", TurnStatus::Finalized));
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
@@ -5639,7 +5618,7 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
     let first_id = uuid::Uuid::new_v4();
     let second_id = uuid::Uuid::new_v4();
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::AwaitingToolResponse,
         vec![
             Item::Tool(
@@ -5737,7 +5716,7 @@ fn shell_approval_surface_renders_agent_context_and_warns_once() {
     let terminal = TestBackendTerminal::new(80, 24);
     let tool_item_id = uuid::Uuid::new_v4();
     let mut session = Session::default();
-    session.turns.push(assistant_turn_with_items(
+    session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::AwaitingToolResponse,
         vec![Item::Tool(
             ToolItem::fixture(
@@ -5835,7 +5814,7 @@ fn shell_output_is_ignored_after_the_tool_settles() {
         )
     };
     let mut running = Session::default();
-    running.turns.push(assistant_turn_with_items(
+    running.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![shell_item(ToolItemStatus::Running, None)],
     ));
@@ -5865,7 +5844,7 @@ fn shell_output_is_ignored_after_the_tool_settles() {
     assert!(!model.shell_output_projection_dirty);
 
     let mut settled = Session::default();
-    settled.turns.push(assistant_turn_with_items(
+    settled.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![shell_item(
             ToolItemStatus::Completed,
@@ -5899,7 +5878,7 @@ fn generic_progress_is_coalesced_and_ignored_after_settlement() {
         )
     };
     let mut running = Session::default();
-    running.turns.push(assistant_turn_with_items(
+    running.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
         vec![shell_item(ToolItemStatus::Running, None)],
     ));
@@ -5934,7 +5913,7 @@ fn generic_progress_is_coalesced_and_ignored_after_settlement() {
     assert!(!model.shell_output_projection_dirty);
 
     let mut settled = Session::default();
-    settled.turns.push(assistant_turn_with_items(
+    settled.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Finalized,
         vec![shell_item(
             ToolItemStatus::Completed,
@@ -6292,11 +6271,13 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
     model.apply_session_snapshot(session);
     assert!(model.projection.live_text.as_str().contains("New content"));
     let mut thinking = Session::default();
-    thinking.turns.push(assistant_turn_with_thinking(
-        "Thinking",
-        "",
-        TurnStatus::Streaming,
-    ));
+    thinking
+        .turns_mut_for_test()
+        .push(assistant_turn_with_thinking(
+            "Thinking",
+            "",
+            TurnStatus::Streaming,
+        ));
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(thinking)));
     let old = model.projection.live_text.clone();
     model.tick();
@@ -6456,24 +6437,26 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
     let long =
         |tag: &str| format!("{tag} alpha beta gamma delta epsilon zeta eta theta iota kappa");
     let mut session = Session::default();
-    session.turns.push(user_turn(&long("first")));
+    session.turns_mut_for_test().push(user_turn(&long("first")));
     session
-        .turns
+        .turns_mut_for_test()
         .push(assistant_turn(&long("reply-one"), TurnStatus::Finalized));
     model.apply_session_snapshot(session.clone());
 
     // Narrower, then continue with a new turn: only the new turn may be inserted.
     model.terminal.as_mut().unwrap().width = 16;
-    session.turns.push(user_turn(&long("second")));
     session
-        .turns
+        .turns_mut_for_test()
+        .push(user_turn(&long("second")));
+    session
+        .turns_mut_for_test()
         .push(assistant_turn(&long("reply-two"), TurnStatus::Finalized));
     model.apply_session_snapshot(session.clone());
 
     // Wider, with a streaming answer whose completed lines are stable.
     model.terminal.as_mut().unwrap().width = 70;
-    session.turns.push(user_turn(&long("third")));
-    session.turns.push(assistant_turn(
+    session.turns_mut_for_test().push(user_turn(&long("third")));
+    session.turns_mut_for_test().push(assistant_turn(
         "stream-line-one\nstream-line-two\npartial",
         TurnStatus::Streaming,
     ));
@@ -6483,8 +6466,8 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
 
     // Finalize the streamed answer at another width.
     model.terminal.as_mut().unwrap().width = 50;
-    session.turns.pop();
-    session.turns.push(assistant_turn(
+    session.turns_mut_for_test().pop();
+    session.turns_mut_for_test().push(assistant_turn(
         "stream-line-one\nstream-line-two\npartial done",
         TurnStatus::Finalized,
     ));
@@ -6516,7 +6499,9 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
 
     // A different session starts from an empty scrollback cursor.
     let mut fresh = Session::default();
-    fresh.turns.push(user_turn("brand new session"));
+    fresh
+        .turns_mut_for_test()
+        .push(user_turn("brand new session"));
     model.terminal.as_mut().unwrap().width = 12;
     model.apply_session_snapshot(fresh);
     let history = inserted_text(&model);
@@ -6550,8 +6535,8 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
     let mut root = Session::new();
-    root.turns.push(user_turn("first question"));
-    root.turns
+    root.turns_mut_for_test().push(user_turn("first question"));
+    root.turns_mut_for_test()
         .push(assistant_turn("first answer", TurnStatus::Finalized));
     model.apply_session_snapshot(root.clone());
 
@@ -6561,11 +6546,11 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
 
     // Narrow, then a later prompt delivers the result: it moves behind the new turn.
     model.terminal.as_mut().unwrap().width = 16;
-    root.turns.push(user_turn("ask q2"));
+    root.turns_mut_for_test().push(user_turn("ask q2"));
     root.test_select_child_results(true);
     root.test_accept_child_results();
     model.apply_session_snapshot(root.clone());
-    root.turns
+    root.turns_mut_for_test()
         .push(assistant_turn("second answer", TurnStatus::Finalized));
     model.terminal.as_mut().unwrap().width = 60;
     model.apply_session_snapshot(root.clone());
@@ -6602,8 +6587,8 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
     let mut root = Session::new();
-    root.turns.push(user_turn("ask q1"));
-    root.turns
+    root.turns_mut_for_test().push(user_turn("ask q1"));
+    root.turns_mut_for_test()
         .push(assistant_turn("answer a1", TurnStatus::Finalized));
     let child = completed_child_of(&root, "REVIEW");
     assert!(root.import_child_result(&child));
@@ -6617,11 +6602,11 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
 
     // Delivery fails and reverts; a later turn arrives before redelivery.
     root.test_revert_child_results();
-    root.turns.push(user_turn("ask q2"));
+    root.turns_mut_for_test().push(user_turn("ask q2"));
     model.apply_session_snapshot(root.clone());
     root.test_select_child_results(true);
     root.test_accept_child_results();
-    root.turns
+    root.turns_mut_for_test()
         .push(assistant_turn("answer a2", TurnStatus::Finalized));
     model.apply_session_snapshot(root.clone());
 
@@ -6723,9 +6708,9 @@ fn assert_scrollback_matches_unresized_reference(
 fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback() {
     let mut model = scrollback_model(40);
     let mut root = Session::new();
-    root.turns
+    root.turns_mut_for_test()
         .push(user_turn("ask q1 alpha beta gamma delta epsilon"));
-    root.turns.push(assistant_turn(
+    root.turns_mut_for_test().push(assistant_turn(
         "answer a1 alpha beta gamma delta epsilon zeta",
         TurnStatus::Finalized,
     ));
@@ -6736,7 +6721,7 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
     model.terminal.as_mut().unwrap().width = 16;
     model.apply_session_snapshot(root.clone());
 
-    root.turns
+    root.turns_mut_for_test()
         .push(user_turn("ask q2 alpha beta gamma delta epsilon"));
     root.test_select_child_results(true);
     model.terminal.as_mut().unwrap().width = 70;
@@ -6744,7 +6729,7 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
     root.test_accept_child_results();
     model.terminal.as_mut().unwrap().width = 18;
     model.apply_session_snapshot(root.clone());
-    root.turns.push(assistant_turn(
+    root.turns_mut_for_test().push(assistant_turn(
         "answer a2 alpha beta gamma delta epsilon zeta",
         TurnStatus::Finalized,
     ));
@@ -6764,21 +6749,18 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
 fn resize_inside_streaming_answer_after_item_cards_keeps_scrollback_exact() {
     let mut model = scrollback_model(50);
     let mut root = Session::new();
-    root.turns.push(user_turn("ask q1"));
+    root.turns_mut_for_test().push(user_turn("ask q1"));
     let items = |answer: &str| {
         vec![
             Item::Reasoning(ReasoningItem::new(
                 "considering",
                 ReasoningItemStatus::Completed,
             )),
-            Item::Response(ResponseItem {
-                id: uuid::Uuid::new_v4(),
-                text: answer.to_string(),
-            }),
+            Item::Response(ResponseItem::for_test(answer)),
         ]
     };
     let streaming = |answer: &str| assistant_turn_with_items(TurnStatus::Streaming, items(answer));
-    root.turns.push(streaming(
+    root.turns_mut_for_test().push(streaming(
         "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npart",
     ));
     model.apply_session_snapshot(root.clone());
@@ -6798,11 +6780,11 @@ fn resize_inside_streaming_answer_after_item_cards_keeps_scrollback_exact() {
         ),
     ] {
         model.terminal.as_mut().unwrap().width = width;
-        *root.turns.last_mut().unwrap() = streaming(answer);
+        *root.turns_mut_for_test().last_mut().unwrap() = streaming(answer);
         model.apply_session_snapshot(root.clone());
     }
     model.terminal.as_mut().unwrap().width = 11;
-    *root.turns.last_mut().unwrap() = assistant_turn_with_items(
+    *root.turns_mut_for_test().last_mut().unwrap() = assistant_turn_with_items(
         TurnStatus::Finalized,
         items("s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npartial\ns3 iota\ntail\nend"),
     );
@@ -6819,23 +6801,23 @@ fn resize_inside_streaming_answer_after_item_cards_keeps_scrollback_exact() {
 fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
     let mut model = scrollback_model(40);
     let mut old = Session::new();
-    old.turns.push(user_turn("old q1"));
-    old.turns.push(assistant_turn(
+    old.turns_mut_for_test().push(user_turn("old q1"));
+    old.turns_mut_for_test().push(assistant_turn(
         "old a1 alpha beta gamma delta",
         TurnStatus::Finalized,
     ));
     model.apply_session_snapshot(old.clone());
 
     let mut fresh = Session::new();
-    fresh.turns.push(user_turn("new q1"));
-    fresh.turns.push(assistant_turn(
+    fresh.turns_mut_for_test().push(user_turn("new q1"));
+    fresh.turns_mut_for_test().push(assistant_turn(
         "new a1 alpha beta gamma delta",
         TurnStatus::Finalized,
     ));
     model.apply_session_snapshot(fresh.clone());
     model.terminal.as_mut().unwrap().width = 13;
     model.apply_session_snapshot(fresh.clone());
-    fresh.turns.push(assistant_turn(
+    fresh.turns_mut_for_test().push(assistant_turn(
         "new a2 alpha beta gamma delta",
         TurnStatus::Finalized,
     ));

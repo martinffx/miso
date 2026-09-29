@@ -600,23 +600,19 @@ fn write_keeps_existing_record_when_validation_fails_before_commit() {
     let record = session_record(Utc::now());
     let mut invalid = record.clone();
     let now = Utc::now();
-    invalid.session.turns.extend([
-        Turn::User(UserTurn {
-            id: Uuid::new_v4(),
-            started_at: now,
-            ended_at: now,
-            items: vec![],
-            tool_items: vec![],
-            status: UserTurnStatus::Pending,
-        }),
-        Turn::User(UserTurn {
-            id: Uuid::new_v4(),
-            started_at: now,
-            ended_at: now,
-            items: vec![],
-            tool_items: vec![],
-            status: UserTurnStatus::Pending,
-        }),
+    invalid.session.turns_mut_for_test().extend([
+        Turn::User(UserTurn::for_test(
+            Uuid::new_v4(),
+            now,
+            &[],
+            UserTurnStatus::Pending,
+        )),
+        Turn::User(UserTurn::for_test(
+            Uuid::new_v4(),
+            now,
+            &[],
+            UserTurnStatus::Pending,
+        )),
     ]);
 
     store.write(&record).unwrap();
@@ -715,27 +711,20 @@ fn write_rejects_multiple_pending_user_turns() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().to_path_buf(), project());
     let now = Utc::now();
-    let session = Session {
-        turns: vec![
-            Turn::User(UserTurn {
-                id: Uuid::new_v4(),
-                started_at: now,
-                ended_at: now,
-                items: vec![],
-                tool_items: vec![],
-                status: UserTurnStatus::Pending,
-            }),
-            Turn::User(UserTurn {
-                id: Uuid::new_v4(),
-                started_at: now,
-                ended_at: now,
-                items: vec![],
-                tool_items: vec![],
-                status: UserTurnStatus::Pending,
-            }),
-        ],
-        ..Session::default()
-    };
+    let session = Session::with_turns_for_test(vec![
+        Turn::User(UserTurn::for_test(
+            Uuid::new_v4(),
+            now,
+            &[],
+            UserTurnStatus::Pending,
+        )),
+        Turn::User(UserTurn::for_test(
+            Uuid::new_v4(),
+            now,
+            &[],
+            UserTurnStatus::Pending,
+        )),
+    ]);
     let record = SessionRecord {
         branch: Some("feat/session-storage".to_string()),
         created_at: now - Duration::seconds(5),
@@ -871,23 +860,18 @@ fn children_are_isolated_per_root_and_unaffected_by_other_roots_children() {
 fn record_with_two_pending_user_turns() -> SessionRecord {
     let now = Utc::now();
     let pending = || {
-        Turn::User(UserTurn {
-            id: Uuid::new_v4(),
-            started_at: now,
-            ended_at: now,
-            items: vec![],
-            tool_items: vec![],
-            status: UserTurnStatus::Pending,
-        })
+        Turn::User(UserTurn::for_test(
+            Uuid::new_v4(),
+            now,
+            &[],
+            UserTurnStatus::Pending,
+        ))
     };
     SessionRecord {
         branch: None,
         created_at: now,
         updated_at: now,
-        session: Session {
-            turns: vec![pending(), pending()],
-            ..Session::default()
-        },
+        session: Session::with_turns_for_test(vec![pending(), pending()]),
     }
 }
 

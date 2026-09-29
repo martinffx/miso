@@ -388,7 +388,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
     let Turn::Assistant(turn) = &session.turns()[0] else {
         panic!("assistant")
     };
-    assert!(turn.items.iter().any(|item| matches!(item, crate::agent::types::Item::Tool(tool) if tool.status() == ToolItemStatus::Completed)));
+    assert!(turn.items().iter().any(|item| matches!(item, crate::agent::types::Item::Tool(tool) if tool.status() == ToolItemStatus::Completed)));
 }
 #[tokio::test]
 async fn child_cancel_during_startup_or_stream_is_terminal() {
