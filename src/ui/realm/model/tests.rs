@@ -6524,7 +6524,9 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
 }
 
 fn completed_child_of(root: &Session, response: &str) -> Session {
-    let mut child = viewport_child(root, "Reviewer");
+    // A one-character name and label: the result header truncates its label to
+    // the width, and scrollback comparisons across widths must not see that.
+    let mut child = viewport_child_labeled(root, "R", None, "L".into());
     child
         .settle_delegation(crate::agent::types::RunOutcome::Completed {
             response: response.into(),
@@ -6658,6 +6660,65 @@ fn assert_once_in_order(history: &str, needles: &[&str]) {
     }
 }
 
+/// Width-invariant shape of everything committed to scrollback: the text with
+/// all whitespace removed (wrapping only ever inserts whitespace) and the number
+/// of blank rows (block separators). `assert_once_in_order` on short needles
+/// cannot see a dropped or duplicated blank row, or a row without a needle, so a
+/// one-line miscount at a resize would pass it; this comparison sees both.
+fn scrollback_shape(model: &Model<FakeTerminal>) -> (String, usize) {
+    let rows: Vec<String> = model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .inserted
+        .iter()
+        .flatten()
+        .map(|line| line.to_string())
+        .collect();
+    let blanks = rows.iter().filter(|row| row.trim().is_empty()).count();
+    let text: String = rows
+        .iter()
+        .flat_map(|row| row.chars())
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    // The delegated-result header drops its label when the width is tight
+    // ("R L ·completed" at wide widths, "R ·completed" at narrow ones: layout
+    // responding to width, not a scrollback effect). Fold both forms, for the
+    // one-character name/label `completed_child_of` uses, into one.
+    let text = text
+        .replace("RL·completed", "·completed")
+        .replace("R·completed", "·completed");
+    (text, blanks)
+}
+
+/// The shape scrollback has when `session` is committed in one go at a fixed
+/// width, with no resizes and no incremental commits.
+fn unresized_reference_shape(session: &Session) -> (String, usize) {
+    let mut reference = scrollback_model(40);
+    reference.apply_session_snapshot(session.clone());
+    scrollback_shape(&reference)
+}
+
+/// Sessions committed one after another (a new session starts a fresh
+/// scrollback cursor but keeps what was already printed above it).
+fn assert_scrollback_matches_unresized_reference(
+    model: &Model<FakeTerminal>,
+    sessions: &[&Session],
+) {
+    let mut expected = (String::new(), 0);
+    for session in sessions {
+        let (text, blanks) = unresized_reference_shape(session);
+        expected.0.push_str(&text);
+        expected.1 += blanks;
+    }
+    assert_eq!(
+        scrollback_shape(model),
+        expected,
+        "resizing changed what was committed to scrollback:\n{}",
+        inserted_text(model)
+    );
+}
+
 #[test]
 fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback() {
     let mut model = scrollback_model(40);
@@ -6692,10 +6753,11 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
     model.terminal.as_mut().unwrap().width = 12;
     model.apply_session_snapshot(root.clone());
     model.terminal.as_mut().unwrap().width = 80;
-    model.apply_session_snapshot(root);
+    model.apply_session_snapshot(root.clone());
 
     // Needles are short enough to survive wrapping at every width used.
     assert_once_in_order(&inserted_text(&model), &["q1", "a1", "q2", "Z9", "a2"]);
+    assert_scrollback_matches_unresized_reference(&model, &[&root]);
 }
 
 #[test]
@@ -6744,12 +6806,13 @@ fn resize_inside_streaming_answer_after_item_cards_keeps_scrollback_exact() {
         TurnStatus::Finalized,
         items("s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npartial\ns3 iota\ntail\nend"),
     );
-    model.apply_session_snapshot(root);
+    model.apply_session_snapshot(root.clone());
 
     assert_once_in_order(
         &inserted_text(&model),
         &["q1", "considering", "s1", "s2", "s3", "end"],
     );
+    assert_scrollback_matches_unresized_reference(&model, &[&root]);
 }
 
 #[test]
@@ -6761,7 +6824,7 @@ fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
         "old a1 alpha beta gamma delta",
         TurnStatus::Finalized,
     ));
-    model.apply_session_snapshot(old);
+    model.apply_session_snapshot(old.clone());
 
     let mut fresh = Session::new();
     fresh.turns.push(user_turn("new q1"));
@@ -6777,10 +6840,11 @@ fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
         TurnStatus::Finalized,
     ));
     model.terminal.as_mut().unwrap().width = 50;
-    model.apply_session_snapshot(fresh);
+    model.apply_session_snapshot(fresh.clone());
 
     assert_once_in_order(
         &inserted_text(&model),
         &["old q1", "old a1", "new q1", "new a1", "new a2"],
     );
+    assert_scrollback_matches_unresized_reference(&model, &[&old, &fresh]);
 }
