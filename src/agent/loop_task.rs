@@ -507,6 +507,122 @@ impl WorkState {
     }
 }
 
+/// The provider-call phase of a loop. Which of stream and tool-call assembly
+/// exist is encoded in the variant, so a live stream can never lack an
+/// assembly to feed its tool-call events into, and the "interrupt once the
+/// tools settle" flag only exists while tools are draining.
+enum CallPhase {
+    /// No stream, and no tool calls left over from a previous one.
+    Idle,
+    /// A provider stream is being consumed; `tools` assembles its tool calls.
+    Streaming {
+        stream: Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        tools: ToolCallAssembly,
+    },
+    /// The stream ended (or was cancelled) but its tool calls may still await
+    /// approval or execution.
+    DrainingTools {
+        tools: ToolCallAssembly,
+        interrupt_after_tools_settle: bool,
+    },
+}
+
+struct CallState {
+    phase: CallPhase,
+    /// Tool calls seen so far in the current turn, carried across the
+    /// continuation streams of a turn to enforce the per-turn call limit.
+    calls_this_turn: usize,
+}
+
+impl CallState {
+    fn new() -> Self {
+        Self {
+            phase: CallPhase::Idle,
+            calls_this_turn: 0,
+        }
+    }
+
+    fn is_streaming(&self) -> bool {
+        matches!(self.phase, CallPhase::Streaming { .. })
+    }
+
+    fn tools(&self) -> Option<&ToolCallAssembly> {
+        match &self.phase {
+            CallPhase::Idle => None,
+            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools, .. } => {
+                Some(tools)
+            }
+        }
+    }
+
+    fn tools_mut(&mut self) -> Option<&mut ToolCallAssembly> {
+        match &mut self.phase {
+            CallPhase::Idle => None,
+            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools, .. } => {
+                Some(tools)
+            }
+        }
+    }
+
+    fn start_stream(
+        &mut self,
+        stream: Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+        tools: ToolCallAssembly,
+    ) {
+        self.phase = CallPhase::Streaming { stream, tools };
+    }
+
+    /// The stream finished: keep its assembly for tools still settling and
+    /// remember how many calls the turn has seen.
+    fn end_stream(&mut self, interrupt_after_tools_settle: bool) {
+        self.stop_stream(interrupt_after_tools_settle);
+        if let CallPhase::DrainingTools { tools, .. } = &self.phase {
+            self.calls_this_turn = tools.calls_seen();
+        }
+    }
+
+    /// The stream was cancelled: it is dropped but its assembly stays for
+    /// whatever tools are still open.
+    fn cancel_stream(&mut self) {
+        self.stop_stream(false);
+    }
+
+    fn stop_stream(&mut self, interrupt_after_tools_settle: bool) {
+        self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
+            CallPhase::Streaming { tools, .. } => CallPhase::DrainingTools {
+                tools,
+                interrupt_after_tools_settle,
+            },
+            other => other,
+        };
+    }
+
+    /// Drop the stream, the assembly and any pending interrupt.
+    fn drop_all(&mut self) {
+        self.phase = CallPhase::Idle;
+    }
+
+    fn interrupt_pending(&self) -> bool {
+        matches!(
+            self.phase,
+            CallPhase::DrainingTools {
+                interrupt_after_tools_settle: true,
+                ..
+            }
+        )
+    }
+
+    fn clear_interrupt(&mut self) {
+        if let CallPhase::DrainingTools {
+            interrupt_after_tools_settle,
+            ..
+        } = &mut self.phase
+        {
+            *interrupt_after_tools_settle = false;
+        }
+    }
+}
+
 /// Forwards a child event to the parent's event channel and, if the child
 /// completed or failed, raises the coordinator's Wake signal (a pending Cancel
 /// still wins). Shared by every `select!` arm that awaits `next_event()`.
@@ -562,19 +678,15 @@ async fn run_agent_loop<P: Provider>(
             "unsupported mode '{initial_mode_id}'"
         )));
     }
-    let mut tool_calls = None;
     let scheduler = shared_admission.map_or_else(
         || Scheduler::with_limits(tool_limits.concurrent_tools, &tool_limits),
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
-    let mut calls_this_turn = 0;
-    let mut interrupt_after_tools_settle = false;
     let mut runtime_settings = initial_settings;
     let mut active_mode_id = initial_mode_id;
     session.replace_settings(runtime_settings.clone());
     let mut work = WorkState::new(scheduler, has_user_turn_provider_start(session));
-    let mut active_stream: Option<Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>> =
-        None;
+    let mut call = CallState::new();
 
     let result: Result<(), AgentError> = async {
     if (!session.turns().is_empty() || !session.pending_restorations().is_empty())
@@ -632,9 +744,7 @@ async fn run_agent_loop<P: Provider>(
             Some(ChildSignal::Idle) | None => {}
         }
         if let Some(children) = role.root_subagents_mut() {
-            let call_ids_len = tool_calls
-                .as_ref()
-                .map_or(0, |calls: &ToolCallAssembly| calls.call_ids.len());
+            let call_ids_len = call.tools().map_or(0, |calls| calls.call_ids.len());
             let generation = (
                 session.id(),
                 runtime_settings.model.clone(),
@@ -648,8 +758,8 @@ async fn run_agent_loop<P: Provider>(
                     tools: Arc::new(registry.for_child(mode.id(), None)), mode,
                     instructions: instruction_set.clone(),
                 };
-                let tool_call_ids = tool_calls
-                    .as_ref()
+                let tool_call_ids = call
+                    .tools()
                     .map(|calls| {
                         calls
                             .call_ids
@@ -662,7 +772,7 @@ async fn run_agent_loop<P: Provider>(
                 last_launch_generation = Some(generation);
             }
         }
-        if matches!(role, LoopRole::Child(_)) && active_stream.is_none() && work.scheduler.is_idle()
+        if matches!(role, LoopRole::Child(_)) && !call.is_streaming() && work.scheduler.is_idle()
             && !session.has_active_assistant_turn() && !work.allow_startup_call {
             break;
         }
@@ -673,9 +783,7 @@ async fn run_agent_loop<P: Provider>(
             };
             questions.deliver(permit);
         }
-        let batch = tool_calls
-            .as_ref()
-            .and_then(|calls: &ToolCallAssembly| calls.approval_batch(session));
+        let batch = call.tools().and_then(|calls| calls.approval_batch(session));
         if batch != displayed_batch {
             if !send_approval_batch(&event_tx, batch.clone()).await {
                 shutdown_active_work(
@@ -692,7 +800,7 @@ async fn run_agent_loop<P: Provider>(
         if work.allow_startup_call
             && !questions.has_events()
             && displayed_batch.is_none()
-            && active_stream.is_none()
+            && !call.is_streaming()
             && !session.is_in_flight()
             && can_start_provider_call(session)
         {
@@ -721,15 +829,15 @@ async fn run_agent_loop<P: Provider>(
                     continuation_start,
                 } => {
                     if !continuation_start {
-                        calls_this_turn = 0;
+                        call.calls_this_turn = 0;
                     }
-                    tool_calls = Some(ToolCallAssembly::new(
+                    let tools = ToolCallAssembly::new(
                         registry.clone(),
                         tool_names,
                         tool_limits.clone(),
-                        calls_this_turn,
-                    ));
-                    active_stream = Some(stream);
+                        call.calls_this_turn,
+                    );
+                    call.start_stream(stream, tools);
                 }
                 StartupAction::Aborted => {}
                 StartupAction::Shutdown => {
@@ -746,7 +854,7 @@ async fn run_agent_loop<P: Provider>(
             continue;
         }
 
-        if active_stream.is_none() {
+        let CallPhase::Streaming { stream, tools } = &mut call.phase else {
             if !work.scheduler.is_idle() {
                 tokio::select! {
                     biased;
@@ -786,7 +894,7 @@ async fn run_agent_loop<P: Provider>(
                             &mut work,
                             &registry,
                             &tool_limits,
-                            &mut tool_calls,
+                            &mut call,
                         ).await? {
                             IdleAction::Continue => {}
                             IdleAction::Shutdown => {
@@ -800,7 +908,7 @@ async fn run_agent_loop<P: Provider>(
                             },
                         }
                         if work.scheduler.is_idle() {
-                            interrupt_after_tools_settle = false;
+                            call.clear_interrupt();
                         }
                     }
             child_event = role.next_event() => {
@@ -839,10 +947,10 @@ async fn run_agent_loop<P: Provider>(
                             ).await?;
                             return Ok(());
                         }
-                        if interrupt_after_tools_settle && work.scheduler.is_idle() {
+                        if call.interrupt_pending() && work.scheduler.is_idle() {
                             session.interrupt_assistant_turn();
                             work.allow_startup_call = session.has_ready_user_turn();
-                            interrupt_after_tools_settle = false;
+                            call.clear_interrupt();
                             persist_required(&mut session_runtime, session, &event_tx).await?;
                             if !send_snapshot(&event_tx, session).await {
                                 return Ok(());
@@ -910,7 +1018,7 @@ async fn run_agent_loop<P: Provider>(
                 &mut work,
                 &registry,
                 &tool_limits,
-                &mut tool_calls,
+                &mut call,
             )
             .await?
             {
@@ -927,12 +1035,11 @@ async fn run_agent_loop<P: Provider>(
                 }
             }
             if work.scheduler.is_idle() {
-                interrupt_after_tools_settle = false;
+                call.clear_interrupt();
             }
             continue;
-        }
+        };
 
-        let stream = active_stream.as_mut().expect("active stream must exist");
         tokio::select! {
             biased;
             _ = event_tx.closed() => {
@@ -951,7 +1058,7 @@ async fn run_agent_loop<P: Provider>(
                 }
                 if cmd.as_ref().is_some_and(|command| matches!(command, Command::Cancel)
                     || matches!(command, Command::SessionCommand { session_id, command } if *session_id == session.id() && matches!(**command, Command::Cancel))) {
-                    active_stream = None;
+                    call.cancel_stream();
                 }
                 match process_stream_command(
                     &mut role,
@@ -969,9 +1076,7 @@ async fn run_agent_loop<P: Provider>(
                 ).await? {
                     StreamCommandAction::Continue => {}
                     StreamCommandAction::DropStream => {
-                        interrupt_after_tools_settle = false;
-                        tool_calls = None;
-                        active_stream = None;
+                        call.drop_all();
                     }
                     StreamCommandAction::Shutdown { emit_snapshot } => {
                         shutdown_active_work(
@@ -995,20 +1100,19 @@ async fn run_agent_loop<P: Provider>(
                         _ => {},
                     }
                 }
-                let action = handle_stream_event(session, &mut session_runtime, maybe_event, &event_tx, tool_calls.as_mut().expect("active stream has tool assembly"), &mut work, &mut interrupt_after_tools_settle).await?;
+                let action = handle_stream_event(session, &mut session_runtime, maybe_event, &event_tx, tools, &mut work).await?;
                 if let LoopRole::Child(child_run) = &mut role
-                    && tool_calls.as_ref().is_some_and(ToolCallAssembly::overflowed)
+                    && tools.overflowed()
                     && child_run.provider_failure.is_none()
                 {
                     child_run.provider_failure = Some(TOOL_CALL_LIMIT_ERROR.into());
                 }
                 match action {
                     StreamEventAction::Continue => {}
-                    StreamEventAction::DropStream => {
-                        calls_this_turn = tool_calls
-                            .as_ref()
-                            .map_or(calls_this_turn, ToolCallAssembly::calls_seen);
-                        active_stream = None;
+                    StreamEventAction::DropStream {
+                        interrupt_after_tools_settle,
+                    } => {
+                        call.end_stream(interrupt_after_tools_settle);
                     }
                     StreamEventAction::Shutdown => {
                         shutdown_active_work(
@@ -1051,15 +1155,6 @@ async fn run_agent_loop<P: Provider>(
                         &mut work,
                     ).await?;
                     return Ok(());
-                }
-                if interrupt_after_tools_settle && work.scheduler.is_idle() {
-                    session.interrupt_assistant_turn();
-                    work.allow_startup_call = session.has_ready_user_turn();
-                    interrupt_after_tools_settle = false;
-                    persist_required(&mut session_runtime, session, &event_tx).await?;
-                    if !send_snapshot(&event_tx, session).await {
-                        return Ok(());
-                    }
                 }
             }
         }
@@ -1730,7 +1825,7 @@ async fn process_idle_command(
     work: &mut WorkState,
     registry: &ToolRegistry,
     tool_limits: &ToolLimits,
-    tool_calls: &mut Option<ToolCallAssembly>,
+    call: &mut CallState,
 ) -> Result<IdleAction, AgentError> {
     let Some(cmd) = route_command(role.root_subagents_mut(), session.id(), cmd, event_tx).await
     else {
@@ -1832,9 +1927,7 @@ async fn process_idle_command(
             }
             if !send_approval_batch(
                 event_tx,
-                tool_calls
-                    .as_ref()
-                    .and_then(|calls| calls.approval_batch(session)),
+                call.tools().and_then(|calls| calls.approval_batch(session)),
             )
             .await
             {
@@ -1843,7 +1936,7 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::ExecuteApprovedTools => {
-            let Some(tool_calls) = tool_calls.as_mut() else {
+            let Some(tool_calls) = call.tools_mut() else {
                 if !send_error(event_tx, AgentError::Other("no approval batch".to_string())).await {
                     return Ok(IdleAction::Shutdown);
                 }
@@ -2175,7 +2268,12 @@ fn set_active_mode(
 
 enum StreamEventAction {
     Continue,
-    DropStream,
+    /// The provider stream is over. `interrupt_after_tools_settle` asks the
+    /// loop to interrupt the assistant turn once the tools still running from
+    /// it have settled (set when the call limit overflowed with tools open).
+    DropStream {
+        interrupt_after_tools_settle: bool,
+    },
     Shutdown,
 }
 
@@ -2212,7 +2310,6 @@ async fn handle_stream_event(
     event_tx: &mpsc::Sender<AgentEvent>,
     tool_calls: &mut ToolCallAssembly,
     work: &mut WorkState,
-    interrupt_after_tools_settle: &mut bool,
 ) -> Result<StreamEventAction, AgentError> {
     if session.has_submitting_child_results()
         && matches!(&maybe_event, Some(event) if !matches!(event, ProviderEvent::Error(_)))
@@ -2225,6 +2322,7 @@ async fn handle_stream_event(
     if rejected_children {
         session.revert_child_results();
     }
+    let mut interrupt_after_tools_settle = false;
     match maybe_event {
         Some(ProviderEvent::TextDelta(delta)) => {
             accept_submitting_turn_on_first_provider_event(session)?;
@@ -2336,7 +2434,7 @@ async fn handle_stream_event(
             if overflowed {
                 let _ = session.await_tool_response();
                 if session.has_open_tool_item() {
-                    *interrupt_after_tools_settle = true;
+                    interrupt_after_tools_settle = true;
                     work.allow_startup_call = false;
                 } else {
                     session.interrupt_assistant_turn();
@@ -2362,7 +2460,9 @@ async fn handle_stream_event(
             if !send_approval_batch(event_tx, tool_calls.approval_batch(session)).await {
                 return Ok(StreamEventAction::Shutdown);
             }
-            Ok(StreamEventAction::DropStream)
+            Ok(StreamEventAction::DropStream {
+                interrupt_after_tools_settle,
+            })
         }
         Some(ProviderEvent::Error(err)) => {
             tool_calls.fail_incomplete(session);
@@ -2379,7 +2479,9 @@ async fn handle_stream_event(
                 if !send_error(event_tx, AgentError::Provider(err)).await {
                     return Ok(StreamEventAction::Shutdown);
                 }
-                return Ok(StreamEventAction::DropStream);
+                return Ok(StreamEventAction::DropStream {
+                    interrupt_after_tools_settle: false,
+                });
             }
             cancel_and_drain_provider_tools(session, session_runtime, event_tx, work).await?;
             session.interrupt_assistant_turn();
@@ -2391,7 +2493,9 @@ async fn handle_stream_event(
             if !send_error(event_tx, AgentError::Provider(err)).await {
                 return Ok(StreamEventAction::Shutdown);
             }
-            Ok(StreamEventAction::DropStream)
+            Ok(StreamEventAction::DropStream {
+                interrupt_after_tools_settle: false,
+            })
         }
         None => {
             tool_calls.fail_incomplete(session);
@@ -2405,7 +2509,9 @@ async fn handle_stream_event(
                 if !send_snapshot(event_tx, session).await {
                     return Ok(StreamEventAction::Shutdown);
                 }
-                return Ok(StreamEventAction::DropStream);
+                return Ok(StreamEventAction::DropStream {
+                    interrupt_after_tools_settle: false,
+                });
             }
             cancel_and_drain_provider_tools(session, session_runtime, event_tx, work).await?;
             session.interrupt_assistant_turn();
@@ -2414,7 +2520,9 @@ async fn handle_stream_event(
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
             }
-            Ok(StreamEventAction::DropStream)
+            Ok(StreamEventAction::DropStream {
+                interrupt_after_tools_settle: false,
+            })
         }
     }
 }
