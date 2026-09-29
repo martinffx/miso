@@ -19,10 +19,6 @@ impl SecretValue {
     pub fn expose_secret(&self) -> &str {
         self.0.expose_secret()
     }
-
-    pub fn into_secret_string(self) -> SecretString {
-        self.0
-    }
 }
 
 impl std::fmt::Debug for SecretValue {

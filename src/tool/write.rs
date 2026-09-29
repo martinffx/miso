@@ -33,10 +33,6 @@ pub struct WriteTool {
 }
 
 impl WriteTool {
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
-        Self::with_limits(root, &ToolLimits::default())
-    }
-
     pub fn with_limits(root: impl AsRef<Path>, limits: &ToolLimits) -> Result<Self, ToolError> {
         Ok(Self {
             definition: write_definition(limits),

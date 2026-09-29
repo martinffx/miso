@@ -1124,6 +1124,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Question(event)) => self.question_event(event),
+            #[cfg(test)]
             UiMsg::Quit => self.quit = true,
         }
     }

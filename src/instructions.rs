@@ -30,10 +30,12 @@ impl InstructionFile {
         self.scope
     }
 
+    #[cfg(test)]
     pub fn path_label(&self) -> &str {
         &self.path_label
     }
 
+    #[cfg(test)]
     pub fn body(&self) -> &str {
         &self.body
     }

@@ -165,6 +165,7 @@ impl RunOutcome {
         }
     }
 
+    #[cfg(test)]
     pub fn is_incomplete(&self) -> bool {
         !matches!(self, Self::Completed { .. })
     }

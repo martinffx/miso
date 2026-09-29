@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,9 +61,6 @@ pub enum ShellResult {
         stdout_truncated: bool,
         stderr_truncated: bool,
     },
-    Denied {
-        message: String,
-    },
     Error {
         code: ShellErrorCode,
         message: String,
@@ -91,12 +89,6 @@ impl ShellResult {
             timed_out,
             stdout_truncated,
             stderr_truncated,
-        }
-    }
-
-    pub fn denied(message: impl Into<String>) -> Self {
-        Self::Denied {
-            message: message.into(),
         }
     }
 
@@ -230,6 +222,7 @@ fn encode_hex(bytes: &[u8]) -> String {
     encoded
 }
 
+#[cfg(test)]
 pub fn shell_tool_definition(resolved_shell: &str) -> Value {
     shell_tool_definition_with_limits(resolved_shell, &ToolLimits::default())
 }

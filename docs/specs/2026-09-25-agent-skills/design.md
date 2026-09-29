@@ -297,6 +297,12 @@ read source/output/lines/line length, write content, shell command/timeouts/outp
 progress queues and payloads, scheduler signals, and text fallback projection.
 These extend the existing argument, call, concurrency, and edit limits.
 
+> Superseded (2026-09-29): the text fallback projection and its
+> `projection_tool_input_chars` limit were removed; every tool item now carries
+> a `call_id` and projects as a native call/result pair. `projection_tool_output_chars`
+> remains and caps delegated child results. Existing configs that still set
+> `projection_tool_input_chars` load unchanged (the key is ignored).
+
 ## Trade-offs
 
 - One dedicated tool centralizes named invocation checks and result formatting.

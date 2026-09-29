@@ -104,6 +104,7 @@ pub struct SystemContext {
 }
 
 impl SystemContext {
+    #[cfg(test)]
     pub fn from_prompt_body(prompt_body: &str) -> Self {
         Self {
             rendered: canonicalize_prompt_body(prompt_body),

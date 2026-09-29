@@ -718,6 +718,37 @@ fn multiple_response_items_concatenate_without_inserted_separator() {
 }
 
 #[test]
+fn response_text_around_an_unprojected_tool_joins_into_one_turn_with_a_blank_line() {
+    for status in [
+        ToolItemStatus::Cancelled,
+        ToolItemStatus::Running,
+        ToolItemStatus::Interrupted,
+    ] {
+        let output = matches!(
+            status,
+            ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
+        )
+        .then(|| crate::agent::types::fixture_tool_result(status, "partial".to_string()));
+        let session = Session::with_turns_for_test(vec![assistant_turn(
+            TurnStatus::Finalized,
+            vec![
+                response_item("a"),
+                Item::Tool(ToolItem::fixture("shell", "pwd", status, output)),
+                response_item("b"),
+            ],
+        )]);
+
+        assert_eq!(
+            prompt_turns_for_pending_call(&session),
+            vec![PromptTurn::Assistant {
+                content: "a\n\nb".to_string(),
+            }],
+            "status {status:?}"
+        );
+    }
+}
+
+#[test]
 fn summary_and_non_terminal_tool_placeholders_are_excluded() {
     let session = Session::with_turns_for_test(vec![
         Turn::Summary(SummaryTurn::for_test(timestamp(), "summary")),
@@ -761,7 +792,10 @@ fn correlated_settled_tool_items_project_native_call_and_result_pairs() {
                         r#"{"status":"completed"}"#.to_string(),
                     )),
                 )
-                .with_origin(ToolItemOrigin::user_context("call_completed".to_string())),
+                .with_origin(ToolItemOrigin::provider(
+                    "fc_completed".to_string(),
+                    "call_completed".to_string(),
+                )),
             ),
             Item::Tool(
                 ToolItem::fixture(
@@ -773,7 +807,10 @@ fn correlated_settled_tool_items_project_native_call_and_result_pairs() {
                         "denied by user".to_string(),
                     )),
                 )
-                .with_origin(ToolItemOrigin::user_context("call_denied".to_string())),
+                .with_origin(ToolItemOrigin::provider(
+                    "fc_denied".to_string(),
+                    "call_denied".to_string(),
+                )),
             ),
             Item::Tool(
                 ToolItem::fixture(
@@ -785,7 +822,10 @@ fn correlated_settled_tool_items_project_native_call_and_result_pairs() {
                         r#"{"status":"error"}"#.to_string(),
                     )),
                 )
-                .with_origin(ToolItemOrigin::user_context("call_failed".to_string())),
+                .with_origin(ToolItemOrigin::provider(
+                    "fc_failed".to_string(),
+                    "call_failed".to_string(),
+                )),
             ),
         ],
     )]);
@@ -848,8 +888,9 @@ fn correlated_in_flight_and_interrupted_tool_items_are_excluded() {
             )
             .then(|| crate::agent::types::fixture_tool_result(status, "partial".to_string()));
             Item::Tool(
-                ToolItem::fixture("shell", "pwd", status, output)
-                    .with_origin(ToolItemOrigin::user_context("call_123".to_string())),
+                ToolItem::fixture("shell", "pwd", status, output).with_origin(
+                    ToolItemOrigin::provider("fc_123".to_string(), "call_123".to_string()),
+                ),
             )
         })
         .collect(),
@@ -868,8 +909,9 @@ fn correlated_open_tool_items_without_results_are_excluded() {
         // exclusion this test pins down (`model_output()` returning
         // `None`) is the same either way.
         vec![Item::Tool(
-            ToolItem::fixture("shell", "invalid json", ToolItemStatus::Running, None)
-                .with_origin(ToolItemOrigin::user_context("call_123".to_string())),
+            ToolItem::fixture("shell", "invalid json", ToolItemStatus::Running, None).with_origin(
+                ToolItemOrigin::provider("fc_123".to_string(), "call_123".to_string()),
+            ),
         )],
     )]);
 
@@ -1059,7 +1101,6 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
         .unwrap();
     let before = session.clone();
     let limits = ToolLimits {
-        projection_tool_input_chars: NonZeroUsize::new(2).unwrap(),
         projection_tool_output_chars: NonZeroUsize::new(3).unwrap(),
         ..Default::default()
     };

@@ -232,6 +232,7 @@ pub fn extract_account_id(tokens: &TokenResponse) -> Option<String> {
         .or_else(|| parse_jwt_claims(&tokens.access_token).and_then(extract_account_id_from_claims))
 }
 
+#[cfg(test)]
 pub fn parse_callback_url(callback_url: &str, expected_state: &str) -> Result<String, AuthError> {
     parse_callback_url_for_redirect(callback_url, None, expected_state)
 }

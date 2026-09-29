@@ -189,10 +189,6 @@ fn shell_result_envelopes_serialize_deterministically() {
         r#"{"status":"completed","stdout":"out","stderr":"err","exit_code":1,"signal":null,"timed_out":false,"stdout_truncated":false,"stderr_truncated":true}"#
     );
     assert_eq!(
-        serde_json::to_string(&ShellResult::denied("denied by user")).unwrap(),
-        r#"{"status":"denied","message":"denied by user"}"#
-    );
-    assert_eq!(
         serde_json::to_string(&ShellResult::error(
             ShellErrorCode::InvalidArguments,
             "bad input",

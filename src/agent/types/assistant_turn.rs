@@ -69,10 +69,6 @@ impl AssistantTurn {
         self.status.tag()
     }
 
-    pub fn started_at(&self) -> DateTime<Utc> {
-        self.started_at
-    }
-
     pub fn ended_at(&self) -> Option<DateTime<Utc>> {
         self.status.ended_at()
     }
@@ -168,7 +164,6 @@ impl ReasoningItem {
 }
 
 impl ReasoningItem {
-    #[allow(dead_code)]
     pub(crate) fn new(summary: impl Into<String>, status: ReasoningItemStatus) -> Self {
         Self {
             id: Uuid::new_v4(),

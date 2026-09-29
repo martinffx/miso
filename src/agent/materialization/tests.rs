@@ -184,7 +184,7 @@ fn mixed_skill_preparation_preserves_order_and_repeated_invocations() {
         ["skill", "read", "skill"]
     );
     assert_eq!(items[0].input, r#"{"arguments":"@file","name":"review"}"#);
-    assert!(items[0].call_id().unwrap().starts_with("call_miso_skill_"));
+    assert!(items[0].call_id().starts_with("call_miso_skill_"));
 }
 
 #[test]
@@ -339,14 +339,10 @@ fn settled_reads_become_completed_snapshots_in_textual_order() {
         snapshots[0].input(),
         r#"{"path":"first.txt","offset":1,"limit":2000}"#
     );
-    assert!(
-        snapshots[0]
-            .call_id()
-            .is_some_and(|call_id| call_id.starts_with("call_miso_read_"))
-    );
+    assert!(snapshots[0].call_id().starts_with("call_miso_read_"));
     assert_eq!(
         snapshots[0].call_id(),
-        Some(format!("call_miso_read_{}", snapshots[0].id.simple()).as_str())
+        format!("call_miso_read_{}", snapshots[0].id.simple())
     );
 }
 

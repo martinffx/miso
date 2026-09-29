@@ -12,12 +12,6 @@ pub enum Command {
     AuthOpenRouter,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandAction {
-    RunApp,
-    Exit,
-}
-
 #[derive(Debug, Parser)]
 #[command(name = "miso")]
 #[command(args_conflicts_with_subcommands = true)]
@@ -103,26 +97,26 @@ where
 pub fn run_openrouter_auth_command<P, F>(
     auth_path: P,
     prompt_for_api_key: F,
-) -> Result<CommandAction, crate::auth::AuthError>
+) -> Result<(), crate::auth::AuthError>
 where
     P: AsRef<Path>,
     F: FnOnce() -> Result<String, crate::auth::AuthError>,
 {
     let key = prompt_for_api_key()?;
     crate::auth::store_openrouter_api_key(auth_path, key)?;
-    Ok(CommandAction::Exit)
+    Ok(())
 }
 
 pub fn run_openai_auth_command<P, F>(
     auth_path: P,
     authorize: F,
-) -> Result<CommandAction, crate::auth::AuthError>
+) -> Result<(), crate::auth::AuthError>
 where
     P: AsRef<Path>,
     F: FnOnce(&Path) -> Result<(), crate::auth::AuthError>,
 {
     authorize(auth_path.as_ref())?;
-    Ok(CommandAction::Exit)
+    Ok(())
 }
 
 pub fn prompt_for_openrouter_api_key() -> Result<String, crate::auth::AuthError> {
@@ -225,10 +219,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let action = run_openrouter_auth_command(&path, || Ok("sk-or-123".to_string())).unwrap();
+        run_openrouter_auth_command(&path, || Ok("sk-or-123".to_string())).unwrap();
 
         let store = crate::auth::AuthStore::load_from(&path).unwrap();
-        assert_eq!(action, CommandAction::Exit);
         assert_eq!(
             store.get(crate::auth::OPENROUTER_PROVIDER),
             Some(&crate::auth::AuthRecord::ApiKey {
@@ -268,7 +261,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
 
-        let action = run_openai_auth_command(&path, |auth_path| {
+        run_openai_auth_command(&path, |auth_path| {
             crate::auth::store_openai_oauth_record(
                 auth_path,
                 "access-token".to_string(),
@@ -280,7 +273,6 @@ mod tests {
         .unwrap();
 
         let store = crate::auth::AuthStore::load_from(&path).unwrap();
-        assert_eq!(action, CommandAction::Exit);
         assert_eq!(
             store.get(crate::auth::OPENAI_OAUTH_PROVIDER),
             Some(&crate::auth::AuthRecord::OAuth {

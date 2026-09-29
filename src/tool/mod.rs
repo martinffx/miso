@@ -27,6 +27,7 @@ pub use write::WriteTool;
 #[cfg(test)]
 pub(crate) use scheduler::SchedulerWork;
 
+#[cfg(test)]
 pub fn file_tools(
     root: impl AsRef<std::path::Path>,
     limits: &crate::config::ToolLimits,
