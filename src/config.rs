@@ -252,10 +252,6 @@ fn removed_config_key_error(key: &str) -> ConfigError {
 }
 
 impl Config {
-    pub fn load() -> Result<Self, ConfigError> {
-        Self::load_from(config_path())
-    }
-
     pub fn load_from<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError> {
         let path = path.as_ref();
         if !path.exists() {

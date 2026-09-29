@@ -521,10 +521,6 @@ impl Session {
         })
     }
 
-    pub fn has_actionable_user_turn(&self) -> bool {
-        self.has_pending_user_turn() || self.has_ready_user_turn()
-    }
-
     pub fn submitting_user_turn_id(&self) -> Option<TurnId> {
         self.turns.iter().find_map(|turn| {
             turn.as_user()
