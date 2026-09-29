@@ -117,6 +117,16 @@ pub(crate) fn render_session_content(
                     Style::default(),
                     width,
                 );
+                // A Pending result is shown live but never committed: delivery
+                // (`Session::select_child_results`) moves it behind every turn
+                // appended since, so committing it now would duplicate or drop
+                // scrollback. It closes the stable prefix, as the prompt
+                // projection skips it.
+                if result.attribution().delivery
+                    == crate::agent::types::ResultDeliveryState::Pending
+                {
+                    stable_prefix_open = false;
+                }
                 let stable_until = stable_prefix_open.then_some(rendered.lines.len() + lines.len());
                 push_rendered_lines(&mut rendered, lines, stable_until);
             }

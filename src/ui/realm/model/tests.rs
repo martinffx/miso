@@ -1194,6 +1194,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
         })
         .unwrap();
     root.import_child_result(&child);
+    root.select_child_results(true);
     // Root attribution wins even before a terminal child snapshot arrives.
     model.apply_session_snapshot(root.clone());
     // Un-hide the child (through the same picker toggle used to hide it
@@ -1309,6 +1310,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         );
         send_focused_key(&mut model, Key::Esc);
         root.import_child_result(&child);
+        root.select_child_results(true);
         model.apply_session_snapshot(root);
         let lines: Vec<_> = model
             .terminal
@@ -1387,6 +1389,7 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         assert_eq!(pending[0].spans[0].style.fg, color);
         assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
         root.import_child_result(&child);
+        root.select_child_results(true);
         model.apply_session_snapshot(root.clone());
         assert!(model.agent_viewport_lines(80, 10).is_empty());
         let stale = unsettled;
@@ -6515,4 +6518,66 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
     model.apply_session_snapshot(fresh);
     let history = inserted_text(&model);
     assert_eq!(history.matches("brand new").count(), 1, "{history}");
+}
+
+fn completed_child_of(root: &Session, response: &str) -> Session {
+    let mut child = viewport_child(root, "Reviewer");
+    child.delegation_mut().unwrap().outcome = Some(crate::agent::types::RunOutcome::Completed {
+        response: response.into(),
+    });
+    child
+}
+
+/// Characterization: a child result is imported Pending and later moved to the
+/// end of the session (`select_child_results`) when it is delivered. Scrollback
+/// must contain every turn and the result exactly once, in delivery order.
+#[test]
+fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_order() {
+    let terminal = FakeTerminal {
+        width: 40,
+        last_height: 24,
+        screen_height: Some(24),
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let mut root = Session::new();
+    root.turns.push(user_turn("first question"));
+    root.turns
+        .push(assistant_turn("first answer", TurnStatus::Finalized));
+    model.apply_session_snapshot(root.clone());
+
+    let child = completed_child_of(&root, "REVIEW");
+    assert!(root.import_child_result(&child));
+    model.apply_session_snapshot(root.clone());
+
+    // Narrow, then a later prompt delivers the result: it moves behind the new turn.
+    model.terminal.as_mut().unwrap().width = 16;
+    root.turns.push(user_turn("ask q2"));
+    root.select_child_results(true);
+    model.apply_session_snapshot(root.clone());
+    root.turns
+        .push(assistant_turn("second answer", TurnStatus::Finalized));
+    model.terminal.as_mut().unwrap().width = 60;
+    model.apply_session_snapshot(root.clone());
+
+    let history = inserted_text(&model);
+    let mut previous = 0;
+    for needle in [
+        "first question",
+        "first answer",
+        "q2",
+        "REVIEW",
+        "second answer",
+    ] {
+        assert_eq!(
+            history.matches(needle).count(),
+            1,
+            "{needle:?} must appear exactly once:\n{history}"
+        );
+        let at = history.find(needle).unwrap();
+        assert!(at >= previous, "{needle:?} out of order:\n{history}");
+        previous = at;
+    }
 }
