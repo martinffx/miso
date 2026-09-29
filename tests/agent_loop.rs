@@ -1,5 +1,7 @@
 #[path = "agent_loop/approvals.rs"]
 mod approvals;
+#[path = "agent_loop/call_id_reuse.rs"]
+mod call_id_reuse;
 #[path = "agent_loop/common.rs"]
 mod common;
 #[path = "agent_loop/file_refs_and_skills.rs"]

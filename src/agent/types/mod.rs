@@ -936,12 +936,16 @@ impl Session {
         name: impl Into<String>,
         input: impl Into<String>,
     ) -> Result<ItemId, AssistantTurnUpdateError> {
+        let provider_item_id = provider_item_id.into();
+        let call_id = call_id.into();
+        // A call_id names one tool interaction session-wide (including
+        // user-snapshot `call_miso_*` ids); provider input that reuses one
+        // is refused here so the session can never hold a duplicate.
+        let call_id_in_use = self.has_tool_call_id(&call_id);
         let assistant = self
             .streaming_assistant_turn_mut()
             .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
-        let provider_item_id = provider_item_id.into();
-        let call_id = call_id.into();
-        if provider_item_id.is_empty() || call_id.is_empty() {
+        if provider_item_id.is_empty() || call_id.is_empty() || call_id_in_use {
             return Err(AssistantTurnUpdateError::InvalidToolCall);
         }
         if assistant.items.iter().any(|item| {

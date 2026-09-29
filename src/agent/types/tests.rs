@@ -1237,6 +1237,46 @@ fn provider_tool_items_can_be_found_and_updated_by_provider_item_id() {
 }
 
 #[test]
+fn provider_tool_call_reusing_a_session_call_id_is_refused() {
+    let mut session = Session::default();
+    let user = session.create_pending_user_turn(UserMessage::new("hello"));
+    session.start_user_turn_materialization(user).unwrap();
+    session
+        .attach_user_turn_snapshots(
+            user,
+            vec![user_read_tool_item("call_miso_read_0123456789abcdef")],
+        )
+        .unwrap();
+    session.start_assistant_turn();
+    let first = session
+        .append_provider_tool_call("fc_1", "call_1", "read", "")
+        .unwrap();
+    session
+        .prepare_provider_tool(first, crate::tool::GateRequest::new(serde_json::json!({})))
+        .unwrap();
+    session.start_provider_tool_item(first).unwrap();
+    session
+        .settle_provider_tool(
+            first,
+            crate::tool::ToolResult::from_execution(Ok("done".into()), true),
+        )
+        .unwrap();
+    session.finalize_assistant_turn().unwrap();
+
+    session.start_assistant_turn();
+    for reused in ["call_1", "call_miso_read_0123456789abcdef"] {
+        assert!(matches!(
+            session.append_provider_tool_call("fc_2", reused, "read", ""),
+            Err(AssistantTurnUpdateError::InvalidToolCall)
+        ));
+    }
+    session
+        .append_provider_tool_call("fc_2", "call_2", "read", "")
+        .unwrap();
+    session.validate().unwrap();
+}
+
+#[test]
 fn provider_tool_item_lookup_uses_the_open_assistant_turn() {
     let mut session = Session::default();
     session.start_assistant_turn();
