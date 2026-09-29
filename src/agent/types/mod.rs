@@ -1,0 +1,1637 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::time::SystemTime;
+use thiserror::Error;
+use uuid::Uuid;
+
+mod assistant_turn;
+mod delegation;
+mod tool_item;
+mod user_turn;
+
+pub(crate) use delegation::SessionKind;
+pub(crate) use delegation::SettleError;
+pub use delegation::{
+    AgentColor, AssignmentProvenance, DelegatedAssignment, DelegatedResultTurn, DelegationMetadata,
+    ResultAttribution, ResultDeliveryState, RunOutcome,
+};
+
+pub(crate) use user_turn::Accumulation;
+pub use user_turn::{
+    RestoredUserTurn, SkillRequest, UserItem, UserMessage, UserTurn, UserTurnStatus,
+    UserTurnUpdateError,
+};
+
+pub(crate) use assistant_turn::AssistantTurnStatus;
+pub use assistant_turn::{
+    AssistantTurn, AssistantTurnUpdateError, Item, ReasoningItem, ReasoningItemStatus,
+    ResponseItem, TurnStatus,
+};
+
+pub use tool_item::{ToolItem, ToolItemStatus, ToolItemUpdateError, ToolKind};
+pub(crate) use tool_item::{ToolItemLifecycle, ToolItemOrigin};
+
+/// Unique identifier for a session turn.
+pub type TurnId = Uuid;
+
+/// Unique identifier for a durable assistant item.
+pub type ItemId = Uuid;
+
+/// The input struct for a stored `Session`: mirrors its persisted shape
+/// exactly (same field names, order and defaults; `settings`/`accumulation`
+/// are runtime-only and never on disk). `Session` itself is not
+/// `Deserialize`; the only way to get one from bytes is
+/// `Session::try_from(raw)`, which enforces every cross-turn rule in
+/// `Session::validate()`.
+#[derive(Deserialize)]
+pub(crate) struct RawSession {
+    kind: SessionKind,
+    id: Uuid,
+    #[serde(default)]
+    todos: Vec<super::todo::TodoItem>,
+    turns: Vec<Turn>,
+    #[serde(default)]
+    pending_restorations: Vec<RestoredUserTurn>,
+}
+
+impl TryFrom<RawSession> for Session {
+    type Error = SessionValidationError;
+
+    fn try_from(raw: RawSession) -> Result<Self, Self::Error> {
+        let RawSession {
+            kind,
+            id,
+            todos,
+            turns,
+            pending_restorations,
+        } = raw;
+        let session = Session {
+            kind,
+            id,
+            todos,
+            turns,
+            pending_restorations,
+            settings: CallSettings::default(),
+            accumulation: Accumulation::default(),
+        };
+        session.validate()?;
+        Ok(session)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Session {
+    kind: SessionKind,
+    id: Uuid,
+    todos: Vec<super::todo::TodoItem>,
+    turns: Vec<Turn>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pending_restorations: Vec<RestoredUserTurn>,
+    #[serde(skip)]
+    settings: CallSettings,
+    #[serde(skip)]
+    accumulation: Accumulation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Turn {
+    User(UserTurn),
+    Assistant(AssistantTurn),
+    /// A Delegated Result is never root assistant speech: the compiler enforces
+    /// that distinction by construction, where a Some(attribution) field on
+    /// AssistantTurn previously relied on every reader remembering to check it.
+    DelegatedResult(DelegatedResultTurn),
+    Summary(SummaryTurn),
+}
+
+impl Turn {
+    /// Thin accessor for the "give me the user turn, if this turn is one"
+    /// check that used to be a repeated exhaustive match at every call site.
+    pub fn as_user(&self) -> Option<&UserTurn> {
+        match self {
+            Turn::User(user) => Some(user),
+            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        }
+    }
+
+    pub fn as_user_mut(&mut self) -> Option<&mut UserTurn> {
+        match self {
+            Turn::User(user) => Some(user),
+            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        }
+    }
+
+    /// Thin accessor for the "give me the assistant turn, if this turn is
+    /// one" check that used to be a repeated exhaustive match at every call
+    /// site.
+    pub fn as_assistant(&self) -> Option<&AssistantTurn> {
+        match self {
+            Turn::Assistant(assistant) => Some(assistant),
+            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        }
+    }
+
+    pub fn as_assistant_mut(&mut self) -> Option<&mut AssistantTurn> {
+        match self {
+            Turn::Assistant(assistant) => Some(assistant),
+            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryTurn {
+    id: TurnId,
+    started_at: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+    summary: String,
+}
+
+#[cfg(test)]
+impl SummaryTurn {
+    pub(crate) fn for_test(at: DateTime<Utc>, summary: &str) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            started_at: at,
+            ended_at: at,
+            summary: summary.to_string(),
+        }
+    }
+}
+
+/// Per-call settings that can change mid-session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallSettings {
+    pub model: String,
+    pub reasoning_effort: Option<Effort>,
+}
+
+impl Default for CallSettings {
+    fn default() -> Self {
+        Self {
+            model: "gpt-4o-mini".to_string(),
+            reasoning_effort: None,
+        }
+    }
+}
+
+impl CallSettings {
+    pub fn with_model(model: impl Into<String>) -> Self {
+        Self {
+            model: model.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Reasoning effort level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            kind: SessionKind::Root,
+            id: Uuid::new_v4(),
+            turns: Vec::new(),
+            todos: Vec::new(),
+            settings: CallSettings::default(),
+            accumulation: Accumulation::Closed,
+            pending_restorations: Vec::new(),
+        }
+    }
+}
+
+impl Session {
+    /// The exhaustive form: `SessionKind::Root` vs `SessionKind::Delegated`.
+    /// Prefer this over `delegation()`/`delegation_mut()` wherever the code
+    /// needs to branch on root-vs-child, so an unhandled state is a compile
+    /// error instead of a runtime `.expect()`/`.unwrap()`.
+    pub(crate) fn kind(&self) -> &SessionKind {
+        &self.kind
+    }
+
+    /// A root session holding exactly `turns`. Deliberately unvalidated:
+    /// tests use it both for well-formed histories and for the rule-violating
+    /// ones that exercise `validate()` at the storage boundary.
+    #[cfg(test)]
+    pub(crate) fn with_turns_for_test(turns: Vec<Turn>) -> Self {
+        Self {
+            turns,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_todos_for_test(todos: Vec<super::todo::TodoItem>) -> Self {
+        Self {
+            todos,
+            ..Self::default()
+        }
+    }
+
+    /// Test-only escape hatch: tests stage histories that no transition
+    /// sequence would produce (and rule-violating ones for `validate()`).
+    #[cfg(test)]
+    pub(crate) fn turns_mut_for_test(&mut self) -> &mut Vec<Turn> {
+        &mut self.turns
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_id_for_test(&mut self, id: Uuid) {
+        self.id = id;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn todos_mut_for_test(&mut self) -> &mut Vec<super::todo::TodoItem> {
+        &mut self.todos
+    }
+
+    /// A delegated child session, born `Delegated`: there is no way to turn an
+    /// existing session into a child afterwards.
+    pub(crate) fn delegated(settings: CallSettings, metadata: DelegationMetadata) -> Self {
+        Self {
+            kind: SessionKind::Delegated(Box::new(metadata)),
+            settings,
+            ..Self::default()
+        }
+    }
+
+    /// Test fixture: a delegated session that keeps `base`'s id and history.
+    #[cfg(test)]
+    pub(crate) fn delegated_from(base: Session, metadata: DelegationMetadata) -> Self {
+        Self {
+            kind: SessionKind::Delegated(Box::new(metadata)),
+            ..base
+        }
+    }
+
+    /// Test access to the delegated-result delivery transitions, which are
+    /// otherwise driven only from the agent loop. UI tests use them to
+    /// simulate a result being delivered (Pending -> Submitting -> Accepted, or
+    /// reverted) without running a loop.
+    #[cfg(test)]
+    pub(crate) fn test_select_child_results(&mut self, explicit_prompt: bool) {
+        self.select_child_results(explicit_prompt);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_accept_child_results(&mut self) -> bool {
+        self.accept_child_results()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_revert_child_results(&mut self) {
+        self.revert_child_results();
+    }
+
+    pub fn delegation(&self) -> Option<&DelegationMetadata> {
+        match &self.kind {
+            SessionKind::Root => None,
+            SessionKind::Delegated(metadata) => Some(metadata),
+        }
+    }
+
+    /// Record the terminal outcome of a delegated child run. Forward-only: a
+    /// settled child keeps its first outcome, and a root has none to settle.
+    pub(crate) fn settle_delegation(&mut self, outcome: RunOutcome) -> Result<(), SettleError> {
+        match &mut self.kind {
+            SessionKind::Root => Err(SettleError::NotDelegated),
+            SessionKind::Delegated(metadata) => Ok(metadata.settle(outcome)?),
+        }
+    }
+
+    /// Import a committed terminal child outcome once, only into its owner.
+    pub fn import_child_result(&mut self, child: &Session) -> bool {
+        let Some(delegation) = child.delegation() else {
+            return false;
+        };
+        let Some(outcome) = delegation.outcome() else {
+            return false;
+        };
+        if delegation.delegating_session_id != self.id || self.turns.iter().any(|turn| {
+            matches!(turn, Turn::DelegatedResult(result) if result.attribution.child_session_id == child.id)
+        }) {
+            return false;
+        }
+        let now = Utc::now();
+        self.turns.push(Turn::DelegatedResult(DelegatedResultTurn {
+            id: Uuid::new_v4(),
+            delivered_at: now,
+            attribution: ResultAttribution {
+                child_session_id: child.id,
+                definition: delegation.definition.clone(),
+                color: delegation.color,
+                label: delegation.label.clone(),
+                outcome: outcome.clone(),
+                delivery: ResultDeliveryState::Pending,
+            },
+        }));
+        true
+    }
+
+    pub(super) fn has_pending_child_results(&self) -> bool {
+        self.has_child_delivery(ResultDeliveryState::Pending)
+    }
+
+    pub(super) fn has_submitting_child_results(&self) -> bool {
+        self.has_child_delivery(ResultDeliveryState::Submitting)
+    }
+
+    fn has_child_delivery(&self, state: ResultDeliveryState) -> bool {
+        self.turns.iter().any(|turn| {
+            matches!(turn, Turn::DelegatedResult(result) if result.attribution.delivery == state)
+        })
+    }
+
+    /// A Pending result (in particular a Cancelled outcome, which waits for
+    /// `explicit_prompt`) may sit behind assistant turns that were appended, sent,
+    /// and answered while it stayed invisible to the projection. Newly selected
+    /// turns are moved to the end, in their relative order, so a result that only
+    /// now becomes visible is presented as new rather than spliced into a past
+    /// position the model has already replied past.
+    pub(super) fn select_child_results(&mut self, explicit_prompt: bool) {
+        let turns = std::mem::take(&mut self.turns);
+        let mut kept = Vec::with_capacity(turns.len());
+        let mut selected = Vec::new();
+        for mut turn in turns {
+            let is_selected = if let Turn::DelegatedResult(result) = &mut turn
+                && result.attribution.delivery == ResultDeliveryState::Pending
+                && (explicit_prompt
+                    || matches!(
+                        result.attribution.outcome,
+                        RunOutcome::Completed { .. } | RunOutcome::Failed { .. }
+                    )) {
+                result.attribution.delivery = ResultDeliveryState::Submitting;
+                true
+            } else {
+                false
+            };
+            if is_selected {
+                selected.push(turn);
+            } else {
+                kept.push(turn);
+            }
+        }
+        kept.extend(selected);
+        self.turns = kept;
+    }
+
+    pub(super) fn accept_child_results(&mut self) -> bool {
+        self.update_child_delivery(
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Accepted,
+        )
+    }
+
+    pub(super) fn revert_child_results(&mut self) {
+        self.update_child_delivery(
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Pending,
+        );
+    }
+
+    fn update_child_delivery(
+        &mut self,
+        from: ResultDeliveryState,
+        to: ResultDeliveryState,
+    ) -> bool {
+        let mut changed = false;
+        for turn in &mut self.turns {
+            if let Turn::DelegatedResult(result) = turn
+                && result.attribution.delivery == from
+            {
+                result.attribution.delivery = to;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_settings(settings: CallSettings) -> Self {
+        Self {
+            settings,
+            ..Self::default()
+        }
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub fn settings(&self) -> &CallSettings {
+        &self.settings
+    }
+
+    pub fn replace_settings(&mut self, settings: CallSettings) {
+        self.settings = settings;
+    }
+
+    pub fn set_model(&mut self, model: String) {
+        self.settings.model = model;
+    }
+
+    pub fn turns(&self) -> &[Turn] {
+        &self.turns
+    }
+
+    /// The Session as it may be checkpointed: in-flight streamed text is not
+    /// a durable state, so a Streaming assistant turn keeps only its Tool
+    /// Items (the checkpointed tool calls) and is dropped entirely when it
+    /// has none. Every other turn is unchanged.
+    pub fn durable_snapshot(&self) -> Session {
+        let mut durable = self.clone();
+        durable.turns.retain_mut(|turn| {
+            let Some(assistant) = turn.as_assistant_mut() else {
+                return true;
+            };
+            if assistant.status() != TurnStatus::Streaming {
+                return true;
+            }
+            assistant.items.retain(|item| matches!(item, Item::Tool(_)));
+            !assistant.items.is_empty()
+        });
+        durable
+    }
+
+    pub fn todos(&self) -> &[super::todo::TodoItem] {
+        &self.todos
+    }
+
+    /// Replaces the checklist wholesale, refusing an invalid one (blank or
+    /// oversized content, too many items, more than one `in_progress`) and
+    /// leaving the current checklist untouched.
+    pub(crate) fn replace_todos(
+        &mut self,
+        todos: Vec<super::todo::TodoItem>,
+    ) -> Result<(), SessionValidationError> {
+        super::todo::validate_todos(&todos).map_err(SessionValidationError::InvalidTodos)?;
+        self.todos = todos;
+        Ok(())
+    }
+
+    pub fn pending_restorations(&self) -> &[RestoredUserTurn] {
+        &self.pending_restorations
+    }
+
+    pub(super) fn acknowledge_restorations(&mut self, turn_ids: &[TurnId]) {
+        self.pending_restorations
+            .retain(|turn| !turn_ids.contains(&turn.turn_id));
+    }
+
+    pub fn open_accumulation_turn_id(&self) -> Option<TurnId> {
+        self.accumulation.turn_id()
+    }
+
+    /// Reopens accumulation on an existing turn (e.g. a `Pending` turn found
+    /// again after session restore, where the runtime-only pointer was
+    /// reset). Session-internal turn creation opens accumulation itself; use
+    /// this only to reopen a turn that already exists.
+    pub(super) fn reopen_accumulation(&mut self, turn_id: TurnId) {
+        self.accumulation = Accumulation::Open(turn_id);
+    }
+
+    pub fn pending_user_turn_id(&self) -> Option<TurnId> {
+        self.turns.iter().find_map(|turn| {
+            turn.as_user()
+                .filter(|user| user.status == UserTurnStatus::Pending)
+                .map(|user| user.id)
+        })
+    }
+
+    pub fn has_pending_user_turn(&self) -> bool {
+        self.pending_user_turn_id().is_some()
+    }
+
+    pub fn has_ready_user_turn(&self) -> bool {
+        self.turns.iter().any(|turn| {
+            turn.as_user()
+                .is_some_and(|user| user.status == UserTurnStatus::Ready)
+        })
+    }
+
+    pub fn has_actionable_user_turn(&self) -> bool {
+        self.has_pending_user_turn() || self.has_ready_user_turn()
+    }
+
+    pub fn submitting_user_turn_id(&self) -> Option<TurnId> {
+        self.turns.iter().find_map(|turn| {
+            turn.as_user()
+                .filter(|user| user.status == UserTurnStatus::Submitting)
+                .map(|user| user.id)
+        })
+    }
+
+    pub fn has_submitting_user_turn(&self) -> bool {
+        self.submitting_user_turn_id().is_some()
+    }
+
+    pub fn submitting_user_turn_ids(&self) -> Vec<TurnId> {
+        self.turns
+            .iter()
+            .filter_map(|turn| {
+                turn.as_user()
+                    .filter(|user| user.status == UserTurnStatus::Submitting)
+                    .map(|user| user.id)
+            })
+            .collect()
+    }
+
+    pub fn has_active_assistant_turn(&self) -> bool {
+        self.open_assistant_turn().is_some()
+    }
+
+    pub fn has_assistant_continuation_ready(&self) -> bool {
+        self.awaiting_assistant_turn().is_some() && !self.has_open_tool_item()
+    }
+
+    pub fn has_open_tool_item(&self) -> bool {
+        self.open_assistant_turn()
+            .map(|assistant| {
+                assistant
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, Item::Tool(tool) if tool.lifecycle.is_open()))
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn has_running_tool_item(&self) -> bool {
+        self.open_assistant_turn()
+            .map(|assistant| {
+                assistant.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        Item::Tool(tool) if tool.lifecycle.status() == ToolItemStatus::Running
+                    )
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    /// Queues a new Pending user turn. A session holds at most one; callers
+    /// wanting to add to it use `append_to_user_turn`.
+    pub fn create_pending_user_turn(
+        &mut self,
+        message: UserMessage,
+    ) -> Result<TurnId, UserTurnUpdateError> {
+        if self.has_pending_user_turn() {
+            return Err(UserTurnUpdateError::PendingUserTurnExists);
+        }
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        self.turns.push(Turn::User(UserTurn {
+            id,
+            started_at: now,
+            ended_at: now,
+            items: vec![UserItem {
+                skill_request: message.skill_request,
+                text: message.content,
+            }],
+            tool_items: Vec::new(),
+            status: UserTurnStatus::Pending,
+        }));
+        self.accumulation = Accumulation::Open(id);
+        Ok(id)
+    }
+
+    pub fn append_to_user_turn(
+        &mut self,
+        turn_id: TurnId,
+        message: UserMessage,
+    ) -> Result<(), UserTurnUpdateError> {
+        if !self.accumulation.is_open_for(turn_id) {
+            return Err(UserTurnUpdateError::ClosedUserTurn);
+        }
+        let user = self.user_turn_mut(turn_id)?;
+        if !matches!(
+            user.status,
+            UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Ready
+        ) {
+            return Err(UserTurnUpdateError::InvalidUserTurnStatus);
+        }
+        user.items.push(UserItem {
+            skill_request: message.skill_request,
+            text: message.content,
+        });
+        user.ended_at = end_time_after(user.started_at);
+        Ok(())
+    }
+
+    pub fn start_user_turn_materialization(
+        &mut self,
+        turn_id: TurnId,
+    ) -> Result<(), UserTurnUpdateError> {
+        let user = self.user_turn_mut(turn_id)?;
+        if !matches!(user.status, UserTurnStatus::Pending | UserTurnStatus::Ready) {
+            return Err(UserTurnUpdateError::InvalidUserTurnStatus);
+        }
+        user.status = UserTurnStatus::Materializing;
+        Ok(())
+    }
+
+    pub fn attach_user_turn_snapshots(
+        &mut self,
+        turn_id: TurnId,
+        snapshots: Vec<ToolItem>,
+    ) -> Result<(), UserTurnUpdateError> {
+        if snapshots.is_empty() {
+            return Err(UserTurnUpdateError::EmptySnapshotBatch);
+        }
+        if snapshots.iter().any(|tool| !is_user_context_result(tool)) {
+            return Err(UserTurnUpdateError::InvalidUserSnapshot);
+        }
+        let mut call_ids = HashSet::new();
+        if snapshots
+            .iter()
+            .filter_map(|tool| tool.call_id())
+            .any(|call_id| !call_ids.insert(call_id) || self.has_tool_call_id(call_id))
+        {
+            return Err(UserTurnUpdateError::InvalidUserSnapshot);
+        }
+        let user = self.user_turn_mut(turn_id)?;
+        if user.status != UserTurnStatus::Materializing {
+            return Err(UserTurnUpdateError::InvalidUserTurnStatus);
+        }
+        user.tool_items.extend(snapshots);
+        user.status = UserTurnStatus::Ready;
+        Ok(())
+    }
+
+    pub fn mark_user_turn_ready(&mut self, turn_id: TurnId) -> Result<(), UserTurnUpdateError> {
+        let user = self.user_turn_mut(turn_id)?;
+        if !matches!(
+            user.status,
+            UserTurnStatus::Pending | UserTurnStatus::Materializing
+        ) {
+            return Err(UserTurnUpdateError::InvalidUserTurnStatus);
+        }
+        user.status = UserTurnStatus::Ready;
+        Ok(())
+    }
+
+    pub fn reject_user_turn(
+        &mut self,
+        turn_id: TurnId,
+    ) -> Result<Vec<UserItem>, UserTurnUpdateError> {
+        let index = self.user_turn_index(turn_id)?;
+        let Some(user) = self.turns[index].as_user() else {
+            unreachable!("user turn index must point to a user turn");
+        };
+        if !matches!(
+            user.status,
+            UserTurnStatus::Pending | UserTurnStatus::Materializing
+        ) {
+            return Err(UserTurnUpdateError::InvalidUserTurnStatus);
+        }
+        let Turn::User(user) = self.turns.remove(index) else {
+            unreachable!("user turn index must point to a user turn");
+        };
+        self.accumulation.close_if(turn_id);
+        self.pending_restorations.push(RestoredUserTurn {
+            turn_id,
+            items: user.items.iter().map(|item| item.text.clone()).collect(),
+        });
+        Ok(user.items)
+    }
+
+    pub fn select_ready_user_turns(&mut self) -> Vec<TurnId> {
+        if self.has_submitting_user_turn() {
+            return Vec::new();
+        }
+        let selected: Vec<_> = self
+            .turns
+            .iter()
+            .filter_map(|turn| {
+                turn.as_user()
+                    .filter(|user| user.status == UserTurnStatus::Ready)
+                    .map(|user| user.id)
+            })
+            .collect();
+        for turn in &mut self.turns {
+            if let Some(user) = turn.as_user_mut()
+                && selected.contains(&user.id)
+            {
+                user.status = UserTurnStatus::Submitting;
+            }
+        }
+        self.accumulation.close_if_any(&selected);
+        selected
+    }
+
+    pub fn mark_submitting_user_turns_done(
+        &mut self,
+        turn_ids: &[TurnId],
+    ) -> Result<(), UserTurnUpdateError> {
+        self.transition_submitting_batch(turn_ids, UserTurnStatus::Done)
+    }
+
+    pub fn revert_submitting_user_turns_to_ready(
+        &mut self,
+        turn_ids: &[TurnId],
+    ) -> Result<(), UserTurnUpdateError> {
+        self.transition_submitting_batch(turn_ids, UserTurnStatus::Ready)
+    }
+
+    pub fn recover_submitting_user_turns(&mut self) {
+        for turn in &mut self.turns {
+            if let Some(user) = turn.as_user_mut()
+                && user.status == UserTurnStatus::Submitting
+            {
+                user.status = UserTurnStatus::Ready;
+            }
+        }
+        self.accumulation.close();
+    }
+
+    pub(super) fn recover_materializing_user_turns(&mut self) -> Vec<RestoredUserTurn> {
+        let mut restored = Vec::new();
+        self.turns.retain(|turn| {
+            let Some(user) = turn.as_user() else {
+                return true;
+            };
+            if user.status != UserTurnStatus::Materializing {
+                return true;
+            }
+            restored.push(RestoredUserTurn {
+                turn_id: user.id,
+                items: user.items.iter().map(|item| item.text.clone()).collect(),
+            });
+            false
+        });
+        if !restored.is_empty() {
+            self.accumulation.close();
+        }
+        self.pending_restorations.extend(restored.iter().cloned());
+        restored
+    }
+
+    /// Starts a Streaming assistant turn. A session holds at most one active
+    /// assistant turn, so this refuses while one is Streaming or
+    /// AwaitingToolResponse.
+    pub fn start_assistant_turn(&mut self) -> Result<(), AssistantTurnUpdateError> {
+        if self.has_active_assistant_turn() {
+            return Err(AssistantTurnUpdateError::AssistantTurnActive);
+        }
+        self.turns.push(Turn::Assistant(AssistantTurn {
+            id: Uuid::new_v4(),
+            started_at: Utc::now(),
+            items: Vec::new(),
+            status: AssistantTurnStatus::Streaming,
+        }));
+        Ok(())
+    }
+
+    pub fn append_response_text(&mut self, delta: &str) {
+        if let Some(assistant) = self.streaming_assistant_turn_mut() {
+            match assistant.items.last_mut() {
+                Some(Item::Response(response)) => response.text.push_str(delta),
+                Some(Item::Reasoning(_)) | Some(Item::Tool(_)) | None => {
+                    assistant.items.push(Item::Response(ResponseItem {
+                        id: Uuid::new_v4(),
+                        text: delta.to_string(),
+                    }));
+                }
+            }
+        }
+    }
+
+    pub fn append_reasoning_summary_delta(&mut self, provider_id: Option<String>, delta: &str) {
+        let Some(assistant) = self.streaming_assistant_turn_mut() else {
+            return;
+        };
+
+        if let Some(Item::Reasoning(reasoning)) = assistant.items.iter_mut().rev().find(|item| {
+            matches!(
+                item,
+                Item::Reasoning(reasoning)
+                    if reasoning.status == ReasoningItemStatus::Running
+                        && reasoning.provider_id == provider_id
+            )
+        }) {
+            reasoning.summary.push_str(delta);
+            return;
+        }
+
+        match assistant.items.last_mut() {
+            Some(Item::Reasoning(reasoning))
+                if reasoning.status == ReasoningItemStatus::Running =>
+            {
+                if reasoning.provider_id.is_none() {
+                    reasoning.provider_id = provider_id;
+                }
+                reasoning.summary.push_str(delta);
+            }
+            Some(Item::Response(_)) | Some(Item::Tool(_)) | Some(Item::Reasoning(_)) | None => {
+                let mut reasoning = ReasoningItem::new(delta, ReasoningItemStatus::Running);
+                reasoning.provider_id = provider_id;
+                assistant.items.push(Item::Reasoning(reasoning));
+            }
+        }
+    }
+
+    pub fn start_reasoning_item(&mut self, provider_id: Option<String>) {
+        let Some(assistant) = self.streaming_assistant_turn_mut() else {
+            return;
+        };
+
+        if assistant.items.iter().any(|item| {
+            matches!(
+                item,
+                Item::Reasoning(reasoning)
+                    if reasoning.status == ReasoningItemStatus::Running
+                        && reasoning.provider_id == provider_id
+            )
+        }) {
+            return;
+        }
+
+        let mut reasoning = ReasoningItem::new("", ReasoningItemStatus::Running);
+        reasoning.provider_id = provider_id;
+        assistant.items.push(Item::Reasoning(reasoning));
+    }
+
+    pub fn complete_reasoning_item(
+        &mut self,
+        provider_id: Option<String>,
+        summaries: Vec<String>,
+        content: Vec<String>,
+        encrypted_content: Option<String>,
+    ) {
+        let Some(assistant) = self.streaming_assistant_turn_mut() else {
+            return;
+        };
+
+        if let Some(Item::Reasoning(reasoning)) = assistant.items.iter_mut().rev().find(|item| {
+            matches!(
+                item,
+                Item::Reasoning(reasoning)
+                    if reasoning.status == ReasoningItemStatus::Running
+                        && reasoning.provider_id == provider_id
+            )
+        }) {
+            if !summaries.is_empty() {
+                reasoning.summary = summaries.join("\n\n");
+            }
+            reasoning.content = content;
+            reasoning.encrypted_content = encrypted_content;
+            reasoning.status = ReasoningItemStatus::Completed;
+            reasoning.ended_at = Some(SystemTime::now());
+            return;
+        }
+
+        if let Some(Item::Reasoning(reasoning)) = assistant.items.iter_mut().rev().find(|item| {
+            matches!(item, Item::Reasoning(reasoning) if reasoning.status == ReasoningItemStatus::Running)
+        }) {
+            if reasoning.provider_id.is_none() {
+                reasoning.provider_id = provider_id;
+            }
+            if !summaries.is_empty() {
+                reasoning.summary = summaries.join("\n\n");
+            }
+            reasoning.content = content;
+            reasoning.encrypted_content = encrypted_content;
+            reasoning.status = ReasoningItemStatus::Completed;
+            reasoning.ended_at = Some(SystemTime::now());
+            return;
+        }
+
+        let mut reasoning =
+            ReasoningItem::new(summaries.join("\n\n"), ReasoningItemStatus::Completed);
+        reasoning.provider_id = provider_id;
+        reasoning.content = content;
+        reasoning.encrypted_content = encrypted_content;
+        reasoning.ended_at = Some(SystemTime::now());
+        assistant.items.push(Item::Reasoning(reasoning));
+    }
+
+    /// Appends a provider-origin tool item (with synthetic ids) in a
+    /// non-terminal status that needs no approval facts: `Pending`, or
+    /// `Running` with empty canonical arguments. `AwaitingApproval`/`Approved`
+    /// need a gate and a terminal status needs a `ToolResult`, so both are
+    /// rejected with `InvalidToolCall`. Only tests call this today.
+    pub fn append_tool_call(
+        &mut self,
+        name: impl Into<String>,
+        input: impl Into<String>,
+        status: ToolItemStatus,
+    ) -> Result<ItemId, AssistantTurnUpdateError> {
+        let lifecycle = match status {
+            ToolItemStatus::Pending => ToolItemLifecycle::pending(),
+            ToolItemStatus::Running => ToolItemLifecycle::running_without_gate(),
+            _ => return Err(AssistantTurnUpdateError::InvalidToolCall),
+        };
+        let assistant = self
+            .streaming_assistant_turn_mut()
+            .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
+        let id = Uuid::new_v4();
+        assistant.items.push(Item::Tool(ToolItem {
+            id,
+            source_sha256: None,
+            origin: ToolItemOrigin::provider(
+                format!("fc_append_{id}"),
+                format!("call_append_{id}"),
+            ),
+            name: name.into(),
+            lifecycle,
+            input: input.into(),
+        }));
+        Ok(id)
+    }
+
+    pub fn append_provider_tool_call(
+        &mut self,
+        provider_item_id: impl Into<String>,
+        call_id: impl Into<String>,
+        name: impl Into<String>,
+        input: impl Into<String>,
+    ) -> Result<ItemId, AssistantTurnUpdateError> {
+        let provider_item_id = provider_item_id.into();
+        let call_id = call_id.into();
+        // A call_id names one tool interaction session-wide (including
+        // user-snapshot `call_miso_*` ids); provider input that reuses one
+        // is refused here so the session can never hold a duplicate.
+        let call_id_in_use = self.has_tool_call_id(&call_id);
+        let assistant = self
+            .streaming_assistant_turn_mut()
+            .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
+        if provider_item_id.is_empty() || call_id.is_empty() || call_id_in_use {
+            return Err(AssistantTurnUpdateError::InvalidToolCall);
+        }
+        if assistant.items.iter().any(|item| {
+            matches!(item, Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id.as_str()) || tool.call_id() == Some(call_id.as_str()))
+        }) {
+            return Err(AssistantTurnUpdateError::InvalidToolCall);
+        }
+        let id = Uuid::new_v4();
+        assistant.items.push(Item::Tool(ToolItem {
+            id,
+            source_sha256: None,
+            origin: ToolItemOrigin::provider(provider_item_id, call_id),
+            name: name.into(),
+            lifecycle: ToolItemLifecycle::pending(),
+            input: input.into(),
+        }));
+        Ok(id)
+    }
+
+    pub fn start_provider_tool_item(
+        &mut self,
+        tool_item_id: ItemId,
+    ) -> Result<(), ToolItemUpdateError> {
+        let tool = self.provider_tool_item_mut(tool_item_id)?;
+        tool.lifecycle = tool.lifecycle.started()?;
+        Ok(())
+    }
+
+    pub fn prepare_provider_tool(
+        &mut self,
+        id: ItemId,
+        request: crate::tool::GateRequest,
+    ) -> Result<(), ToolItemUpdateError> {
+        let tool = self.provider_tool_item_mut(id)?;
+        tool.lifecycle = tool.lifecycle.prepared(request)?;
+        Ok(())
+    }
+
+    pub fn approve_provider_tool(&mut self, id: ItemId) -> Result<(), ToolItemUpdateError> {
+        let tool = self.provider_tool_item_mut(id)?;
+        tool.lifecycle = tool.lifecycle.approved()?;
+        Ok(())
+    }
+
+    pub fn settle_provider_tool(
+        &mut self,
+        id: ItemId,
+        result: crate::tool::ToolResult,
+    ) -> Result<(), ToolItemUpdateError> {
+        use crate::tool::ToolStatus;
+        let tool = self.provider_tool_item_mut(id)?;
+        if !tool.lifecycle.is_open() {
+            return Err(ToolItemUpdateError::TerminalToolItem);
+        }
+        let allowed = match result.status() {
+            ToolStatus::Completed | ToolStatus::Interrupted => {
+                tool.status() == ToolItemStatus::Running
+            }
+            ToolStatus::Denied => tool.status() == ToolItemStatus::AwaitingApproval,
+            ToolStatus::Cancelled => tool.status() != ToolItemStatus::Running,
+            ToolStatus::Failed => true,
+        };
+        if !allowed {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        let lifecycle = tool
+            .lifecycle
+            .settled(result)
+            .map_err(|_| ToolItemUpdateError::InvalidToolStatus)?;
+        tool.source_sha256 = lifecycle
+            .result()
+            .and_then(|result| result.output())
+            .and_then(|output| output.source_sha256.clone());
+        tool.lifecycle = lifecycle;
+        Ok(())
+    }
+
+    pub fn provider_tool_item(&self, tool_item_id: ItemId) -> Option<&ToolItem> {
+        self.turns.iter().find_map(|turn| {
+            turn.as_assistant()?
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Tool(tool) if tool.id == tool_item_id && tool.origin.is_provider() => {
+                        Some(tool)
+                    }
+                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                })
+        })
+    }
+
+    pub fn provider_tool_item_by_provider_item_id(
+        &self,
+        provider_item_id: &str,
+    ) -> Option<&ToolItem> {
+        self.open_assistant_turn()?
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id) => Some(tool),
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
+    }
+
+    pub fn set_provider_tool_item_input_by_provider_item_id(
+        &mut self,
+        provider_item_id: &str,
+        input: impl Into<String>,
+    ) -> Result<ItemId, ToolItemUpdateError> {
+        let tool = self.provider_tool_item_by_provider_item_id_mut(provider_item_id)?;
+        if tool.status() != ToolItemStatus::Pending {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        tool.input = input.into();
+        Ok(tool.id)
+    }
+
+    fn provider_tool_item_mut(
+        &mut self,
+        tool_item_id: ItemId,
+    ) -> Result<&mut ToolItem, ToolItemUpdateError> {
+        let assistant = self
+            .open_assistant_turn_mut()
+            .ok_or(ToolItemUpdateError::NoActiveAssistantTurn)?;
+        assistant
+            .items
+            .iter_mut()
+            .find_map(|item| match item {
+                Item::Tool(tool) if tool.id == tool_item_id && tool.origin.is_provider() => {
+                    Some(tool)
+                }
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
+            .ok_or(ToolItemUpdateError::UnknownToolItem)
+    }
+
+    fn provider_tool_item_by_provider_item_id_mut(
+        &mut self,
+        provider_item_id: &str,
+    ) -> Result<&mut ToolItem, ToolItemUpdateError> {
+        let assistant = self
+            .open_assistant_turn_mut()
+            .ok_or(ToolItemUpdateError::NoActiveAssistantTurn)?;
+        assistant
+            .items
+            .iter_mut()
+            .find_map(|item| match item {
+                Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id) => Some(tool),
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
+            .ok_or(ToolItemUpdateError::UnknownToolItem)
+    }
+
+    pub fn complete_tool_item(
+        &mut self,
+        tool_item_id: ItemId,
+        message: UserMessage,
+    ) -> Result<(), ToolItemUpdateError> {
+        let assistant = self
+            .awaiting_assistant_turn_mut()
+            .ok_or(ToolItemUpdateError::NoActiveAssistantTurn)?;
+        let tool = assistant
+            .items
+            .iter_mut()
+            .find_map(|item| match item {
+                Item::Tool(tool) if tool.id == tool_item_id => Some(tool),
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
+            .ok_or(ToolItemUpdateError::UnknownToolItem)?;
+
+        if tool.approval().is_some() {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        // A provider call settles as `Completed` only after the scheduler has
+        // resolved its canonical arguments; an unprepared one has none.
+        if tool.origin.is_provider() && tool.canonical_arguments().is_none() {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+
+        match tool.status() {
+            ToolItemStatus::Completed
+            | ToolItemStatus::Failed
+            | ToolItemStatus::Cancelled
+            | ToolItemStatus::Denied
+            | ToolItemStatus::Interrupted => {
+                return Err(ToolItemUpdateError::TerminalToolItem);
+            }
+            ToolItemStatus::Running => return Err(ToolItemUpdateError::RunningToolItem),
+            ToolItemStatus::Pending | ToolItemStatus::AwaitingApproval => {}
+            ToolItemStatus::Approved => return Err(ToolItemUpdateError::InvalidToolStatus),
+        }
+
+        tool.lifecycle = tool
+            .lifecycle
+            .settled(crate::tool::ToolResult::from_execution(
+                Ok(message.content.into()),
+                false,
+            ))
+            .map_err(|_| ToolItemUpdateError::InvalidToolStatus)?;
+        Ok(())
+    }
+
+    pub fn await_tool_response(&mut self) -> bool {
+        let Some(assistant) = self.streaming_assistant_turn_mut() else {
+            return false;
+        };
+        assistant.status = AssistantTurnStatus::AwaitingToolResponse;
+        true
+    }
+
+    pub fn resume_assistant_continuation(&mut self) -> bool {
+        let Some(assistant) = self.awaiting_assistant_turn_mut() else {
+            return false;
+        };
+        assistant.status = AssistantTurnStatus::Streaming;
+        true
+    }
+
+    pub fn cancel_running_tool_items(&mut self) -> bool {
+        let Some(assistant) = self.open_assistant_turn_mut() else {
+            return false;
+        };
+
+        let mut cancelled_any = false;
+        for item in &mut assistant.items {
+            if let Item::Tool(tool) = item
+                && tool.lifecycle.is_open()
+            {
+                tool.cancel();
+                cancelled_any = true;
+            }
+        }
+        cancelled_any
+    }
+
+    pub fn interrupt_open_tool_items(&mut self) -> bool {
+        self.cancel_running_tool_items()
+    }
+
+    pub fn tool_item_status(&self, tool_item_id: ItemId) -> Option<ToolItemStatus> {
+        self.turns.iter().find_map(|turn| {
+            turn.as_assistant()?
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status()),
+                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                })
+        })
+    }
+
+    pub fn tool_item_output(&self, tool_item_id: ItemId) -> Option<&str> {
+        self.turns.iter().find_map(|turn| {
+            turn.as_assistant()?
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Tool(tool) if tool.id == tool_item_id => tool.output(),
+                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                })
+        })
+    }
+
+    pub fn finalize_assistant_turn(&mut self) -> Result<(), AssistantTurnUpdateError> {
+        let assistant = self
+            .streaming_assistant_turn_mut()
+            .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
+        assistant.cancel_open_tools();
+        assistant.status = AssistantTurnStatus::Finalized {
+            ended_at: end_time_after(assistant.started_at),
+        };
+        Ok(())
+    }
+
+    /// Interrupts the open assistant turn, cancelling any tool item still
+    /// open so a terminal turn never holds one.
+    pub fn interrupt_assistant_turn(&mut self) {
+        if let Some(assistant) = self.open_assistant_turn_mut() {
+            assistant.cancel_open_tools();
+            assistant.status = AssistantTurnStatus::Interrupted {
+                ended_at: end_time_after(assistant.started_at),
+            };
+        }
+    }
+
+    pub fn recover_open_tool_response_turns(&mut self) -> bool {
+        let mut recovered_any = false;
+        for turn in &mut self.turns {
+            let Some(assistant) = turn.as_assistant_mut() else {
+                continue;
+            };
+            if !matches!(
+                assistant.status,
+                AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
+            ) {
+                continue;
+            }
+
+            assistant.cancel_open_tools();
+            assistant.status = AssistantTurnStatus::Interrupted {
+                ended_at: end_time_after(assistant.started_at),
+            };
+            recovered_any = true;
+        }
+        recovered_any
+    }
+
+    pub fn recover_awaiting_tool_response_turns(&mut self) -> bool {
+        self.recover_open_tool_response_turns()
+    }
+
+    pub fn is_in_flight(&self) -> bool {
+        self.turns.iter().rev().any(|turn| {
+            turn.as_assistant()
+                .is_some_and(|assistant| assistant.status == AssistantTurnStatus::Streaming)
+        })
+    }
+
+    pub fn last_turn_interrupted(&self) -> bool {
+        self.turns
+            .iter()
+            .rev()
+            .find_map(|turn| {
+                turn.as_assistant().map(|assistant| {
+                    matches!(assistant.status, AssistantTurnStatus::Interrupted { .. })
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    /// The single search the five near-identical "find the last/current
+    /// assistant turn" helpers below share: scan from the newest turn for
+    /// the last one that is an assistant turn matching `predicate`.
+    fn last_assistant_turn(
+        &self,
+        predicate: impl Fn(&AssistantTurn) -> bool,
+    ) -> Option<&AssistantTurn> {
+        self.turns
+            .iter()
+            .rev()
+            .find_map(|turn| turn.as_assistant().filter(|assistant| predicate(assistant)))
+    }
+
+    fn last_assistant_turn_mut(
+        &mut self,
+        predicate: impl Fn(&AssistantTurn) -> bool,
+    ) -> Option<&mut AssistantTurn> {
+        self.turns.iter_mut().rev().find_map(|turn| {
+            turn.as_assistant_mut()
+                .filter(|assistant| predicate(assistant))
+        })
+    }
+
+    fn streaming_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
+        self.last_assistant_turn_mut(|assistant| assistant.status == AssistantTurnStatus::Streaming)
+    }
+
+    fn awaiting_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
+        self.last_assistant_turn_mut(|assistant| {
+            assistant.status == AssistantTurnStatus::AwaitingToolResponse
+        })
+    }
+
+    fn awaiting_assistant_turn(&self) -> Option<&AssistantTurn> {
+        self.last_assistant_turn(|assistant| {
+            assistant.status == AssistantTurnStatus::AwaitingToolResponse
+        })
+    }
+
+    fn open_assistant_turn_mut(&mut self) -> Option<&mut AssistantTurn> {
+        self.last_assistant_turn_mut(|assistant| {
+            matches!(
+                assistant.status,
+                AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
+            )
+        })
+    }
+
+    fn open_assistant_turn(&self) -> Option<&AssistantTurn> {
+        self.last_assistant_turn(|assistant| {
+            matches!(
+                assistant.status,
+                AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
+            )
+        })
+    }
+
+    fn user_turn_index(&self, turn_id: TurnId) -> Result<usize, UserTurnUpdateError> {
+        self.turns
+            .iter()
+            .position(|turn| turn.as_user().is_some_and(|user| user.id == turn_id))
+            .ok_or(UserTurnUpdateError::UnknownUserTurn)
+    }
+
+    fn user_turn_mut(&mut self, turn_id: TurnId) -> Result<&mut UserTurn, UserTurnUpdateError> {
+        self.turns
+            .iter_mut()
+            .find_map(|turn| turn.as_user_mut().filter(|user| user.id == turn_id))
+            .ok_or(UserTurnUpdateError::UnknownUserTurn)
+    }
+
+    fn has_tool_call_id(&self, call_id: &str) -> bool {
+        self.turns.iter().any(|turn| match turn {
+            Turn::User(user) => user
+                .tool_items
+                .iter()
+                .any(|tool| tool.call_id() == Some(call_id)),
+            Turn::Assistant(assistant) => assistant
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Tool(tool) if tool.call_id() == Some(call_id))),
+            Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+        })
+    }
+
+    /// `turn_ids` must be exactly the caller's snapshot of
+    /// `submitting_user_turn_ids()` at the moment `select_ready_user_turns`
+    /// handed it out; that status is recomputed here from `self.turns`
+    /// rather than cached, so a batch requested against stale state is
+    /// rejected instead of silently transitioning the wrong turns.
+    fn transition_submitting_batch(
+        &mut self,
+        turn_ids: &[TurnId],
+        to: UserTurnStatus,
+    ) -> Result<(), UserTurnUpdateError> {
+        if self.submitting_user_turn_ids() != turn_ids
+            || turn_ids.is_empty()
+            || turn_ids.iter().any(|&id| {
+                !self.turns.iter().any(|turn| {
+                    turn.as_user().is_some_and(|user| {
+                        user.id == id && user.status == UserTurnStatus::Submitting
+                    })
+                })
+            })
+        {
+            return Err(UserTurnUpdateError::InvalidUserTurnBatch);
+        }
+        for turn in &mut self.turns {
+            if let Some(user) = turn.as_user_mut()
+                && turn_ids.contains(&user.id)
+            {
+                user.status = to;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that `SessionStore::write` is only ever handed a session the
+    /// transitions built. Sessions are valid by construction (transitions
+    /// refuse invalid states; `TryFrom<RawSession>` validates input), so this
+    /// is a debug-build regression tripwire, not a runtime check.
+    pub(crate) fn debug_assert_valid(&self) {
+        debug_assert!(
+            self.validate().is_ok(),
+            "session violates an invariant: {:?}",
+            self.validate().err()
+        );
+    }
+
+    /// Parses stored JSON the way the session store does: input struct first,
+    /// then the validating conversion.
+    #[cfg(test)]
+    pub(crate) fn from_json_for_test(json: &str) -> Result<Session, String> {
+        let raw = serde_json::from_str::<RawSession>(json).map_err(|error| error.to_string())?;
+        Session::try_from(raw).map_err(|error| error.to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_value_for_test(value: serde_json::Value) -> Result<Session, String> {
+        Self::from_json_for_test(&value.to_string())
+    }
+
+    /// Asserts this session survives a serialize -> parse round trip, i.e.
+    /// that it satisfies every rule a stored session is parsed against.
+    #[cfg(test)]
+    pub(crate) fn assert_round_trips_for_test(&self) {
+        let json = serde_json::to_string(self).unwrap();
+        Self::from_json_for_test(&json).unwrap();
+    }
+
+    /// The cross-turn rules a `Session` must satisfy. Private: the only
+    /// caller is `TryFrom<RawSession>` (and `debug_assert_valid`).
+    fn validate(&self) -> Result<(), SessionValidationError> {
+        super::todo::validate_todos(&self.todos).map_err(SessionValidationError::InvalidTodos)?;
+        let mut pending_user_turns = 0;
+        let mut active_assistant_turns = 0;
+        let mut tool_call_ids = HashSet::new();
+        for turn in &self.turns {
+            match turn {
+                Turn::User(user) => {
+                    if user.started_at > user.ended_at {
+                        return Err(SessionValidationError::InvalidTurnTimestamps);
+                    }
+                    match user.status {
+                        UserTurnStatus::Pending => pending_user_turns += 1,
+                        UserTurnStatus::Materializing
+                        | UserTurnStatus::Ready
+                        | UserTurnStatus::Submitting
+                        | UserTurnStatus::Done => {}
+                    }
+                    let mut call_ids = HashSet::new();
+                    for tool in &user.tool_items {
+                        // `tool.origin` (miso-0ff.22) already guarantees a
+                        // `UserContext` item's `call_id` is set and
+                        // non-empty; a user turn's tool items must all be
+                        // `UserContext`-origin, which is a cross-type
+                        // placement rule (which turn kind an origin may
+                        // appear in), not a fact `ToolItem` alone can
+                        // enforce, so it stays here.
+                        // `status == Completed` and `output.is_some()` used to
+                        // be checked separately; `ToolItemLifecycle`
+                        // (miso-0ff.27) now guarantees they agree, so a
+                        // single match on the settled variant is enough.
+                        if !matches!(tool.name.as_str(), "read" | "skill")
+                            || !matches!(
+                                tool.result(),
+                                Some(crate::tool::ToolResult::Completed { .. })
+                            )
+                            || !tool.origin.is_user_context()
+                        {
+                            return Err(SessionValidationError::InvalidUserToolItem);
+                        }
+                        if let Some(call_id) = tool.call_id() {
+                            if !call_ids.insert(call_id) {
+                                return Err(SessionValidationError::InvalidUserToolItem);
+                            }
+                            if !tool_call_ids.insert(call_id) {
+                                return Err(SessionValidationError::DuplicateToolCorrelation);
+                            }
+                        }
+                    }
+                }
+                Turn::Assistant(assistant) => {
+                    if matches!(
+                        assistant.status,
+                        AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
+                    ) {
+                        active_assistant_turns += 1;
+                    }
+                    // "Status is terminal iff ended_at is set" is guaranteed
+                    // structurally by `AssistantTurnStatus`.
+                    if let Some(ended_at) = assistant.ended_at()
+                        && assistant.started_at > ended_at
+                    {
+                        return Err(SessionValidationError::InvalidTurnTimestamps);
+                    }
+                    let mut provider_item_ids = HashSet::new();
+                    let mut call_ids = HashSet::new();
+                    for item in &assistant.items {
+                        let Item::Tool(tool) = item else {
+                            continue;
+                        };
+                        // `tool.origin` can't represent a `provider_item_id`
+                        // without a `call_id`, or an empty id. A
+                        // `UserContext`-origin item is a real
+                        // `ToolItemOrigin`, just not a legal one inside an
+                        // `AssistantTurn`; that placement rule is cross-type,
+                        // so it stays here.
+                        if tool.origin.is_user_context() {
+                            return Err(SessionValidationError::UnpairedToolCorrelation);
+                        }
+                        if let ToolItemOrigin::Provider {
+                            provider_item_id,
+                            call_id,
+                        } = &tool.origin
+                            && (!provider_item_ids.insert(provider_item_id)
+                                || !call_ids.insert(call_id)
+                                || !tool_call_ids.insert(call_id.as_str()))
+                        {
+                            return Err(SessionValidationError::DuplicateToolCorrelation);
+                        }
+                        if !tool.lifecycle_agrees_with_origin() {
+                            return Err(SessionValidationError::InvalidToolLifecycle);
+                        }
+                        if tool.lifecycle.is_open()
+                            && matches!(
+                                assistant.status,
+                                AssistantTurnStatus::Finalized { .. }
+                                    | AssistantTurnStatus::Interrupted { .. }
+                            )
+                        {
+                            return Err(SessionValidationError::InvalidToolLifecycle);
+                        }
+                    }
+                }
+                Turn::DelegatedResult(_) => {}
+                Turn::Summary(summary) => {
+                    if summary.started_at > summary.ended_at {
+                        return Err(SessionValidationError::InvalidTurnTimestamps);
+                    }
+                }
+            }
+        }
+
+        if pending_user_turns > 1 {
+            return Err(SessionValidationError::MultiplePendingUserTurns);
+        }
+        if active_assistant_turns > 1 {
+            return Err(SessionValidationError::MultipleActiveAssistantTurns);
+        }
+        Ok(())
+    }
+}
+
+/// Wall-clock end time for a turn that started at `started_at`, clamped so
+/// a clock step backwards can't put the end before the start.
+fn end_time_after(started_at: DateTime<Utc>) -> DateTime<Utc> {
+    Utc::now().max(started_at)
+}
+
+fn is_user_context_result(tool: &ToolItem) -> bool {
+    matches!(tool.name.as_str(), "read" | "skill")
+        && matches!(
+            tool.result(),
+            Some(crate::tool::ToolResult::Completed { .. })
+        )
+        && tool.origin.is_user_context()
+}
+
+#[derive(Debug, Error)]
+pub enum SessionValidationError {
+    #[error("invalid checklist: {0}")]
+    InvalidTodos(&'static str),
+    #[error("turn timestamps are invalid")]
+    InvalidTurnTimestamps,
+    #[error("session contains multiple pending user turns")]
+    MultiplePendingUserTurns,
+    #[error("session contains multiple active assistant turns")]
+    MultipleActiveAssistantTurns,
+    #[error("provider tool correlation IDs must be paired")]
+    UnpairedToolCorrelation,
+    #[error("provider tool correlation IDs must be unique within an assistant turn")]
+    DuplicateToolCorrelation,
+    #[error(
+        "tool item lifecycle is invalid: a provider call that ran needs canonical arguments, a \
+         denied call needs an approval gate, and no tool item may be open inside a terminal \
+         assistant turn"
+    )]
+    InvalidToolLifecycle,
+    #[error("user-owned tool items must be completed read or skill results with a call ID")]
+    InvalidUserToolItem,
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod common_tool_tests;
+
+#[cfg(test)]
+pub(crate) fn fixture_tool_result(status: ToolItemStatus, text: String) -> crate::tool::ToolResult {
+    use crate::tool::{ToolError, ToolOutput, ToolResult};
+    let execution = match status {
+        ToolItemStatus::Failed => Err(ToolError::failure("test_failure", text)),
+        ToolItemStatus::Denied => Err(ToolError::denied(text)),
+        ToolItemStatus::Cancelled | ToolItemStatus::Interrupted => {
+            Err(ToolError::interrupted(ToolOutput::from(text)))
+        }
+        _ => Ok(ToolOutput::from(text)),
+    };
+    ToolResult::from_execution(execution, status != ToolItemStatus::Cancelled)
+}
+
+#[cfg(test)]
+mod delegation_tests;
+
+#[cfg(test)]
+mod transition_guard_tests;

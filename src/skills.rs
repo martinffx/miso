@@ -181,7 +181,7 @@ impl SkillCatalog {
                 if !base_directory.is_dir() {
                     return Err("skill package must be a directory".into());
                 }
-                let source = read_skill_source(&base_directory, limits.skill_source_bytes)
+                let source = read_skill_source(&base_directory, limits.skill_source_bytes.get())
                     .map_err(|e| e.to_string())?;
                 let (yaml, _) = split_frontmatter(&source)?;
                 let metadata = parse_metadata(yaml, &name)?;
@@ -489,7 +489,7 @@ mod tests {
         let dir = package(launch.path(), "review", "");
         let len = fs::metadata(dir.join("SKILL.md")).unwrap().len() as usize;
         let limits = ToolLimits {
-            skill_source_bytes: len,
+            skill_source_bytes: std::num::NonZeroUsize::new(len).unwrap(),
             ..Default::default()
         };
         assert!(
@@ -498,7 +498,7 @@ mod tests {
                 .is_some()
         );
         let limits = ToolLimits {
-            skill_source_bytes: len - 1,
+            skill_source_bytes: std::num::NonZeroUsize::new(len - 1).unwrap(),
             ..limits
         };
         assert!(SkillCatalog::discover(None, launch.path(), None, &limits).is_blocked("review"));

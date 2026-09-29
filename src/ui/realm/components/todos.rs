@@ -6,13 +6,34 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+/// Todo panel display state. Scroll only exists while expanded.
 #[derive(Debug, Default)]
-pub(crate) struct TodoView {
-    pub full: bool,
-    pub scroll: usize,
+pub(crate) enum TodoView {
+    #[default]
+    Compact,
+    Full {
+        scroll: usize,
+    },
 }
 
 impl TodoView {
+    pub fn is_full(&self) -> bool {
+        matches!(self, Self::Full { .. })
+    }
+
+    pub fn toggle(&mut self) {
+        *self = match self {
+            Self::Compact => Self::Full { scroll: 0 },
+            Self::Full { .. } => Self::Compact,
+        };
+    }
+
+    pub fn reset_scroll(&mut self) {
+        if let Self::Full { scroll } = self {
+            *scroll = 0;
+        }
+    }
+
     pub fn desired_height(&self, todos: &[TodoItem], width: u16) -> u16 {
         if todos.is_empty() || width == 0 {
             return 0;
@@ -24,7 +45,7 @@ impl TodoView {
     }
 
     pub fn page(&mut self, down: bool, todos: &[TodoItem], width: u16, height: u16) {
-        if !self.full {
+        if !self.is_full() {
             return;
         }
         let page_size = usize::from(height.saturating_sub(1));
@@ -32,10 +53,13 @@ impl TodoView {
             .content_lines(todos, width, &UiTheme::default())
             .len()
             .saturating_sub(page_size);
-        self.scroll = if down {
-            self.scroll.saturating_add(page_size).min(max)
+        let Self::Full { scroll } = self else {
+            return;
+        };
+        *scroll = if down {
+            scroll.saturating_add(page_size).min(max)
         } else {
-            self.scroll.saturating_sub(page_size)
+            scroll.saturating_sub(page_size)
         };
     }
 
@@ -51,10 +75,12 @@ impl TodoView {
         }
         let content = self.content_lines(todos, width, theme);
         let visible = usize::from(height.saturating_sub(1)).min(content.len());
-        self.scroll = if self.full {
-            self.scroll.min(content.len().saturating_sub(visible))
-        } else {
-            0
+        let scroll = match self {
+            Self::Full { scroll } => {
+                *scroll = (*scroll).min(content.len().saturating_sub(visible));
+                *scroll
+            }
+            Self::Compact => 0,
         };
         let done = todos
             .iter()
@@ -64,7 +90,7 @@ impl TodoView {
         if done == todos.len() {
             header.push_str(" · Done");
         }
-        if self.full {
+        if self.is_full() {
             header.push_str(" · Full · PgUp/PgDn");
         } else if todos.len() > visible {
             header.push_str(&format!(" · {} hidden", todos.len() - visible));
@@ -74,12 +100,12 @@ impl TodoView {
             ellipsize(&header, width.into()),
             theme.accent_bold,
         )];
-        lines.extend(content.into_iter().skip(self.scroll).take(visible));
+        lines.extend(content.into_iter().skip(scroll).take(visible));
         lines
     }
 
     fn content_lines(&self, todos: &[TodoItem], width: u16, theme: &UiTheme) -> Vec<Line<'static>> {
-        let items: Vec<_> = if self.full {
+        let items: Vec<_> = if self.is_full() {
             todos.iter().collect()
         } else {
             [TodoStatus::InProgress, TodoStatus::Todo, TodoStatus::Done]
@@ -98,7 +124,7 @@ impl TodoView {
                 TodoStatus::Done => ("✓ ", theme.muted),
             };
             let text = SafeText::from_raw(&item.content);
-            let wrapped = if self.full {
+            let wrapped = if self.is_full() {
                 split_and_wrap_lines(text.as_str(), content_width)
             } else {
                 vec![ellipsize(&text.as_str().replace('\n', " "), content_width)]
@@ -238,10 +264,7 @@ mod tests {
             item("abcdefghij", TodoStatus::Done),
             item("klmnop", TodoStatus::InProgress),
         ];
-        let mut view = TodoView {
-            full: true,
-            scroll: 0,
-        };
+        let mut view = TodoView::Full { scroll: 0 };
         let all = view.lines(&todos, 6, 20, &UiTheme::default());
         assert!(all[1].to_string().contains("abcd"));
         assert!(all[4].to_string().contains("klmn"));
@@ -249,14 +272,14 @@ mod tests {
         let first = view.lines(&todos, 6, 3, &UiTheme::default());
         assert_eq!(first.len(), 3);
         view.page(true, &todos, 6, 3);
-        assert_eq!(view.scroll, 2);
+        assert!(matches!(view, TodoView::Full { scroll: 2 }));
         view.page(true, &todos, 6, 3);
-        assert_eq!(view.scroll, 3);
+        assert!(matches!(view, TodoView::Full { scroll: 3 }));
         let last = view.lines(&todos, 6, 3, &UiTheme::default());
         assert!(last.last().unwrap().to_string().contains("op"));
         view.page(false, &todos, 6, 3);
-        assert_eq!(view.scroll, 1);
+        assert!(matches!(view, TodoView::Full { scroll: 1 }));
         view.lines(&todos, 80, 20, &UiTheme::default());
-        assert_eq!(view.scroll, 0);
+        assert!(matches!(view, TodoView::Full { scroll: 0 }));
     }
 }

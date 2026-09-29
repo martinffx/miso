@@ -1,0 +1,218 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::TurnId;
+
+/// The assignment is authored by the delegating assistant, never by the human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssignmentProvenance {
+    DelegatingAssistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegatedAssignment {
+    pub provenance: AssignmentProvenance,
+    pub text: String,
+}
+
+/// Configured agent identity color; resolved against the active UI theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentColor {
+    Red,
+    Blue,
+    Green,
+    Yellow,
+    Purple,
+    Orange,
+    Pink,
+    Cyan,
+}
+
+/// Whether a `Session` is a root (interactive, user-facing) session or a
+/// delegated child spawned to carry out an assignment on a root's behalf.
+/// Parsed once at the type boundary instead of re-derived from
+/// `Option<DelegationMetadata>` at every call site, so treating a root as a
+/// child (or vice versa) is a compile error rather than a runtime `.expect()`
+/// panic or a `.is_some()` check that can drift out of sync with reality.
+/// Serialized externally tagged (`"Root"` or `{"Delegated":{..}}`) as a
+/// required field, so a child can never load as a root by omission.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) enum SessionKind {
+    #[default]
+    Root,
+    Delegated(Box<DelegationMetadata>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegationMetadata {
+    pub delegating_session_id: Uuid,
+    pub spawn_tool_call_id: String,
+    pub definition: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<AgentColor>,
+    pub assignment: DelegatedAssignment,
+    pub label: String,
+    /// `None` until the run reaches a terminal outcome; written only by
+    /// [`DelegationMetadata::settle`], which is forward-only.
+    outcome: Option<RunOutcome>,
+}
+
+/// The child run had already reached a terminal outcome.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("delegated run is already settled")]
+pub(crate) struct AlreadySettled;
+
+/// Why [`Session::settle_delegation`] refused a terminal outcome.
+///
+/// [`Session::settle_delegation`]: super::Session::settle_delegation
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SettleError {
+    #[error("session is not a delegated child")]
+    NotDelegated,
+    #[error(transparent)]
+    AlreadySettled(#[from] AlreadySettled),
+}
+
+impl DelegationMetadata {
+    /// Metadata for a freshly assigned child run: not yet settled.
+    pub(crate) fn new(
+        delegating_session_id: Uuid,
+        spawn_tool_call_id: String,
+        definition: String,
+        color: Option<AgentColor>,
+        assignment: DelegatedAssignment,
+        label: String,
+    ) -> Self {
+        Self {
+            delegating_session_id,
+            spawn_tool_call_id,
+            definition,
+            color,
+            assignment,
+            label,
+            outcome: None,
+        }
+    }
+
+    /// The terminal outcome, or `None` while the run is still in progress.
+    pub fn outcome(&self) -> Option<&RunOutcome> {
+        self.outcome.as_ref()
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.outcome.is_some()
+    }
+
+    /// The single forward-only lifecycle transition: in progress -> settled.
+    /// A settled run keeps its first outcome.
+    pub(super) fn settle(&mut self, outcome: RunOutcome) -> Result<(), AlreadySettled> {
+        if self.outcome.is_some() {
+            return Err(AlreadySettled);
+        }
+        self.outcome = Some(outcome);
+        Ok(())
+    }
+
+    /// Test fixture: metadata for a run that already reached `outcome`.
+    #[cfg(test)]
+    pub(crate) fn settled(self, outcome: RunOutcome) -> Self {
+        self.with_outcome(Some(outcome))
+    }
+
+    /// Test fixture: metadata with `outcome` forced, including back to in
+    /// progress (a stale snapshot of the same child).
+    #[cfg(test)]
+    pub(crate) fn with_outcome(mut self, outcome: Option<RunOutcome>) -> Self {
+        self.outcome = outcome;
+        self
+    }
+}
+
+/// Execution outcome, independent of whether the assignment was solved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunOutcome {
+    Completed {
+        response: String,
+    },
+    Failed {
+        error: String,
+        incomplete_response: String,
+    },
+    Cancelled {
+        incomplete_response: String,
+    },
+    Interrupted {
+        incomplete_response: String,
+    },
+}
+
+impl RunOutcome {
+    pub fn response(&self) -> &str {
+        match self {
+            Self::Completed { response } => response,
+            Self::Failed {
+                incomplete_response,
+                ..
+            }
+            | Self::Cancelled {
+                incomplete_response,
+            }
+            | Self::Interrupted {
+                incomplete_response,
+            } => incomplete_response,
+        }
+    }
+
+    pub fn is_incomplete(&self) -> bool {
+        !matches!(self, Self::Completed { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ResultDeliveryState {
+    #[default]
+    Pending,
+    Submitting,
+    Accepted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultAttribution {
+    pub child_session_id: Uuid,
+    pub definition: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<AgentColor>,
+    pub label: String,
+    pub outcome: RunOutcome,
+    pub delivery: ResultDeliveryState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegatedResultTurn {
+    pub(super) id: TurnId,
+    pub(super) delivered_at: DateTime<Utc>,
+    pub(super) attribution: ResultAttribution,
+}
+
+#[cfg(test)]
+impl DelegatedResultTurn {
+    pub(crate) fn for_test(
+        id: TurnId,
+        delivered_at: DateTime<Utc>,
+        attribution: ResultAttribution,
+    ) -> Self {
+        Self {
+            id,
+            delivered_at,
+            attribution,
+        }
+    }
+}
+
+impl DelegatedResultTurn {
+    pub fn attribution(&self) -> &ResultAttribution {
+        &self.attribution
+    }
+}

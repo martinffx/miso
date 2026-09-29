@@ -1,0 +1,6849 @@
+use super::*;
+use crate::agent::protocol::Command;
+use crate::agent::types::{
+    AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
+    ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
+    UserTurnStatus,
+};
+use crate::ui::realm::projection::render_session_lines_with_style;
+use crate::ui::realm::types::{Id, UiMsg};
+use chrono::{DateTime, Utc};
+use ratatui::Frame;
+use ratatui::text::Line;
+use std::fs;
+use std::path::Path;
+use tempfile::TempDir;
+
+struct FakeTerminal {
+    inserted: Vec<Vec<Line<'static>>>,
+    inspection: bool,
+    inspection_transitions: Vec<bool>,
+    fail_draw: bool,
+    fail_insert: bool,
+    restored: bool,
+    width: u16,
+    last_height: u16,
+    screen_height: Option<u16>,
+    buffer: Option<ratatui::buffer::Buffer>,
+}
+
+impl Default for FakeTerminal {
+    fn default() -> Self {
+        Self {
+            inserted: Vec::new(),
+            inspection: false,
+            inspection_transitions: Vec::new(),
+            fail_draw: false,
+            fail_insert: false,
+            restored: false,
+            width: 80,
+            last_height: 0,
+            screen_height: None,
+            buffer: None,
+        }
+    }
+}
+
+impl MisoTerminal for FakeTerminal {
+    fn draw<F>(&mut self, _render: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame<'_>),
+    {
+        if self.fail_draw {
+            return Err(io::Error::other("draw failed"));
+        }
+        Ok(())
+    }
+
+    fn draw_with_height<F>(&mut self, height: u16, render: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame<'_>),
+    {
+        self.last_height = height;
+        if self.screen_height.is_some() && !self.fail_draw {
+            let backend = ratatui::backend::TestBackend::new(self.width, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(render).unwrap();
+            self.buffer = Some(terminal.backend().buffer().clone());
+            Ok(())
+        } else {
+            self.draw(render)
+        }
+    }
+
+    fn size(&self) -> io::Result<(u16, u16)> {
+        Ok((self.width, self.screen_height.unwrap_or(self.last_height)))
+    }
+
+    fn set_inspection(&mut self, active: bool) -> io::Result<()> {
+        if self.inspection != active {
+            self.inspection_transitions.push(active);
+        }
+        self.inspection = active;
+        Ok(())
+    }
+
+    fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
+        assert!(
+            !self.inspection,
+            "root history inserted into alternate screen"
+        );
+        if self.fail_insert {
+            return Err(io::Error::other("insert failed"));
+        }
+        self.inserted.push(lines);
+        Ok(())
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        self.restored = true;
+        Ok(())
+    }
+}
+
+fn status_text<T: MisoTerminal>(model: &Model<T>) -> String {
+    model
+        .app
+        .state(&Id::Status)
+        .unwrap()
+        .unwrap_single()
+        .unwrap_string()
+}
+
+fn activity_text<T: MisoTerminal>(model: &Model<T>) -> String {
+    model
+        .app
+        .state(&Id::Activity)
+        .unwrap()
+        .unwrap_single()
+        .unwrap_string()
+}
+
+fn write_file(root: &Path, relative: &str) {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, "content").unwrap();
+}
+
+fn test_skills(root: &Path) -> Arc<crate::skills::SkillCatalog> {
+    for (name, extra) in [
+        ("review", "argument-hint: <path>\n"),
+        ("help", ""),
+        ("hidden", "user-invocable: false\n"),
+        ("broken", "name: wrong\n"),
+    ] {
+        let package = root.join(".agents/skills").join(name);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Review code\n{extra}---\nBody"),
+        )
+        .unwrap();
+    }
+    Arc::new(crate::skills::SkillCatalog::discover(
+        None,
+        root,
+        None,
+        &crate::config::ToolLimits::default(),
+    ))
+}
+
+#[test]
+fn skill_picker_inserts_without_submitting_and_shows_hints_and_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut opts = ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    opts.command_sink = Some(tx);
+    opts.selection_metadata.skills = test_skills(root.path());
+    let mut model = Model::new_test(opts).unwrap();
+    model.open_picker(PickerKind::Commands);
+    let rows = rendered_picker(&mut model);
+    let text = rows.join("\n");
+    assert!(text.contains("/skill:help"), "{text}");
+    assert!(
+        !text.contains("hidden") && !text.contains("broken"),
+        "{text}"
+    );
+    let review_row = rows
+        .iter()
+        .find(|row| row.contains("/review"))
+        .expect("skill in picker");
+    assert!(review_row.contains("Review code"), "{review_row}");
+    assert!(review_row.contains("<path>"), "{review_row}");
+    for ch in "<path>".chars() {
+        model.update(UiMsg::PickerAppend(ch));
+    }
+    model.update(UiMsg::PickerSelect);
+    assert_eq!(model.composer_text(), "/review ");
+    assert!(
+        !frame_text(&mut model).contains("/skill:help"),
+        "selecting must close the picker"
+    );
+    assert!(model.pending_submission.is_none());
+    assert!(rx.try_recv().is_err());
+    let banner = line_texts(&Model::<RealmTerminal>::startup_banner_lines(
+        &model.selection_metadata,
+    ));
+    assert!(
+        banner
+            .iter()
+            .any(|line| line.contains("Skill") && line.contains("broken"))
+    );
+}
+
+#[test]
+fn skill_submission_retains_text_and_rejects_disabled_without_enqueue() {
+    let root = tempfile::tempdir().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut opts = ModelOpts::test(crate::ui::theme::default_theme());
+    opts.command_sink = Some(tx);
+    opts.selection_metadata.skills = test_skills(root.path());
+    let mut model = Model::<RealmTerminal>::new_test(opts).unwrap();
+    model.submit_composer("/hidden".into());
+    assert!(rx.try_recv().is_err());
+    assert!(model.pending_submission.is_none());
+    assert!(status_text(&model).contains("does not allow"));
+    model.submit_composer("/skill:help @file arguments".into());
+    let Command::Enqueue { message, .. } = rx.try_recv().unwrap() else {
+        panic!("enqueue")
+    };
+    assert_eq!(message.content, "/skill:help @file arguments");
+    assert_eq!(
+        message.skill_request.unwrap(),
+        crate::agent::types::SkillRequest {
+            name: "help".into(),
+            arguments: "@file arguments".into()
+        }
+    );
+}
+
+fn model_with_cwd(cwd: &Path) -> Model<FakeTerminal> {
+    Model::new_test(ModelOpts {
+        command_sink: None,
+        agent_events: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            current_working_directory: cwd.display().to_string(),
+            ..StartupSelectionMetadata::default()
+        },
+    })
+    .unwrap()
+}
+
+fn send_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
+    let msg =
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Keyboard(
+                tuirealm::event::KeyEvent {
+                    code,
+                    modifiers: tuirealm::event::KeyModifiers::NONE,
+                },
+            ));
+    model.process_realm_messages(msg.into_iter().collect());
+}
+
+fn send_key_with_modifiers<T: MisoTerminal>(
+    model: &mut Model<T>,
+    code: tuirealm::event::Key,
+    modifiers: tuirealm::event::KeyModifiers,
+) {
+    let msg =
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Keyboard(
+                tuirealm::event::KeyEvent { code, modifiers },
+            ));
+    model.process_realm_messages(msg.into_iter().collect());
+}
+
+fn type_text<T: MisoTerminal>(model: &mut Model<T>, text: &str) {
+    for ch in text.chars() {
+        send_key(model, tuirealm::event::Key::Char(ch));
+    }
+}
+
+fn paste_text<T: MisoTerminal>(model: &mut Model<T>, text: &str) {
+    let msg = model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste(text.to_string()));
+    model.process_realm_messages(msg.into_iter().collect());
+}
+
+fn finish_file_search<T: MisoTerminal>(model: &mut Model<T>, files: &[&str]) {
+    model.update(UiMsg::FileReferenceSearchFinished {
+        generation: model.file_reference_search_generation,
+        files: files
+            .iter()
+            .copied()
+            .map(FileReference::from_path)
+            .collect(),
+    });
+}
+
+fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
+    lines.iter().map(ToString::to_string).collect()
+}
+
+fn normalize_rendered_text(text: &str) -> String {
+    text.split('\n')
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn first_span_style(line: &Line<'static>) -> ratatui::style::Style {
+    line.spans
+        .first()
+        .map(|span| span.style)
+        .unwrap_or_default()
+}
+
+fn buffer_row_string(buffer: &ratatui::buffer::Buffer, row: u16) -> String {
+    let area = buffer.area();
+    let width = usize::from(area.width);
+    let start = usize::from(row) * width;
+    buffer.content()[start..start + width]
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>()
+}
+
+/// Renders one frame of a `Model<FakeTerminal>` and returns it as plain
+/// text, one row per line — the same view `UiHarness::frame` gives, for the
+/// tests in this file that build a bare `Model` instead of a full harness.
+fn frame_text(model: &mut Model<FakeTerminal>) -> String {
+    model.view().unwrap();
+    let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    (0..buffer.area.height)
+        .map(|row| buffer_row_string(buffer, row))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Renders one frame and returns the picker's status-area rows as plain
+/// text, one row per line — the same area `render_picker_inline` draws to,
+/// and no more (the composer gutter and transcript print similar text
+/// elsewhere in the frame, so a whole-frame check would be ambiguous).
+/// Reuses `Model::todo_layout_metrics`/`layout_areas`, the same layout math
+/// `Model::view` itself uses, instead of reimplementing it. A picker's kind
+/// is identified from its rows' content (`picker_title` is test-only and
+/// never rendered): `/help` for Commands, `? for help menu` for Help, file
+/// rows or `scanning files` for Files, a model-name row for Models, a theme
+/// name like `catppuccin` for Themes, a mode row for Modes, `Enter inspect`
+/// for Agents. The selected row is prefixed with
+/// `crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL`.
+fn rendered_picker(model: &mut Model<FakeTerminal>) -> Vec<String> {
+    model.view().unwrap();
+    // `terminal.size()` is the full terminal size `Model::view` itself feeds
+    // into `todo_layout_metrics` (here always the fixed `screen_height` a
+    // `FakeTerminal` is built with). The drawn buffer's own area is smaller
+    // — it's sized to the *computed* `viewport_height` — so using it as the
+    // height input here would feed a shrunk height back into the same
+    // metrics call and compute the wrong areas.
+    let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
+    let metrics = model.todo_layout_metrics(width, height, model.stream_line_count);
+    let areas = Model::<FakeTerminal>::layout_areas(
+        ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
+        metrics,
+    );
+    let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    (areas.status.y..areas.status.y + areas.status.height)
+        .map(|row| buffer_row_string(buffer, row))
+        .collect()
+}
+
+/// Renders one frame and returns the todo view's header row plus its first
+/// content row (or fewer, if the view is empty/hidden) — the same area
+/// `Model::view` draws `TodoView::lines()` into. Reuses
+/// `Model::todo_layout_metrics`/`layout_areas` like `rendered_picker` does.
+/// The header alone (`· Full · PgUp/PgDn` for the expanded view vs `· N
+/// hidden` for the compact one) distinguishes full/compact; the first
+/// content row is what "scrolled" vs "back at the top" looks like from
+/// outside the component. Deliberately limited to these two rows rather
+/// than the whole area: `TodoView::lines()` clamps `scroll` while
+/// rendering, and the *number* of visible rows shifts with unrelated
+/// layout changes (e.g. the activity row appearing/disappearing as a turn
+/// starts streaming) even when scroll itself hasn't moved, so comparing
+/// full snapshots would flag those as spurious differences. Not meaningful
+/// while approval is active: `Model::view` then renders only the
+/// `Approval` component over the whole frame, so there is no todos area to
+/// read back.
+fn rendered_todos(model: &mut Model<FakeTerminal>) -> Vec<String> {
+    model.view().unwrap();
+    let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
+    let metrics = model.todo_layout_metrics(width, height, model.stream_line_count);
+    let areas = Model::<FakeTerminal>::layout_areas(
+        ratatui::layout::Rect::new(0, 0, width, metrics.viewport_height),
+        metrics,
+    );
+    let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    (areas.todos.y..areas.todos.y + areas.todos.height)
+        .take(2)
+        .map(|row| buffer_row_string(buffer, row))
+        .collect()
+}
+
+fn scoped(root: uuid::Uuid, owner: uuid::Uuid, event: AgentEvent) -> UiMsg {
+    UiMsg::Agent(AgentEvent::SessionEvent {
+        root_session_id: root,
+        session_id: owner,
+        event: Box::new(event),
+    })
+}
+
+fn send_focused_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
+    let id = *model.app.focus().unwrap();
+    let msg = model
+        .app
+        .get_component_mut(&id)
+        .unwrap()
+        .on(&tuirealm::event::Event::Keyboard(
+            tuirealm::event::KeyEvent {
+                code,
+                modifiers: tuirealm::event::KeyModifiers::NONE,
+            },
+        ));
+    model.process_realm_messages(msg.into_iter().collect());
+}
+
+/// Drives a `Model<FakeTerminal>` the way the real terminal and agent loop
+/// would — through `UiMsg`/`AgentEvent`, key events routed by whichever
+/// component has focus, and a live command channel — and observes it only
+/// through what a viewer or the agent loop could observe: the rendered
+/// frame, which component has focus, and commands sent. Setup that is not
+/// itself under test (building a `Session`, resizing the terminal) still
+/// reaches `model` directly, the same private-but-visible-to-tests surface
+/// every other test in this file already uses; only the assertions this
+/// harness exists to replace stop reading `Model`'s internal
+/// `inspector`/`approval_*`/`child_*` bookkeeping fields.
+struct UiHarness {
+    model: Model<FakeTerminal>,
+    commands_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    // The most recently applied root session id, so `approval()` can decide
+    // whether a batch is the root's own (sent unscoped, matching
+    // `send_approval_batch` in `loop_task.rs`) or a child's (sent scoped via
+    // `SessionEvent`, matching `root_subagents.rs`) without the caller having
+    // to repeat it on every call.
+    root: Option<uuid::Uuid>,
+}
+
+impl UiHarness {
+    /// An 80x24 terminal with a live command channel, matching how the real
+    /// UI is wired.
+    fn new() -> Self {
+        Self::with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        })
+    }
+
+    fn with_terminal(terminal: FakeTerminal) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let model = Model::new_test(
+            ModelOpts::test(UiTheme::default())
+                .with_terminal(terminal)
+                .with_command_sink(tx),
+        )
+        .unwrap();
+        Self {
+            model,
+            commands_rx: rx,
+            root: None,
+        }
+    }
+
+    fn send(&mut self, msg: UiMsg) {
+        self.model.update(msg);
+    }
+
+    /// A key event delivered to whichever component currently has focus, the
+    /// same routing the real crossterm input listener performs.
+    fn key(&mut self, code: tuirealm::event::Key) {
+        self.key_with_modifiers(code, tuirealm::event::KeyModifiers::NONE);
+    }
+
+    fn key_with_modifiers(
+        &mut self,
+        code: tuirealm::event::Key,
+        modifiers: tuirealm::event::KeyModifiers,
+    ) {
+        let id = *self.model.app.focus().unwrap();
+        let msg =
+            self.model
+                .app
+                .get_component_mut(&id)
+                .unwrap()
+                .on(&tuirealm::event::Event::Keyboard(
+                    tuirealm::event::KeyEvent { code, modifiers },
+                ));
+        self.model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    /// A root session snapshot: the same unscoped event the real agent loop
+    /// sends for its own session.
+    fn root(&mut self, session: Session) -> uuid::Uuid {
+        let id = session.id();
+        self.root = Some(id);
+        self.send(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+        id
+    }
+
+    /// A child session snapshot, scoped to `root` the way `root_subagents.rs`
+    /// sends it.
+    fn child(&mut self, root: uuid::Uuid, session: Session) -> uuid::Uuid {
+        let id = session.id();
+        self.send(scoped(root, id, AgentEvent::SessionSnapshot(session)));
+        id
+    }
+
+    /// An approval batch owned by `owner`. Mirrors production routing: the
+    /// root's own batch always arrives unscoped, a child's arrives wrapped in
+    /// a `SessionEvent` — including before any root session has been seen,
+    /// which only the root's own batch can race against (`model.rs`'s
+    /// `UiMsg::Agent(AgentEvent::ApprovalBatch(_))` arm).
+    fn approval(&mut self, owner: uuid::Uuid, batch: Option<ApprovalBatch>) {
+        match self.root {
+            Some(root) if owner != root => {
+                self.send(scoped(root, owner, AgentEvent::ApprovalBatch(batch)));
+            }
+            _ => self.send(UiMsg::Agent(AgentEvent::ApprovalBatch(batch))),
+        }
+    }
+
+    /// Commands sent to the agent loop since the last call, in order.
+    fn commands(&mut self) -> Vec<Command> {
+        std::iter::from_fn(|| self.commands_rx.try_recv().ok()).collect()
+    }
+
+    /// Renders one frame and returns it as plain text, one row per line.
+    fn frame(&mut self) -> String {
+        self.model.view().unwrap();
+        let buffer = self
+            .model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap();
+        (0..buffer.area.height)
+            .map(|row| buffer_row_string(buffer, row))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The picker's status-area rows, reusing `rendered_picker`'s layout
+    /// math. See `rendered_picker` for how a picker's kind and selection
+    /// are identified from this text.
+    fn picker(&mut self) -> Vec<String> {
+        rendered_picker(&mut self.model)
+    }
+
+    fn focus(&self) -> Option<Id> {
+        self.model.app.focus().copied()
+    }
+}
+
+#[test]
+fn root_approval_interrupt_sends_session_scoped_cancel() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.approval(
+        root,
+        Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "root call".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        }),
+    );
+
+    harness.send(UiMsg::Interrupt);
+
+    // An interrupt on the root's own approval cancels the root session,
+    // routed through `SessionCommand` like every other approval command,
+    // rather than a bare `Command::Cancel`.
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: root,
+            command: Box::new(Command::Cancel),
+        }]
+    );
+}
+
+#[test]
+fn tool_progress_refreshes_the_childs_viewport_block() {
+    let mut harness = UiHarness::new();
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let mut child = viewport_child(&root, "Reviewer");
+    let item = uuid::Uuid::new_v4();
+    child.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Streaming,
+        vec![Item::Tool(
+            ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item),
+        )],
+    ));
+    let child_id = harness.child(root_id, child);
+
+    let before = harness.frame();
+    assert!(!before.contains("progress marker"));
+
+    harness.send(scoped(
+        root_id,
+        child_id,
+        AgentEvent::ToolProgress {
+            tool_item_id: item,
+            progress: crate::tool::context::ToolProgress {
+                text: "progress marker".into(),
+                data: None,
+            },
+        },
+    ));
+
+    let after = harness.frame();
+    assert!(
+        after.contains("progress marker"),
+        "ToolProgress must refresh the child's rendered viewport block:\n{after}"
+    );
+}
+
+#[test]
+fn viewport_orders_children_by_launch_not_picker_state() {
+    let mut harness = UiHarness::new();
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let mut launched = Vec::new();
+    for definition in ["Zed", "Mike", "Alpha"] {
+        let child = viewport_child(&root, definition);
+        harness.child(root_id, child);
+        launched.push(definition);
+    }
+    // Sanity: launch order isn't already alphabetical, so a badge sorted by
+    // name (or by UUID) wouldn't coincidentally match launch order either.
+    let mut alphabetical = launched.clone();
+    alphabetical.sort_unstable();
+    assert_ne!(
+        alphabetical, launched,
+        "test fixture must not already be alphabetically ordered"
+    );
+
+    let frame = harness.frame();
+    let positions: Vec<_> = launched
+        .iter()
+        .map(|definition| {
+            frame
+                .find(definition)
+                .unwrap_or_else(|| panic!("{definition} badge visible in viewport"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "viewport must list children in launch order:\n{frame}"
+    );
+}
+
+#[test]
+fn approval_confirmed_resets_when_owner_changes() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let first_owner = uuid::Uuid::new_v4();
+    let second_owner = uuid::Uuid::new_v4();
+    let approved = |item| ApprovalBatch {
+        calls: vec![ApprovalCall {
+            tool_item_id: item,
+            name: "shell".into(),
+            request: crate::tool::ToolApproval {
+                title: "t".into(),
+                details: serde_json::json!({}),
+            },
+            decision: ApprovalDecision::Approved,
+        }],
+    };
+
+    harness.approval(first_owner, Some(approved(uuid::Uuid::new_v4())));
+    harness.send(UiMsg::ApprovalConfirm);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: first_owner,
+            command: Box::new(Command::ExecuteApprovedTools),
+        }]
+    );
+    // Confirming again for the same, still-current owner is a no-op.
+    harness.send(UiMsg::ApprovalConfirm);
+    assert!(harness.commands().is_empty());
+
+    // Queue a second owner's batch behind the first: the front of the queue,
+    // and so the current owner, does not change yet.
+    harness.approval(second_owner, Some(approved(uuid::Uuid::new_v4())));
+    // Clearing the first owner's batch advances the queue: `second_owner`
+    // becomes current.
+    harness.approval(first_owner, None);
+
+    // If `confirmed` had not been reset on the owner change, this would be a
+    // silent no-op like the repeat confirm above; instead the new owner gets
+    // its own confirmation.
+    harness.send(UiMsg::ApprovalConfirm);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: second_owner,
+            command: Box::new(Command::ExecuteApprovedTools),
+        }]
+    );
+}
+
+#[test]
+fn approval_batch_arriving_before_any_root_session_still_surfaces() {
+    let mut harness = UiHarness::new();
+    let owner = uuid::Uuid::new_v4();
+
+    // No `harness.root(..)` call has ever been made: this mirrors the race in
+    // `model.rs`'s `UiMsg::Agent(AgentEvent::ApprovalBatch(_))` handler where
+    // the root loop's own batch can arrive before its first `SessionSnapshot`.
+    harness.approval(
+        owner,
+        Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "early call".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        }),
+    );
+
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    let frame = harness.frame();
+    assert!(
+        frame.contains("Call 1: awaiting decision"),
+        "a batch with no root session yet must still surface:\n{frame}"
+    );
+}
+
+#[test]
+fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
+    use crate::agent::types::{
+        AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
+    };
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(12),
+        ..Default::default()
+    });
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    // Numbered rather than repeated lines, so scrolling can be observed in
+    // the rendered frame instead of by reading the inspector's private
+    // `scroll` field: which transcript lines are visible pins down the
+    // window, the same way a viewer would judge it.
+    let transcript = (1..=30)
+        .map(|line| format!("transcript line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (label, outcome) in [
+        (
+            "Completed child",
+            RunOutcome::Completed {
+                response: "done".into(),
+            },
+        ),
+        (
+            "Recovered child",
+            RunOutcome::Interrupted {
+                incomplete_response: "partial".into(),
+            },
+        ),
+    ] {
+        let mut child = Session::delegated(
+            Default::default(),
+            DelegationMetadata::new(
+                root.id(),
+                "spawn".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "Inspect files".into(),
+                },
+                label.into(),
+            )
+            .settled(outcome),
+        );
+        child
+            .turns_mut_for_test()
+            .push(assistant_turn(&transcript, TurnStatus::Finalized));
+        harness.child(root_id, child);
+    }
+    for ch in "draft stays".chars() {
+        harness.key(Key::Char(ch));
+    }
+    harness.send(UiMsg::SubmitComposer("/agents".into()));
+    assert_eq!(harness.model.composer_text(), "draft stays");
+
+    // Down moves the picker selection off its initial ("Completed child")
+    // entry, onto "Recovered child"; Enter opens the inspector on whichever
+    // is selected.
+    harness.key(Key::Down);
+    harness.key(Key::Enter);
+
+    let inspecting_second = harness.frame();
+    assert!(inspecting_second.contains("Recovered child"));
+    assert!(inspecting_second.contains("Assignment from agent"));
+    assert!(inspecting_second.contains("Ctrl-C stop viewed agent"));
+    assert!(!inspecting_second.contains("draft stays"));
+    assert!(inspecting_second.contains("transcript line 1"));
+    assert!(!inspecting_second.contains("transcript line 30"));
+
+    harness.key(Key::PageDown);
+    let scrolled = harness.frame();
+    assert!(
+        !scrolled.contains("Assignment from agent"),
+        "PageDown must scroll past the assignment banner:\n{scrolled}"
+    );
+
+    harness.key(Key::End);
+    let bottom = harness.frame();
+    assert!(
+        bottom.contains("transcript line 30"),
+        "End must scroll to the bottom of the transcript:\n{bottom}"
+    );
+
+    harness.key(Key::Home);
+    harness.key(Key::Left);
+    let inspecting_first = harness.frame();
+    assert!(inspecting_first.contains("Completed child"));
+    assert!(!inspecting_first.contains("Recovered child"));
+
+    harness.key(Key::Right);
+    let back_to_second = harness.frame();
+    assert!(back_to_second.contains("Recovered child"));
+
+    harness.approval(
+        root_id,
+        Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "Approval test".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        }),
+    );
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.model.terminal.as_mut().unwrap().width = 40;
+    harness.model.terminal.as_mut().unwrap().screen_height = Some(8);
+    // The approval overlay covers the inspector at the smaller size; render
+    // it once to prove that doesn't panic.
+    harness.frame();
+
+    harness.approval(root_id, None);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    // The inspector must still be showing the sibling selected before the
+    // approval interlude, at the new terminal size. (A single word, since at
+    // width 40 the label may wrap between words.)
+    let after_approval = harness.frame();
+    assert!(after_approval.contains("Recovered"));
+
+    harness.key(Key::Char('x'));
+    assert_eq!(harness.model.composer_text(), "draft stays");
+    harness.key(Key::Esc);
+    harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
+    assert!(harness.commands().is_empty());
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
+}
+
+#[test]
+fn child_inspector_root_transition_restores_composer_without_history_leak() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "Reviewer");
+    harness.child(root_id, child);
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    let inspecting = harness.frame();
+    assert!(inspecting.contains("Ctrl-C stop viewed agent"));
+
+    // A brand-new root session (a different id, i.e. `/clear`) must force the
+    // inspector closed and hand focus back to the composer.
+    harness.root(Session::new());
+    let after_new_session = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert!(!after_new_session.contains("Ctrl-C stop viewed agent"));
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
+}
+
+#[test]
+fn child_inspector_renders_owned_live_tool_progress() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let mut child = viewport_child(&root, "Reviewer");
+    let item = uuid::Uuid::new_v4();
+    child.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Streaming,
+        vec![Item::Tool(
+            ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item),
+        )],
+    ));
+    let child_id = harness.child(root_id, child);
+
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+
+    harness.send(scoped(
+        root_id,
+        child_id,
+        AgentEvent::ToolProgress {
+            tool_item_id: item,
+            progress: crate::tool::context::ToolProgress {
+                text: "child live output".into(),
+                data: None,
+            },
+        },
+    ));
+
+    // Closing the inspector shows the same live output in the compact
+    // viewport block underneath the composer.
+    harness.key(Key::Esc);
+    let viewport = harness.frame();
+    assert!(viewport.contains("child live output"));
+
+    // Reopening the inspector on the same child shows it there too.
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    let inspector = harness.frame();
+    assert!(inspector.contains("child live output"));
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
+}
+
+#[test]
+fn child_inspector_resize_does_not_recommit_existing_root_history() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    let mut root = Session::new();
+    root.turns_mut_for_test().push(assistant_turn(
+        "Already committed long root response with many words wrapping after a resize",
+        TurnStatus::Finalized,
+    ));
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "Reviewer");
+    harness.child(root_id, child);
+    let before = harness.model.terminal.as_ref().unwrap().inserted.clone();
+
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    harness.model.terminal.as_mut().unwrap().width = 20;
+    harness.frame();
+    harness.key(Key::Esc);
+    harness.frame();
+    assert_eq!(harness.model.terminal.as_ref().unwrap().inserted, before);
+}
+
+fn viewport_child(root: &Session, name: &str) -> Session {
+    viewport_child_labeled(
+        root,
+        name,
+        Some(crate::agent::types::AgentColor::Purple),
+        "Reviewing Authentication".into(),
+    )
+}
+
+fn viewport_child_labeled(
+    root: &Session,
+    name: &str,
+    color: Option<crate::agent::types::AgentColor>,
+    label: String,
+) -> Session {
+    Session::delegated(
+        Default::default(),
+        crate::agent::types::DelegationMetadata::new(
+            root.id(),
+            "spawn".into(),
+            name.into(),
+            color,
+            crate::agent::types::DelegatedAssignment {
+                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                text: "Assignment banner must not appear".into(),
+            },
+            label,
+        ),
+    )
+}
+
+#[test]
+fn agent_render_cache_reused_across_calls_and_invalidated_on_new_snapshot() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    let root = Session::default();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(root.clone())));
+    let child = viewport_child(&root, "general");
+    model.update(scoped(
+        root.id(),
+        child.id(),
+        AgentEvent::SessionSnapshot(child.clone()),
+    ));
+
+    // The cache's `Arc` identity is a private implementation detail with no
+    // outward observable — a fresh render with identical content is
+    // indistinguishable from a reused one to any caller. What a component
+    // test can hold the cache to is its externally visible contract:
+    // unchanged content renders identically, and a new snapshot's content
+    // always wins, never a stale render.
+    let first = model
+        .agent_viewport_lines(80, 10)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let second = model
+        .agent_viewport_lines(80, 10)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(first, second, "unchanged content must render identically");
+
+    // A new snapshot for the same child must never leave a stale render
+    // visible.
+    let mut updated = child.clone();
+    updated.start_assistant_turn().unwrap();
+    updated.append_response_text("distinctive marker text");
+    model.update(scoped(
+        root.id(),
+        child.id(),
+        AgentEvent::SessionSnapshot(updated),
+    ));
+
+    // The next render reflects the updated content.
+    let lines = model.agent_viewport_lines(80, 10);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.to_string().contains("distinctive marker text")),
+        "the render after invalidation must reflect the updated session"
+    );
+}
+
+#[test]
+fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands() {
+    use crate::agent::types::RunOutcome;
+    use ratatui::style::{Color, Modifier};
+    use tuirealm::event::Key;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::new_test(
+        ModelOpts::test(UiTheme::default())
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            })
+            .with_command_sink(tx),
+    )
+    .unwrap();
+    let mut root = Session::new();
+    // A streaming root prevents the compact result from entering scrollback yet.
+    root.turns_mut_for_test()
+        .push(assistant_turn("Root still working", TurnStatus::Streaming));
+    model.apply_session_snapshot(root.clone());
+    let mut child = viewport_child(&root, "Reviewer");
+    child.turns_mut_for_test().push(assistant_turn(
+        "Old line\nFirst finding\nSecond finding\nFinal finding",
+        TurnStatus::Streaming,
+    ));
+    model.update(scoped(
+        root.id(),
+        child.id(),
+        AgentEvent::SessionSnapshot(child.clone()),
+    ));
+    model.view().unwrap();
+    let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    let dot = screen
+        .content()
+        .iter()
+        .find(|cell| cell.symbol() == "⏺" && cell.fg == Color::Magenta)
+        .unwrap();
+    assert_eq!(dot.fg, Color::Magenta);
+    assert!(dot.modifier.contains(Modifier::BOLD));
+    let badge = screen
+        .content()
+        .iter()
+        .find(|cell| cell.bg == Color::Magenta)
+        .unwrap()
+        .style();
+    model.tick();
+    model.tick();
+    model.view().unwrap();
+    assert!(
+        model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == "⏺" && cell.fg == Color::Magenta)
+            .unwrap()
+            .modifier
+            .contains(Modifier::DIM)
+    );
+    model.open_picker(PickerKind::Agents);
+    model.view().unwrap();
+    assert!(
+        model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .content()
+            .iter()
+            .filter(|cell| cell.bg == Color::Magenta)
+            .count()
+            >= 2 * " Reviewer ".len()
+    );
+    for ch in "Reviewer".chars() {
+        send_focused_key(&mut model, Key::Char(ch));
+    }
+    let narrowed = rendered_picker(&mut model);
+    assert_eq!(
+        narrowed
+            .iter()
+            .filter(|row| row.contains("Reviewer"))
+            .count(),
+        1,
+        "querying \"Reviewer\" must narrow the picker to exactly one row:\n{narrowed:?}"
+    );
+    send_focused_key(&mut model, Key::Char(' '));
+    let toggled = rendered_picker(&mut model);
+    assert!(
+        toggled
+            .iter()
+            .any(|row| row.contains("Reviewer") && row.contains("hidden")),
+        "Space must toggle the selected Reviewer row to hidden:\n{toggled:?}"
+    );
+    assert!(model.agent_viewport_lines(80, 10).is_empty());
+    send_focused_key(&mut model, Key::Enter);
+    model.view().unwrap();
+    assert!(
+        model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .content()
+            .iter()
+            .any(|cell| cell.bg == badge.bg.unwrap())
+    );
+    send_focused_key(&mut model, Key::Esc);
+    assert!(rx.try_recv().is_err());
+    // Hidden children still produce durable compact results.
+    child
+        .settle_delegation(RunOutcome::Completed {
+            response: "Old line\nFirst finding\nSecond finding\nFinal finding".into(),
+        })
+        .unwrap();
+    root.import_child_result(&child);
+    root.test_select_child_results(true);
+    root.test_accept_child_results();
+    // Root attribution wins even before a terminal child snapshot arrives.
+    model.apply_session_snapshot(root.clone());
+    // Un-hide the child (through the same picker toggle used to hide it
+    // above) so the emptiness check below is provably about delivered
+    // attribution, not merely about the child still being hidden.
+    model.open_picker(PickerKind::Agents);
+    for ch in "Reviewer".chars() {
+        send_focused_key(&mut model, Key::Char(ch));
+    }
+    send_focused_key(&mut model, Key::Char(' '));
+    model.close_picker();
+    assert!(model.agent_viewport_lines(80, 10).is_empty());
+    model.view().unwrap();
+    assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+    if let Turn::Assistant(turn) = &mut root.turns_mut_for_test()[0] {
+        turn.set_status_for_test(AssistantTurnStatus::Finalized {
+            ended_at: chrono::Utc::now(),
+        });
+    }
+    model.apply_session_snapshot(root.clone());
+    let history = model.terminal.as_ref().unwrap().inserted.clone();
+    let lines: Vec<_> = history.iter().flatten().collect();
+    let text = lines
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(text.matches("Reviewer").count(), 1);
+    assert!(text.contains("completed"));
+    assert!(!text.contains("Old line"));
+    assert!(text.contains("First finding"));
+    let header = lines
+        .iter()
+        .find(|line| line.to_string().contains("Reviewer"))
+        .unwrap();
+    assert_eq!(header.spans[0].style.fg, Some(Color::Green));
+    assert_eq!(header.spans[1].style.bg, badge.bg);
+    assert_eq!(header.spans[1].style.fg, badge.fg);
+    // Repeated delivery, theme changes and resize cannot recommit a compact block.
+    model.apply_session_snapshot(root);
+    model.terminal.as_mut().unwrap().width = 20;
+    model.apply_theme("catppuccin");
+    model.view().unwrap();
+    assert_eq!(model.terminal.as_ref().unwrap().inserted, history);
+}
+
+#[test]
+fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history() {
+    use crate::agent::types::RunOutcome;
+    use ratatui::{
+        buffer::Buffer,
+        layout::Rect,
+        widgets::{Paragraph, Widget},
+    };
+    use tuirealm::event::Key;
+    for width in [80, 24, 17, 9] {
+        let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
+            FakeTerminal {
+                width,
+                screen_height: Some(24),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        let mut root = Session::new();
+        model.apply_session_snapshot(root.clone());
+        let mut child = viewport_child_labeled(
+            &root,
+            "検証ReviewerWithALongName",
+            None,
+            "検証 Authentication and session expiry handling ".repeat(5),
+        );
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        child
+            .settle_delegation(RunOutcome::Completed {
+                response: "done".into(),
+            })
+            .unwrap();
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        let full_badge_background = model.agent_viewport_lines(120, 10)[0].spans[1]
+            .style
+            .bg
+            .unwrap();
+        model.view().unwrap();
+        let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+        assert!(
+            (0..screen.area.height).any(|row| buffer_row_string(screen, row).contains("completed")),
+            "viewport width {width}"
+        );
+        if width >= 17 {
+            assert!(
+                screen
+                    .content()
+                    .iter()
+                    .any(|cell| cell.bg == full_badge_background)
+            );
+        }
+        model.open_picker(PickerKind::Agents);
+        send_focused_key(&mut model, Key::Enter);
+        model.view().unwrap();
+        assert!(
+            buffer_row_string(model.terminal.as_ref().unwrap().buffer.as_ref().unwrap(), 0)
+                .contains("completed"),
+            "inspector width {width}"
+        );
+        send_focused_key(&mut model, Key::Esc);
+        root.import_child_result(&child);
+        root.test_select_child_results(true);
+        root.test_accept_child_results();
+        model.apply_session_snapshot(root);
+        let lines: Vec<_> = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .inserted
+            .iter()
+            .flatten()
+            .cloned()
+            .collect();
+        assert!(lines[0].width() <= usize::from(width));
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, lines.len() as u16));
+        Paragraph::new(lines).render(buffer.area, &mut buffer);
+        assert!(
+            buffer_row_string(&buffer, 0).contains("completed"),
+            "history width {width}"
+        );
+    }
+}
+
+#[test]
+fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_viewport() {
+    use crate::agent::types::RunOutcome;
+    for (outcome, label, color) in [
+        (
+            RunOutcome::Completed {
+                response: "done".into(),
+            },
+            "completed",
+            UiTheme::default().badge_ok.fg,
+        ),
+        (
+            RunOutcome::Failed {
+                error: "failed provider".into(),
+                incomplete_response: "partial".into(),
+            },
+            "failed",
+            UiTheme::default().badge_bad.fg,
+        ),
+        (
+            RunOutcome::Cancelled {
+                incomplete_response: "partial".into(),
+            },
+            "canceled",
+            UiTheme::default().muted.fg,
+        ),
+        (
+            RunOutcome::Interrupted {
+                incomplete_response: "partial".into(),
+            },
+            "interrupted",
+            UiTheme::default().muted.fg,
+        ),
+    ] {
+        let mut model = Model::new_test(
+            ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()),
+        )
+        .unwrap();
+        let mut root = Session::new();
+        model.apply_session_snapshot(root.clone());
+        let mut child = viewport_child(&root, "Reviewer");
+        let unsettled = child.clone();
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        child.settle_delegation(outcome).unwrap();
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        let pending = model.agent_viewport_lines(80, 10);
+        assert!(pending[0].to_string().contains(label));
+        assert_eq!(pending[0].spans[0].style.fg, color);
+        assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+        root.import_child_result(&child);
+        root.test_select_child_results(true);
+        root.test_accept_child_results();
+        model.apply_session_snapshot(root.clone());
+        assert!(model.agent_viewport_lines(80, 10).is_empty());
+        let stale = unsettled;
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(stale),
+        ));
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child.clone()),
+        ));
+        let mut compacted = root.clone();
+        compacted.turns_mut_for_test().clear();
+        model.apply_session_snapshot(compacted);
+        // With the durable `DelegatedResult` turn now gone, the viewport
+        // would show this child again (`pending && !delivered`, see
+        // `agent_viewport_lines`) unless the durable-arrival step above
+        // actually cleared its "waiting for attribution" bookkeeping rather
+        // than leaving it stuck pending forever. This assertion is the
+        // observable proof of that, not just of `delivered`.
+        assert!(model.agent_viewport_lines(80, 10).is_empty());
+        // A fresh UI receives persisted terminal snapshots, without showing them as live.
+        let mut recovered = Model::new_test(
+            ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()),
+        )
+        .unwrap();
+        recovered.apply_session_snapshot(root.clone());
+        recovered.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child),
+        ));
+        assert!(recovered.agent_viewport_lines(80, 10).is_empty());
+    }
+}
+
+#[test]
+fn viewport_shrinks_tails_before_headers_and_protects_controls_on_small_screens() {
+    let mut model =
+        Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(FakeTerminal::default()))
+            .unwrap();
+    let root = Session::new();
+    model.apply_session_snapshot(root.clone());
+    for name in ["First", "Second", "Third"] {
+        let mut child = viewport_child(&root, name);
+        child
+            .turns_mut_for_test()
+            .push(assistant_turn("one\ntwo\nthree", TurnStatus::Streaming));
+        model.update(scoped(
+            root.id(),
+            child.id(),
+            AgentEvent::SessionSnapshot(child),
+        ));
+    }
+    let full = model.agent_viewport_lines(80, 12);
+    assert_eq!(full.len(), 12);
+    let short = model.agent_viewport_lines(80, 6);
+    assert_eq!(short.len(), 6);
+    assert_eq!(
+        short
+            .iter()
+            .filter(|line| line.to_string().contains("⏺"))
+            .count(),
+        3
+    );
+    assert_eq!(
+        short
+            .iter()
+            .filter(|line| line.to_string().trim() == "three")
+            .count(),
+        3
+    );
+    let tiny = model.agent_viewport_lines(80, 2);
+    assert_eq!(tiny.len(), 2);
+    assert_eq!(tiny[0], full[0]);
+    assert!(tiny[1].to_string().contains("+2 more agents"));
+    for height in 1..=24 {
+        model.terminal.as_mut().unwrap().screen_height = Some(height);
+        let metrics = model.todo_layout_metrics(80, height, 0);
+        assert!(
+            metrics.agents_height
+                <= height.saturating_sub(metrics.composer_height + metrics.status_height) / 2
+        );
+        model.view().unwrap();
+        assert!(model.terminal.as_ref().unwrap().last_height <= height);
+    }
+}
+
+#[test]
+fn running_agent_is_visible_and_pulses_while_root_idle() {
+    let mut model = Model::new_test(ModelOpts::test(UiTheme::default()).with_terminal(
+        FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    let root = Session::new();
+    model.apply_session_snapshot(root.clone());
+    let mut child = Session::delegated(
+        Default::default(),
+        crate::agent::types::DelegationMetadata::new(
+            root.id(),
+            "spawn".into(),
+            "Reviewer".into(),
+            None,
+            crate::agent::types::DelegatedAssignment {
+                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                text: "Assignment banner must not appear".into(),
+            },
+            "Reviewing Authentication".into(),
+        ),
+    );
+    child.turns_mut_for_test().push(assistant_turn(
+        "Old line\nRead auth.rs\nRead session.rs\nChecking expiry",
+        TurnStatus::Streaming,
+    ));
+    model.update(scoped(
+        root.id(),
+        child.id(),
+        AgentEvent::SessionSnapshot(child.clone()),
+    ));
+    model.view().unwrap();
+    let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    let text: String = screen.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("Reviewer"));
+    assert!(text.contains("Checking expiry"));
+    assert!(!text.contains("Old line"));
+    assert!(!text.contains("Assignment banner"));
+    let before = model.status_tick;
+    model.tick();
+    model.tick();
+    assert_eq!(model.status_tick, before + 2);
+    assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
+    let automatic = model.agent_viewport_lines(80, 10)[0].spans[1].style.bg;
+    model.apply_theme("catppuccin");
+    let themed = model.agent_viewport_lines(80, 10)[0].spans[1].style.bg;
+    assert_ne!(automatic, themed);
+    // A fresh model renders the same definition with the same theme color.
+    let mut restarted = Model::new_test(
+        ModelOpts::test(crate::ui::theme::resolve("catppuccin"))
+            .with_terminal(FakeTerminal::default()),
+    )
+    .unwrap();
+    restarted.apply_session_snapshot(root.clone());
+    restarted.update(scoped(
+        root.id(),
+        child.id(),
+        AgentEvent::SessionSnapshot(child),
+    ));
+    assert_eq!(
+        restarted.agent_viewport_lines(80, 10)[0].spans[1].style.bg,
+        themed
+    );
+}
+
+#[test]
+fn child_inspector_navigation_preserves_root_and_commits_once() {
+    use tuirealm::event::{Key, KeyModifiers};
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    let mut root = Session::new();
+    let root_id = harness.root(root.clone());
+    let mut child = Session::delegated(
+        Default::default(),
+        crate::agent::types::DelegationMetadata::new(
+            root.id(),
+            "spawn".into(),
+            "general".into(),
+            None,
+            crate::agent::types::DelegatedAssignment {
+                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                text: "Child assignment".into(),
+            },
+            "Inspect".into(),
+        ),
+    );
+    child
+        .turns_mut_for_test()
+        .push(assistant_turn("Child only", TurnStatus::Finalized));
+    let child_id = harness.child(root_id, child);
+
+    harness.key(Key::Down);
+    let picker_frame = harness.frame();
+    assert!(
+        picker_frame.contains("Inspect") && picker_frame.contains("Space toggle · Enter inspect"),
+        "Down must open the agent picker listing the child:\n{picker_frame}"
+    );
+    harness.key(Key::Enter);
+    let inspecting = harness.frame();
+    assert!(inspecting.contains("Child only"));
+    assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
+    assert!(harness.commands().is_empty());
+
+    root.turns_mut_for_test()
+        .push(assistant_turn("Root accumulated", TurnStatus::Finalized));
+    harness.root(root);
+    harness.frame();
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
+
+    harness.key_with_modifiers(Key::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: child_id,
+            command: Box::new(Command::Cancel)
+        }]
+    );
+
+    harness.key(Key::Esc);
+    harness.frame();
+    let after_close = harness.frame();
+    let history = harness
+        .model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .inserted
+        .iter()
+        .flatten()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(history.matches("Root accumulated").count(), 1);
+    assert!(!history.contains("Child"));
+    assert!(!after_close.contains("Ctrl-C stop viewed agent"));
+    assert_eq!(
+        harness
+            .model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .inspection_transitions,
+        [true, false]
+    );
+}
+
+#[test]
+fn attributed_child_snapshot_never_replaces_root() {
+    let mut harness = UiHarness::new();
+    let root = Session::default();
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "general");
+    harness.child(root_id, child);
+
+    assert_eq!(harness.model.latest_session.as_ref().unwrap().id(), root_id);
+    // The child's own session must be retained and rendered, not merged into
+    // (or dropped in favor of) the root.
+    let frame = harness.frame();
+    assert!(frame.contains("Reviewing Authentication"), "{frame}");
+}
+
+#[test]
+fn attributed_progress_and_errors_are_isolated_and_stale_events_ignored() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = Session::default();
+    let root_id = harness.root(root.clone());
+    let item = uuid::Uuid::new_v4();
+    let mut child = viewport_child(&root, "general");
+    child.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Streaming,
+        vec![Item::Tool(
+            ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item),
+        )],
+    ));
+    let child_id = harness.child(root_id, child.clone());
+
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+
+    harness.send(scoped(
+        root_id,
+        child_id,
+        AgentEvent::Error(crate::agent::protocol::AgentError::Other(
+            "child failed".into(),
+        )),
+    ));
+    let with_error = harness.frame();
+    assert!(with_error.contains("child failed"), "{with_error}");
+    assert_eq!(harness.model.turn, TurnSummary::Idle);
+
+    harness.send(scoped(
+        root_id,
+        child_id,
+        AgentEvent::ToolProgress {
+            tool_item_id: item,
+            progress: crate::tool::context::ToolProgress {
+                text: "child only".into(),
+                data: None,
+            },
+        },
+    ));
+    assert!(harness.model.shell_output.is_empty());
+    let with_progress = harness.frame();
+    assert!(with_progress.contains("child only"), "{with_progress}");
+
+    // A stale root/owner pair (a root_session_id that doesn't match the
+    // current root) must be ignored.
+    harness.send(scoped(
+        uuid::Uuid::new_v4(),
+        root_id,
+        AgentEvent::Error(crate::agent::protocol::AgentError::Other("stale".into())),
+    ));
+    assert_eq!(harness.model.turn, TurnSummary::Idle);
+
+    // A brand-new root session clears prior children; a snapshot scoped to
+    // the OLD root, for the same child id, must be ignored rather than
+    // resurrect it.
+    harness.root(Session::default());
+    harness.send(scoped(
+        root_id,
+        child_id,
+        AgentEvent::SessionSnapshot(child),
+    ));
+    let before_reopen = harness.frame();
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    assert_eq!(
+        harness.frame(),
+        before_reopen,
+        "no children must remain after the root changed, so opening the agent picker is a no-op"
+    );
+}
+
+#[test]
+fn child_errors_clear_on_next_advancing_snapshot_for_that_child() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = Session::default();
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "general");
+    let child_id = harness.child(root_id, child.clone());
+
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    harness.send(scoped(
+        root_id,
+        child_id,
+        AgentEvent::Error(crate::agent::protocol::AgentError::Other(
+            "child failed".into(),
+        )),
+    ));
+    let with_error = harness.frame();
+    assert!(with_error.contains("child failed"), "{with_error}");
+
+    // The next advancing snapshot for the SAME child, under the SAME root,
+    // clears the stale error rather than leaving it around indefinitely.
+    harness.send(scoped(
+        root_id,
+        child_id,
+        AgentEvent::SessionSnapshot(child),
+    ));
+    let after_snapshot = harness.frame();
+    assert!(!after_snapshot.contains("child failed"), "{after_snapshot}");
+}
+
+#[test]
+fn agents_sort_by_launch_order_not_uuid() {
+    let mut harness = UiHarness::new();
+    let root = Session::default();
+    let root_id = harness.root(root.clone());
+    // Fixed, deliberately-unsorted ids rather than `Uuid::new_v4()`: random
+    // ids only caught a uuid-order regression when they happened not to
+    // already be sorted, which is a ~23/24 chance with 4 draws — the other
+    // ~1/24 of runs the "must not already be UUID-sorted" sanity check below
+    // itself failed regardless of the code under test (miso-c3o). These four
+    // are fixed and, by construction, never in launch order when sorted by
+    // value.
+    let ids = [
+        uuid::Uuid::from_u128(0x40),
+        uuid::Uuid::from_u128(0x10),
+        uuid::Uuid::from_u128(0x30),
+        uuid::Uuid::from_u128(0x20),
+    ];
+    let names = ["Agent-D", "Agent-A", "Agent-C", "Agent-B"];
+    let mut children = Vec::new();
+    for (id, name) in ids.into_iter().zip(names) {
+        let mut child = viewport_child(&root, name);
+        child.set_id_for_test(id);
+        harness.child(root_id, child.clone());
+        children.push(child);
+    }
+    // Sanity: launch order isn't UUID order, so a badge sorted by uuid
+    // (instead of launch order) wouldn't coincidentally match either.
+    let mut by_uuid = children.clone();
+    by_uuid.sort_by_key(Session::id);
+    assert_ne!(
+        by_uuid.iter().map(Session::id).collect::<Vec<_>>(),
+        children.iter().map(Session::id).collect::<Vec<_>>(),
+        "test fixture must not already be UUID-sorted"
+    );
+
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    let rows = harness.picker();
+    let positions: Vec<_> = names
+        .iter()
+        .map(|name| {
+            rows.iter()
+                .position(|row| row.contains(name))
+                .unwrap_or_else(|| panic!("{name} row visible in picker:\n{rows:?}"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "the picker must list agents in launch order, not uuid order:\n{rows:?}"
+    );
+}
+
+#[test]
+fn empty_agents_picker_does_not_open() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    model.update(UiMsg::Agent(
+        AgentEvent::SessionSnapshot(Session::default()),
+    ));
+    let before = frame_text(&mut model);
+
+    model.update(UiMsg::OpenPicker(PickerKind::Agents));
+
+    assert_eq!(
+        frame_text(&mut model),
+        before,
+        "opening the agent picker with no children must be a no-op"
+    );
+}
+
+#[test]
+fn attributed_approvals_queue_route_and_restore_focus() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    let item = uuid::Uuid::new_v4();
+    let batch = ApprovalBatch {
+        calls: vec![ApprovalCall {
+            tool_item_id: item,
+            name: "shell".into(),
+            request: crate::tool::ToolApproval {
+                title: "test".into(),
+                details: serde_json::json!({}),
+            },
+            decision: ApprovalDecision::Awaiting,
+        }],
+    };
+    harness.model.app.active(&Id::Stream).unwrap();
+    for owner in [first, second] {
+        harness.approval(owner, Some(batch.clone()));
+    }
+    let third = uuid::Uuid::new_v4();
+    harness.approval(third, Some(batch.clone()));
+    // Cleared before ever becoming current: it must never reach the front.
+    harness.approval(third, None);
+
+    let frame = harness.frame();
+    assert!(frame.contains(&first.to_string()), "{frame}");
+
+    harness.send(UiMsg::ApprovalDecide(0, true));
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: first,
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: item,
+                approved: true
+            })
+        }]
+    );
+    harness.send(UiMsg::ApprovalConfirm);
+    assert!(harness.commands().is_empty());
+    let mut decided = batch.clone();
+    decided.calls[0].decision = ApprovalDecision::Approved;
+    harness.approval(first, Some(decided));
+    harness.send(UiMsg::ApprovalConfirm);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: first,
+            command: Box::new(Command::ExecuteApprovedTools)
+        }]
+    );
+    harness.approval(first, None);
+    // Esc/Ctrl-C on a queued child's approval denies its Awaiting calls rather
+    // than cancelling the child outright; execution still requires the
+    // explicit ApprovalConfirm step.
+    harness.send(UiMsg::Interrupt);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: second,
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: item,
+                approved: false,
+            })
+        }]
+    );
+    // A stale clearing under the wrong root must be ignored.
+    harness.send(scoped(
+        uuid::Uuid::new_v4(),
+        second,
+        AgentEvent::ApprovalBatch(None),
+    ));
+    assert!(harness.model.approval_active());
+    harness.approval(second, None);
+    assert_eq!(harness.focus(), Some(Id::Stream));
+}
+
+#[test]
+fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let child = uuid::Uuid::new_v4();
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    harness.approval(
+        child,
+        Some(ApprovalBatch {
+            calls: vec![
+                ApprovalCall {
+                    tool_item_id: first,
+                    name: "shell".into(),
+                    request: crate::tool::ToolApproval {
+                        title: "first".into(),
+                        details: serde_json::json!({}),
+                    },
+                    decision: ApprovalDecision::Awaiting,
+                },
+                ApprovalCall {
+                    tool_item_id: second,
+                    name: "shell".into(),
+                    request: crate::tool::ToolApproval {
+                        title: "second".into(),
+                        details: serde_json::json!({}),
+                    },
+                    decision: ApprovalDecision::Awaiting,
+                },
+            ],
+        }),
+    );
+    let displaying_child = harness.frame();
+    assert!(
+        displaying_child.contains(&child.to_string()),
+        "{displaying_child}"
+    );
+
+    // Ctrl-C and Esc both dispatch UiMsg::Interrupt (approval.rs).
+    harness.send(UiMsg::Interrupt);
+
+    let commands = harness.commands();
+    assert_eq!(
+        commands.len(),
+        2,
+        "no Cancel or extra command sent: {commands:?}"
+    );
+    let mut denied = [false; 2];
+    for command in commands {
+        match command {
+            Command::SessionCommand {
+                session_id,
+                command,
+            } => {
+                assert_eq!(
+                    session_id, child,
+                    "denial must target the child, not cancel it"
+                );
+                match *command {
+                    Command::ToolApproval {
+                        tool_item_id,
+                        approved,
+                    } => {
+                        assert!(!approved);
+                        if tool_item_id == first {
+                            denied[0] = true;
+                        } else if tool_item_id == second {
+                            denied[1] = true;
+                        } else {
+                            panic!("unexpected tool_item_id");
+                        }
+                    }
+                    other => panic!("expected a denial, got {other:?}"),
+                }
+            }
+            other => panic!("expected a scoped denial, got {other:?}"),
+        }
+    }
+    assert_eq!(denied, [true, true]);
+    // The child was never stopped: its batch (still Awaiting locally, pending
+    // the agent's echo) remains active, not cleared as it would be on Cancel.
+    assert!(harness.model.approval_active());
+    let still_displaying_child = harness.frame();
+    assert!(
+        still_displaying_child.contains(&child.to_string()),
+        "{still_displaying_child}"
+    );
+}
+
+#[test]
+fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting() {
+    let mut harness = UiHarness::new();
+    let root_id = harness.root(Session::default());
+    let child = uuid::Uuid::new_v4();
+    let child_item = uuid::Uuid::new_v4();
+    let root_item = uuid::Uuid::new_v4();
+    harness.approval(
+        child,
+        Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: child_item,
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "child call".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        }),
+    );
+    let displaying_child = harness.frame();
+    assert!(
+        displaying_child.contains(&child.to_string()),
+        "{displaying_child}"
+    );
+
+    // The root's own batch arrives, unscoped, while the child's is displayed.
+    harness.approval(
+        root_id,
+        Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: root_item,
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "root call".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        }),
+    );
+
+    // The child's batch must still be the one displayed and targeted: the
+    // root's arrival must not silently retarget decisions to the child, nor
+    // overwrite the display while still routing to the child's session.
+    let still_displaying_child = harness.frame();
+    assert!(
+        still_displaying_child.contains(&child.to_string()),
+        "{still_displaying_child}"
+    );
+    assert_eq!(harness.model.approval_calls()[0].tool_item_id, child_item);
+
+    harness.send(UiMsg::ApprovalDecide(0, true));
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: child,
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: child_item,
+                approved: true,
+            })
+        }]
+    );
+
+    // Once the child's batch clears, the root's queued batch becomes current.
+    harness.approval(child, None);
+    let displaying_root = harness.frame();
+    assert!(
+        displaying_root.contains(&root_id.to_string()),
+        "{displaying_root}"
+    );
+    assert_eq!(harness.model.approval_calls()[0].tool_item_id, root_item);
+}
+
+#[test]
+fn validation_app_mounts_initial_components() {
+    let app = Model::<RealmTerminal>::validation_app().unwrap();
+
+    assert!(app.mounted(&Id::Activity));
+    assert!(app.mounted(&Id::Composer));
+    assert!(app.mounted(&Id::Stream));
+    assert!(app.mounted(&Id::Status));
+    assert!(app.mounted(&Id::GlobalEvents));
+    assert_eq!(app.focus(), Some(&Id::Composer));
+}
+
+#[test]
+fn runtime_polling_processes_one_event_at_a_time() {
+    assert!(matches!(
+        Model::<RealmTerminal>::poll_strategy(),
+        PollStrategy::Once(_)
+    ));
+}
+
+#[test]
+fn run_restores_terminal_when_initial_view_fails() {
+    let terminal = FakeTerminal {
+        fail_draw: true,
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    let result = model.run();
+
+    assert!(result.is_err());
+    assert!(model.terminal.as_ref().unwrap().restored);
+}
+
+#[test]
+fn startup_banner_is_inserted_once_before_first_view() {
+    let terminal = FakeTerminal {
+        last_height: 24,
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.insert_startup_banner_once();
+    model.insert_startup_banner_once();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.inserted.len(), 1);
+    let inserted = line_texts(&terminal.inserted[0]);
+    assert_eq!(inserted[0], "");
+    assert!(inserted[1].contains("version: 0.1.0"));
+    assert!(inserted[2].contains("provider: openai_oauth"));
+    assert!(inserted[4].contains("cwd: ."));
+    assert!(inserted[5].contains("theme: default"));
+    assert_eq!(inserted.last().cloned(), Some(String::new()));
+}
+
+#[test]
+fn current_theme_name_tracks_configured_theme() {
+    let model = Model::<RealmTerminal>::new_test(ModelOpts {
+        command_sink: None,
+        agent_events: None,
+        terminal: None,
+        theme: crate::ui::theme::dracula_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            current_theme: "dracula".to_string(),
+            ..StartupSelectionMetadata::default()
+        },
+    })
+    .unwrap();
+
+    assert_eq!(model.current_theme_name(), "dracula");
+}
+
+#[test]
+fn apply_theme_updates_current_theme_name() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.apply_theme("solarized");
+
+    assert_eq!(model.current_theme_name(), "solarized");
+}
+
+#[test]
+fn update_handles_tick_redraw_and_quit() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.redraw = false;
+    model.update(crate::ui::realm::types::UiMsg::Tick);
+    assert!(model.redraw);
+
+    model.redraw = false;
+    model.update(crate::ui::realm::types::UiMsg::Redraw);
+    assert!(model.redraw);
+
+    model.update(crate::ui::realm::types::UiMsg::Quit);
+    assert!(model.quit);
+}
+
+#[test]
+fn status_changes_on_submit_snapshot_interrupt_and_error() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    assert_eq!(activity_text(&model), "⠋ working...");
+    assert_eq!(status_text(&model), "");
+
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("done", TurnStatus::Finalized));
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    assert_eq!(status_text(&model), "");
+
+    model.turn = TurnSummary::Streaming;
+    model.update(UiMsg::Interrupt);
+    assert_eq!(activity_text(&model), "");
+    assert_eq!(status_text(&model), "interrupted");
+
+    model.update(UiMsg::Agent(AgentEvent::Error(
+        crate::agent::protocol::AgentError::Other("boom".to_string()),
+    )));
+    assert_eq!(status_text(&model), "error: boom");
+}
+
+#[test]
+fn activity_text_spins_while_streaming() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    let first = activity_text(&model);
+
+    model.update(UiMsg::Tick);
+    let second = activity_text(&model);
+
+    assert_eq!(first, "⠋ working...");
+    assert_eq!(second, "⠙ working...");
+    assert_eq!(status_text(&model), "");
+}
+
+#[test]
+fn model_dispatches_existing_agent_command_protocol() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.send_agent_command(Command::Enqueue {
+        submission_id: uuid::Uuid::nil(),
+        message: UserMessage::new("hello"),
+    });
+    model.send_agent_command(Command::Cancel);
+
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::Enqueue {
+            submission_id: uuid::Uuid::nil(),
+            message: UserMessage::new("hello"),
+        }
+    );
+    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+}
+
+#[test]
+fn drain_agent_events_updates_model_from_session_snapshot() {
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("", TurnStatus::Streaming));
+    tx.try_send(AgentEvent::SessionSnapshot(session.clone()))
+        .unwrap();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_agent_events(AgentEventSource::new(rx)),
+    )
+    .unwrap();
+    model.redraw = false;
+
+    let drained = model.drain_agent_events();
+
+    assert_eq!(drained, 1);
+    assert_eq!(model.projection.live_text.as_str(), "");
+    assert_eq!(model.turn, TurnSummary::Streaming);
+    assert_eq!(activity_text(&model), "⠋ working...");
+    assert_eq!(status_text(&model), "");
+    assert!(model.redraw);
+}
+
+#[test]
+fn disconnect_after_submission_failure_keeps_draft_available() {
+    let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = tokio::sync::mpsc::channel(4);
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(command_tx)
+            .with_agent_events(AgentEventSource::new(event_rx)),
+    )
+    .unwrap();
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("keep me".into()));
+    model.update(UiMsg::SubmitComposer("keep me".into()));
+    let Command::Enqueue { submission_id, .. } = command_rx.try_recv().unwrap() else {
+        panic!("enqueue");
+    };
+    event_tx
+        .try_send(AgentEvent::SubmissionFailed {
+            submission_id,
+            error: crate::agent::protocol::AgentError::Other("disk full".into()),
+        })
+        .unwrap();
+    drop(event_tx);
+    drop(command_rx);
+    model.drain_agent_events();
+    assert!(!model.quit);
+    assert_eq!(model.composer_text(), "keep me");
+    assert_eq!(status_text(&model), "error: disk full");
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("!".into()));
+    assert_eq!(model.composer_text(), "keep me!");
+    model.update(UiMsg::Interrupt);
+    assert_eq!(model.composer_text(), "");
+}
+
+#[test]
+fn drain_agent_events_quits_when_agent_channel_disconnects() {
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    drop(tx);
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_agent_events(AgentEventSource::new(rx)),
+    )
+    .unwrap();
+
+    let drained = model.drain_agent_events();
+
+    assert_eq!(drained, 0);
+    assert!(model.quit);
+}
+
+fn user_turn(text: &str) -> Turn {
+    Turn::User(UserTurn::for_test(
+        uuid::Uuid::new_v4(),
+        timestamp(),
+        &[text],
+        UserTurnStatus::Done,
+    ))
+}
+
+fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
+    assistant_turn_with_items(status, vec![Item::Response(ResponseItem::for_test(text))])
+}
+
+fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {
+    Turn::Assistant(AssistantTurn::for_test(status, timestamp(), items))
+}
+
+fn assistant_turn_with_thinking(thinking: &str, response: &str, status: TurnStatus) -> Turn {
+    assistant_turn_with_items(
+        status,
+        vec![
+            Item::Reasoning(ReasoningItem::new(thinking, ReasoningItemStatus::Running)),
+            Item::Response(ResponseItem::for_test(response)),
+        ],
+    )
+}
+
+fn timestamp() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+}
+
+fn todo_session(count: usize) -> Session {
+    use crate::agent::todo::{TodoItem, TodoStatus};
+    Session::with_todos_for_test(
+        (0..count)
+            .map(|index| TodoItem {
+                content: format!("Task {index:02}: {}", "description ".repeat(10)),
+                status: if index == 0 {
+                    TodoStatus::InProgress
+                } else {
+                    TodoStatus::Todo
+                },
+            })
+            .collect(),
+    )
+}
+
+fn todo_model() -> Model<FakeTerminal> {
+    Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            width: 40,
+            screen_height: Some(16),
+            ..Default::default()
+        }),
+    )
+    .unwrap()
+}
+
+#[test]
+fn todo_identical_replacement_resets_scroll_once() {
+    let mut model = todo_model();
+    let mut session = todo_session(20);
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.update(UiMsg::ToggleTodos);
+    let top_of_full = rendered_todos(&mut model);
+    model.update(UiMsg::PageTodos(true));
+    let scrolled = rendered_todos(&mut model);
+    assert_ne!(
+        scrolled, top_of_full,
+        "PageDown must move away from the top"
+    );
+
+    session.start_assistant_turn().unwrap();
+    let snapshot = serde_json::json!({"todos": session.todos()});
+    let id = session
+        .append_provider_tool_call("p", "c", "todo", snapshot.to_string())
+        .unwrap();
+    session
+        .prepare_provider_tool(
+            id,
+            crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+        )
+        .unwrap();
+    session.start_provider_tool_item(id).unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    assert_eq!(
+        rendered_todos(&mut model),
+        scrolled,
+        "a snapshot while the todo tool is still running must not reset scroll"
+    );
+
+    session
+        .settle_provider_tool(
+            id,
+            crate::tool::ToolResult::from_execution(
+                Ok(crate::tool::ToolOutput {
+                    text: "Checklist updated.".into(),
+                    data: Some(Box::new(snapshot)),
+                    ..Default::default()
+                }),
+                true,
+            ),
+        )
+        .unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    assert_eq!(
+        rendered_todos(&mut model),
+        top_of_full,
+        "settling the (even identical) todo replacement must reset scroll once, while staying expanded"
+    );
+
+    model.update(UiMsg::PageTodos(true));
+    let scrolled_again = rendered_todos(&mut model);
+    session.append_response_text("continuation");
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    assert_eq!(
+        rendered_todos(&mut model),
+        scrolled_again,
+        "an ordinary continuation update must not reset scroll"
+    );
+}
+
+#[test]
+fn todo_keys_keep_composer_focus_draft_and_cursor() {
+    use tuirealm::event::{Key, KeyModifiers};
+    let mut model = todo_model();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(20))));
+    type_text(&mut model, "abc");
+    send_key(&mut model, Key::Left);
+    send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+    let top_of_full_view = frame_text(&mut model);
+    assert!(
+        !top_of_full_view.contains("hidden"),
+        "Ctrl-T must expand the todo view past its compact \"N hidden\" summary:\n{top_of_full_view}"
+    );
+    send_key(&mut model, Key::PageDown);
+    let scrolled = frame_text(&mut model);
+    assert_ne!(
+        scrolled, top_of_full_view,
+        "PageDown must scroll the todo view"
+    );
+    assert_eq!(model.composer_text(), "abc");
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+    send_key(&mut model, Key::PageUp);
+    assert_eq!(
+        frame_text(&mut model),
+        top_of_full_view,
+        "PageUp must return to the top of the todo view"
+    );
+    type_text(&mut model, "X");
+    paste_text(&mut model, "Y");
+    assert_eq!(model.composer_text(), "abXYc");
+    send_key(&mut model, Key::Esc);
+    assert!(
+        !frame_text(&mut model).contains("hidden"),
+        "Esc retains Composer behavior and leaves the todo view expanded"
+    );
+    send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+    assert!(frame_text(&mut model).contains("hidden"));
+    assert_eq!(model.composer_text(), "");
+}
+
+#[test]
+fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
+    let mut model = todo_model();
+    let mut session = todo_session(20);
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.update(UiMsg::ToggleTodos);
+    let top_of_full = rendered_todos(&mut model);
+    model.update(UiMsg::PageTodos(true));
+    let scrolled = rendered_todos(&mut model);
+    assert_ne!(
+        scrolled, top_of_full,
+        "PageDown must move away from the top"
+    );
+
+    session.start_assistant_turn().unwrap();
+    session.append_response_text("streaming");
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    assert_eq!(
+        rendered_todos(&mut model),
+        scrolled,
+        "a streaming update with unchanged todos must not reset scroll"
+    );
+
+    session.todos_mut_for_test()[1].content = "replacement".into();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    assert_eq!(
+        rendered_todos(&mut model),
+        top_of_full,
+        "a todos replacement must reset scroll while staying expanded"
+    );
+
+    // An incoming approval interrupts and force-collapses the todo view. It
+    // takes over the whole frame while active (see `rendered_todos`'s doc
+    // comment), but nothing resets the view when the approval ends, so the
+    // collapsed state is observable right after clearing it.
+    let approval_batch = || {
+        UiMsg::Agent(AgentEvent::ApprovalBatch(Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "Run command".into(),
+                    details: serde_json::json!({"command":"pwd"}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        })))
+    };
+    model.update(approval_batch());
+    assert_eq!(model.app.focus(), Some(&Id::Approval));
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+    assert!(
+        !rendered_todos(&mut model)[0].contains("Full"),
+        "an incoming approval must force-collapse the todo view"
+    );
+
+    // Compact now: a toggle sent during an approval must be ignored.
+    model.update(approval_batch());
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+    assert!(
+        !rendered_todos(&mut model)[0].contains("Full"),
+        "ToggleTodos must be ignored while approval is active"
+    );
+
+    model.update(UiMsg::ToggleTodos);
+    session.todos_mut_for_test().clear();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    assert!(
+        rendered_todos(&mut model).is_empty(),
+        "clearing the todos must collapse and hide the view"
+    );
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(1))));
+    let fresh_session = rendered_todos(&mut model);
+    assert!(
+        !fresh_session.is_empty() && !fresh_session[0].contains("Full"),
+        "a new session must start with the todo view compact:\n{fresh_session:?}"
+    );
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(2))));
+    let another_new_session = rendered_todos(&mut model);
+    assert!(
+        !another_new_session.is_empty() && !another_new_session[0].contains("Full"),
+        "another new session must reset the todo view to compact:\n{another_new_session:?}"
+    );
+}
+
+#[test]
+fn todo_picker_precedence_and_resize_preserve_usable_layout() {
+    use tuirealm::event::{Key, KeyModifiers};
+    let mut model = todo_model();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(todo_session(20))));
+    let compact = rendered_todos(&mut model);
+    assert!(!compact[0].contains("Full"), "{compact:?}");
+
+    model.update(UiMsg::OpenPicker(PickerKind::Help));
+    send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+    assert_eq!(
+        rendered_todos(&mut model),
+        compact,
+        "Ctrl-T must be ignored while a picker is open"
+    );
+
+    send_key(&mut model, Key::Esc);
+    send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+    let top_of_full = rendered_todos(&mut model);
+    assert!(top_of_full[0].contains("Full"), "{top_of_full:?}");
+    for _ in 0..100 {
+        send_key(&mut model, Key::PageDown);
+    }
+    assert_ne!(
+        rendered_todos(&mut model),
+        top_of_full,
+        "100 PageDowns must scroll away from the top"
+    );
+
+    model.terminal.as_mut().unwrap().width = 120;
+    model.terminal.as_mut().unwrap().screen_height = Some(100);
+    let after_resize = rendered_todos(&mut model);
+    // A deterministic "scroll 0, full" baseline at the *current* (post-resize)
+    // width: comparing directly against `top_of_full` (rendered at the old,
+    // narrower width) would fail on wrapping differences alone, regardless of
+    // whether resize actually clamped scroll back to the top.
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::ToggleTodos);
+    assert_eq!(
+        after_resize,
+        rendered_todos(&mut model),
+        "a much taller viewport must clamp scroll back to the top on its own"
+    );
+    paste_text(&mut model, "first\nsecond\nthird");
+    for height in 1..18 {
+        model.terminal.as_mut().unwrap().screen_height = Some(height);
+        model.view().unwrap();
+        assert!(model.terminal.as_ref().unwrap().last_height <= height);
+        assert_eq!(model.composer_text(), "first\nsecond\nthird");
+        let metrics = model.todo_layout_metrics(120, height, 100);
+        let areas = Model::<FakeTerminal>::layout_areas(
+            ratatui::layout::Rect::new(0, 0, 120, height),
+            metrics,
+        );
+        assert!(areas.todos.bottom() <= areas.composer.y);
+        assert!(areas.composer.bottom() <= areas.status.y);
+        if height >= 8 {
+            assert!(areas.stream.height >= MIN_STREAM_HEIGHT);
+            assert!(areas.composer.height >= MIN_COMPOSER_HEIGHT);
+            assert!(areas.status.height >= STATUS_HEIGHT);
+        }
+    }
+}
+
+#[test]
+fn todo_full_paging_reaches_last_description_and_focus_view_is_compact() {
+    use tuirealm::event::{Key, KeyModifiers};
+    let mut model = todo_model();
+    let session = todo_session(20);
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    let compact = frame_text(&mut model);
+    assert!(compact.contains("15 hidden"));
+    assert!(!compact.contains("Task 05"));
+    send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
+    let mut seen_last = false;
+    let mut frame = frame_text(&mut model);
+    // Page down until the rendered frame stops changing (the view has
+    // bottomed out), rather than reading the private scroll field: an
+    // unchanged frame after PageDown is exactly what "can't scroll further"
+    // looks like from outside the component.
+    for _ in 0..100 {
+        seen_last |= frame.contains("Task 19");
+        send_key(&mut model, Key::PageDown);
+        let next = frame_text(&mut model);
+        if next == frame {
+            break;
+        }
+        frame = next;
+    }
+    assert!(seen_last);
+}
+
+#[test]
+fn streaming_snapshot_updates_live_projection_without_committed_history() {
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn("hello"));
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("partial", TurnStatus::Streaming));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+    assert_eq!(model.projection.committed_line_count, 1);
+    assert_eq!(
+        normalize_rendered_text(model.projection.live_text.as_str()),
+        "\n⏺ partial"
+    );
+    assert_eq!(
+        normalize_rendered_text(
+            &model
+                .app
+                .state(&Id::Stream)
+                .unwrap()
+                .unwrap_single()
+                .unwrap_string()
+        ),
+        "\n⏺ partial"
+    );
+}
+
+#[test]
+fn streaming_snapshot_renders_thinking_items_in_live_projection() {
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn_with_thinking(
+            "I think",
+            "answer",
+            TurnStatus::Streaming,
+        ));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.apply_session_snapshot(session);
+
+    assert_eq!(
+        model.projection.live_text.as_str(),
+        "⠋ Thought: I think\n\n⏺ answer"
+    );
+    assert_eq!(
+        model.app.state(&Id::Stream).unwrap().unwrap_single(),
+        tuirealm::state::StateValue::String("⠋ Thought: I think\n\n⏺ answer".to_string())
+    );
+}
+
+#[test]
+fn streaming_snapshot_sanitizes_live_projection() {
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(assistant_turn(
+        "safe\u{1b}[31munsafe",
+        TurnStatus::Streaming,
+    ));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+    assert_eq!(
+        normalize_rendered_text(model.projection.live_text.as_str()),
+        "⏺ safeunsafe"
+    );
+}
+
+#[test]
+fn finalized_assistant_snapshot_without_terminal_commits_stable_projection() {
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn("hello"));
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("hi\nthere", TurnStatus::Finalized));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+    assert_eq!(model.projection.committed_line_count, 4);
+    assert_eq!(model.projection.live_text.as_str(), "");
+}
+
+#[test]
+fn finalized_snapshot_commits_history_through_terminal() {
+    let terminal = FakeTerminal::default();
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("hi\nthere", TurnStatus::Finalized));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.inserted.len(), 1);
+    assert_eq!(terminal.inserted[0].len(), 2);
+    assert_eq!(model.projection.committed_line_count, 2);
+}
+
+#[test]
+fn new_session_snapshot_resets_stale_committed_cursor_state() {
+    let mut old_session = Session::default();
+    old_session
+        .turns_mut_for_test()
+        .push(assistant_turn("old", TurnStatus::Finalized));
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("fresh", TurnStatus::Finalized));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.apply_session_snapshot(old_session);
+    model.projection.committed_line_count = 5;
+    model.projection.live_text = SafeText::from_raw("stale");
+
+    model.apply_session_snapshot(session);
+
+    assert_eq!(model.projection.committed_line_count, 1);
+    assert_eq!(model.projection.live_text.as_str(), "");
+}
+
+#[test]
+fn empty_new_session_clears_previous_stream_content() {
+    let mut old_session = Session::default();
+    old_session
+        .turns_mut_for_test()
+        .push(assistant_turn("old", TurnStatus::Finalized));
+    let new_session = Session::default();
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.apply_session_snapshot(old_session);
+    model.apply_session_snapshot(new_session);
+
+    assert_eq!(model.projection.committed_line_count, 0);
+    assert_eq!(model.projection.live_text.as_str(), "");
+}
+
+#[test]
+fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
+    let terminal = FakeTerminal {
+        screen_height: Some(12),
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn("ok"));
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("Ready when you are.", TurnStatus::Finalized));
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.view().unwrap();
+    let minimum = model.terminal.as_ref().unwrap().last_height;
+    let committed = model.projection.committed_line_count;
+    let id = session
+        .create_pending_user_turn(UserMessage::new("k"))
+        .unwrap();
+    session.mark_user_turn_ready(id).unwrap();
+    session.select_ready_user_turns();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.view().unwrap();
+    let terminal = model.terminal.as_ref().unwrap();
+    assert!(terminal.last_height > minimum);
+    assert!(
+        terminal
+            .buffer
+            .as_ref()
+            .unwrap()
+            .content()
+            .chunks(80)
+            .any(|row| row
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .contains("> k"))
+    );
+    assert_eq!(model.projection.committed_line_count, committed);
+
+    let Turn::User(user) = session.turns_mut_for_test().last_mut().unwrap() else {
+        unreachable!()
+    };
+    user.items_mut_for_test()[0].set_text_for_test(
+        (0..20)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.view().unwrap();
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.last_height, 12);
+    assert!(
+        terminal
+            .buffer
+            .as_ref()
+            .unwrap()
+            .content()
+            .chunks(80)
+            .any(|row| row
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .contains("> line 19"))
+    );
+    assert_eq!(model.projection.committed_line_count, committed);
+
+    session.mark_submitting_user_turns_done(&[id]).unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.view().unwrap();
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.last_height, minimum);
+    let history: Vec<_> = terminal
+        .inserted
+        .iter()
+        .flatten()
+        .map(ToString::to_string)
+        .collect();
+    for n in 0..20 {
+        assert_eq!(
+            history
+                .iter()
+                .filter(|line| line.trim() == format!("> line {n}"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
+    let terminal = FakeTerminal {
+        screen_height: Some(24),
+        width: 40,
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn("ok"));
+    let id = session
+        .create_pending_user_turn(UserMessage::new(
+            "a long message that must wrap across several rows in a narrow terminal\nlast",
+        ))
+        .unwrap();
+    session.start_user_turn_materialization(id).unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.view().unwrap();
+    let wide_height = model.terminal.as_ref().unwrap().last_height;
+    model.terminal.as_mut().unwrap().width = 20;
+    model.view().unwrap();
+    assert!(model.terminal.as_ref().unwrap().last_height > wide_height);
+    assert!(model.projection.live_text.as_str().contains("> last"));
+
+    model.terminal.as_mut().unwrap().screen_height = Some(12);
+    model.composer_changed(3);
+    model.open_picker(PickerKind::Help);
+    model.view().unwrap();
+    assert_eq!(model.terminal.as_ref().unwrap().last_height, 12);
+    assert!(model.projection.live_text.as_str().contains("> last"));
+    assert!(activity_text(&model).contains("Reading files"));
+    assert_eq!(model.projection.committed_line_count, 1);
+
+    model.close_picker();
+    model.composer_changed(1);
+    session.reject_user_turn(id).unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.view().unwrap();
+    assert!(model.terminal.as_ref().unwrap().last_height < 12);
+    assert!(model.projection.live_text.as_str().is_empty());
+    assert_eq!(model.projection.committed_line_count, 1);
+    let history: Vec<_> = model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .inserted
+        .iter()
+        .flatten()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].trim(), "> ok");
+}
+
+#[test]
+fn finalized_snapshot_does_not_advance_commit_when_terminal_insert_fails() {
+    let terminal = FakeTerminal {
+        fail_insert: true,
+        screen_height: Some(12),
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("hi", TurnStatus::Finalized));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.apply_session_snapshot(session);
+
+    assert_eq!(model.projection.committed_line_count, 0);
+    assert_eq!(
+        normalize_rendered_text(model.projection.live_text.as_str()),
+        "⏺ hi"
+    );
+    model.view().unwrap();
+    assert_eq!(model.projection.committed_line_count, 0);
+    model.terminal.as_mut().unwrap().fail_insert = false;
+    model.view().unwrap();
+    model.view().unwrap();
+    assert_eq!(model.terminal.as_ref().unwrap().inserted.len(), 1);
+    assert_eq!(model.projection.committed_line_count, 1);
+}
+
+#[test]
+fn snapshot_handling_uses_terminal_width_for_stream_lines() {
+    let terminal = FakeTerminal {
+        width: 10,
+        last_height: 24,
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn("hello"));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.apply_session_snapshot(session);
+
+    assert_eq!(model.projection.live_text.as_str(), "");
+    assert_eq!(
+        model.app.state(&Id::Stream).unwrap().unwrap_single(),
+        tuirealm::state::StateValue::String(String::new())
+    );
+}
+
+#[test]
+fn streaming_text_tick_updates_activity_without_replanning_projection() {
+    let terminal = FakeTerminal {
+        width: 80,
+        last_height: 24,
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("partial", TurnStatus::Streaming));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    let live_text_before = model.projection.live_text.clone();
+    let committed_before = model.projection.committed_line_count;
+
+    model.tick();
+
+    assert_eq!(activity_text(&model), "⠙ working...");
+    assert_eq!(model.projection.live_text, live_text_before);
+    assert_eq!(model.projection.committed_line_count, committed_before);
+}
+
+#[test]
+fn running_thinking_tick_replans_projection_on_throttled_spinner_tick() {
+    let terminal = FakeTerminal {
+        width: 80,
+        last_height: 24,
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Streaming,
+        vec![Item::Reasoning(ReasoningItem::new(
+            "checking files",
+            ReasoningItemStatus::Running,
+        ))],
+    ));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    let live_text_before = model.projection.live_text.clone();
+
+    model.tick();
+
+    assert_eq!(model.projection.live_text, live_text_before);
+
+    model.tick();
+
+    assert_ne!(model.projection.live_text, live_text_before);
+    assert!(
+        model
+            .projection
+            .live_text
+            .as_str()
+            .contains("checking files")
+    );
+}
+
+#[test]
+fn flush_stable_uncommitted_lines_use_same_projection_params_as_live_render() {
+    let theme = crate::ui::theme::dracula_theme();
+    let terminal = FakeTerminal {
+        width: 10,
+        last_height: 24,
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn("hello"));
+    let mut model =
+        Model::new_test(ModelOpts::test(theme.clone()).with_terminal(terminal)).unwrap();
+
+    model.apply_session_snapshot(session);
+    model.restore_terminal().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.inserted.len(), 1);
+    assert_eq!(line_texts(&terminal.inserted[0]), ["> hello   "]);
+    assert_eq!(terminal.inserted[0][0].style, theme.user_block);
+    assert_eq!(
+        first_span_style(&terminal.inserted[0][0]),
+        theme.user_block_text
+    );
+}
+
+#[test]
+fn representative_session_history_matches_previously_streamed_stable_lines() {
+    let theme = crate::ui::theme::dracula_theme();
+    let terminal = FakeTerminal {
+        width: 60,
+        last_height: 24,
+        fail_insert: true,
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn(
+        "Fix the failing auth tests and explain what changed.",
+    ));
+    session.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Finalized,
+        vec![
+            Item::Reasoning(ReasoningItem::new(
+                "inspect session guards\ncheck middleware\ntrace optional auth\nreview route wiring\ncompare test expectations\nconfirm failure mode\nplan fix",
+                ReasoningItemStatus::Completed,
+            )),
+            Item::Tool(ToolItem::fixture(
+                "bash",
+                "pnpm test auth",
+                ToolItemStatus::Failed,
+                Some(crate::agent::types::fixture_tool_result(
+                    ToolItemStatus::Failed,
+                    "FAIL tests/auth/session.test.ts\nExpected status 200\nReceived 401\nroute rejects early\noptional auth skipped\nstack trace line".to_string(),
+                )),
+            )),
+            Item::Tool(ToolItem::fixture(
+                "apply_patch",
+                "session guard",
+                ToolItemStatus::Completed,
+                Some(crate::agent::types::fixture_tool_result(
+                    ToolItemStatus::Completed,
+                    "- reject before optional auth\n+ allow optional auth routes\n context line".to_string(),
+                )),
+            )),
+            Item::Response(ResponseItem::for_test("Fixed. Optional-session routes no longer reject requests before checking auth.")),
+        ],
+    ));
+    let mut model =
+        Model::new_test(ModelOpts::test(theme.clone()).with_terminal(terminal)).unwrap();
+
+    model.apply_session_snapshot(session.clone());
+    let streamed_stable_lines =
+        line_texts(&render_session_lines_with_style(&session, &theme, 60).lines);
+
+    model.terminal.as_mut().unwrap().fail_insert = false;
+    model.restore_terminal().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.inserted.len(), 1);
+    assert_eq!(line_texts(&terminal.inserted[0]), streamed_stable_lines);
+}
+
+#[test]
+fn composer_changed_replans_latest_session_without_new_snapshot() {
+    let terminal = FakeTerminal {
+        last_height: 8,
+        fail_insert: true,
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(assistant_turn(
+        "one\ntwo\nthree\nfour\nfive",
+        TurnStatus::Finalized,
+    ));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.apply_session_snapshot(session);
+    assert_eq!(model.projection.committed_line_count, 0);
+
+    model.terminal.as_mut().unwrap().fail_insert = false;
+
+    model.update(UiMsg::ComposerChanged(4));
+
+    assert_eq!(model.projection.committed_line_count, 5);
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.inserted.len(), 1);
+    assert_eq!(terminal.inserted[0].len(), 5);
+}
+
+#[test]
+fn composer_changed_does_not_commit_streaming_partial_tail() {
+    let terminal = FakeTerminal {
+        last_height: 5,
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("stable\npartial", TurnStatus::Streaming));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.apply_session_snapshot(session);
+    model.update(UiMsg::ComposerChanged(3));
+
+    assert_eq!(model.projection.committed_line_count, 1);
+    assert_eq!(
+        normalize_rendered_text(model.projection.live_text.as_str()),
+        "  partial"
+    );
+}
+
+#[test]
+fn restore_flushes_stable_uncommitted_lines() {
+    let terminal = FakeTerminal {
+        fail_insert: true,
+        last_height: 8,
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("one\ntwo", TurnStatus::Finalized));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.apply_session_snapshot(session);
+    model.terminal.as_mut().unwrap().fail_insert = false;
+
+    model.restore_terminal().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.inserted.len(), 1);
+    assert_eq!(terminal.inserted[0].len(), 2);
+    assert!(terminal.restored);
+}
+
+#[test]
+fn restore_does_not_flush_unstable_streaming_partial() {
+    let terminal = FakeTerminal {
+        fail_insert: true,
+        last_height: 8,
+        ..FakeTerminal::default()
+    };
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("stable\npartial", TurnStatus::Streaming));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.apply_session_snapshot(session);
+    model.terminal.as_mut().unwrap().fail_insert = false;
+
+    model.restore_terminal().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.inserted.len(), 1);
+    assert_eq!(terminal.inserted[0].len(), 1);
+    assert_eq!(
+        terminal.inserted[0]
+            .iter()
+            .map(|line| line.to_string().trim_end().to_string())
+            .collect::<Vec<_>>(),
+        vec!["⏺ stable".to_string()]
+    );
+}
+
+#[test]
+fn interrupted_session_snapshot_sets_interrupted_status() {
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("partial", TurnStatus::Interrupted));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert_eq!(status_text(&model), "interrupted");
+}
+
+#[test]
+fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
+    let mut session = Session::default();
+    session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
+
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+    assert_eq!(model.turn, TurnSummary::Streaming);
+    assert_eq!(activity_text(&model), "⠋ working...");
+    assert_eq!(status_text(&model), "");
+}
+
+#[test]
+fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
+    let mut session = Session::default();
+    let turn_id = session
+        .create_pending_user_turn(UserMessage::new("hello"))
+        .unwrap();
+    session.mark_user_turn_ready(turn_id).unwrap();
+    session.select_ready_user_turns();
+
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+    assert_eq!(model.turn, TurnSummary::Streaming);
+    assert_eq!(activity_text(&model), "⠋ working...");
+    assert_eq!(status_text(&model), "");
+}
+
+#[test]
+fn awaiting_tool_response_snapshot_sets_active_waiting_status() {
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(assistant_turn(
+        "assistant asks",
+        TurnStatus::AwaitingToolResponse,
+    ));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+
+    assert_eq!(model.turn, TurnSummary::AwaitingToolResponse);
+    assert_eq!(activity_text(&model), "awaiting tool response");
+    assert_eq!(status_text(&model), "");
+}
+
+#[test]
+fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("submitted".into()));
+    model.update(UiMsg::SubmitComposer("submitted".into()));
+    let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+        panic!("enqueue");
+    };
+    let session_id = uuid::Uuid::new_v4();
+    let turn_id = uuid::Uuid::new_v4();
+    let event = AgentEvent::UserTurnsRestored {
+        session_id,
+        turns: vec![RestoredUserTurn {
+            turn_id,
+            items: vec!["first".into(), "second".into()],
+        }],
+        failures: vec![],
+    };
+    model.update(UiMsg::Agent(event.clone()));
+    // The Composer is global: delayed delivery still belongs to its original session.
+    model.update(UiMsg::Agent(
+        AgentEvent::SessionSnapshot(Session::default()),
+    ));
+    assert_eq!(model.composer_text(), "submitted");
+    assert!(rx.try_recv().is_err());
+    model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+        submission_id,
+    }));
+    assert_eq!(model.composer_text(), "first\n\nsecond");
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::AcknowledgeRestoration {
+            session_id,
+            turn_ids: vec![turn_id]
+        }
+    );
+    model.update(UiMsg::Agent(event));
+    assert_eq!(model.composer_text(), "first\n\nsecond");
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::AcknowledgeRestoration {
+            session_id,
+            turn_ids: vec![turn_id]
+        }
+    );
+}
+
+#[test]
+fn failed_submission_preserves_draft_before_buffered_restoration() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("new draft".into()));
+    model.update(UiMsg::SubmitComposer("new draft".into()));
+    let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+        panic!("enqueue");
+    };
+    model.update(UiMsg::Agent(AgentEvent::UserTurnsRestored {
+        session_id: uuid::Uuid::new_v4(),
+        turns: vec![RestoredUserTurn {
+            turn_id: uuid::Uuid::new_v4(),
+            items: vec!["old".into()],
+        }],
+        failures: vec![],
+    }));
+    model.update(UiMsg::Agent(AgentEvent::SubmissionFailed {
+        submission_id,
+        error: crate::agent::protocol::AgentError::Other("disk full".into()),
+    }));
+    assert_eq!(model.composer_text(), "old\n\nnew draft");
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("!".into()));
+    assert_eq!(model.composer_text(), "old\n\nnew draft!");
+}
+
+#[test]
+fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    let mut session = Session::default();
+    session
+        .create_pending_user_turn(UserMessage::new("@file"))
+        .unwrap();
+    let Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
+        panic!("user");
+    };
+    user.set_status_for_test(UserTurnStatus::Materializing);
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.update(UiMsg::Agent(AgentEvent::Error(
+        crate::agent::protocol::AgentError::Other("provider".into()),
+    )));
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("newer".into()));
+    assert_eq!(model.activity_text(), "Reading files...");
+    assert!(model.activity_visible());
+    model.update(UiMsg::Interrupt);
+    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(model.composer_text(), "newer");
+}
+
+#[test]
+fn submission_waits_for_matching_acceptance() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("hello".into()));
+    model.update(UiMsg::SubmitComposer("hello".into()));
+    let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+        panic!("enqueue");
+    };
+    assert_eq!(model.composer_text(), "hello");
+    model.update(UiMsg::Agent(AgentEvent::Error(
+        crate::agent::protocol::AgentError::Other("previous provider failed".into()),
+    )));
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("ignored".into()));
+    assert_eq!(model.composer_text(), "hello");
+    model.update(UiMsg::SubmitComposer("duplicate".into()));
+    assert!(rx.try_recv().is_err());
+    model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+        submission_id: uuid::Uuid::new_v4(),
+    }));
+    assert_eq!(model.composer_text(), "hello");
+    model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+        submission_id,
+    }));
+    assert_eq!(model.composer_text(), "");
+}
+
+#[test]
+fn submit_composer_sends_enqueue_command() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.update(UiMsg::SubmitComposer("hello".to_string()));
+
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Command::Enqueue { message, .. } if message == UserMessage::new("hello")
+    ));
+    assert_eq!(model.turn, TurnSummary::Streaming);
+    assert_eq!(activity_text(&model), "⠋ working...");
+    assert_eq!(status_text(&model), "");
+    assert!(model.redraw);
+}
+
+#[test]
+fn submit_composer_preserves_input_and_surfaces_error_when_agent_channel_is_closed() {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    drop(rx);
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    let composer = model.app.get_component_mut(&Id::Composer).unwrap();
+    composer.on(&tuirealm::event::Event::Keyboard(
+        tuirealm::event::KeyEvent {
+            code: tuirealm::event::Key::Char('a'),
+            modifiers: tuirealm::event::KeyModifiers::NONE,
+        },
+    ));
+
+    model.update(UiMsg::SubmitComposer("a".to_string()));
+
+    assert!(!model.quit);
+    assert_eq!(model.composer_text(), "a");
+    assert_eq!(
+        model.turn,
+        TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string())
+    );
+    assert_eq!(
+        status_text(&model),
+        format!("error: {AGENT_COMMAND_CHANNEL_CLOSED_ERROR}")
+    );
+}
+
+#[test]
+fn submit_composer_ignores_empty_text() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.update(UiMsg::SubmitComposer("   \n".to_string()));
+
+    assert!(rx.try_recv().is_err());
+    assert_eq!(model.turn, TurnSummary::Idle);
+}
+
+#[test]
+fn accepted_submit_clears_and_refocuses_composer() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    let composer = model.app.get_component_mut(&Id::Composer).unwrap();
+    composer.on(&tuirealm::event::Event::Keyboard(
+        tuirealm::event::KeyEvent {
+            code: tuirealm::event::Key::Char('a'),
+            modifiers: tuirealm::event::KeyModifiers::NONE,
+        },
+    ));
+
+    model.update(UiMsg::SubmitComposer("a".to_string()));
+
+    model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+        submission_id: model.pending_submission.unwrap(),
+    }));
+    assert_eq!(model.composer_text(), "");
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+    assert!(
+        model
+            .app
+            .query(&Id::Composer, Attribute::Focus)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .unwrap_flag()
+    );
+}
+
+#[test]
+fn interrupt_sends_cancel_when_work_is_active() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model.turn = TurnSummary::Streaming;
+
+    model.update(UiMsg::Interrupt);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert!(model.redraw);
+}
+
+#[test]
+fn interrupt_sends_cancel_when_waiting_for_tool_response() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model.turn = TurnSummary::AwaitingToolResponse;
+
+    model.update(UiMsg::Interrupt);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert!(model.redraw);
+}
+
+#[test]
+fn interrupt_idle_empty_sets_timestamp_then_quits_on_second_press() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.update(UiMsg::Interrupt);
+
+    assert!(rx.try_recv().is_err());
+    assert_eq!(model.turn, TurnSummary::Idle);
+    assert!(model.last_interrupt.is_some());
+    assert!(!model.quit);
+    assert!(model.redraw);
+
+    model.update(UiMsg::Interrupt);
+
+    assert!(model.quit);
+}
+
+#[test]
+fn interrupt_idle_non_empty_composer_clears_text() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    let composer = model.app.get_component_mut(&Id::Composer).unwrap();
+    composer.on(&tuirealm::event::Event::Keyboard(
+        tuirealm::event::KeyEvent {
+            code: tuirealm::event::Key::Char('a'),
+            modifiers: tuirealm::event::KeyModifiers::NONE,
+        },
+    ));
+
+    model.update(UiMsg::Interrupt);
+
+    assert_eq!(model.composer_text(), "");
+    assert!(!model.quit);
+}
+
+#[test]
+fn validation_model_can_hold_command_sink_and_agent_events_together() {
+    let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = tokio::sync::mpsc::channel(4);
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("", TurnStatus::Streaming));
+    event_tx
+        .try_send(AgentEvent::SessionSnapshot(session))
+        .unwrap();
+
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(command_tx)
+            .with_agent_events(AgentEventSource::new(event_rx)),
+    )
+    .unwrap();
+
+    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    assert!(matches!(
+        command_rx.try_recv().unwrap(),
+        Command::Enqueue { message, .. } if message == UserMessage::new("hello")
+    ));
+    assert_eq!(model.drain_agent_events(), 1);
+    assert_eq!(model.turn, TurnSummary::Streaming);
+}
+
+#[test]
+fn process_realm_messages_updates_model_without_old_msg_channel() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.process_realm_messages(vec![UiMsg::Tick, UiMsg::Quit]);
+
+    assert!(model.redraw);
+    assert!(model.quit);
+}
+
+#[test]
+fn idle_status_is_blank() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.refresh_activity();
+    model.refresh_status();
+
+    assert_eq!(activity_text(&model), "");
+    assert_eq!(status_text(&model), "");
+}
+
+#[test]
+fn composer_height_tracks_text_line_count() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    assert_eq!(
+        Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24, false, 1),
+        3
+    );
+    let msg =
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Keyboard(
+                tuirealm::event::KeyEvent {
+                    code: tuirealm::event::Key::Char('a'),
+                    modifiers: tuirealm::event::KeyModifiers::NONE,
+                },
+            ));
+    model.process_realm_messages(msg.into_iter().collect());
+    let msg =
+        model
+            .app
+            .get_component_mut(&Id::Composer)
+            .unwrap()
+            .on(&tuirealm::event::Event::Keyboard(
+                tuirealm::event::KeyEvent {
+                    code: tuirealm::event::Key::Enter,
+                    modifiers: tuirealm::event::KeyModifiers::SHIFT,
+                },
+            ));
+    model.process_realm_messages(msg.into_iter().collect());
+
+    assert_eq!(
+        Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24, false, 1),
+        4
+    );
+}
+
+#[test]
+fn composer_height_uses_available_layout_space() {
+    assert_eq!(
+        Model::<RealmTerminal>::composer_height(30, 24, false, 1),
+        21
+    );
+}
+
+#[test]
+fn composer_height_keeps_minimum_for_small_viewports() {
+    assert_eq!(Model::<RealmTerminal>::composer_height(30, 4, false, 1), 3);
+}
+
+#[test]
+fn layout_metrics_use_full_terminal_height_cap() {
+    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0);
+
+    assert_eq!(metrics.viewport_height, 10);
+    assert_eq!(metrics.stream_height, 1);
+    assert_eq!(metrics.stream_composer_gap_height, 1);
+    assert_eq!(metrics.activity_height, 0);
+    assert_eq!(metrics.status_height, 1);
+    assert_eq!(metrics.composer_height, 7);
+}
+
+#[test]
+fn layout_areas_order_stream_composer_status() {
+    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None, 0);
+    let areas = Model::<RealmTerminal>::layout_areas(
+        ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
+        metrics,
+    );
+
+    assert_eq!(areas.stream.y, 0);
+    assert_eq!(areas.activity.height, 0);
+    assert_eq!(areas.composer.y, areas.stream.bottom() + 1);
+    assert_eq!(areas.status.y, areas.composer.bottom());
+    assert_eq!(areas.status.bottom(), metrics.viewport_height);
+}
+
+#[test]
+fn layout_areas_insert_activity_row_while_streaming() {
+    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, true, None, 0);
+    let areas = Model::<RealmTerminal>::layout_areas(
+        ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
+        metrics,
+    );
+
+    assert_eq!(areas.stream.y, 0);
+    assert_eq!(areas.activity.height, 1);
+    assert_eq!(areas.activity.y, areas.stream.bottom() + 1);
+    assert_eq!(areas.composer.y, areas.activity.bottom());
+    assert_eq!(areas.status.y, areas.composer.bottom());
+}
+
+#[test]
+fn cursor_visibility_toggles_every_second_tick_for_blinking() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    assert!(model.cursor_visible);
+
+    model.update(UiMsg::Tick);
+
+    assert!(model.cursor_visible);
+
+    model.update(UiMsg::Tick);
+
+    assert!(!model.cursor_visible);
+}
+
+/// A terminal backed by `ratatui::TestBackend` so that the render closure
+/// is actually invoked in tests.
+struct TestBackendTerminal {
+    terminal: ratatui::Terminal<ratatui::backend::TestBackend>,
+    inserted: Vec<Vec<Line<'static>>>,
+    last_height: u16,
+}
+
+impl TestBackendTerminal {
+    fn new(width: u16, height: u16) -> Self {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let terminal = ratatui::Terminal::new(backend).expect("TestBackend never fails");
+        Self {
+            terminal,
+            inserted: Vec::new(),
+            last_height: height,
+        }
+    }
+}
+
+impl MisoTerminal for TestBackendTerminal {
+    fn draw<F>(&mut self, render: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame<'_>),
+    {
+        self.terminal
+            .draw(render)
+            .map(|_frame| ())
+            .map_err(|e| io::Error::other(e.to_string()))
+    }
+
+    fn draw_with_height<F>(&mut self, height: u16, render: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame<'_>),
+    {
+        self.last_height = height;
+        self.draw(render)
+    }
+
+    fn size(&self) -> io::Result<(u16, u16)> {
+        let size = self
+            .terminal
+            .size()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        Ok((size.width, size.height))
+    }
+
+    fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
+        self.inserted.push(lines);
+        Ok(())
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn view_calls_draw_with_height_for_exact_height() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.view().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    // Height = 1 (stream) + 1 (gap) + 3 (composer minimum) + 1 (status) = 6
+    assert_eq!(terminal.last_height, 6);
+}
+
+#[test]
+fn view_height_grows_with_composer_lines() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    // Insert 3 lines into composer
+    for _ in 0..3 {
+        let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                code: tuirealm::event::Key::Char('a'),
+                modifiers: tuirealm::event::KeyModifiers::NONE,
+            }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
+        let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                code: tuirealm::event::Key::Enter,
+                modifiers: tuirealm::event::KeyModifiers::SHIFT,
+            }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    model.view().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    // Height = 1 (stream) + 1 (gap) + 6 (composer: 4 lines + separators) + 1 (status) = 9
+    assert_eq!(terminal.last_height, 9);
+}
+
+#[test]
+fn view_height_caps_at_terminal_height() {
+    let terminal = TestBackendTerminal::new(80, 10);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    // Insert many lines into composer
+    for _ in 0..10 {
+        let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                code: tuirealm::event::Key::Char('a'),
+                modifiers: tuirealm::event::KeyModifiers::NONE,
+            }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
+        let msg = model.app.get_component_mut(&Id::Composer).unwrap().on(
+            &tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+                code: tuirealm::event::Key::Enter,
+                modifiers: tuirealm::event::KeyModifiers::SHIFT,
+            }),
+        );
+        model.process_realm_messages(msg.into_iter().collect());
+    }
+
+    model.view().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.last_height, 10);
+}
+
+#[test]
+fn render_smoke_test_exercises_view_path() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    model.view().unwrap();
+
+    // The terminal backend should have rendered something; we verify by
+    // checking the backend buffer is not empty.
+    let terminal = model.terminal.as_ref().unwrap();
+    let buffer = &terminal.terminal.backend().buffer();
+    assert!(
+        !buffer.content().is_empty(),
+        "render buffer should contain rendered output"
+    );
+}
+
+#[test]
+fn run_loop_inserts_startup_banner_before_rendering() {
+    let terminal = FakeTerminal {
+        last_height: 24,
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    model.quit = true;
+
+    model.run_loop().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.inserted.len(), 1);
+    let inserted = line_texts(&terminal.inserted[0]);
+    assert_eq!(inserted[0], "");
+    assert!(inserted[1].contains("version: 0.1.0"));
+}
+
+#[test]
+fn render_includes_stream_status_and_composer_areas() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.update(UiMsg::SubmitComposer("hello".to_string()));
+    model.view().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    let buffer = &terminal.terminal.backend().buffer();
+    let area = buffer.area();
+
+    // Verify layout: stream at top, then one blank spacer row, then streaming
+    // activity, then separator Composer, then plain status.
+    assert_eq!(area.width, 80);
+    assert_eq!(area.height, 24);
+
+    let spacer_row = buffer_row_string(buffer, 1);
+    let activity_row = buffer_row_string(buffer, 2);
+    let composer_top_separator_row = buffer_row_string(buffer, 3);
+
+    assert!(spacer_row.trim().is_empty(), "spacer row should be blank");
+    assert!(activity_row.contains("working..."));
+    assert!(
+        composer_top_separator_row
+            .trim()
+            .chars()
+            .all(|ch| ch == '─')
+    );
+}
+
+#[test]
+fn main_view_stays_panel_less_with_separator_composer_and_plain_status() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.view().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    let buffer = terminal.terminal.backend().buffer();
+
+    let stream_row = buffer_row_string(buffer, 0);
+    let spacer_row = buffer_row_string(buffer, 1);
+    let composer_top_separator_row = buffer_row_string(buffer, 2);
+    let status_row = buffer_row_string(buffer, 5);
+
+    assert!(!stream_row.contains('┌'));
+    assert!(!stream_row.contains('│'));
+    assert!(spacer_row.trim().is_empty());
+    assert!(
+        composer_top_separator_row
+            .trim()
+            .chars()
+            .all(|ch| ch == '─')
+    );
+    assert!(!status_row.contains('┌'));
+    assert!(!status_row.contains('│'));
+    assert!(!status_row.contains('─'));
+}
+
+#[test]
+fn rendering_with_picker_replaces_status_area_without_changing_projection() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("hello from stream", TurnStatus::Finalized));
+    model.apply_session_snapshot(session);
+    let before_projection = model.projection.clone();
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+
+    model.view().unwrap();
+
+    assert_eq!(model.projection, before_projection);
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.last_height, 12);
+    let buffer = &terminal.terminal.backend().buffer();
+    let rendered = buffer
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(rendered.contains("/help"));
+    assert!(rendered.contains("/clear"));
+}
+
+#[test]
+fn theme_picker_renders_inline_list_rows() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    model.update(UiMsg::OpenPicker(PickerKind::Themes));
+
+    model.view().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.last_height, 10);
+    let rendered = terminal
+        .terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(rendered.contains("default"));
+    assert!(rendered.contains("catppuccin"));
+}
+
+#[test]
+fn picker_view_grows_status_area_height() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+
+    model.view().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    assert_eq!(terminal.last_height, 12);
+}
+
+#[test]
+fn status_area_height_is_capped_and_clamped_by_terminal_space() {
+    let items = (0..20)
+        .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
+        .collect::<Vec<_>>();
+    let picker = PickerState::new(PickerKind::Commands, items);
+
+    assert_eq!(
+        Model::<RealmTerminal>::picker_status_height(24, Some(&picker)),
+        10
+    );
+    assert_eq!(
+        Model::<RealmTerminal>::picker_status_height(5, Some(&picker)),
+        1
+    );
+}
+
+#[test]
+fn active_picker_hides_status_text_rendering() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    model.turn = TurnSummary::Streaming;
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+
+    model.view().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    let rendered = terminal
+        .terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(!rendered.contains("streaming"));
+    assert!(rendered.contains("/help"));
+}
+
+#[test]
+fn startup_selection_metadata_is_stored_in_ui_model_state() {
+    let model = Model::<RealmTerminal>::new_test(ModelOpts {
+        command_sink: None,
+        agent_events: None,
+        terminal: None,
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            provider_profile: crate::config::OPENROUTER_PROVIDER.to_string(),
+            current_model: "moonshotai/kimi-k2.6".to_string(),
+            current_theme: "default".to_string(),
+            current_working_directory: ".".to_string(),
+            modes: vec![
+                ModeCatalogEntry::new("code", "Code"),
+                ModeCatalogEntry::new("plan", "Plan"),
+            ],
+            current_mode: "code".to_string(),
+            file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+        },
+    })
+    .unwrap();
+
+    assert_eq!(
+        model.selection_metadata.provider_profile,
+        crate::config::OPENROUTER_PROVIDER
+    );
+    assert_eq!(
+        model.selection_metadata.current_model,
+        "moonshotai/kimi-k2.6"
+    );
+}
+
+#[test]
+fn model_catalog_includes_the_current_configured_model() {
+    let mut model = Model::new_test(ModelOpts {
+        command_sink: None,
+        agent_events: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+            current_model: "custom/model".to_string(),
+            current_theme: "default".to_string(),
+            current_working_directory: ".".to_string(),
+            modes: vec![
+                ModeCatalogEntry::new("code", "Code"),
+                ModeCatalogEntry::new("plan", "Plan"),
+            ],
+            current_mode: "code".to_string(),
+            file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+        },
+    })
+    .unwrap();
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+
+    let frame = frame_text(&mut model);
+    assert!(
+        frame.contains("custom/model - Current session model [current]"),
+        "the current model must appear in the picker, marked current:\n{frame}"
+    );
+}
+
+#[test]
+fn opening_command_picker_updates_model_state_and_redraws() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    model.redraw = false;
+
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+
+    assert!(model.redraw);
+    // "/help" is a permanent builtin command, always present in the Commands
+    // picker's catalog.
+    assert!(frame_text(&mut model).contains("/help"));
+}
+
+#[test]
+fn opening_help_picker_updates_model_state_and_redraws() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    model.redraw = false;
+
+    model.update(UiMsg::OpenPicker(PickerKind::Help));
+
+    assert!(model.redraw);
+    // The Help picker's render path shows its fixed hint lines instead of a
+    // catalog (see `render_picker_inline`'s `PickerKind::Help` special case).
+    assert!(frame_text(&mut model).contains("? for help menu"));
+}
+
+#[test]
+fn opening_file_picker_builds_results_from_current_working_directory() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    write_file(temp.path(), "README.md");
+    write_file(temp.path(), ".hidden.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    finish_file_search(&mut model, &["README.md", "src/main.rs"]);
+
+    let rows = rendered_picker(&mut model);
+    let readme = rows.iter().position(|row| row.contains("README.md"));
+    let main_rs = rows.iter().position(|row| row.contains("src/main.rs"));
+    assert!(
+        readme.is_some() && main_rs.is_some() && readme < main_rs,
+        "the file picker must list ranked results in order:\n{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains(".hidden.rs")),
+        "only the finished search's results must be listed:\n{rows:?}"
+    );
+}
+
+#[test]
+fn opening_file_picker_shows_loading_without_scan_completion() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| row.contains("scanning files")),
+        "the file picker must show a loading row before the scan completes:\n{rows:?}"
+    );
+}
+
+#[test]
+fn selecting_loading_file_picker_row_closes_without_inserting() {
+    let temp = TempDir::new().unwrap();
+    let mut model = model_with_cwd(temp.path());
+
+    type_text(&mut model, "@");
+    let loading = rendered_picker(&mut model);
+    assert!(
+        loading.iter().any(|row| row.contains("scanning files")),
+        "{loading:?}"
+    );
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(model.composer_text(), "@");
+    assert!(
+        !frame_text(&mut model).contains("scanning files"),
+        "selecting the loading row must close the picker without inserting"
+    );
+}
+
+#[test]
+fn file_reference_search_completion_populates_results() {
+    let temp = TempDir::new().unwrap();
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    model.update(UiMsg::FileReferenceSearchFinished {
+        generation: 1,
+        files: vec![FileReference::from_path("src/main.rs")],
+    });
+
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("src/main.rs")
+        }),
+        "the completed search result must be selected:\n{rows:?}"
+    );
+}
+
+#[test]
+fn closing_file_picker_ignores_late_search_completion() {
+    let temp = TempDir::new().unwrap();
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    model.update(UiMsg::PickerClose);
+    assert_eq!(
+        model
+            .active_file_reference_search_generation
+            .load(Ordering::Acquire),
+        0
+    );
+    model.update(UiMsg::FileReferenceSearchFinished {
+        generation: 1,
+        files: vec![FileReference::from_path("src/main.rs")],
+    });
+
+    assert!(
+        !frame_text(&mut model).contains("src/main.rs"),
+        "a late search completion after close must not reopen the picker"
+    );
+}
+
+#[test]
+fn search_completion_preserves_current_file_query() {
+    let temp = TempDir::new().unwrap();
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    model.update(UiMsg::FilePickerAppend {
+        ch: 't',
+        line_count: 1,
+    });
+    model.update(UiMsg::FileReferenceSearchFinished {
+        generation: 1,
+        files: vec![
+            FileReference::from_path("src/main.rs"),
+            FileReference::from_path("tests/main.rs"),
+        ],
+    });
+
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "the query typed before the search finished must still rank tests/main.rs first:\n{rows:?}"
+    );
+}
+
+#[test]
+fn stale_file_reference_search_generation_is_ignored() {
+    let temp = TempDir::new().unwrap();
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    model.update(UiMsg::FilePickerAppend {
+        ch: 't',
+        line_count: 1,
+    });
+    model.update(UiMsg::FileReferenceSearchFinished {
+        generation: 0,
+        files: vec![FileReference::from_path("tests/main.rs")],
+    });
+
+    let rows = rendered_picker(&mut model);
+    assert!(
+        !rows.iter().any(|row| row.contains("tests/main.rs")),
+        "a stale generation's results must be ignored:\n{rows:?}"
+    );
+
+    // Ignoring the stale completion must leave the picker open with its
+    // query intact: the current generation's results still arrive and rank.
+    model.update(UiMsg::FileReferenceSearchFinished {
+        generation: 1,
+        files: vec![
+            FileReference::from_path("src/main.rs"),
+            FileReference::from_path("tests/main.rs"),
+        ],
+    });
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "the picker must still be open with query \"t\" after a stale completion:\n{rows:?}"
+    );
+}
+
+#[test]
+fn bare_file_picker_query_shows_results_after_scan_completion() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    finish_file_search(&mut model, &["src/main.rs"]);
+
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("src/main.rs")
+        }),
+        "the only scan result must start selected:\n{rows:?}"
+    );
+}
+
+#[test]
+fn file_picker_query_updates_ranked_results() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    write_file(temp.path(), "tests/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
+    for ch in "tests main".chars() {
+        model.update(UiMsg::PickerAppend(ch));
+    }
+
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "the query must rank tests/main.rs first:\n{rows:?}"
+    );
+}
+
+#[test]
+fn pasting_file_reference_query_updates_picker_query_and_results() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    write_file(temp.path(), "tests/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    type_text(&mut model, "@");
+    finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
+    paste_text(&mut model, "tests main");
+
+    assert_eq!(model.composer_text(), "@tests main");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "pasting the query must rank tests/main.rs first:\n{rows:?}"
+    );
+
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(model.composer_text(), "@tests/main.rs ");
+}
+
+#[test]
+fn file_picker_append_message_updates_query_and_composer_line_count() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    write_file(temp.path(), "tests/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    finish_file_search(&mut model, &["src/main.rs", "tests/main.rs"]);
+    model.update(UiMsg::FilePickerAppend {
+        ch: 't',
+        line_count: 2,
+    });
+
+    assert_eq!(model.composer_line_count(), 2);
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "the appended query must rank tests/main.rs first:\n{rows:?}"
+    );
+}
+
+#[test]
+fn file_picker_backspace_message_updates_query_and_composer_line_count() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    finish_file_search(&mut model, &["src/main.rs"]);
+    model.update(UiMsg::FilePickerAppend {
+        ch: 's',
+        line_count: 1,
+    });
+    model.update(UiMsg::FilePickerBackspace {
+        line_count: 1,
+        trigger_removed: false,
+        query_changed: true,
+    });
+
+    assert_eq!(model.composer_line_count(), 1);
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("src/main.rs")
+        }),
+        "backspacing the query must re-select src/main.rs:\n{rows:?}"
+    );
+}
+
+#[test]
+fn deleting_bare_file_reference_trigger_closes_picker() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    type_text(&mut model, "@");
+    assert!(
+        rendered_picker(&mut model)
+            .iter()
+            .any(|row| row.contains("scanning files")),
+        "the file picker must be open before Backspace closes it"
+    );
+
+    send_key(&mut model, tuirealm::event::Key::Backspace);
+
+    assert_eq!(model.composer_text(), "");
+    assert!(
+        !frame_text(&mut model).contains("scanning files"),
+        "deleting the bare @ trigger must close the picker"
+    );
+}
+
+#[test]
+fn deleting_newline_after_bare_file_reference_keeps_picker_open() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    type_text(&mut model, "@");
+    send_key_with_modifiers(
+        &mut model,
+        tuirealm::event::Key::Enter,
+        tuirealm::event::KeyModifiers::SHIFT,
+    );
+    assert_eq!(model.composer_text(), "@\n");
+
+    send_key(&mut model, tuirealm::event::Key::Backspace);
+
+    assert_eq!(model.composer_text(), "@");
+    assert!(
+        rendered_picker(&mut model)
+            .iter()
+            .any(|row| row.contains("scanning files")),
+        "the file picker must remain open after deleting only the newline"
+    );
+}
+
+#[test]
+fn deleting_newline_after_file_reference_query_preserves_picker_query() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/foo.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    type_text(&mut model, "@foo");
+    finish_file_search(&mut model, &["src/foo.rs"]);
+    send_key_with_modifiers(
+        &mut model,
+        tuirealm::event::Key::Enter,
+        tuirealm::event::KeyModifiers::SHIFT,
+    );
+    assert_eq!(model.composer_text(), "@foo\n");
+
+    send_key(&mut model, tuirealm::event::Key::Backspace);
+
+    assert_eq!(model.composer_text(), "@foo");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("src/foo.rs")
+        }),
+        "the query must survive deleting only the newline:\n{rows:?}"
+    );
+}
+
+#[test]
+fn backspacing_file_reference_query_with_spaces_updates_query_without_closing() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "tests/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    type_text(&mut model, "@tests main");
+    finish_file_search(&mut model, &["tests/main.rs"]);
+
+    send_key(&mut model, tuirealm::event::Key::Backspace);
+
+    assert_eq!(model.composer_text(), "@tests mai");
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "backspacing a space within the query must not close the picker:\n{rows:?}"
+    );
+}
+
+#[test]
+fn file_picker_enter_with_no_match_closes_without_submit() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    let mut model = Model::new_test(ModelOpts {
+        command_sink: Some(tx),
+        agent_events: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            current_working_directory: temp.path().display().to_string(),
+            ..StartupSelectionMetadata::default()
+        },
+    })
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Files));
+    for ch in "zzzz".chars() {
+        model.update(UiMsg::PickerAppend(ch));
+    }
+    assert!(
+        !rendered_picker(&mut model)
+            .iter()
+            .any(|row| row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)),
+        "no row must be selected when the query has no match"
+    );
+
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(
+        model
+            .active_file_reference_search_generation
+            .load(Ordering::Acquire),
+        0,
+        "PickerSelect with no match must close the Files picker"
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn agent_mentions_completion_prioritizes_agents_and_disambiguates_files() {
+    let mut model = model_with_cwd(std::path::Path::new("."));
+    model.set_agent_catalog(Arc::new(crate::agent::definitions::AgentCatalog::default()));
+    model.file_references = vec![
+        FileReference::from_path("general"),
+        FileReference::from_path("general.rs"),
+    ];
+    let items = model.file_picker_items("gen");
+    assert_eq!(items[0].agent_badge, Some(("general".into(), None)));
+    assert!(items[1..].iter().all(|item| item.agent_badge.is_none()));
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| (item.value.as_str(), item.description.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("general", "agent"),
+            ("./general", "file"),
+            ("general.rs", "file")
+        ]
+    );
+    let forced = model.file_picker_items("./general");
+    assert!(forced.iter().all(|item| item.description == "file"));
+    assert!(forced.iter().any(|item| item.value == "./general"));
+}
+
+#[test]
+fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
+    for paste in [false, true] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            command_sink: Some(tx),
+            agent_events: None,
+            terminal: None,
+            theme: crate::ui::theme::default_theme(),
+            selection_metadata: StartupSelectionMetadata::default(),
+        })
+        .unwrap();
+        let catalog = Arc::new(crate::agent::definitions::AgentCatalog::default());
+        model.set_agent_catalog(catalog.clone());
+        let text = "Ask @general about @./general";
+        if paste {
+            paste_text(&mut model, text);
+        } else {
+            type_text(&mut model, text);
+        }
+        model.close_picker();
+        send_key(&mut model, tuirealm::event::Key::Enter);
+        let Command::Enqueue { message, .. } = rx.try_recv().unwrap() else {
+            panic!("expected parent submission")
+        };
+        assert_eq!(message.content, text);
+        let references = crate::agent::file_reference::parse_file_references_with_catalog(
+            &message.content,
+            Some(&catalog),
+        );
+        assert!(
+            matches!(references.as_slice(), [crate::agent::file_reference::ParsedFileReference::Reference(reference)] if reference.token == "@./general")
+        );
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn typed_and_pasted_agent_mentions_select_without_launching() {
+    for paste in [false, true] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+            command_sink: Some(tx),
+            agent_events: None,
+            terminal: None,
+            theme: crate::ui::theme::default_theme(),
+            selection_metadata: StartupSelectionMetadata::default(),
+        })
+        .unwrap();
+        model.set_agent_catalog(Arc::new(crate::agent::definitions::AgentCatalog::default()));
+        type_text(&mut model, "@");
+        if paste {
+            paste_text(&mut model, "gen");
+        } else {
+            type_text(&mut model, "gen");
+        }
+        finish_file_search(&mut model, &["general"]);
+        model.update(UiMsg::PickerSelect);
+        assert_eq!(model.composer_text(), "@general ");
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn selecting_file_reference_replaces_active_token_without_submitting() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+        command_sink: Some(tx),
+        agent_events: None,
+        terminal: None,
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            current_working_directory: temp.path().display().to_string(),
+            ..StartupSelectionMetadata::default()
+        },
+    })
+    .unwrap();
+
+    type_text(&mut model, "@sr");
+    finish_file_search(&mut model, &["src/main.rs"]);
+    model.cursor_visible = false;
+    model.update(UiMsg::PickerSelect);
+    assert!(model.cursor_visible);
+    assert_eq!(model.cursor_tick, 0);
+
+    assert_eq!(model.composer_text(), "@src/main.rs ");
+    assert_eq!(
+        model
+            .active_file_reference_search_generation
+            .load(Ordering::Acquire),
+        0,
+        "selecting a file reference must close the Files picker"
+    );
+    assert!(
+        model
+            .app
+            .query(&Id::Composer, Attribute::Focus)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .unwrap_flag()
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn selecting_file_reference_replaces_complete_multi_word_query() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "tests/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    type_text(&mut model, "open @tests main");
+    finish_file_search(&mut model, &["tests/main.rs"]);
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(model.composer_text(), "open @tests/main.rs ");
+}
+
+#[test]
+fn selecting_file_reference_quotes_whitespace_paths() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "path with space.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    type_text(&mut model, "@path");
+    finish_file_search(&mut model, &["path with space.rs"]);
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(model.composer_text(), "@\"path with space.rs\" ");
+}
+
+#[test]
+fn closing_file_reference_picker_without_selection_leaves_query_unchanged() {
+    let temp = TempDir::new().unwrap();
+    write_file(temp.path(), "src/main.rs");
+    let mut model = model_with_cwd(temp.path());
+
+    type_text(&mut model, "@zzzz");
+    assert!(
+        !rendered_picker(&mut model)
+            .iter()
+            .any(|row| row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)),
+        "no row must be selected when the query has no match"
+    );
+    model.update(UiMsg::PickerClose);
+
+    assert_eq!(model.composer_text(), "@zzzz");
+}
+
+#[test]
+fn closing_picker_clears_picker_state_and_redraws() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    assert!(
+        frame_text(&mut model).contains("/help"),
+        "the Commands picker must be showing before it is closed"
+    );
+    model.redraw = false;
+
+    model.update(UiMsg::PickerClose);
+
+    assert!(model.redraw);
+    assert!(
+        !frame_text(&mut model).contains("/help"),
+        "PickerClose must clear the picker"
+    );
+}
+
+#[test]
+fn picker_state_changes_do_not_affect_projection_state() {
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("hello", TurnStatus::Finalized));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    model.apply_session_snapshot(session);
+    let before_projection = model.projection.clone();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    model.update(UiMsg::PickerClose);
+
+    assert_eq!(model.projection, before_projection);
+}
+
+#[test]
+fn help_submission_opens_help_without_enqueueing() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+
+    model.update(UiMsg::SubmitComposer("/help".to_string()));
+
+    assert!(rx.try_recv().is_err());
+    assert!(frame_text(&mut model).contains("? for help menu"));
+}
+
+#[test]
+fn clear_submission_sends_new_session_without_enqueueing() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.update(UiMsg::SubmitComposer("/clear".to_string()));
+
+    assert_eq!(rx.try_recv().unwrap(), Command::NewSession);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn quit_and_exit_submission_set_quit_without_enqueueing() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut quit_model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    quit_model.update(UiMsg::SubmitComposer("/quit".to_string()));
+    assert!(quit_model.quit);
+    assert!(rx.try_recv().is_err());
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut exit_model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    exit_model.update(UiMsg::SubmitComposer("/exit".to_string()));
+
+    assert!(exit_model.quit);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn model_theme_and_mode_submissions_open_secondary_pickers() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    model.update(UiMsg::SubmitComposer("/model".to_string()));
+    let models = rendered_picker(&mut model).join("\n");
+    assert!(models.contains("openai/gpt-5.5"), "{models}");
+
+    model.update(UiMsg::SubmitComposer("/theme".to_string()));
+    let themes = rendered_picker(&mut model).join("\n");
+    assert!(themes.contains("Catppuccin Mocha theme"), "{themes}");
+
+    model.update(UiMsg::SubmitComposer("/mode".to_string()));
+    let modes = rendered_picker(&mut model).join("\n");
+    assert!(modes.contains("prompt mode"), "{modes}");
+}
+
+#[test]
+fn mode_picker_includes_modes_and_starts_on_current_mode() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    model
+        .selection_metadata
+        .modes
+        .push(ModeCatalogEntry::new("review", "Review"));
+    model.selection_metadata.current_mode = "plan".to_string();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Modes));
+
+    let rows = rendered_picker(&mut model);
+    let positions: Vec<_> = ["Code", "Plan", "Review"]
+        .iter()
+        .map(|label| {
+            rows.iter()
+                .position(|row| row.contains(label))
+                .unwrap_or_else(|| panic!("{label} row visible in picker:\n{rows:?}"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "modes must list in catalog order:\n{rows:?}"
+    );
+    assert!(
+        rows[positions[1]].starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL),
+        "the current mode (plan) must start selected:\n{rows:?}"
+    );
+}
+
+#[test]
+fn mode_selection_sends_set_mode_and_waits_for_acknowledgement() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    model.update(UiMsg::OpenPicker(PickerKind::Modes));
+    model.update(UiMsg::PickerMoveNext);
+
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
+    assert!(
+        !frame_text(&mut model).contains("prompt mode"),
+        "PickerSelect must close the mode picker"
+    );
+    assert_eq!(model.selection_metadata.current_mode, "code");
+
+    model.update(UiMsg::Agent(AgentEvent::ModeChanged("plan".to_string())));
+
+    assert_eq!(model.selection_metadata.current_mode, "plan");
+}
+
+#[test]
+fn cycle_mode_sends_next_mode_without_submitting_composer_text() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.update(UiMsg::CycleMode);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("plan".to_string()));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(model.selection_metadata.current_mode, "code");
+}
+
+#[test]
+fn cycle_mode_wraps_around_to_first_mode() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model.selection_metadata.current_mode = "plan".to_string();
+
+    model.update(UiMsg::CycleMode);
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetMode("code".to_string()));
+}
+
+#[test]
+fn cycle_mode_is_ignored_while_picker_is_open() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    model.update(UiMsg::OpenPicker(PickerKind::Modes));
+    let before = frame_text(&mut model);
+
+    model.update(UiMsg::CycleMode);
+
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        frame_text(&mut model),
+        before,
+        "CycleMode must be a no-op while the mode picker is open"
+    );
+}
+
+#[test]
+fn command_picker_selection_opens_model_picker_immediately() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    for ch in ['m', 'o', 'd'] {
+        model.update(UiMsg::PickerAppend(ch));
+    }
+    model.update(UiMsg::PickerSelect);
+
+    let models = rendered_picker(&mut model).join("\n");
+    assert!(models.contains("openai/gpt-5.5"), "{models}");
+}
+
+#[test]
+fn file_reference_search_state_starts_a_new_worker_after_idle_shutdown() {
+    let mut state = FileReferenceSearchState::default();
+
+    assert!(state.enqueue(1, PathBuf::from("first")));
+    assert!(state.running);
+    assert!(!state.enqueue(2, PathBuf::from("latest")));
+    assert_eq!(state.take_or_stop(), Some((2, PathBuf::from("latest"))));
+    assert!(state.running);
+    assert_eq!(state.take_or_stop(), None);
+    assert!(!state.running);
+
+    assert!(state.enqueue(3, PathBuf::from("next")));
+    assert_eq!(state.take_or_stop(), Some((3, PathBuf::from("next"))));
+}
+
+#[test]
+fn file_reference_search_worker_releases_liveness_after_panic() {
+    let state = Arc::new(Mutex::new(FileReferenceSearchState::default()));
+    assert!(state.lock().unwrap().enqueue(1, PathBuf::from("first")));
+
+    let worker_state = state.clone();
+    let result = std::panic::catch_unwind(move || {
+        let _worker = FileReferenceSearchWorker {
+            state: worker_state,
+        };
+        panic!("simulated file reference scanner panic");
+    });
+
+    assert!(result.is_err());
+    let mut state = state.lock().unwrap();
+    assert!(!state.running);
+    assert!(state.enqueue(2, PathBuf::from("replacement")));
+}
+
+#[test]
+fn command_picker_selection_opens_theme_picker_immediately() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    for ch in ['t', 'h', 'e', 'm', 'e'] {
+        model.update(UiMsg::PickerAppend(ch));
+    }
+    model.update(UiMsg::PickerSelect);
+
+    let themes = rendered_picker(&mut model).join("\n");
+    assert!(themes.contains("Catppuccin Mocha theme"), "{themes}");
+}
+
+#[test]
+fn command_picker_selection_transitions_to_read_only_help_picker() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    model.update(UiMsg::PickerSelect);
+
+    let help = rendered_picker(&mut model);
+    assert!(
+        help.iter().any(|row| row.contains("? for help menu")),
+        "selecting /help must open the read-only Help picker:\n{help:?}"
+    );
+
+    model.update(UiMsg::PickerMoveNext);
+    model.update(UiMsg::PickerAppend('m'));
+
+    assert_eq!(
+        rendered_picker(&mut model),
+        help,
+        "the Help picker ignores navigation and query input"
+    );
+
+    model.update(UiMsg::PickerSelect);
+    assert!(
+        !frame_text(&mut model).contains("? for help menu"),
+        "PickerSelect must close the Help picker"
+    );
+}
+
+#[test]
+fn help_picker_renders_minimal_shortcuts_only() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    model.update(UiMsg::OpenPicker(PickerKind::Help));
+
+    model.view().unwrap();
+
+    let terminal = model.terminal.as_ref().unwrap();
+    let rendered = terminal
+        .terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(!rendered.contains("! for bash mode"));
+    assert!(rendered.contains("/ for commands"));
+    assert!(rendered.contains("@ for file paths"));
+    assert!(rendered.contains("? for help menu"));
+    assert!(!rendered.contains("/clear"));
+    assert!(!rendered.contains("/model"));
+}
+
+#[test]
+fn unknown_slash_submission_enqueues_as_ordinary_user_text() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.update(UiMsg::SubmitComposer("/unknown".to_string()));
+
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Command::Enqueue { message, .. } if message == UserMessage::new("/unknown")
+    ));
+}
+
+#[test]
+fn command_picker_unknown_query_falls_through_to_ordinary_enqueue() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_command_sink(tx)
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    for ch in ['u', 'n', 'k', 'n', 'o', 'w', 'n'] {
+        model.update(UiMsg::PickerAppend(ch));
+    }
+    model.update(UiMsg::PickerSelect);
+
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Command::Enqueue { message, .. } if message == UserMessage::new("/unknown")
+    ));
+    assert!(
+        !frame_text(&mut model).contains("/help"),
+        "falling through to enqueue must close the picker"
+    );
+}
+
+#[test]
+fn model_selection_sends_set_model() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::new_test(ModelOpts {
+        command_sink: Some(tx),
+        agent_events: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+            current_model: "custom/model".to_string(),
+            current_theme: "default".to_string(),
+            current_working_directory: ".".to_string(),
+            modes: vec![
+                ModeCatalogEntry::new("code", "Code"),
+                ModeCatalogEntry::new("plan", "Plan"),
+            ],
+            current_mode: "code".to_string(),
+            file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+        },
+    })
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    model.update(UiMsg::PickerMovePrevious);
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::SetModel("openai/gpt-5.5".to_string())
+    );
+    assert!(
+        !frame_text(&mut model).contains("openai/gpt-5.5"),
+        "PickerSelect must close the model picker"
+    );
+}
+
+#[test]
+fn theme_selection_changes_live_theme_state() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Themes));
+    model.update(UiMsg::PickerMoveNext);
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
+    assert!(
+        !frame_text(&mut model).contains("Catppuccin Mocha theme"),
+        "PickerSelect must close the theme picker"
+    );
+}
+
+#[test]
+fn current_selection_marker_appears_in_model_and_theme_row_data() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    model.apply_session_snapshot(Session::with_settings(CallSettings::with_model(
+        "custom/model",
+    )));
+
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    let models = rendered_picker(&mut model);
+    assert!(
+        models
+            .iter()
+            .any(|row| row.contains("custom/model") && row.contains("[current]")),
+        "the current model row must be marked [current]:\n{models:?}"
+    );
+
+    model.apply_theme("catppuccin");
+    model.update(UiMsg::OpenPicker(PickerKind::Themes));
+    let themes = rendered_picker(&mut model);
+    assert!(
+        themes
+            .iter()
+            .any(|row| row.contains("Catppuccin Mocha theme") && row.contains("[current]")),
+        "the current theme row must be marked [current]:\n{themes:?}"
+    );
+}
+
+#[test]
+fn theme_selection_does_not_send_an_agent_command() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Themes));
+    model.update(UiMsg::PickerMoveNext);
+    model.update(UiMsg::PickerSelect);
+
+    assert!(rx.try_recv().is_err());
+    assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
+}
+
+#[test]
+fn theme_selection_updates_live_component_styles() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Themes));
+    model.update(UiMsg::PickerMoveNext);
+    model.update(UiMsg::PickerSelect);
+
+    let composer_borders = model
+        .app
+        .query(&Id::Composer, Attribute::Borders)
+        .unwrap()
+        .unwrap()
+        .as_ref()
+        .unwrap_borders();
+    let status_style = model
+        .app
+        .query(&Id::Status, Attribute::Style)
+        .unwrap()
+        .unwrap()
+        .as_ref()
+        .unwrap_style();
+    let stream_style = model
+        .app
+        .query(&Id::Stream, Attribute::Style)
+        .unwrap()
+        .unwrap()
+        .as_ref()
+        .unwrap_style();
+
+    assert_eq!(composer_borders.color, model.theme.accent);
+    assert_eq!(status_style, model.theme.secondary);
+    assert_eq!(stream_style, model.theme.primary_bold);
+}
+
+#[test]
+fn model_picker_select_preserves_current_selection_by_default() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(ModelOpts {
+        command_sink: Some(tx),
+        agent_events: None,
+        terminal: None,
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+            current_model: "custom/model".to_string(),
+            current_theme: "default".to_string(),
+            current_working_directory: ".".to_string(),
+            modes: vec![
+                ModeCatalogEntry::new("code", "Code"),
+                ModeCatalogEntry::new("plan", "Plan"),
+            ],
+            current_mode: "code".to_string(),
+            file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+        },
+    })
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::SetModel("custom/model".to_string())
+    );
+}
+
+#[test]
+fn theme_picker_select_preserves_current_selection_by_default() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::resolve("catppuccin")))
+            .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Themes));
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(model.theme, crate::ui::theme::resolve("catppuccin"));
+}
+
+#[test]
+fn reopening_model_picker_before_snapshot_uses_pending_selection() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::new_test(ModelOpts {
+        command_sink: Some(tx),
+        agent_events: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+            current_model: "custom/model".to_string(),
+            current_theme: "default".to_string(),
+            current_working_directory: ".".to_string(),
+            modes: vec![
+                ModeCatalogEntry::new("code", "Code"),
+                ModeCatalogEntry::new("plan", "Plan"),
+            ],
+            current_mode: "code".to_string(),
+            file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+        },
+    })
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    model.update(UiMsg::PickerMovePrevious);
+    model.update(UiMsg::PickerSelect);
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+
+    let rows = rendered_picker(&mut model);
+    let current_row = rows
+        .iter()
+        .find(|row| row.contains("[current]"))
+        .expect("a current row is shown");
+    assert!(
+        current_row.contains("openai/gpt-5.5"),
+        "the pending selection must be marked current before any snapshot arrives:\n{rows:?}"
+    );
+    assert!(
+        current_row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL),
+        "the picker must reopen with the pending selection highlighted:\n{rows:?}"
+    );
+}
+
+#[test]
+fn failed_model_send_does_not_set_pending_selection() {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    drop(rx);
+    let mut model = Model::new_test(ModelOpts {
+        command_sink: Some(tx),
+        agent_events: None,
+        terminal: Some(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+        theme: crate::ui::theme::default_theme(),
+        selection_metadata: StartupSelectionMetadata {
+            skills: Arc::default(),
+            provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+            current_model: "custom/model".to_string(),
+            current_theme: "default".to_string(),
+            current_working_directory: ".".to_string(),
+            modes: vec![
+                ModeCatalogEntry::new("code", "Code"),
+                ModeCatalogEntry::new("plan", "Plan"),
+            ],
+            current_mode: "code".to_string(),
+            file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+        },
+    })
+    .unwrap();
+
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    model.update(UiMsg::PickerMovePrevious);
+    model.update(UiMsg::PickerSelect);
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("custom/model") && row.contains("[current]")),
+        "a failed send must not change which model is marked current:\n{rows:?}"
+    );
+}
+#[test]
+fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let first_id = uuid::Uuid::new_v4();
+    let second_id = uuid::Uuid::new_v4();
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::AwaitingToolResponse,
+        vec![
+            Item::Tool(
+                ToolItem::fixture(
+                    "shell",
+                    r#"{"command":"printf first","timeout_ms":50}"#,
+                    ToolItemStatus::AwaitingApproval,
+                    None,
+                )
+                .with_id(first_id),
+            ),
+            Item::Tool(
+                ToolItem::fixture(
+                    "shell",
+                    r#"{"command":"printf second"}"#,
+                    ToolItemStatus::AwaitingApproval,
+                    None,
+                )
+                .with_id(second_id),
+            ),
+        ],
+    ));
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+        ApprovalBatch {
+            calls: vec![
+                ApprovalCall {
+                    tool_item_id: first_id,
+                    name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
+                    decision: ApprovalDecision::Awaiting,
+                },
+                ApprovalCall {
+                    tool_item_id: second_id,
+                    name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
+                    decision: ApprovalDecision::Awaiting,
+                },
+            ],
+        },
+    ))));
+    model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
+    model.update(UiMsg::ApprovalDecide(0, true));
+
+    assert_eq!(model.app.focus(), Some(&Id::Approval));
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::SessionCommand {
+            session_id: session.id(),
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: first_id,
+                approved: true,
+            })
+        }
+    );
+    assert!(rx.try_recv().is_err());
+
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+        ApprovalBatch {
+            calls: vec![
+                ApprovalCall {
+                    tool_item_id: first_id,
+                    name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
+                    decision: ApprovalDecision::Approved,
+                },
+                ApprovalCall {
+                    tool_item_id: second_id,
+                    name: "shell".into(),
+request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
+                    decision: ApprovalDecision::Denied,
+                },
+            ],
+        },
+    ))));
+    model.update(UiMsg::ApprovalConfirm);
+
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::SessionCommand {
+            session_id: session.id(),
+            command: Box::new(Command::ExecuteApprovedTools)
+        }
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn shell_approval_surface_renders_agent_context_and_warns_once() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let tool_item_id = uuid::Uuid::new_v4();
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::AwaitingToolResponse,
+        vec![Item::Tool(
+            ToolItem::fixture(
+                "shell",
+                r#"{"command":"printf hello","timeout_ms":50}"#,
+                ToolItemStatus::AwaitingApproval,
+                None,
+            )
+            .with_id(tool_item_id),
+        )],
+    ));
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    let batch = ApprovalBatch {
+        calls: vec![ApprovalCall {
+            tool_item_id,
+            name: "shell".into(),
+            request: crate::tool::ToolApproval {
+                title: "Run shell command".into(),
+                details: serde_json::json!({"command":"printf hello".to_string(),"timeout_ms":50,"workspace_root":"/agent-workspace".to_string(),"shell":"/bin/agent-shell".to_string()}),
+            },
+            decision: ApprovalDecision::Awaiting,
+        }],
+    };
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(batch.clone()))));
+    model.view().unwrap();
+    let first_render = model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(first_render.contains("printf hello"));
+    assert!(first_render.contains("Timeout: 50 ms"));
+    assert!(first_render.contains("Workspace Root: /agent-workspace"));
+    assert!(first_render.contains("Shell: /bin/agent-shell -c"));
+    assert!(first_render.contains("run unsandboxed"));
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.update(UiMsg::Tick);
+    model.view().unwrap();
+    let second_render = model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(second_render.contains("run unsandboxed"));
+
+    let mut next_batch = batch;
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+    next_batch.calls[0].tool_item_id = uuid::Uuid::new_v4();
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(next_batch))));
+    model.view().unwrap();
+    let later_batch_render = model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(!later_batch_render.contains("run unsandboxed"));
+}
+
+#[test]
+fn shell_output_is_ignored_after_the_tool_settles() {
+    let tool_id = uuid::Uuid::new_v4();
+    let shell_item = |status, output: Option<String>| {
+        let output = output.map(|text| crate::agent::types::fixture_tool_result(status, text));
+        Item::Tool(
+            ToolItem::fixture(
+                "shell",
+                r#"{"command":"printf hello","timeout_ms":50}"#,
+                status,
+                output,
+            )
+            .with_id(tool_id),
+        )
+    };
+    let mut running = Session::default();
+    running.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Streaming,
+        vec![shell_item(ToolItemStatus::Running, None)],
+    ));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
+    model.update(UiMsg::Agent(AgentEvent::ToolProgress {
+        tool_item_id: tool_id,
+        progress: crate::tool::context::ToolProgress {
+            text: "hello".into(),
+            data: None,
+        },
+    }));
+    assert!(model.shell_output.contains_key(&tool_id));
+    assert!(model.shell_output_projection_dirty);
+    model.update(UiMsg::Agent(AgentEvent::ToolProgress {
+        tool_item_id: tool_id,
+        progress: crate::tool::context::ToolProgress {
+            text: "hello again".into(),
+            data: None,
+        },
+    }));
+    assert!(model.shell_output_projection_dirty);
+    model.view().unwrap();
+    assert!(!model.shell_output_projection_dirty);
+
+    let mut settled = Session::default();
+    settled.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Finalized,
+        vec![shell_item(
+            ToolItemStatus::Completed,
+            Some("hello".to_string()),
+        )],
+    ));
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
+    model.update(UiMsg::Agent(AgentEvent::ToolProgress {
+        tool_item_id: tool_id,
+        progress: crate::tool::context::ToolProgress {
+            text: "late".into(),
+            data: None,
+        },
+    }));
+
+    assert!(!model.shell_output.contains_key(&tool_id));
+}
+#[test]
+fn generic_progress_is_coalesced_and_ignored_after_settlement() {
+    let tool_id = uuid::Uuid::new_v4();
+    let shell_item = |status, output: Option<String>| {
+        let output = output.map(|text| crate::agent::types::fixture_tool_result(status, text));
+        Item::Tool(
+            ToolItem::fixture(
+                "remote_action",
+                r#"{"command":"printf hello","timeout_ms":50}"#,
+                status,
+                output,
+            )
+            .with_id(tool_id),
+        )
+    };
+    let mut running = Session::default();
+    running.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Streaming,
+        vec![shell_item(ToolItemStatus::Running, None)],
+    ));
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(running)));
+    model.update(UiMsg::Agent(AgentEvent::ToolProgress {
+        tool_item_id: tool_id,
+        progress: crate::tool::context::ToolProgress {
+            text: "hello".into(),
+            data: Some(Box::new(serde_json::json!({"chunks": []}))),
+        },
+    }));
+    assert_eq!(
+        model.shell_output[&tool_id],
+        vec![crate::agent::shell::ShellOutputChunk::Stdout(
+            "hello".into()
+        )]
+    );
+    assert!(model.shell_output_projection_dirty);
+    model.update(UiMsg::Agent(AgentEvent::ToolProgress {
+        tool_item_id: tool_id,
+        progress: crate::tool::context::ToolProgress {
+            text: "hello again".into(),
+            data: None,
+        },
+    }));
+    assert!(model.shell_output_projection_dirty);
+    model.view().unwrap();
+    assert!(!model.shell_output_projection_dirty);
+
+    let mut settled = Session::default();
+    settled.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Finalized,
+        vec![shell_item(
+            ToolItemStatus::Completed,
+            Some("hello".to_string()),
+        )],
+    ));
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(settled)));
+    model.update(UiMsg::Agent(AgentEvent::ToolProgress {
+        tool_item_id: tool_id,
+        progress: crate::tool::context::ToolProgress {
+            text: "late".into(),
+            data: None,
+        },
+    }));
+
+    assert!(!model.shell_output.contains_key(&tool_id));
+}
+fn present_question<T: MisoTerminal>(model: &mut Model<T>) -> crate::agent::protocol::QuestionId {
+    let id = crate::agent::protocol::QuestionId {
+        session_id: model
+            .latest_session
+            .as_ref()
+            .map_or(uuid::Uuid::nil(), Session::id),
+        tool_item_id: uuid::Uuid::new_v4(),
+    };
+    let request: crate::agent::question::QuestionRequest = serde_json::from_value(serde_json::json!({"questions":[{"id":"a","question":"Choose language", "options":[{"label":"Rust"}]}]})).unwrap();
+    let request = request.validated().unwrap();
+    model.update(UiMsg::Agent(AgentEvent::Question(
+        crate::agent::protocol::QuestionEvent::Presented { id, request },
+    )));
+    id
+}
+
+fn question_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
+    let msg =
+        model
+            .app
+            .get_component_mut(&Id::Question)
+            .unwrap()
+            .on(&tuirealm::event::Event::Keyboard(
+                tuirealm::event::KeyEvent {
+                    code,
+                    modifiers: tuirealm::event::KeyModifiers::NONE,
+                },
+            ));
+    model.process_realm_messages(msg.into_iter().collect());
+}
+
+#[test]
+fn root_question_is_visible_during_child_inspection_and_restores_focus() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    let root = Session::default();
+    let root_id = harness.root(root.clone());
+    let child = viewport_child(&root, "Reviewer");
+    harness.child(root_id, child);
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    harness.key(Key::Enter);
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+
+    let id = present_question(&mut harness.model);
+    let frame = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Question));
+    assert!(frame.contains("Choose language"), "{frame}");
+    harness.send(scoped(
+        root_id,
+        root_id,
+        AgentEvent::Question(QuestionEvent::Completed { id }),
+    ));
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    harness.frame();
+    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
+}
+
+#[test]
+fn closing_picker_preserves_question_focus_and_resets_cursor() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    present_question(&mut model);
+    model.open_picker(PickerKind::Commands);
+    assert!(
+        frame_text(&mut model).contains("/help"),
+        "the Commands picker must be showing before it is closed"
+    );
+    model.cursor_visible = false;
+    model.cursor_tick = 3;
+
+    model.close_picker();
+
+    assert!(
+        !frame_text(&mut model).contains("/help"),
+        "close_picker must clear the picker"
+    );
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+    assert!(model.cursor_visible);
+    assert_eq!(model.cursor_tick, 0);
+}
+
+#[test]
+fn question_focus_preserves_composer_and_approval_decisions() {
+    use crate::agent::protocol::QuestionEvent;
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    model.apply_session_snapshot(todo_session(20));
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::PageTodos(true));
+    let scrolled = rendered_todos(&mut model);
+    assert!(scrolled[0].contains("Full"), "{scrolled:?}");
+
+    send_key(&mut model, tuirealm::event::Key::Char('x'));
+    let id = present_question(&mut model);
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+    assert_eq!(model.composer_text(), "x");
+    model.update(UiMsg::ToggleTodos);
+    model.update(UiMsg::PageTodos(true));
+    question_key(&mut model, tuirealm::event::Key::PageDown);
+    assert_eq!(
+        rendered_todos(&mut model),
+        scrolled,
+        "ToggleTodos, PageTodos, and the question's own PageDown must not affect the todo view while a question is active"
+    );
+    let batch = ApprovalBatch {
+        calls: vec![ApprovalCall {
+            tool_item_id: uuid::Uuid::new_v4(),
+            name: "shell".into(),
+            request: crate::tool::ToolApproval {
+                title: "Run".into(),
+                details: serde_json::json!({}),
+            },
+            decision: ApprovalDecision::Approved,
+        }],
+    };
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(batch.clone()))));
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+    model.update(UiMsg::Agent(AgentEvent::Question(
+        QuestionEvent::Completed { id },
+    )));
+    assert_eq!(model.app.focus(), Some(&Id::Approval));
+    assert_eq!(model.approval_calls(), batch.calls.as_slice());
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+    assert_eq!(model.composer_text(), "x");
+}
+
+#[test]
+fn question_focus_survives_delayed_composer_acknowledgment() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model.update(UiMsg::SubmitComposer("sent".into()));
+    let submission_id = model.pending_submission.unwrap();
+    present_question(&mut model);
+    model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+        submission_id,
+    }));
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+}
+
+#[test]
+fn question_submission_is_correlated_locked_and_retained_on_failure() {
+    use crate::agent::protocol::{AgentError, QuestionEvent, QuestionResponse};
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    let id = present_question(&mut model);
+    question_key(&mut model, tuirealm::event::Key::Tab);
+    question_key(&mut model, tuirealm::event::Key::Char('é'));
+    question_key(&mut model, tuirealm::event::Key::Enter);
+    let Command::QuestionResponse(response) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(response.id, id);
+    model.update(UiMsg::QuestionReply(response.clone()));
+    assert!(rx.try_recv().is_err());
+    let stale = crate::agent::protocol::QuestionId {
+        tool_item_id: uuid::Uuid::new_v4(),
+        ..id
+    };
+    model.update(UiMsg::Agent(AgentEvent::Question(
+        QuestionEvent::Completed { id: stale },
+    )));
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+    model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
+        id,
+        error: AgentError::Other("save failed".into()),
+    })));
+    assert_eq!(
+        Composer::text_from_state(model.app.state(&Id::Question).unwrap()).unwrap(),
+        "é"
+    );
+    question_key(&mut model, tuirealm::event::Key::Enter);
+    assert!(
+        matches!(rx.try_recv().unwrap(), Command::QuestionResponse(QuestionResponse { id: actual, .. }) if actual == id)
+    );
+    model.update(UiMsg::Agent(AgentEvent::Question(
+        QuestionEvent::Completed { id },
+    )));
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+}
+
+#[test]
+fn question_disconnect_preserves_drafts_without_success_or_quit() {
+    let (events, receiver) = tokio::sync::mpsc::channel(4);
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    model.agent_events = Some(AgentEventSource::new(receiver));
+    present_question(&mut model);
+    question_key(&mut model, tuirealm::event::Key::Tab);
+    question_key(&mut model, tuirealm::event::Key::Char('x'));
+    drop(events);
+    model.drain_agent_events();
+    assert!(!model.quit);
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+    assert!(matches!(model.turn, TurnSummary::Error(_)));
+    assert_eq!(
+        Composer::text_from_state(model.app.state(&Id::Question).unwrap()).unwrap(),
+        "x"
+    );
+    question_key(&mut model, tuirealm::event::Key::Esc);
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+    assert!(model.app.mounted(&Id::Question));
+    question_key(&mut model, tuirealm::event::Key::Esc);
+    assert!(!model.app.mounted(&Id::Question));
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+    assert!(matches!(model.turn, TurnSummary::Error(_)));
+    model.interrupt();
+    model.interrupt();
+    assert!(model.quit);
+}
+
+/// Table test for `session_render_cache_stale`'s gate: only a missing cache,
+/// a changed content width, a changed theme, a changed thinking tick, or a
+/// dirty shell-output projection should call for a rebuild. Exercising the
+/// pure gate directly, rather than only by counting rebuilds through a full
+/// `Model` via a `#[cfg(test)]` counter, is what lets `Model` drop its
+/// `projection_builds` field: the skip-when-unchanged guarantee (including
+/// that screen *height* deliberately does not invalidate the cache) lives
+/// here, deterministically.
+#[test]
+fn session_render_cache_stale_on_width_theme_tick_or_dirty_shell_output_only() {
+    let theme = crate::ui::theme::default_theme();
+    let other_theme = crate::ui::theme::catppuccin_theme();
+    let base = SessionRenderCache {
+        width: 80,
+        theme: theme.clone(),
+        thinking_tick: 0,
+        rendered: Arc::new(crate::ui::realm::projection::RenderedSession::default()),
+    };
+
+    assert!(
+        session_render_cache_stale(None, 80, &theme, 0, false),
+        "no cache yet always rebuilds"
+    );
+    assert!(
+        !session_render_cache_stale(Some(&base), 80, &theme, 0, false),
+        "unchanged width/theme/tick and a clean projection must not rebuild"
+    );
+    assert!(
+        session_render_cache_stale(Some(&base), 30, &theme, 0, false),
+        "a changed content width rebuilds"
+    );
+    assert!(
+        session_render_cache_stale(Some(&base), 80, &other_theme, 0, false),
+        "a changed theme rebuilds"
+    );
+    assert!(
+        session_render_cache_stale(Some(&base), 80, &theme, 1, false),
+        "a changed thinking tick rebuilds"
+    );
+    assert!(
+        session_render_cache_stale(Some(&base), 80, &theme, 0, true),
+        "a dirty shell-output projection rebuilds even with nothing else changed"
+    );
+}
+
+#[test]
+fn session_render_cache_survives_height_only_changes_and_updates_on_new_content() {
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal::default()),
+    )
+    .unwrap();
+    let mut session = Session::default();
+    let cached_turn = session
+        .create_pending_user_turn(UserMessage::new("Cache me"))
+        .unwrap();
+    model.apply_session_snapshot(session.clone());
+    for _ in 0..3 {
+        model.tick();
+        model.view().unwrap();
+    }
+    // A rebuild replaces the cached `Arc`, so pointer identity is the
+    // observable "was this re-rendered" signal (no `#[cfg(test)]` counter).
+    let cached = |model: &Model<FakeTerminal>| {
+        Arc::clone(
+            &model
+                .render_cache
+                .as_ref()
+                .expect("cache is populated")
+                .rendered,
+        )
+    };
+    let built = cached(&model);
+    // Idle ticks and a screen-height-only change leave the rendered content
+    // untouched: the cache is keyed on width/theme/thinking-tick, not height.
+    for _ in 0..3 {
+        model.tick();
+        model.view().unwrap();
+    }
+    model.composer_changed(3);
+    model.terminal.as_mut().unwrap().screen_height = Some(12);
+    model.view().unwrap();
+    assert!(
+        Arc::ptr_eq(&built, &cached(&model)),
+        "idle ticks and a height-only change must not re-render the session"
+    );
+    // Width, theme and shell-output dirtiness each rebuild it, through the
+    // real `Model` wiring of `session_render_cache_stale`'s inputs.
+    model.terminal.as_mut().unwrap().width = 30;
+    model.view().unwrap();
+    let after_width = cached(&model);
+    assert!(
+        !Arc::ptr_eq(&built, &after_width),
+        "a width change rebuilds"
+    );
+    model.apply_theme("catppuccin");
+    model.view().unwrap();
+    let after_theme = cached(&model);
+    assert!(
+        !Arc::ptr_eq(&after_width, &after_theme),
+        "a theme change rebuilds"
+    );
+    model.shell_output_projection_dirty = true;
+    model.view().unwrap();
+    assert!(
+        !Arc::ptr_eq(&after_theme, &cached(&model)),
+        "a dirty shell-output projection rebuilds"
+    );
+    session.mark_user_turn_ready(cached_turn).unwrap();
+    session
+        .create_pending_user_turn(UserMessage::new("New content"))
+        .unwrap();
+    model.apply_session_snapshot(session);
+    assert!(model.projection.live_text.as_str().contains("New content"));
+    let mut thinking = Session::default();
+    thinking
+        .turns_mut_for_test()
+        .push(assistant_turn_with_thinking(
+            "Thinking",
+            "",
+            TurnStatus::Streaming,
+        ));
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(thinking)));
+    let old = model.projection.live_text.clone();
+    model.tick();
+    model.view().unwrap();
+    assert_ne!(
+        model.projection.live_text, old,
+        "a thinking tick change must reproject the live text"
+    );
+}
+
+#[test]
+fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
+    let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events, receiver) = tokio::sync::mpsc::channel(4);
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(commands),
+    )
+    .unwrap();
+    model.agent_events = Some(AgentEventSource::new(receiver));
+    present_question(&mut model);
+    question_key(&mut model, tuirealm::event::Key::Enter);
+    assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(_))));
+    drop(rx);
+    drop(events);
+    model.drain_agent_events();
+    let message =
+        model
+            .app
+            .get_component_mut(&Id::Question)
+            .unwrap()
+            .on(&tuirealm::event::Event::Keyboard(
+                tuirealm::event::KeyEvent {
+                    code: tuirealm::event::Key::Char('c'),
+                    modifiers: tuirealm::event::KeyModifiers::CONTROL,
+                },
+            ));
+    model.process_realm_messages(message.into_iter().collect());
+    assert!(!model.app.mounted(&Id::Question));
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+    assert!(matches!(model.turn, TurnSummary::Error(_)));
+}
+
+#[test]
+fn question_panel_keeps_history_visible_during_resizing_and_updates() {
+    let terminal = FakeTerminal {
+        screen_height: Some(24),
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let mut session = todo_session(20);
+    session
+        .create_pending_user_turn(UserMessage::new("Visible history"))
+        .unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    let id = present_question(&mut model);
+    for (width, height) in [(80, 24), (30, 24), (30, 12)] {
+        model.terminal.as_mut().unwrap().width = width;
+        model.terminal.as_mut().unwrap().screen_height = Some(height);
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        model.update(UiMsg::Tick);
+        model.view().unwrap();
+        let rendered: String = model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(rendered.contains("Choose language"));
+        assert!(rendered.contains("Visible history"));
+        assert_eq!(model.app.focus(), Some(&Id::Question));
+    }
+    model.update(UiMsg::Agent(AgentEvent::Question(
+        crate::agent::protocol::QuestionEvent::Withdrawn { id },
+    )));
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
+}
+#[test]
+fn question_replacement_session_rejects_obsolete_events() {
+    use crate::agent::protocol::QuestionEvent;
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    model.apply_session_snapshot(Session::default());
+    let old_id = present_question(&mut model);
+    model.apply_session_snapshot(Session::default());
+    assert!(!model.app.mounted(&Id::Question));
+    let new_id = present_question(&mut model);
+    model.update(UiMsg::Agent(AgentEvent::Question(
+        QuestionEvent::Withdrawn { id: old_id },
+    )));
+    model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
+        id: old_id,
+        error: crate::agent::protocol::AgentError::Other("stale".into()),
+    })));
+    assert!(model.app.mounted(&Id::Question));
+    let _ = new_id;
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+}
+
+#[test]
+fn question_command_disconnect_and_dismissal_never_send_cancel() {
+    use crate::agent::protocol::QuestionEvent;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    let id = present_question(&mut model);
+    question_key(&mut model, tuirealm::event::Key::Esc);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Command::QuestionResponse(QuestionResponse {
+            reply: crate::agent::question::QuestionReply::Declined {},
+            ..
+        })
+    ));
+    assert!(rx.try_recv().is_err());
+    model.update(UiMsg::Agent(AgentEvent::Question(
+        QuestionEvent::Completed { id },
+    )));
+    let next = present_question(&mut model);
+    drop(rx);
+    question_key(&mut model, tuirealm::event::Key::Enter);
+    let _ = next;
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+}
+
+fn inserted_text(model: &Model<FakeTerminal>) -> String {
+    model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .inserted
+        .iter()
+        .flatten()
+        .map(|line| line.to_string().trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn resize_between_commits_never_duplicates_or_drops_scrollback() {
+    let terminal = FakeTerminal {
+        width: 40,
+        last_height: 24,
+        screen_height: Some(24),
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let long =
+        |tag: &str| format!("{tag} alpha beta gamma delta epsilon zeta eta theta iota kappa");
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn(&long("first")));
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn(&long("reply-one"), TurnStatus::Finalized));
+    model.apply_session_snapshot(session.clone());
+
+    // Narrower, then continue with a new turn: only the new turn may be inserted.
+    model.terminal.as_mut().unwrap().width = 16;
+    session
+        .turns_mut_for_test()
+        .push(user_turn(&long("second")));
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn(&long("reply-two"), TurnStatus::Finalized));
+    model.apply_session_snapshot(session.clone());
+
+    // Wider, with a streaming answer whose completed lines are stable.
+    model.terminal.as_mut().unwrap().width = 70;
+    session.turns_mut_for_test().push(user_turn(&long("third")));
+    session.turns_mut_for_test().push(assistant_turn(
+        "stream-line-one\nstream-line-two\npartial",
+        TurnStatus::Streaming,
+    ));
+    model.apply_session_snapshot(session.clone());
+    model.terminal.as_mut().unwrap().width = 30;
+    model.apply_session_snapshot(session.clone());
+
+    // Finalize the streamed answer at another width.
+    model.terminal.as_mut().unwrap().width = 50;
+    session.turns_mut_for_test().pop();
+    session.turns_mut_for_test().push(assistant_turn(
+        "stream-line-one\nstream-line-two\npartial done",
+        TurnStatus::Finalized,
+    ));
+    model.apply_session_snapshot(session.clone());
+
+    let history = inserted_text(&model);
+    let needles = [
+        "first alpha",
+        "reply-one",
+        "second alpha",
+        "reply-two",
+        "third alpha",
+        "stream-line-one",
+        "stream-line-two",
+        "partial done",
+    ];
+    let mut previous = 0;
+    for needle in needles {
+        assert_eq!(
+            history.matches(needle).count(),
+            1,
+            "{needle:?} must appear exactly once in scrollback:\n{history}"
+        );
+        let at = history.find(needle).unwrap();
+        assert!(at >= previous, "{needle:?} out of order:\n{history}");
+        previous = at;
+    }
+    assert!(model.projection.live_text.as_str().is_empty());
+
+    // A different session starts from an empty scrollback cursor.
+    let mut fresh = Session::default();
+    fresh
+        .turns_mut_for_test()
+        .push(user_turn("brand new session"));
+    model.terminal.as_mut().unwrap().width = 12;
+    model.apply_session_snapshot(fresh);
+    let history = inserted_text(&model);
+    assert_eq!(history.matches("brand new").count(), 1, "{history}");
+}
+
+fn completed_child_of(root: &Session, response: &str) -> Session {
+    // A one-character name and label: the result header truncates its label to
+    // the width, and scrollback comparisons across widths must not see that.
+    let mut child = viewport_child_labeled(root, "R", None, "L".into());
+    child
+        .settle_delegation(crate::agent::types::RunOutcome::Completed {
+            response: response.into(),
+        })
+        .unwrap();
+    child
+}
+
+/// Characterization: a child result is imported Pending and later moved to the
+/// end of the session (`select_child_results`) when it is delivered. Scrollback
+/// must contain every turn and the result exactly once, in delivery order.
+#[test]
+fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_order() {
+    let terminal = FakeTerminal {
+        width: 40,
+        last_height: 24,
+        screen_height: Some(24),
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let mut root = Session::new();
+    root.turns_mut_for_test().push(user_turn("first question"));
+    root.turns_mut_for_test()
+        .push(assistant_turn("first answer", TurnStatus::Finalized));
+    model.apply_session_snapshot(root.clone());
+
+    let child = completed_child_of(&root, "REVIEW");
+    assert!(root.import_child_result(&child));
+    model.apply_session_snapshot(root.clone());
+
+    // Narrow, then a later prompt delivers the result: it moves behind the new turn.
+    model.terminal.as_mut().unwrap().width = 16;
+    root.turns_mut_for_test().push(user_turn("ask q2"));
+    root.test_select_child_results(true);
+    root.test_accept_child_results();
+    model.apply_session_snapshot(root.clone());
+    root.turns_mut_for_test()
+        .push(assistant_turn("second answer", TurnStatus::Finalized));
+    model.terminal.as_mut().unwrap().width = 60;
+    model.apply_session_snapshot(root.clone());
+
+    let history = inserted_text(&model);
+    let mut previous = 0;
+    for needle in [
+        "first question",
+        "first answer",
+        "q2",
+        "REVIEW",
+        "second answer",
+    ] {
+        assert_eq!(
+            history.matches(needle).count(),
+            1,
+            "{needle:?} must appear exactly once:\n{history}"
+        );
+        let at = history.find(needle).unwrap();
+        assert!(at >= previous, "{needle:?} out of order:\n{history}");
+        previous = at;
+    }
+}
+
+#[test]
+fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
+    let terminal = FakeTerminal {
+        width: 40,
+        last_height: 24,
+        screen_height: Some(24),
+        ..FakeTerminal::default()
+    };
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    let mut root = Session::new();
+    root.turns_mut_for_test().push(user_turn("ask q1"));
+    root.turns_mut_for_test()
+        .push(assistant_turn("answer a1", TurnStatus::Finalized));
+    let child = completed_child_of(&root, "REVIEW");
+    assert!(root.import_child_result(&child));
+    root.test_select_child_results(true);
+    model.apply_session_snapshot(root.clone());
+    let history = inserted_text(&model);
+    assert!(
+        !history.contains("REVIEW"),
+        "Submitting is not committed:\n{history}"
+    );
+
+    // Delivery fails and reverts; a later turn arrives before redelivery.
+    root.test_revert_child_results();
+    root.turns_mut_for_test().push(user_turn("ask q2"));
+    model.apply_session_snapshot(root.clone());
+    root.test_select_child_results(true);
+    root.test_accept_child_results();
+    root.turns_mut_for_test()
+        .push(assistant_turn("answer a2", TurnStatus::Finalized));
+    model.apply_session_snapshot(root.clone());
+
+    let history = inserted_text(&model);
+    let mut previous = 0;
+    for needle in ["q1", "a1", "q2", "REVIEW", "a2"] {
+        assert_eq!(history.matches(needle).count(), 1, "{needle}:\n{history}");
+        let at = history.find(needle).unwrap();
+        assert!(at >= previous, "{needle:?} out of order:\n{history}");
+        previous = at;
+    }
+}
+
+fn scrollback_model(width: u16) -> Model<FakeTerminal> {
+    let terminal = FakeTerminal {
+        width,
+        last_height: 24,
+        screen_height: Some(24),
+        ..FakeTerminal::default()
+    };
+    Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+        .unwrap()
+}
+
+fn assert_once_in_order(history: &str, needles: &[&str]) {
+    let mut previous = 0;
+    for needle in needles {
+        assert_eq!(
+            history.matches(needle).count(),
+            1,
+            "{needle:?} must appear exactly once:\n{history}"
+        );
+        let at = history.find(needle).unwrap();
+        assert!(at >= previous, "{needle:?} out of order:\n{history}");
+        previous = at;
+    }
+}
+
+/// Width-invariant shape of everything committed to scrollback: the text with
+/// all whitespace removed (wrapping only ever inserts whitespace) and the number
+/// of blank rows (block separators). `assert_once_in_order` on short needles
+/// cannot see a dropped or duplicated blank row, or a row without a needle, so a
+/// one-line miscount at a resize would pass it; this comparison sees both.
+fn scrollback_shape(model: &Model<FakeTerminal>) -> (String, usize) {
+    let rows: Vec<String> = model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .inserted
+        .iter()
+        .flatten()
+        .map(|line| line.to_string())
+        .collect();
+    let blanks = rows.iter().filter(|row| row.trim().is_empty()).count();
+    let text: String = rows
+        .iter()
+        .flat_map(|row| row.chars())
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    // The delegated-result header drops its label when the width is tight
+    // ("R L ·completed" at wide widths, "R ·completed" at narrow ones: layout
+    // responding to width, not a scrollback effect). Fold both forms, for the
+    // one-character name/label `completed_child_of` uses, into one.
+    let text = text
+        .replace("RL·completed", "·completed")
+        .replace("R·completed", "·completed");
+    (text, blanks)
+}
+
+/// The shape scrollback has when `session` is committed in one go at a fixed
+/// width, with no resizes and no incremental commits.
+fn unresized_reference_shape(session: &Session) -> (String, usize) {
+    let mut reference = scrollback_model(40);
+    reference.apply_session_snapshot(session.clone());
+    scrollback_shape(&reference)
+}
+
+/// Sessions committed one after another (a new session starts a fresh
+/// scrollback cursor but keeps what was already printed above it).
+fn assert_scrollback_matches_unresized_reference(
+    model: &Model<FakeTerminal>,
+    sessions: &[&Session],
+) {
+    let mut expected = (String::new(), 0);
+    for session in sessions {
+        let (text, blanks) = unresized_reference_shape(session);
+        expected.0.push_str(&text);
+        expected.1 += blanks;
+    }
+    assert_eq!(
+        scrollback_shape(model),
+        expected,
+        "resizing changed what was committed to scrollback:\n{}",
+        inserted_text(model)
+    );
+}
+
+#[test]
+fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback() {
+    let mut model = scrollback_model(40);
+    let mut root = Session::new();
+    root.turns_mut_for_test()
+        .push(user_turn("ask q1 alpha beta gamma delta epsilon"));
+    root.turns_mut_for_test().push(assistant_turn(
+        "answer a1 alpha beta gamma delta epsilon zeta",
+        TurnStatus::Finalized,
+    ));
+    model.apply_session_snapshot(root.clone());
+
+    let child = completed_child_of(&root, "Z9");
+    assert!(root.import_child_result(&child));
+    model.terminal.as_mut().unwrap().width = 16;
+    model.apply_session_snapshot(root.clone());
+
+    root.turns_mut_for_test()
+        .push(user_turn("ask q2 alpha beta gamma delta epsilon"));
+    root.test_select_child_results(true);
+    model.terminal.as_mut().unwrap().width = 70;
+    model.apply_session_snapshot(root.clone());
+    root.test_accept_child_results();
+    model.terminal.as_mut().unwrap().width = 18;
+    model.apply_session_snapshot(root.clone());
+    root.turns_mut_for_test().push(assistant_turn(
+        "answer a2 alpha beta gamma delta epsilon zeta",
+        TurnStatus::Finalized,
+    ));
+    model.terminal.as_mut().unwrap().width = 33;
+    model.apply_session_snapshot(root.clone());
+    model.terminal.as_mut().unwrap().width = 12;
+    model.apply_session_snapshot(root.clone());
+    model.terminal.as_mut().unwrap().width = 80;
+    model.apply_session_snapshot(root.clone());
+
+    // Needles are short enough to survive wrapping at every width used.
+    assert_once_in_order(&inserted_text(&model), &["q1", "a1", "q2", "Z9", "a2"]);
+    assert_scrollback_matches_unresized_reference(&model, &[&root]);
+}
+
+#[test]
+fn resize_inside_streaming_answer_after_item_cards_keeps_scrollback_exact() {
+    let mut model = scrollback_model(50);
+    let mut root = Session::new();
+    root.turns_mut_for_test().push(user_turn("ask q1"));
+    let items = |answer: &str| {
+        vec![
+            Item::Reasoning(ReasoningItem::new(
+                "considering",
+                ReasoningItemStatus::Completed,
+            )),
+            Item::Response(ResponseItem::for_test(answer)),
+        ]
+    };
+    let streaming = |answer: &str| assistant_turn_with_items(TurnStatus::Streaming, items(answer));
+    root.turns_mut_for_test().push(streaming(
+        "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npart",
+    ));
+    model.apply_session_snapshot(root.clone());
+
+    for (width, answer) in [
+        (
+            14,
+            "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npart",
+        ),
+        (
+            60,
+            "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npartial\ns3 iota\ntail",
+        ),
+        (
+            22,
+            "s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npartial\ns3 iota\ntail",
+        ),
+    ] {
+        model.terminal.as_mut().unwrap().width = width;
+        *root.turns_mut_for_test().last_mut().unwrap() = streaming(answer);
+        model.apply_session_snapshot(root.clone());
+    }
+    model.terminal.as_mut().unwrap().width = 11;
+    *root.turns_mut_for_test().last_mut().unwrap() = assistant_turn_with_items(
+        TurnStatus::Finalized,
+        items("s1 alpha beta gamma delta epsilon zeta\ns2 eta theta\npartial\ns3 iota\ntail\nend"),
+    );
+    model.apply_session_snapshot(root.clone());
+
+    assert_once_in_order(
+        &inserted_text(&model),
+        &["q1", "considering", "s1", "s2", "s3", "end"],
+    );
+    assert_scrollback_matches_unresized_reference(&model, &[&root]);
+}
+
+#[test]
+fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
+    let mut model = scrollback_model(40);
+    let mut old = Session::new();
+    old.turns_mut_for_test().push(user_turn("old q1"));
+    old.turns_mut_for_test().push(assistant_turn(
+        "old a1 alpha beta gamma delta",
+        TurnStatus::Finalized,
+    ));
+    model.apply_session_snapshot(old.clone());
+
+    let mut fresh = Session::new();
+    fresh.turns_mut_for_test().push(user_turn("new q1"));
+    fresh.turns_mut_for_test().push(assistant_turn(
+        "new a1 alpha beta gamma delta",
+        TurnStatus::Finalized,
+    ));
+    model.apply_session_snapshot(fresh.clone());
+    model.terminal.as_mut().unwrap().width = 13;
+    model.apply_session_snapshot(fresh.clone());
+    fresh.turns_mut_for_test().push(assistant_turn(
+        "new a2 alpha beta gamma delta",
+        TurnStatus::Finalized,
+    ));
+    model.terminal.as_mut().unwrap().width = 50;
+    model.apply_session_snapshot(fresh.clone());
+
+    assert_once_in_order(
+        &inserted_text(&model),
+        &["old q1", "old a1", "new q1", "new a1", "new a2"],
+    );
+    assert_scrollback_matches_unresized_reference(&model, &[&old, &fresh]);
+}

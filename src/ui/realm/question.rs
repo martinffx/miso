@@ -1,4 +1,4 @@
-use crate::agent::question::{QuestionReply, QuestionRequest, QuestionSelection};
+use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
 
 #[derive(Debug)]
 pub(super) struct QuestionDraft {
@@ -10,7 +10,7 @@ pub(super) struct QuestionDraft {
 /// Transient choices only; the Agent receives a reply on final submission.
 #[derive(Debug)]
 pub(super) struct Questionnaire {
-    pub request: QuestionRequest,
+    pub request: ValidatedQuestionRequest,
     pub drafts: Vec<QuestionDraft>,
     pub current: usize,
     pub editing: bool,
@@ -19,7 +19,7 @@ pub(super) struct Questionnaire {
 }
 
 impl Questionnaire {
-    pub fn new(request: QuestionRequest) -> Self {
+    pub fn new(request: ValidatedQuestionRequest) -> Self {
         let drafts = request
             .questions
             .iter()
@@ -150,9 +150,9 @@ impl Questionnaire {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::question::{Question, QuestionOption};
+    use crate::agent::question::{Question, QuestionOption, QuestionRequest};
 
-    pub(super) fn request() -> QuestionRequest {
+    pub(super) fn request() -> ValidatedQuestionRequest {
         QuestionRequest {
             questions: ["a", "b"]
                 .into_iter()
@@ -167,6 +167,8 @@ mod tests {
                 })
                 .collect(),
         }
+        .validated()
+        .unwrap()
     }
 
     #[test]

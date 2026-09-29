@@ -376,10 +376,15 @@ construction, validate and resolve arguments locally, then await
 approval, scheduler admission, and the Agent's durable execution checkpoint.
 Tools return a common result and may report bounded ephemeral progress.
 
-Stored Tool Items require the `miso-tool-v1` format marker, including unfinished
-calls. Sessions with older tool records fail to load with a format error; Miso
-does not migrate, rewrite, or delete them. Sessions without Tool Items remain
-readable. Valid results replay even when their implementation is no longer
+Every session record carries a top-level `format: "miso-session-v2"` marker.
+Miso is pre-v1, so session files from earlier versions (no marker, or an
+unsupported one) are deliberately not migrated, rewritten, or deleted. `--continue`
+skips unreadable root files with a logged warning and resumes the newest readable
+one; if none are readable it reports how many sessions from an older Miso are not
+supported. `--resume <id>` on such a file fails with a "written by an older miso,
+not migrated" error. Delegated (child) session files with an unsupported format
+are skipped; genuinely corrupt files still fail loading. A record's `kind` is
+`Root` or `Delegated`, so a child record cannot load as a root. Valid results replay even when their implementation is no longer
 registered. Recovery cancels unstarted calls and interrupts running calls without
 rerunning them or restoring execution authority.
 

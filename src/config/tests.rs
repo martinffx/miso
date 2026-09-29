@@ -1,0 +1,614 @@
+use super::*;
+use std::io::Write;
+
+const OPERATIONAL_DEFAULTS: &[(&str, usize)] = &[
+    ("arguments_bytes", 1048576),
+    ("calls_per_turn", 32),
+    ("concurrent_tools", 128),
+    ("edit_source_bytes", 10485760),
+    ("edit_result_bytes", 10485760),
+    ("skill_source_bytes", 51200),
+    ("materialization_output_bytes", 262144),
+    ("read_source_bytes", 10485760),
+    ("read_output_bytes", 51200),
+    ("read_lines", 2000),
+    ("read_line_chars", 2000),
+    ("write_content_bytes", 1048576),
+    ("shell_command_bytes", 4096),
+    ("shell_default_timeout_ms", 120000),
+    ("shell_max_timeout_ms", 600000),
+    ("shell_drain_timeout_ms", 2000),
+    ("shell_output_bytes", 4096),
+    ("shell_live_output_bytes", 2048),
+    ("shell_live_output_lines", 10),
+    ("progress_queue_capacity", 16),
+    ("progress_text_bytes", 2048),
+    ("progress_data_bytes", 16384),
+    ("scheduler_signal_capacity", 32),
+    ("projection_tool_input_chars", 8000),
+    ("projection_tool_output_chars", 24000),
+];
+
+#[test]
+fn operational_limit_overrides_are_loaded() {
+    for (name, value) in OPERATIONAL_DEFAULTS {
+        let config: Config =
+            toml::from_str(&format!("[tools.limits]\n{name} = {}", value + 1)).unwrap();
+        assert_ne!(config.tools.limits, ToolLimits::default(), "{name}");
+        config.validate().unwrap();
+    }
+}
+
+#[test]
+fn operational_limits_reject_zero_with_setting_name() {
+    // A zero tool limit is a parse-time `NonZeroUsize` rejection, not a
+    // runtime `validate()` check, so the TOML itself fails to deserialize
+    // into `Config`. serde's message does not name the key; toml's span
+    // snippet does.
+    for (name, _) in OPERATIONAL_DEFAULTS {
+        let err = toml::from_str::<Config>(&format!("[tools.limits]\n{name} = 0")).unwrap_err();
+        assert!(
+            err.to_string().contains(&format!("{name} = 0")) && err.to_string().contains("nonzero"),
+            "{name}: {err}"
+        );
+    }
+}
+
+#[test]
+fn operational_defaults_are_emitted_and_round_trip() {
+    let contents = default_config_toml();
+    for (name, value) in OPERATIONAL_DEFAULTS {
+        assert!(contents.contains(&format!("{name} = {value}\n")), "{name}");
+    }
+    let config: Config = toml::from_str(contents).unwrap();
+    assert_eq!(config.tools.limits, ToolLimits::default());
+}
+
+#[test]
+fn operational_shell_default_cannot_exceed_maximum() {
+    let config: Config =
+        toml::from_str("[tools.limits]\nshell_default_timeout_ms = 11\nshell_max_timeout_ms = 10")
+            .unwrap();
+    let message = config.validate().unwrap_err().to_string();
+    assert!(message.contains("tools.limits.shell_default_timeout_ms"));
+    assert!(message.contains("tools.limits.shell_max_timeout_ms"));
+    let equal: Config =
+        toml::from_str("[tools.limits]\nshell_default_timeout_ms = 10\nshell_max_timeout_ms = 10")
+            .unwrap();
+    equal.validate().unwrap();
+}
+
+#[test]
+fn default_config_has_all_sensible_defaults() {
+    let config = Config::default();
+    assert_eq!(config.theme, "");
+    assert_eq!(config.log_level, "info");
+    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
+    assert_eq!(config.model, "openai/gpt-5.5");
+    assert_eq!(config.mode, "code");
+    assert_eq!(config.reasoning_effort, None);
+    assert_eq!(config.file_reference_git_timeout_ms, 2_000);
+    assert_eq!(config.tools.limits.arguments_bytes.get(), 1024 * 1024);
+    assert_eq!(config.tools.limits.calls_per_turn.get(), 32);
+    assert_eq!(config.tools.limits.concurrent_tools.get(), 128);
+    assert_eq!(
+        config.tools.limits.edit_source_bytes.get(),
+        10 * 1024 * 1024
+    );
+    assert_eq!(
+        config.tools.limits.edit_result_bytes.get(),
+        10 * 1024 * 1024
+    );
+}
+
+#[test]
+fn agent_limits_default_and_validate() {
+    let config = Config::default();
+    assert_eq!(config.agents.max_concurrent, 4);
+    let config: Config = toml::from_str("[agents]\nmax_concurrent = 7").unwrap();
+    assert_eq!(config.agents.max_concurrent, 7);
+    assert!(config.validate().is_ok());
+    let config: Config = toml::from_str("[agents]\nmax_concurrent = 0").unwrap();
+    assert_eq!(
+        config.validate().unwrap_err().to_string(),
+        "agents.max_concurrent must be greater than zero"
+    );
+}
+
+#[test]
+fn provider_profiles_resolve_expected_model_catalogs() {
+    assert_eq!(
+        models_for_provider(OPENAI_OAUTH_PROVIDER),
+        &["openai/gpt-5.5"]
+    );
+    assert_eq!(
+        models_for_provider(OPENAI_API_KEY_PROVIDER),
+        &["openai/gpt-5.5"]
+    );
+    assert_eq!(
+        models_for_provider(OPENROUTER_PROVIDER),
+        &["moonshotai/kimi-k2.6"]
+    );
+    assert!(models_for_provider("unknown").is_empty());
+}
+
+fn parse_with_env_provider(
+    contents: &str,
+    env_provider: Option<&str>,
+) -> Result<Config, ConfigError> {
+    let mut table = contents.parse::<toml::Table>().unwrap();
+    Config::parse_table(
+        Path::new("miso.toml"),
+        contents,
+        &mut table,
+        env_provider.map(str::to_string),
+    )
+}
+
+#[test]
+fn env_provider_replaces_an_unsupported_provider_in_the_file() {
+    let contents = "provider = \"anthropic\"\nmodel = \"m\"";
+
+    let config = parse_with_env_provider(contents, Some(OPENROUTER_PROVIDER)).unwrap();
+    assert_eq!(config.provider, ProviderKind::OpenRouter);
+    assert_eq!(config.model, "m");
+
+    // Without the override the file's bad provider is still rejected.
+    assert!(matches!(
+        parse_with_env_provider(contents, None),
+        Err(ConfigError::ParseError(..))
+    ));
+}
+
+#[test]
+fn invalid_env_provider_is_a_validation_error() {
+    let err = parse_with_env_provider("", Some("bogus")).unwrap_err();
+    assert!(matches!(err, ConfigError::Validation(_)), "{err}");
+    assert!(err.to_string().contains("unsupported provider 'bogus'"));
+}
+
+#[test]
+fn load_from_missing_file_returns_defaults() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let path = tempdir.path().join("miso.toml");
+
+    let config = Config::load_from(&path).unwrap();
+
+    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
+    assert_eq!(config.model, "openai/gpt-5.5");
+    assert_eq!(config.mode, "code");
+    assert!(path.exists());
+}
+
+#[test]
+fn load_from_valid_toml_parses_correctly() {
+    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+    write!(
+        tmpfile,
+        r#"
+provider = "openrouter"
+model = "moonshotai/kimi-k2.6"
+theme = "catppuccin"
+log_level = "debug"
+reasoning_effort = "high"
+file_reference_git_timeout_ms = 1500
+"#
+    )
+    .unwrap();
+
+    let config = Config::load_from(tmpfile.path()).unwrap();
+    assert_eq!(config.provider, ProviderKind::OpenRouter);
+    assert_eq!(config.model, "moonshotai/kimi-k2.6");
+    assert_eq!(config.theme, "catppuccin");
+    assert_eq!(config.log_level, "debug");
+    assert_eq!(config.reasoning_effort, Some(Effort::High));
+    assert_eq!(config.file_reference_git_timeout_ms, 1_500);
+}
+
+#[test]
+fn load_from_parses_tool_limit_overrides() {
+    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+    write!(
+        tmpfile,
+        r#"
+        [tools.limits]
+        arguments_bytes = 1024
+        calls_per_turn = 8
+        concurrent_tools = 2
+        edit_source_bytes = 2048
+        edit_result_bytes = 4096
+        "#
+    )
+    .unwrap();
+
+    let config = Config::load_from(tmpfile.path()).unwrap();
+
+    assert_eq!(config.tools.limits.arguments_bytes.get(), 1024);
+    assert_eq!(config.tools.limits.calls_per_turn.get(), 8);
+    assert_eq!(config.tools.limits.concurrent_tools.get(), 2);
+    assert_eq!(config.tools.limits.edit_source_bytes.get(), 2048);
+    assert_eq!(config.tools.limits.edit_result_bytes.get(), 4096);
+}
+
+#[test]
+fn partial_tool_limit_overrides_preserve_defaults() {
+    let config: Config = toml::from_str(
+        r#"
+        [tools.limits]
+        concurrent_tools = 2
+        "#,
+    )
+    .unwrap();
+
+    assert_eq!(config.tools.limits.arguments_bytes.get(), 1024 * 1024);
+    assert_eq!(config.tools.limits.concurrent_tools.get(), 2);
+    assert_eq!(
+        config.tools.limits.edit_result_bytes.get(),
+        10 * 1024 * 1024
+    );
+}
+
+#[test]
+fn tool_limits_must_be_positive() {
+    // `NonZeroUsize` can no longer represent zero, so this is exercised via
+    // TOML parsing (a `NonZeroUsize` rejection) rather than a struct literal followed by a runtime `validate()` call.
+    for name in [
+        "arguments_bytes",
+        "calls_per_turn",
+        "concurrent_tools",
+        "edit_source_bytes",
+        "edit_result_bytes",
+    ] {
+        let err = toml::from_str::<Config>(&format!("[tools.limits]\n{name} = 0")).unwrap_err();
+
+        assert!(
+            err.to_string().contains(&format!("{name} = 0")) && err.to_string().contains("nonzero"),
+            "{name}: {err}"
+        );
+    }
+}
+
+#[test]
+fn mode_plan_parses_as_startup_mode() {
+    let toml_str = r#"mode = "plan""#;
+
+    let config: Config = toml::from_str(toml_str).unwrap();
+
+    assert_eq!(config.mode, "plan");
+}
+
+#[test]
+fn load_from_invalid_toml_returns_error() {
+    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+    write!(tmpfile, "not valid toml [[[[").unwrap();
+
+    let result = Config::load_from(tmpfile.path());
+    assert!(result.is_err());
+    assert!(matches!(result.unwrap_err(), ConfigError::ParseError(_, _)));
+}
+
+#[test]
+fn valid_config_string_parses_theme() {
+    let toml_str = r#"theme = "catppuccin""#;
+    let config: Config = toml::from_str(toml_str).unwrap();
+    assert_eq!(config.theme, "catppuccin");
+    assert_eq!(config.log_level, "info");
+}
+
+#[test]
+fn valid_config_string_parses_log_level() {
+    let toml_str = r#"log_level = "debug""#;
+    let config: Config = toml::from_str(toml_str).unwrap();
+    assert_eq!(config.log_level, "debug");
+    assert_eq!(config.theme, "");
+}
+
+#[test]
+fn valid_config_string_parses_both_fields() {
+    let toml_str = "theme = \"catppuccin\"\nlog_level = \"trace\"";
+    let config: Config = toml::from_str(toml_str).unwrap();
+    assert_eq!(config.theme, "catppuccin");
+    assert_eq!(config.log_level, "trace");
+}
+
+#[test]
+fn malformed_toml_returns_error() {
+    let malformed = "theme = not_a_valid_value";
+    assert!(toml::from_str::<Config>(malformed).is_err());
+}
+
+#[test]
+fn empty_config_returns_defaults() {
+    let empty = "";
+    let config: Config = toml::from_str(empty).unwrap_or_default();
+    assert_eq!(config.theme, "");
+    assert_eq!(config.log_level, "info");
+    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
+    assert_eq!(config.mode, "code");
+}
+
+#[test]
+fn load_from_missing_file_creates_default_config() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let path = tempdir.path().join("miso.toml");
+
+    let config = Config::load_from(&path).unwrap();
+
+    assert!(path.exists());
+    let contents = std::fs::read_to_string(&path).unwrap();
+    assert!(contents.contains("provider = \"openai_oauth\""));
+    assert!(contents.contains("model = \"openai/gpt-5.5\""));
+    assert!(contents.contains("mode = \"code\""));
+    assert!(contents.contains("file_reference_git_timeout_ms = 2000"));
+    assert!(contents.contains("[tools.limits]"));
+    assert!(contents.contains("arguments_bytes = 1048576"));
+    assert!(!contents.contains("[providers."));
+    assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
+    assert_eq!(config.model, "openai/gpt-5.5");
+    assert_eq!(config.mode, "code");
+}
+
+#[test]
+fn env_values_override_file_values_for_supported_scalar_settings() {
+    let mut config = Config {
+        provider: ProviderKind::OpenAiOAuth,
+        model: "openai/gpt-5.5".to_string(),
+        theme: "default".to_string(),
+        log_level: "info".to_string(),
+        mode: "code".to_string(),
+        reasoning_effort: Some(Effort::Low),
+        file_reference_git_timeout_ms: DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+        tools: ToolsConfig::default(),
+        agents: AgentsConfig::default(),
+    };
+
+    config
+        .apply_env_overrides_from(|key| match key {
+            "MISO_PROVIDER" => Some(OPENROUTER_PROVIDER.to_string()),
+            "MISO_MODEL" => Some("moonshotai/kimi-k2.6".to_string()),
+            "MISO_THEME" => Some("catppuccin".to_string()),
+            "MISO_LOG_LEVEL" => Some("debug".to_string()),
+            "MISO_REASONING_EFFORT" => Some("high".to_string()),
+            _ => None,
+        })
+        .unwrap();
+
+    assert_eq!(config.provider, ProviderKind::OpenRouter);
+    assert_eq!(config.model, "moonshotai/kimi-k2.6");
+    assert_eq!(config.theme, "catppuccin");
+    assert_eq!(config.log_level, "debug");
+    assert_eq!(config.mode, "code");
+    assert_eq!(config.reasoning_effort, Some(Effort::High));
+}
+
+#[test]
+fn file_reference_git_timeout_must_be_positive() {
+    let config: Config = toml::from_str(
+        r#"
+provider = "openai_oauth"
+model = "openai/gpt-5.5"
+mode = "code"
+file_reference_git_timeout_ms = 0
+"#,
+    )
+    .unwrap();
+
+    assert!(matches!(config.validate(), Err(ConfigError::Validation(_))));
+}
+
+#[test]
+fn unsupported_startup_mode_values_return_startup_errors() {
+    let config = Config {
+        mode: "missing".to_string(),
+        ..Config::default()
+    };
+
+    let err = config
+        .load_prompt_mode_registry(Path::new("/tmp/miso/miso.toml"))
+        .unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "unsupported mode 'missing'; configured modes: code, plan"
+    );
+}
+
+#[test]
+fn empty_startup_mode_values_return_startup_errors() {
+    let config = Config {
+        mode: "   ".to_string(),
+        ..Config::default()
+    };
+
+    let err = config.validate().unwrap_err();
+
+    assert_eq!(err.to_string(), "mode must not be empty");
+}
+
+#[test]
+fn prompt_markdown_files_define_configured_modes() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let config_path = tempdir.path().join("miso.toml");
+    let prompts_dir = tempdir.path().join("prompts");
+    std::fs::create_dir(&prompts_dir).unwrap();
+    std::fs::write(prompts_dir.join("review.md"), "# Review\n\nreview prompt").unwrap();
+    std::fs::write(prompts_dir.join("debug.md"), "debug prompt").unwrap();
+    std::fs::write(prompts_dir.join("notes.txt"), "ignored").unwrap();
+    std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
+
+    let config = Config::load_from(&config_path).unwrap();
+    let registry = config.load_prompt_mode_registry(&config_path).unwrap();
+
+    let ids = registry
+        .modes()
+        .iter()
+        .map(PromptMode::id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["code", "plan", "debug", "review"]);
+
+    let debug = registry.get("debug").unwrap();
+    assert_eq!(debug.label(), "debug");
+    assert_eq!(debug.prompt(), "debug prompt\n");
+
+    let review = registry.get("review").unwrap();
+    assert_eq!(review.label(), "Review");
+    assert_eq!(review.prompt(), "# Review\n\nreview prompt\n");
+}
+
+#[test]
+fn startup_mode_without_matching_prompt_file_fails_startup() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let config_path = tempdir.path().join("miso.toml");
+    std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
+
+    let config = Config::load_from(&config_path).unwrap();
+    let err = config.load_prompt_mode_registry(&config_path).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "unsupported mode 'review'; configured modes: code, plan"
+    );
+}
+
+#[test]
+fn removed_modes_config_returns_prompt_file_guidance() {
+    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+    writeln!(tmpfile, "[modes.review]").unwrap();
+
+    let err = Config::load_from(tmpfile.path()).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "config key 'modes' has been removed; add custom Modes as Markdown files under `prompts/<mode-id>.md` instead"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_prompt_paths_must_stay_within_prompts_directory() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let config_path = tempdir.path().join("miso.toml");
+    let prompts_dir = tempdir.path().join("prompts");
+    std::fs::create_dir(&prompts_dir).unwrap();
+    std::fs::write(tempdir.path().join("outside.md"), "outside prompt").unwrap();
+    std::os::unix::fs::symlink(
+        tempdir.path().join("outside.md"),
+        prompts_dir.join("review.md"),
+    )
+    .unwrap();
+
+    let config = Config::default();
+
+    let err = config.load_prompt_mode_registry(&config_path).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "prompt file for mode 'review' must stay within the prompts directory"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn prompt_directory_must_not_be_a_symlink() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let config_path = tempdir.path().join("miso.toml");
+    let outside_dir = tempdir.path().join("outside-prompts");
+    std::fs::create_dir(&outside_dir).unwrap();
+    std::fs::write(outside_dir.join("review.md"), "# Review\n\nreview prompt").unwrap();
+    std::os::unix::fs::symlink(&outside_dir, tempdir.path().join("prompts")).unwrap();
+
+    let err = Config::default()
+        .load_prompt_mode_registry(&config_path)
+        .unwrap_err();
+
+    assert!(err.to_string().contains("prompt directory"));
+    assert!(err.to_string().contains("must not be a symlink"));
+}
+
+#[test]
+fn unsupported_provider_values_return_startup_errors() {
+    // `provider` is now a `ProviderKind`, parsed exhaustively at TOML
+    // deserialization time, so an unknown string is a parse-time error
+    // rather than a runtime `validate()` check.
+    let err = toml::from_str::<Config>(r#"provider = "anthropic""#).unwrap_err();
+
+    assert!(
+        err.to_string().contains(
+            "unsupported provider 'anthropic'; supported providers: openai_oauth, openai_api_key, openrouter"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn config_path_prefers_xdg_config_home() {
+    let path = config_path_from(
+        Some(PathBuf::from("/tmp/xdg-config")),
+        Some(PathBuf::from("/Users/tester")),
+    );
+
+    assert_eq!(path, PathBuf::from("/tmp/xdg-config/miso/miso.toml"));
+}
+
+#[test]
+fn config_path_falls_back_to_home_dot_config() {
+    let path = config_path_from(None, Some(PathBuf::from("/Users/tester")));
+
+    assert_eq!(path, PathBuf::from("/Users/tester/.config/miso/miso.toml"));
+}
+
+#[test]
+fn legacy_openai_provider_is_replaced_with_default_config() {
+    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+    write!(
+        tmpfile,
+        "provider = \"openai\"\nmodel = \"openai/gpt-4\"\nlog_level = \"debug\"\n"
+    )
+    .unwrap();
+
+    let config = Config::load_from(tmpfile.path()).unwrap();
+    let contents = std::fs::read_to_string(tmpfile.path()).unwrap();
+
+    assert_eq!(config, Config::default());
+    assert!(contents.contains("provider = \"openai_oauth\""));
+    assert!(contents.contains("model = \"openai/gpt-5.5\""));
+    assert!(contents.contains("log_level = \"info\""));
+}
+
+#[test]
+fn removed_api_key_config_returns_migration_guidance() {
+    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+    writeln!(tmpfile, "api_key = \"sk-test\"").unwrap();
+
+    let err = Config::load_from(tmpfile.path()).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "config key 'api_key' has been removed; store provider credentials with `miso auth openai`, `miso auth openrouter`, or environment variables instead"
+    );
+}
+
+#[test]
+fn removed_endpoint_config_returns_migration_guidance() {
+    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+    writeln!(tmpfile, "endpoint = \"https://example.com/v1\"").unwrap();
+
+    let err = Config::load_from(tmpfile.path()).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "config key 'endpoint' has been removed; custom OpenAI endpoints are no longer supported"
+    );
+}
+
+#[test]
+fn empty_model_values_return_startup_errors() {
+    let config = Config {
+        model: "   ".to_string(),
+        ..Config::default()
+    };
+
+    let err = config.validate().unwrap_err();
+
+    assert_eq!(err.to_string(), "model must not be empty");
+}

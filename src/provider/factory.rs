@@ -1,6 +1,6 @@
 use crate::agent::projection::PromptProjection;
 use crate::auth::ResolvedAuth;
-use crate::config::Config;
+use crate::config::{Config, ProviderKind};
 use crate::provider::openai::OpenAiProvider;
 use crate::provider::openrouter::OpenRouterProvider;
 use crate::provider::trait_def::Provider;
@@ -54,8 +54,10 @@ impl ProviderPool {
     /// Resolve credentials only for an uncached provider, without a fallback.
     pub async fn get(&self, provider: &str) -> Result<Arc<ActiveProvider>, ProviderError> {
         self.get_with(provider, || async {
+            let kind = crate::config::ProviderKind::parse(provider)
+                .map_err(|err| ProviderError::Configuration(err.to_string()))?;
             let config = Config {
-                provider: provider.to_string(),
+                provider: kind,
                 ..Config::default()
             };
             let store = crate::auth::load_auth_store(&self.auth_path).map_err(|err| {
@@ -118,34 +120,32 @@ pub fn build_provider(
     auth: &ResolvedAuth,
     auth_path: &Path,
 ) -> Result<ActiveProvider, ProviderError> {
-    match (config.provider.as_str(), auth) {
-        (crate::config::OPENAI_API_KEY_PROVIDER, ResolvedAuth::OpenAiApiKey { key }) => Ok(
+    // `config.provider` is a `ProviderKind`, parsed exhaustively from the
+    // supported provider strings at config-load time, so there is no
+    // "unknown provider" arm left to handle here: only a provider/credential
+    // mismatch remains possible.
+    match (config.provider, auth) {
+        (ProviderKind::OpenAiApiKey, ResolvedAuth::OpenAiApiKey { key }) => Ok(
             ActiveProvider::OpenAi(OpenAiProvider::for_api_key(key.clone())?),
         ),
-        (
-            crate::config::OPENAI_OAUTH_PROVIDER,
-            ResolvedAuth::OpenAiOAuth {
-                access,
-                refresh,
-                expires,
-                account_id,
-            },
-        ) => Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
-            access.clone(),
-            refresh.clone(),
-            *expires,
-            account_id.clone(),
-            auth_path.to_path_buf(),
-        )?)),
-        (crate::config::OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
+        (ProviderKind::OpenAiApiKey, _) => Err(ProviderError::Configuration(
+            "OpenAI credentials must be an API key".to_string(),
+        )),
+        (ProviderKind::OpenAiOAuth, ResolvedAuth::OpenAiOAuth(credentials)) => {
+            Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
+                credentials.clone(),
+                auth_path.to_path_buf(),
+            )?))
+        }
+        (ProviderKind::OpenAiOAuth, _) => Err(ProviderError::Configuration(
+            "OpenAI credentials must be an OAuth session".to_string(),
+        )),
+        (ProviderKind::OpenRouter, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
             ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),
         ),
-        (crate::config::OPENROUTER_PROVIDER, _) => Err(ProviderError::Configuration(
+        (ProviderKind::OpenRouter, _) => Err(ProviderError::Configuration(
             "OpenRouter credentials must be an API key".to_string(),
         )),
-        (provider, _) => Err(ProviderError::Configuration(format!(
-            "unsupported provider '{provider}'"
-        ))),
     }
 }
 
@@ -179,7 +179,7 @@ mod tests {
         let root = Arc::new(
             build_provider(
                 &Config {
-                    provider: crate::config::OPENAI_API_KEY_PROVIDER.into(),
+                    provider: crate::config::ProviderKind::OpenAiApiKey,
                     ..config.clone()
                 },
                 &ResolvedAuth::OpenAiApiKey {
@@ -214,7 +214,7 @@ mod tests {
             .get_with(crate::config::OPENROUTER_PROVIDER, || async {
                 build_provider(
                     &Config {
-                        provider: crate::config::OPENROUTER_PROVIDER.into(),
+                        provider: crate::config::ProviderKind::OpenRouter,
                         ..config
                     },
                     &ResolvedAuth::OpenRouterApiKey {
@@ -311,7 +311,7 @@ mod tests {
                 .get_with(crate::config::OPENROUTER_PROVIDER, || async {
                     build_provider(
                         &Config {
-                            provider: crate::config::OPENROUTER_PROVIDER.into(),
+                            provider: crate::config::ProviderKind::OpenRouter,
                             ..Config::default()
                         },
                         &ResolvedAuth::OpenRouterApiKey {
@@ -348,7 +348,7 @@ mod tests {
                     slow_release.notified().await;
                     build_provider(
                         &Config {
-                            provider: crate::config::OPENAI_API_KEY_PROVIDER.into(),
+                            provider: crate::config::ProviderKind::OpenAiApiKey,
                             ..Config::default()
                         },
                         &ResolvedAuth::OpenAiApiKey {
@@ -372,7 +372,7 @@ mod tests {
             pool.get_with("fast", || async {
                 build_provider(
                     &Config {
-                        provider: crate::config::OPENAI_API_KEY_PROVIDER.into(),
+                        provider: crate::config::ProviderKind::OpenAiApiKey,
                         ..Config::default()
                     },
                     &ResolvedAuth::OpenAiApiKey {
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn startup_constructs_openai_when_provider_is_openai_api_key() {
         let config = Config {
-            provider: crate::config::OPENAI_API_KEY_PROVIDER.to_string(),
+            provider: crate::config::ProviderKind::OpenAiApiKey,
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenAiApiKey {
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn startup_constructs_openrouter_when_provider_is_openrouter() {
         let config = Config {
-            provider: crate::config::OPENROUTER_PROVIDER.to_string(),
+            provider: crate::config::ProviderKind::OpenRouter,
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenRouterApiKey {
@@ -435,7 +435,7 @@ mod tests {
             Arc::new(
                 build_provider(
                     &Config {
-                        provider: crate::config::OPENAI_API_KEY_PROVIDER.into(),
+                        provider: crate::config::ProviderKind::OpenAiApiKey,
                         ..Config::default()
                     },
                     &ResolvedAuth::OpenAiApiKey {
@@ -467,7 +467,7 @@ mod tests {
     #[test]
     fn factory_errors_are_surfaced_before_tui_starts() {
         let config = Config {
-            provider: crate::config::OPENAI_API_KEY_PROVIDER.to_string(),
+            provider: crate::config::ProviderKind::OpenAiApiKey,
             ..Config::default()
         };
         let auth = ResolvedAuth::OpenAiApiKey {
@@ -482,15 +482,15 @@ mod tests {
     #[test]
     fn startup_constructs_openai_oauth_with_resolved_auth_path() {
         let config = Config {
-            provider: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
+            provider: crate::config::ProviderKind::OpenAiOAuth,
             ..Config::default()
         };
-        let auth = ResolvedAuth::OpenAiOAuth {
+        let auth = ResolvedAuth::OpenAiOAuth(crate::auth::OAuthCredentials {
             access: SecretValue::from("access"),
             refresh: SecretValue::from("refresh"),
             expires: 42,
             account_id: "acct-123".to_string(),
-        };
+        });
 
         let provider = build_provider(&config, &auth, Path::new("auth.json")).unwrap();
 

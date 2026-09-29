@@ -58,7 +58,7 @@ impl MisoApp {
                 catalog: catalog.clone(),
                 selection_metadata: StartupSelectionMetadata {
                     skills: skills.clone(),
-                    provider_profile: config.provider.clone(),
+                    provider_profile: config.provider.to_string(),
                     current_model: config.model.clone(),
                     current_theme,
                     current_working_directory: workspace_root.display().to_string(),
@@ -79,7 +79,7 @@ impl MisoApp {
                 shell,
                 config.tools.limits.clone(),
                 catalog,
-                config.provider.clone(),
+                config.provider.to_string(),
                 auth_path,
                 config.agents.max_concurrent,
             )?
@@ -277,7 +277,10 @@ fn map_session_store_error(err: SessionStoreError) -> io::Error {
     match err {
         SessionStoreError::Io(err) => err,
         SessionStoreError::NotFound { .. } => io::Error::new(io::ErrorKind::NotFound, err),
-        SessionStoreError::Parse(_) | SessionStoreError::Validation(_) => {
+        SessionStoreError::Parse(_)
+        | SessionStoreError::Validation(_)
+        | SessionStoreError::UnsupportedFormat { .. }
+        | SessionStoreError::OnlyUnsupportedSessions { .. } => {
             io::Error::new(io::ErrorKind::InvalidData, err)
         }
     }
@@ -289,6 +292,7 @@ mod tests {
     use crate::auth::SecretValue;
     use crate::project::Project;
     use crate::provider::openai::OpenAiProvider;
+    use std::num::NonZeroUsize;
     use std::path::Path;
 
     fn session_store() -> SessionStore {
@@ -360,7 +364,7 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
         let config = Config {
-            provider: crate::config::OPENAI_API_KEY_PROVIDER.into(),
+            provider: crate::config::ProviderKind::OpenAiApiKey,
             ..Config::default()
         };
         let app = MisoApp::new(MisoAppInputs {
@@ -430,7 +434,7 @@ mod tests {
                 }
                 if let AgentEvent::SessionEvent { session_id, event, .. } = event
                     && let AgentEvent::SessionSnapshot(session) = *event {
-                    if session_id != root_id && session.delegation().is_some_and(|d| d.outcome.is_some()) {
+                    if session_id != root_id && session.delegation().is_some_and(|d| d.is_settled()) {
                         completed_children.insert(session_id);
                     }
                     if session_id == root_id {
@@ -542,11 +546,11 @@ mod tests {
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
         let config = Config {
-            provider: crate::config::OPENROUTER_PROVIDER.to_string(),
+            provider: crate::config::ProviderKind::OpenRouter,
             model: "moonshotai/kimi-k2.6".to_string(),
             tools: crate::config::ToolsConfig {
                 limits: ToolLimits {
-                    concurrent_tools: 2,
+                    concurrent_tools: NonZeroUsize::new(2).unwrap(),
                     ..ToolLimits::default()
                 },
             },
@@ -584,7 +588,7 @@ mod tests {
             "/tmp/projects/miso"
         );
         assert_eq!(app.agent.shell, PathBuf::from("/bin/sh"));
-        assert_eq!(app.agent.tool_limits.concurrent_tools, 2);
+        assert_eq!(app.agent.tool_limits.concurrent_tools.get(), 2);
         assert_eq!(
             app.ui
                 .selection_metadata
@@ -602,7 +606,7 @@ mod tests {
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         );
         let config = Config {
-            provider: crate::config::OPENROUTER_PROVIDER.to_string(),
+            provider: crate::config::ProviderKind::OpenRouter,
             model: "moonshotai/kimi-k2.6".to_string(),
             theme: "catppuccin".to_string(),
             ..Config::default()

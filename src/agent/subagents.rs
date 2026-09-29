@@ -216,6 +216,49 @@ fn unknown() -> AgentError {
     AgentError::Other("unknown child or child belongs to another Session".into())
 }
 
+/// The coordinator loop's shutdown progress. `Draining` waits for active
+/// children to finish before accepting new spawns again; `Closing` is a
+/// draining that must not bounce back to `Active` once children finish, but
+/// break the loop instead. `Closing` without `Draining` first is not a state
+/// this type can express — matching the fact that a drain is always
+/// requested at the same time a close is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum CoordinatorLifecycle {
+    #[default]
+    Active,
+    Draining,
+    Closing,
+}
+
+impl CoordinatorLifecycle {
+    fn is_draining(self) -> bool {
+        !matches!(self, CoordinatorLifecycle::Active)
+    }
+
+    fn is_closing(self) -> bool {
+        matches!(self, CoordinatorLifecycle::Closing)
+    }
+
+    /// Requests a drain; `close` additionally requests a close. Closing is
+    /// sticky: once requested, a later drain-only request cannot downgrade
+    /// it back to a plain drain.
+    fn request_drain(&mut self, close: bool) {
+        *self = if close || self.is_closing() {
+            CoordinatorLifecycle::Closing
+        } else {
+            CoordinatorLifecycle::Draining
+        };
+    }
+
+    /// Clears a spent drain now that no children remain active. A pending
+    /// close is never cleared this way — the coordinator loop breaks instead.
+    fn clear_drain(&mut self) {
+        if *self == CoordinatorLifecycle::Draining {
+            *self = CoordinatorLifecycle::Active;
+        }
+    }
+}
+
 async fn coordinate<P, F, Fut>(
     config: CoordinatorConfig,
     resolve: Arc<F>,
@@ -235,18 +278,17 @@ async fn coordinate<P, F, Fut>(
     // in flight, so it goes through spawn_blocking and rejoins via this JoinSet.
     let mut stop_lookups =
         JoinSet::<(Uuid, Reply<StopStatus>, Result<StopStatus, AgentError>)>::new();
-    let mut draining = false;
-    let mut closing = false;
+    let mut lifecycle = CoordinatorLifecycle::Active;
     let mut waiters = Vec::<Reply<()>>::new();
     loop {
-        if draining && active.is_empty() {
+        if lifecycle.is_draining() && active.is_empty() {
             for reply in waiters.drain(..) {
                 let _ = reply.send(Ok(()));
             }
-            if closing {
+            if lifecycle.is_closing() {
                 break;
             }
-            draining = false;
+            lifecycle.clear_drain();
         }
         tokio::select! {
             biased;
@@ -255,7 +297,7 @@ async fn coordinate<P, F, Fut>(
                 active.remove(&id);
                 if let Some(result) = result {
                     let outcome = match &result {
-                        Ok(session) => session.delegation().and_then(|metadata| metadata.outcome.clone()),
+                        Ok(session) => session.delegation().and_then(|metadata| metadata.outcome().cloned()),
                         Err(error) => Some(RunOutcome::Failed { error: error.to_string(), incomplete_response: String::new() }),
                     };
                     if let Some(outcome) = outcome { terminal.insert(id, outcome); }
@@ -269,9 +311,9 @@ async fn coordinate<P, F, Fut>(
                 }
                 let _ = reply.send(outcome);
             }
-            request = requests.recv(), if !closing => match request {
+            request = requests.recv(), if !lifecycle.is_closing() => match request {
                 Some(Request::Spawn(request, context, reply)) => {
-                    if draining {
+                    if lifecycle.is_draining() {
                         let _ = reply.send(Err(closed()));
                         continue;
                     }
@@ -295,20 +337,14 @@ async fn coordinate<P, F, Fut>(
                         let _ = reply.send(Err(AgentError::Config("child model must not be empty".into())));
                         continue;
                     }
-                    let mut session = Session::with_settings(settings.call_settings.clone());
-                    let id = session.id();
-                    session.delegation = Some(Box::new(DelegationMetadata {
-                        delegating_session_id: config.delegating_session_id,
-                        spawn_tool_call_id: request.spawn_tool_call_id,
-                        definition: request.definition,
-                        color: definition.color,
-                        assignment: DelegatedAssignment {
+                    let (definition_name, label) = (request.definition.clone(), request.label.clone());
+                    let session = Session::delegated(settings.call_settings.clone(), DelegationMetadata::new(config.delegating_session_id, request.spawn_tool_call_id, request.definition, definition.color, DelegatedAssignment {
                             provenance: AssignmentProvenance::DelegatingAssistant,
                             text: request.assignment,
-                        },
-                        label: request.label,
-                        outcome: None,
-                    }));
+                        }, request.label));
+                    let id = session.id();
+                    let receipt = SpawnReceipt { child_session_id: id, definition: definition_name, label };
+                    let parent = config.delegating_session_id;
                     let (command_tx, command_rx) = mpsc::unbounded_channel();
                     // Registration is the reservation: startup and cleanup both count.
                     active.insert(id, command_tx);
@@ -320,7 +356,7 @@ async fn coordinate<P, F, Fut>(
                     tasks.spawn(async move {
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
-                            session, settings, store, resolve, command_rx, reply,
+                            session, receipt, parent, settings, store, resolve, command_rx, reply,
                             events, limits, admission,
                         )).catch_unwind().await;
                         (id, result.unwrap_or_else(|_| Some(Err(AgentError::Other("child task panicked".into())))))
@@ -344,7 +380,7 @@ async fn coordinate<P, F, Fut>(
                             let persisted = record.and_then(|record| {
                                 let metadata = record.session.delegation()?;
                                 (metadata.delegating_session_id == delegating_session_id)
-                                    .then(|| metadata.outcome.clone()).flatten()
+                                    .then(|| metadata.outcome().cloned()).flatten()
                             });
                             let outcome = persisted.map(StopStatus::Terminal).ok_or_else(unknown);
                             (id, reply, outcome)
@@ -356,11 +392,11 @@ async fn coordinate<P, F, Fut>(
                     let _ = reply.send(result);
                 }
                 Some(Request::Drain { close, reply }) => {
-                    draining = true; closing |= close;
+                    lifecycle.request_drain(close);
                     if let Some(reply) = reply { waiters.push(reply); }
                     for commands in active.values() { let _ = commands.send(Command::Cancel); }
                 }
-                None => { draining = true; closing = true; for commands in active.values() { let _ = commands.send(Command::Cancel); } }
+                None => { lifecycle.request_drain(true); for commands in active.values() { let _ = commands.send(Command::Cancel); } }
             }
         }
     }
@@ -369,6 +405,8 @@ async fn coordinate<P, F, Fut>(
 #[allow(clippy::too_many_arguments)]
 async fn launch<P, F, Fut>(
     mut session: Session,
+    receipt: SpawnReceipt,
+    parent: uuid::Uuid,
     settings: crate::agent::definitions::ChildSettings,
     store: SessionStore,
     resolve: Arc<F>,
@@ -411,23 +449,13 @@ where
             return None;
         }
     };
-    let metadata = session
-        .delegation()
-        .expect("coordinator created child metadata");
-    let parent = metadata.delegating_session_id;
-    let id = session.id();
-    if reply
-        .send(Ok(SpawnReceipt {
-            child_session_id: id,
-            definition: metadata.definition.clone(),
-            label: metadata.label.clone(),
-        }))
-        .is_err()
-    {
-        session.delegation_mut().expect("child metadata").outcome =
-            Some(crate::agent::types::RunOutcome::Cancelled {
-                incomplete_response: String::new(),
-            });
+    let id = receipt.child_session_id;
+    if reply.send(Ok(receipt)).is_err() {
+        if let Err(error) = session.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
+            incomplete_response: String::new(),
+        }) {
+            return Some(Err(AgentError::Other(error.to_string())));
+        }
         return Some(
             tokio::task::spawn_blocking(move || {
                 runtime
@@ -485,600 +513,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::projection::PromptProjection;
-    use crate::agent::types::RunOutcome;
-    use crate::project::Project;
-    use crate::provider::types::ProviderEvent;
-    use futures::Stream;
-    use std::num::NonZeroUsize;
-    use std::pin::Pin;
-
-    struct Pending;
-    impl Provider for Pending {
-        async fn stream(
-            &self,
-            _: Uuid,
-            _: &PromptProjection,
-            _: &CallSettings,
-        ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-            Box::pin(futures::stream::pending())
-        }
-    }
-    fn context() -> LaunchContext {
-        LaunchContext {
-            provider: "test".into(),
-            settings: CallSettings::default(),
-            mode: crate::prompt::PromptModeRegistry::built_in()
-                .get("code")
-                .unwrap()
-                .clone(),
-            instructions: InstructionSet::default(),
-            tools: Arc::new(ToolRegistry::default()),
-        }
-    }
-    fn request() -> SpawnRequest {
-        SpawnRequest {
-            definition: "general".into(),
-            assignment: "inspect".into(),
-            label: "inspection".into(),
-            spawn_tool_call_id: Uuid::new_v4().to_string(),
-        }
-    }
-    fn fixture(
-        limit: usize,
-    ) -> (
-        tempfile::TempDir,
-        SubagentCoordinator,
-        mpsc::UnboundedReceiver<ChildEvent>,
-        SessionStore,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(
-            dir.path().to_owned(),
-            Project::from_cwd(dir.path()).unwrap(),
-        );
-        let config = CoordinatorConfig {
-            delegating_session_id: Uuid::new_v4(),
-            store: store.clone(),
-            catalog: Arc::new(AgentCatalog::default()),
-            limits: ToolLimits::default(),
-            admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
-            max_concurrent: limit,
-        };
-        let (owner, events) =
-            SubagentCoordinator::start_with(config, |_| async { Ok(Arc::new(Pending)) });
-        (dir, owner, events, store)
-    }
-    #[tokio::test]
-    async fn concurrent_launches_reserve_four_slots_and_reject_fifth() {
-        let (_dir, owner, _events, store) = fixture(4);
-        let mut launches = tokio::task::JoinSet::new();
-        for _ in 0..5 {
-            let handle = owner.handle();
-            launches.spawn(async move { handle.spawn(request(), context()).await });
-        }
-        let mut receipts = vec![];
-        let mut failures = 0;
-        while let Some(result) = launches.join_next().await {
-            match result.unwrap() {
-                Ok(receipt) => receipts.push(receipt),
-                Err(_) => failures += 1,
-            }
-        }
-        assert_eq!(receipts.len(), 4);
-        assert_eq!(failures, 1);
-        let parent = owner.delegating_session_id;
-        for receipt in &receipts {
-            assert!(
-                store
-                    .read_child(parent, receipt.child_session_id)
-                    .unwrap()
-                    .session
-                    .delegation()
-                    .unwrap()
-                    .outcome
-                    .is_none()
-            );
-        }
-        owner.shutdown().await.unwrap();
-        for receipt in receipts {
-            assert!(matches!(
-                store
-                    .read_child(parent, receipt.child_session_id)
-                    .unwrap()
-                    .session
-                    .delegation()
-                    .unwrap()
-                    .outcome,
-                Some(RunOutcome::Cancelled { .. })
-            ));
-        }
-    }
-    #[tokio::test]
-    async fn targeted_stop_is_idempotent_and_rejects_foreign_ids() {
-        let (_dir, owner, mut events, _store) = fixture(2);
-        let handle = owner.handle();
-        let a = handle.spawn(request(), context()).await.unwrap();
-        let b = handle.spawn(request(), context()).await.unwrap();
-        assert!(handle.stop(Uuid::new_v4()).await.is_err());
-        assert_eq!(
-            handle.stop(a.child_session_id).await.unwrap(),
-            StopStatus::Cancelling
-        );
-        loop {
-            if let ChildEvent::Finished {
-                child_session_id, ..
-            } = events.recv().await.unwrap()
-            {
-                assert_eq!(child_session_id, a.child_session_id);
-                break;
-            }
-        }
-        assert_eq!(
-            handle.stop(a.child_session_id).await.unwrap(),
-            StopStatus::Terminal(RunOutcome::Cancelled {
-                incomplete_response: String::new()
-            })
-        );
-        assert_eq!(
-            handle.stop(b.child_session_id).await.unwrap(),
-            StopStatus::Cancelling
-        );
-        owner.shutdown().await.unwrap();
-    }
-    #[tokio::test]
-    async fn validation_and_persistence_failure_release_reservation() {
-        let (dir, owner, _events, store) = fixture(1);
-        let handle = owner.handle();
-        let mut bad = request();
-        bad.definition = "missing".into();
-        assert!(handle.spawn(bad, context()).await.is_err());
-        // Make the store root unusable after project identification.
-        let moved = dir.path().with_extension("blocked-test");
-        std::fs::rename(dir.path(), &moved).unwrap();
-        std::fs::write(dir.path(), "blocked").unwrap();
-        assert!(handle.spawn(request(), context()).await.is_err());
-        std::fs::remove_file(dir.path()).unwrap();
-        std::fs::rename(&moved, dir.path()).unwrap();
-        let receipt = handle.spawn(request(), context()).await.unwrap();
-        assert_eq!(
-            store.children(owner.delegating_session_id).unwrap().len(),
-            1
-        );
-        assert!(
-            store
-                .read_child(owner.delegating_session_id, receipt.child_session_id)
-                .is_ok()
-        );
-        owner.shutdown().await.unwrap();
-    }
-    #[tokio::test]
-    async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
-        let (_dir, owner, mut events, store) = fixture(1);
-        let handle = owner.handle();
-        let a = handle.spawn(request(), context()).await.unwrap();
-        owner.cancel_all().await.unwrap();
-        assert!(
-            store
-                .read_child(owner.delegating_session_id, a.child_session_id)
-                .unwrap()
-                .session
-                .delegation()
-                .unwrap()
-                .outcome
-                .is_some()
-        );
-        let b = handle.spawn(request(), context()).await.unwrap();
-        assert_ne!(a.child_session_id, b.child_session_id);
-        let parent = owner.delegating_session_id;
-        owner.shutdown().await.unwrap();
-        while let Some(event) = events.recv().await {
-            match event {
-                ChildEvent::Event {
-                    delegating_session_id,
-                    ..
-                }
-                | ChildEvent::Finished {
-                    delegating_session_id,
-                    ..
-                } => assert_eq!(delegating_session_id, parent),
-            }
-        }
-        assert!(handle.spawn(request(), context()).await.is_err());
-    }
-    fn config(dir: &tempfile::TempDir) -> CoordinatorConfig {
-        CoordinatorConfig {
-            delegating_session_id: Uuid::new_v4(),
-            store: SessionStore::new(
-                dir.path().to_owned(),
-                Project::from_cwd(dir.path()).unwrap(),
-            ),
-            catalog: Arc::new(AgentCatalog::default()),
-            limits: ToolLimits::default(),
-            admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
-            max_concurrent: 1,
-        }
-    }
-    #[tokio::test]
-    async fn shutdown_cancels_pending_credentials_without_waiting_for_resolution() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = config(&dir);
-        let store = config.store.clone();
-        let parent = config.delegating_session_id;
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let signal = entered.clone();
-        let (owner, _events) = SubagentCoordinator::start_with(config, move |_| {
-            let signal = signal.clone();
-            async move {
-                signal.notify_one();
-                std::future::pending::<Result<Arc<Pending>, AgentError>>().await
-            }
-        });
-        let handle = owner.handle();
-        let launch = tokio::spawn(async move { handle.spawn(request(), context()).await });
-        entered.notified().await;
-        // A queued fifth-style request cannot wait for credential resolution either.
-        assert!(
-            owner
-                .handle()
-                .spawn(request(), context())
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("maximum")
-        );
-        tokio::time::timeout(std::time::Duration::from_secs(2), owner.shutdown())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(launch.await.unwrap().is_err());
-        assert!(store.children(parent).unwrap().is_empty());
-    }
-    #[tokio::test]
-    async fn credentials_failure_leaves_no_orphan_and_releases_slot() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let dir = tempfile::tempdir().unwrap();
-        let config = config(&dir);
-        let store = config.store.clone();
-        let parent = config.delegating_session_id;
-        let attempts = AtomicUsize::new(0);
-        let (owner, _events) = SubagentCoordinator::start_with(config, move |_| {
-            let fail = attempts.fetch_add(1, Ordering::SeqCst) == 0;
-            async move {
-                if fail {
-                    Err(AgentError::Config("credentials unavailable".into()))
-                } else {
-                    Ok(Arc::new(Pending))
-                }
-            }
-        });
-        assert!(owner.handle().spawn(request(), context()).await.is_err());
-        assert!(store.children(parent).unwrap().is_empty());
-        owner.handle().spawn(request(), context()).await.unwrap();
-        owner.shutdown().await.unwrap();
-        assert_eq!(store.children(parent).unwrap().len(), 1);
-    }
-    #[tokio::test]
-    async fn abandoned_startup_receipt_prevents_model_execution() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = config(&dir);
-        let store = config.store.clone();
-        let parent = config.delegating_session_id;
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
-        let (signal, gate) = (entered.clone(), release.clone());
-        let (owner, mut events) = SubagentCoordinator::start_with(config, move |_| {
-            let (signal, gate) = (signal.clone(), gate.clone());
-            async move {
-                signal.notify_one();
-                gate.notified().await;
-                Ok(Arc::new(Pending))
-            }
-        });
-        let handle = owner.handle();
-        let launch = tokio::spawn(async move { handle.spawn(request(), context()).await });
-        entered.notified().await;
-        launch.abort();
-        let _ = launch.await;
-        release.notify_one();
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), events.recv())
-                .await
-                .is_err(),
-            "abandoned startup must not begin model execution"
-        );
-        owner.shutdown().await.unwrap();
-        assert!(store.children(parent).unwrap().is_empty());
-    }
-    #[tokio::test]
-    async fn root_owner_drop_closes_cloned_handles_and_drains_children() {
-        let (_dir, owner, mut events, store) = fixture(1);
-        let handle = owner.handle();
-        let receipt = handle.spawn(request(), context()).await.unwrap();
-        let parent = owner.delegating_session_id;
-        drop(owner);
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while let Some(event) = events.recv().await {
-                if let ChildEvent::Finished {
-                    child_session_id,
-                    result,
-                    ..
-                } = event
-                {
-                    assert_eq!(child_session_id, receipt.child_session_id);
-                    assert!(result.is_ok());
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert!(
-            store
-                .read_child(parent, receipt.child_session_id)
-                .unwrap()
-                .session
-                .delegation()
-                .unwrap()
-                .outcome
-                .is_some()
-        );
-        assert!(handle.spawn(request(), context()).await.is_err());
-    }
-    #[tokio::test]
-    async fn only_owned_child_approval_commands_are_routed() {
-        let (_dir, owner, _events, _store) = fixture(1);
-        let id = owner
-            .handle()
-            .spawn(request(), context())
-            .await
-            .unwrap()
-            .child_session_id;
-        assert!(owner.command(id, Command::NewSession).await.is_err());
-        assert!(
-            owner
-                .command(Uuid::new_v4(), Command::ExecuteApprovedTools)
-                .await
-                .is_err()
-        );
-        owner
-            .command(
-                id,
-                Command::ToolApproval {
-                    tool_item_id: Uuid::new_v4(),
-                    approved: true,
-                },
-            )
-            .await
-            .unwrap();
-        owner.shutdown().await.unwrap();
-    }
-    #[tokio::test]
-    async fn model_execution_observes_durable_startup_and_completion_releases_capacity() {
-        struct Completed {
-            store: SessionStore,
-            delegating_session_id: Uuid,
-        }
-        impl Provider for Completed {
-            async fn stream(
-                &self,
-                id: Uuid,
-                _: &PromptProjection,
-                _: &CallSettings,
-            ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-                let record = self
-                    .store
-                    .read_child(self.delegating_session_id, id)
-                    .expect("startup must be durable before inference");
-                assert_eq!(
-                    record.session.delegation().unwrap().color,
-                    Some(crate::agent::types::AgentColor::Purple)
-                );
-                assert_eq!(record.session.delegation().unwrap().definition, "Reviewer");
-                Box::pin(futures::stream::iter([
-                    ProviderEvent::TextDelta("done".into()),
-                    ProviderEvent::Done {
-                        stop_reason: crate::provider::types::StopReason::EndTurn,
-                    },
-                ]))
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = config(&dir);
-        std::fs::create_dir_all(dir.path().join("agents")).unwrap();
-        std::fs::write(
-            dir.path().join("agents/review.md"),
-            "---\nname: Reviewer\ncolor: purple\ndescription: Review\n---\nReview.",
-        )
-        .unwrap();
-        config.catalog = Arc::new(AgentCatalog::load(
-            &dir.path().join("miso.toml"),
-            dir.path(),
-        ));
-        let request = || SpawnRequest {
-            definition: "Reviewer".into(),
-            ..request()
-        };
-        let store = config.store.clone();
-        let provider_store = store.clone();
-        let delegating_session_id = config.delegating_session_id;
-        let (owner, mut events) = SubagentCoordinator::start_with(config, move |_| {
-            let store = provider_store.clone();
-            async move {
-                Ok(Arc::new(Completed {
-                    store,
-                    delegating_session_id,
-                }))
-            }
-        });
-        let first = owner.handle().spawn(request(), context()).await.unwrap();
-        loop {
-            if let ChildEvent::Finished {
-                child_session_id,
-                result,
-                ..
-            } = events.recv().await.unwrap()
-            {
-                assert_eq!(child_session_id, first.child_session_id);
-                assert!(
-                    matches!(result.unwrap().delegation().unwrap().outcome, Some(RunOutcome::Completed { ref response }) if response == "done")
-                );
-                break;
-            }
-        }
-        assert_eq!(
-            owner.handle().stop(first.child_session_id).await.unwrap(),
-            StopStatus::Terminal(RunOutcome::Completed {
-                response: "done".into()
-            })
-        );
-        let second = owner.handle().spawn(request(), context()).await.unwrap();
-        assert_ne!(first.child_session_id, second.child_session_id);
-        owner.shutdown().await.unwrap();
-    }
-    #[tokio::test]
-    async fn rapid_child_deltas_coalesce_into_fewer_snapshots_but_deliver_the_final_state() {
-        const DELTAS: usize = 200;
-        // A real (short) pause partway through crosses at least one snapshot-tick
-        // boundary, so the test exercises the periodic flush, not just the "so fast
-        // it all lands before the first tick" case.
-        struct Bursty;
-        impl Provider for Bursty {
-            async fn stream(
-                &self,
-                _: Uuid,
-                _: &PromptProjection,
-                _: &CallSettings,
-            ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-                Box::pin(futures::stream::unfold(0usize, |i| async move {
-                    if i == DELTAS / 2 {
-                        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-                    }
-                    if i < DELTAS {
-                        Some((ProviderEvent::TextDelta(format!("{i} ")), i + 1))
-                    } else if i == DELTAS {
-                        Some((
-                            ProviderEvent::Done {
-                                stop_reason: crate::provider::types::StopReason::EndTurn,
-                            },
-                            i + 1,
-                        ))
-                    } else {
-                        None
-                    }
-                }))
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let (owner, mut events) =
-            SubagentCoordinator::start_with(config(&dir), |_| async { Ok(Arc::new(Bursty)) });
-        let receipt = owner.handle().spawn(request(), context()).await.unwrap();
-
-        let mut snapshot_count = 0usize;
-        let mut last_response = String::new();
-        loop {
-            match tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
-                .await
-                .expect("child must settle within the timeout")
-                .unwrap()
-            {
-                ChildEvent::Event {
-                    event: AgentEvent::SessionSnapshot(session),
-                    ..
-                } => {
-                    snapshot_count += 1;
-                    if let Some(crate::agent::types::Turn::Assistant(turn)) = session.turns().last()
-                    {
-                        last_response = turn.response_text();
-                    }
-                }
-                ChildEvent::Finished {
-                    child_session_id,
-                    result,
-                    ..
-                } => {
-                    assert_eq!(child_session_id, receipt.child_session_id);
-                    let outcome = result.unwrap().delegation().unwrap().outcome.clone();
-                    if let Some(RunOutcome::Completed { response }) = outcome {
-                        last_response = response;
-                    }
-                    break;
-                }
-                _ => {}
-            }
-        }
-        assert!(
-            snapshot_count > 0,
-            "the periodic flush must deliver at least one coalesced snapshot \
-             while the child is still working"
-        );
-        // Uncoalesced, this scenario delivers well over 100 snapshots (measured:
-        // 143); coalesced, it delivers a small handful bounded by the number of
-        // ~250ms tick windows crossed (measured: 1). 20 leaves generous margin
-        // for scheduling variance while still failing hard if coalescing regresses.
-        assert!(
-            snapshot_count < 20,
-            "expected coalescing to reduce {DELTAS} deltas to a handful of \
-             snapshots, got {snapshot_count}"
-        );
-        let expected_final: String = (0..DELTAS).map(|i| format!("{i} ")).collect();
-        assert_eq!(last_response, expected_final);
-        owner.shutdown().await.unwrap();
-    }
-    #[tokio::test]
-    async fn terminal_stop_survives_coordinator_recreation_without_accepting_foreign_children() {
-        let (dir, owner, _events, store) = fixture(1);
-        let parent = owner.delegating_session_id;
-        let id = owner
-            .handle()
-            .spawn(request(), context())
-            .await
-            .unwrap()
-            .child_session_id;
-        owner.shutdown().await.unwrap();
-        let mut resumed_config = config(&dir);
-        resumed_config.delegating_session_id = parent;
-        let (resumed, _events) =
-            SubagentCoordinator::start_with(resumed_config, |_| async { Ok(Arc::new(Pending)) });
-        assert_eq!(
-            resumed.handle().stop(id).await.unwrap(),
-            StopStatus::Terminal(
-                store
-                    .read_child(parent, id)
-                    .unwrap()
-                    .session
-                    .delegation()
-                    .unwrap()
-                    .outcome
-                    .clone()
-                    .unwrap()
-            )
-        );
-        resumed.shutdown().await.unwrap();
-        let (foreign, _events) =
-            SubagentCoordinator::start_with(config(&dir), |_| async { Ok(Arc::new(Pending)) });
-        assert!(foreign.handle().stop(id).await.is_err());
-        foreign.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn concurrent_stop_lookups_for_the_same_unknown_id_both_resolve() {
-        // The store-read fallback in Stop now runs through spawn_blocking and
-        // rejoins via a JoinSet, so two Stop requests for the same id can have
-        // lookups in flight at once; both must still resolve correctly rather
-        // than panicking or leaving one hanging.
-        let (_dir, owner, _events, _store) = fixture(1);
-        let unknown = uuid::Uuid::new_v4();
-        let handle = owner.handle();
-        let first = handle.clone();
-        let second = handle.clone();
-        let (a, b) = tokio::join!(
-            tokio::spawn(async move { first.stop(unknown).await }),
-            tokio::spawn(async move { second.stop(unknown).await }),
-        );
-        assert!(a.unwrap().is_err());
-        assert!(b.unwrap().is_err());
-        owner.shutdown().await.unwrap();
-    }
-}
+mod tests;

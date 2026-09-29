@@ -29,6 +29,8 @@ MCP adapters, must use this same interface.
   scheduling and one shared execution limit.
 - One new tool-record/result format, without legacy compatibility.
 
+> **Superseded (2026-09-29):** session records now carry a top-level `format: "miso-session-v2"` marker; the `miso-tool-v1` tool-item marker and legacy handling described in this spec were replaced. Older files are not migrated and are skipped or refused with a clear error.
+
 **Out of scope:**
 
 - Implementing question, search, skill, subagent, think, todo, or additional shell
@@ -345,6 +347,8 @@ requiring shell-name checks in the common lifecycle.
 Use one new tool-record/result format. Remove the old file-text and shell-result
 compatibility paths. Incompatible stored tool records fail loading with a clear
 format error. Do not migrate, rewrite, or delete them.
+
+> **Superseded (2026-09-29):** the marker is now session-level (`miso-session-v2`); see the note under Scope.
 
 Valid new-format history is self-contained: replay does not depend on registry
 membership or invoke the implementation. Recovery settles open work without

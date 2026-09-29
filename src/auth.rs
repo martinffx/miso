@@ -247,20 +247,55 @@ impl AuthStore {
     }
 }
 
+/// A fully parsed OpenAI OAuth credential bundle: parsed once from a stored
+/// `AuthRecord::OAuth` (`OAuthCredentials::try_new`, the only place that
+/// turns `account_id: Option<String>` into a required field), rather than
+/// re-checked at every place that later needs it. `auth.json`'s on-disk
+/// shape is unaffected — a legacy record predating `chatgpt_account_id`
+/// still loads into an `AuthRecord`; it just cannot become an
+/// `OAuthCredentials` bundle until re-authenticated.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResolvedAuth {
-    OpenAiApiKey {
-        key: SecretValue,
-    },
-    OpenAiOAuth {
+pub struct OAuthCredentials {
+    pub access: SecretValue,
+    pub refresh: SecretValue,
+    pub expires: u64,
+    pub account_id: String,
+}
+
+impl OAuthCredentials {
+    fn try_new(
         access: SecretValue,
         refresh: SecretValue,
         expires: u64,
-        account_id: String,
-    },
-    OpenRouterApiKey {
-        key: SecretValue,
-    },
+        account_id: Option<String>,
+    ) -> Result<Self, AuthError> {
+        let account_id = account_id.ok_or_else(|| {
+            AuthError::MissingCredentials(
+                "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
+                    .to_string(),
+            )
+        })?;
+        Ok(Self {
+            access,
+            refresh,
+            expires,
+            account_id,
+        })
+    }
+
+    /// Whether this bundle is due for a refresh, per the shared OpenAI OAuth
+    /// refresh window. The single source of truth for that comparison lives
+    /// in `openai_oauth::should_refresh`; callers must not recompute it.
+    pub fn needs_refresh(&self, now_ms: u64) -> bool {
+        openai_oauth::should_refresh(self.expires, now_ms)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedAuth {
+    OpenAiApiKey { key: SecretValue },
+    OpenAiOAuth(OAuthCredentials),
+    OpenRouterApiKey { key: SecretValue },
 }
 
 pub(crate) fn auth_store_path_from(base_dir: Option<PathBuf>) -> Result<PathBuf, AuthError> {
@@ -322,36 +357,19 @@ where
 {
     let resolved = resolve_credentials_for_provider(config, store, get_env)?;
     match resolved {
-        ResolvedAuth::OpenAiOAuth {
-            access,
-            refresh,
-            expires,
-            account_id,
-        } => {
+        ResolvedAuth::OpenAiOAuth(credentials) => {
             let now_ms = now_ms()?;
+            let expires = credentials.expires;
             let refreshed = openai_oauth::refresh_oauth_record_if_needed(
                 auth_path,
-                access.clone(),
-                refresh.clone(),
-                expires,
-                Some(account_id.clone()),
+                credentials.clone(),
                 now_ms,
                 refresh_tokens,
             )
             .await;
             match refreshed {
-                Ok(refreshed) => Ok(ResolvedAuth::OpenAiOAuth {
-                    access: refreshed.access,
-                    refresh: refreshed.refresh,
-                    expires: refreshed.expires,
-                    account_id: refreshed.account_id,
-                }),
-                Err(_) if expires > now_ms => Ok(ResolvedAuth::OpenAiOAuth {
-                    access,
-                    refresh,
-                    expires,
-                    account_id,
-                }),
+                Ok(refreshed) => Ok(ResolvedAuth::OpenAiOAuth(refreshed)),
+                Err(_) if expires > now_ms => Ok(ResolvedAuth::OpenAiOAuth(credentials)),
                 Err(err) => Err(err),
             }
         }
@@ -383,12 +401,12 @@ where
                 refresh,
                 expires,
                 account_id,
-            }) => Ok(ResolvedAuth::OpenAiOAuth {
-                access: access.clone(),
-                refresh: refresh.clone(),
-                expires: *expires,
-                account_id: required_openai_account_id(account_id.clone())?,
-            }),
+            }) => Ok(ResolvedAuth::OpenAiOAuth(OAuthCredentials::try_new(
+                access.clone(),
+                refresh.clone(),
+                *expires,
+                account_id.clone(),
+            )?)),
             _ => Err(AuthError::MissingCredentials(
                 "OpenAI OAuth credentials not found; run 'miso auth openai'".to_string(),
             )),
@@ -420,15 +438,6 @@ fn usable_secret(value: Option<String>) -> Option<SecretValue> {
         } else {
             Some(SecretValue::from(trimmed.to_string()))
         }
-    })
-}
-
-fn required_openai_account_id(account_id: Option<String>) -> Result<String, AuthError> {
-    account_id.ok_or_else(|| {
-        AuthError::MissingCredentials(
-            "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'"
-                .to_string(),
-        )
     })
 }
 
@@ -539,473 +548,4 @@ impl std::fmt::Display for AuthError {
 impl std::error::Error for AuthError {}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    #[cfg(unix)]
-    use std::os::unix::fs::symlink;
-
-    fn secret(value: &str) -> SecretValue {
-        SecretValue::from(value)
-    }
-
-    #[test]
-    fn auth_store_decodes_valid_records() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        fs::write(
-            &path,
-            r#"{
-  "openai_oauth": {
-    "type": "oauth",
-    "access": "access-token",
-    "refresh": "refresh-token",
-    "expires": 42,
-    "account_id": "acct-123"
-  },
-  "openrouter": {
-    "type": "api_key",
-    "key": "sk-or-123"
-  }
-}"#,
-        )
-        .unwrap();
-
-        let store = AuthStore::load_from(&path).unwrap();
-
-        assert_eq!(
-            store.records.get(OPENAI_OAUTH_PROVIDER),
-            Some(&AuthRecord::OAuth {
-                access: secret("access-token"),
-                refresh: secret("refresh-token"),
-                expires: 42,
-                account_id: Some("acct-123".to_string()),
-            })
-        );
-        assert_eq!(
-            store.records.get(OPENROUTER_PROVIDER),
-            Some(&AuthRecord::ApiKey {
-                key: secret("sk-or-123"),
-            })
-        );
-    }
-
-    #[test]
-    fn missing_auth_store_reads_as_empty_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        let store = AuthStore::load_from(&path).unwrap();
-
-        assert!(store.records.is_empty());
-    }
-
-    #[test]
-    fn invalid_auth_store_json_returns_parse_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        fs::write(&path, "{not-json").unwrap();
-
-        let err = AuthStore::load_from(&path).unwrap_err();
-
-        assert!(matches!(err, AuthError::Parse(_, _)));
-    }
-
-    #[test]
-    fn auth_store_write_uses_0600_permissions() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        let mut store = AuthStore::default();
-        store.records.insert(
-            OPENROUTER_PROVIDER.to_string(),
-            AuthRecord::ApiKey {
-                key: secret("sk-or-123"),
-            },
-        );
-
-        store.write_to(&path).unwrap();
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-    }
-
-    #[test]
-    fn auth_store_rewrite_repairs_existing_permissions() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        fs::write(&path, "{}\n").unwrap();
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        }
-
-        let mut store = AuthStore::default();
-        store.records.insert(
-            OPENROUTER_PROVIDER.to_string(),
-            AuthRecord::ApiKey {
-                key: secret("sk-or-123"),
-            },
-        );
-
-        store.write_to(&path).unwrap();
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-    }
-
-    #[test]
-    fn auth_store_load_repairs_existing_permissions() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        fs::write(&path, "{}\n").unwrap();
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-            let _store = AuthStore::load_from(&path).unwrap();
-            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-
-            assert_eq!(mode, 0o600);
-        }
-    }
-
-    #[test]
-    fn load_auth_store_migrates_legacy_openai_oauth_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        fs::write(
-            &path,
-            r#"{
-  "openai": {
-    "type": "oauth",
-    "access": "access-token",
-    "refresh": "refresh-token",
-    "expires": 42,
-    "account_id": "acct-123"
-  }
-}"#,
-        )
-        .unwrap();
-
-        let store = load_auth_store(&path).unwrap();
-
-        assert!(matches!(
-            store.get(OPENAI_OAUTH_PROVIDER),
-            Some(AuthRecord::OAuth { .. })
-        ));
-        let contents = fs::read_to_string(&path).unwrap();
-        assert!(contents.contains("\"openai_oauth\""));
-        assert!(contents.contains("\"openai\""));
-    }
-
-    #[test]
-    fn openai_api_key_env_resolves_for_openai_api_key_provider() {
-        let config = crate::config::Config {
-            provider: OPENAI_API_KEY_PROVIDER.to_string(),
-            ..crate::config::Config::default()
-        };
-
-        let resolved = resolve_credentials_for_provider(&config, &AuthStore::default(), |key| {
-            (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
-        })
-        .unwrap();
-
-        assert_eq!(
-            resolved,
-            ResolvedAuth::OpenAiApiKey {
-                key: secret("env-openai-key")
-            }
-        );
-    }
-
-    #[test]
-    fn openrouter_api_key_env_wins_over_stored_api_key() {
-        let mut store = AuthStore::default();
-        store.insert(
-            OPENROUTER_PROVIDER,
-            AuthRecord::ApiKey {
-                key: secret("stored-openrouter-key"),
-            },
-        );
-
-        let config = crate::config::Config {
-            provider: OPENROUTER_PROVIDER.to_string(),
-            ..crate::config::Config::default()
-        };
-        let resolved = resolve_credentials_for_provider(&config, &store, |key| {
-            (key == OPENROUTER_API_KEY_ENV).then(|| "env-openrouter-key".to_string())
-        })
-        .unwrap();
-
-        assert_eq!(
-            resolved,
-            ResolvedAuth::OpenRouterApiKey {
-                key: secret("env-openrouter-key")
-            }
-        );
-    }
-
-    #[test]
-    fn missing_openai_api_key_credentials_produce_setup_instructions() {
-        let config = crate::config::Config {
-            provider: OPENAI_API_KEY_PROVIDER.to_string(),
-            ..crate::config::Config::default()
-        };
-
-        let err =
-            resolve_credentials_for_provider(&config, &AuthStore::default(), |_| None).unwrap_err();
-
-        assert_eq!(
-            err.to_string(),
-            "OpenAI API key not found; set OPENAI_API_KEY"
-        );
-    }
-
-    #[test]
-    fn missing_openai_oauth_credentials_produce_setup_instructions() {
-        let config = crate::config::Config::default();
-
-        let err =
-            resolve_credentials_for_provider(&config, &AuthStore::default(), |_| None).unwrap_err();
-
-        assert_eq!(
-            err.to_string(),
-            "OpenAI OAuth credentials not found; run 'miso auth openai'"
-        );
-    }
-
-    #[test]
-    fn missing_openrouter_credentials_produce_setup_instructions() {
-        let config = crate::config::Config {
-            provider: OPENROUTER_PROVIDER.to_string(),
-            ..crate::config::Config::default()
-        };
-        let err =
-            resolve_credentials_for_provider(&config, &AuthStore::default(), |_| None).unwrap_err();
-
-        assert_eq!(
-            err.to_string(),
-            "OpenRouter credentials not found; run 'miso auth openrouter' or set OPENROUTER_API_KEY"
-        );
-    }
-
-    #[test]
-    fn store_openrouter_api_key_writes_expected_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        store_openrouter_api_key(&path, "sk-or-123".to_string()).unwrap();
-
-        let store = AuthStore::load_from(&path).unwrap();
-        assert_eq!(
-            store.get(OPENROUTER_PROVIDER),
-            Some(&AuthRecord::ApiKey {
-                key: secret("sk-or-123"),
-            })
-        );
-    }
-
-    #[test]
-    fn store_openrouter_api_key_rejects_blank_values() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        let err = store_openrouter_api_key(&path, "   ".to_string()).unwrap_err();
-
-        assert_eq!(err.to_string(), "OpenRouter API key must not be empty");
-    }
-
-    #[test]
-    fn store_openai_oauth_record_writes_expected_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        store_openai_oauth_record(
-            &path,
-            "access-token".to_string(),
-            "refresh-token".to_string(),
-            123,
-            Some("acct-123".to_string()),
-        )
-        .unwrap();
-
-        let store = AuthStore::load_from(&path).unwrap();
-        assert_eq!(
-            store.get(OPENAI_OAUTH_PROVIDER),
-            Some(&AuthRecord::OAuth {
-                access: secret("access-token"),
-                refresh: secret("refresh-token"),
-                expires: 123,
-                account_id: Some("acct-123".to_string()),
-            })
-        );
-    }
-
-    #[test]
-    fn auth_store_path_requires_data_dir_resolution() {
-        let err = auth_store_path_from(None).unwrap_err();
-
-        assert!(err.to_string().contains("data directory"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn auth_store_write_rejects_symlink_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("target.json");
-        let path = dir.path().join("auth.json");
-        fs::write(&target, "{}\n").unwrap();
-        symlink(&target, &path).unwrap();
-
-        let mut store = AuthStore::default();
-        store.records.insert(
-            OPENROUTER_PROVIDER.to_string(),
-            AuthRecord::ApiKey {
-                key: secret("sk-or-123"),
-            },
-        );
-
-        let err = store.write_to(&path).unwrap_err();
-
-        assert!(matches!(err, AuthError::Write(_, _)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn auth_store_load_rejects_symlink_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("target.json");
-        let path = dir.path().join("auth.json");
-        fs::write(&target, "{}\n").unwrap();
-        symlink(&target, &path).unwrap();
-
-        let err = AuthStore::load_from(&path).unwrap_err();
-
-        assert!(matches!(err, AuthError::Read(_, _)));
-    }
-
-    #[test]
-    fn blank_env_values_do_not_override_stored_credentials() {
-        let mut store = AuthStore::default();
-        store.insert(
-            OPENROUTER_PROVIDER,
-            AuthRecord::ApiKey {
-                key: secret("stored-openrouter-key"),
-            },
-        );
-        let config = crate::config::Config {
-            provider: OPENROUTER_PROVIDER.to_string(),
-            ..crate::config::Config::default()
-        };
-
-        let resolved = resolve_credentials_for_provider(&config, &store, |key| {
-            (key == OPENROUTER_API_KEY_ENV).then(String::new)
-        })
-        .unwrap();
-
-        assert_eq!(
-            resolved,
-            ResolvedAuth::OpenRouterApiKey {
-                key: secret("stored-openrouter-key")
-            }
-        );
-    }
-
-    #[tokio::test]
-    async fn startup_credential_resolution_refreshes_expiring_oauth_records() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        let config = crate::config::Config::default();
-        let mut store = AuthStore::default();
-        store.insert(
-            OPENAI_OAUTH_PROVIDER,
-            AuthRecord::OAuth {
-                access: secret("old-access"),
-                refresh: secret("old-refresh"),
-                expires: 1_000,
-                account_id: Some("acct-1".to_string()),
-            },
-        );
-
-        let resolved = resolve_credentials_for_startup_with(
-            &config,
-            &store,
-            &path,
-            |_| None,
-            || Ok(1_000),
-            |_refresh| async {
-                Ok(openai_oauth::RefreshTokenResponse {
-                    id_token: None,
-                    access_token: "new-access".to_string(),
-                    refresh_token: Some("new-refresh".to_string()),
-                    expires_in: Some(3600),
-                })
-            },
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(
-            resolved,
-            ResolvedAuth::OpenAiOAuth {
-                access: secret("new-access"),
-                refresh: secret("new-refresh"),
-                expires: 3_601_000,
-                account_id: "acct-1".to_string(),
-            }
-        );
-    }
-
-    #[tokio::test]
-    async fn startup_uses_still_valid_oauth_token_when_refresh_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        let config = crate::config::Config::default();
-        let mut store = AuthStore::default();
-        store.insert(
-            OPENAI_OAUTH_PROVIDER,
-            AuthRecord::OAuth {
-                access: secret("old-access"),
-                refresh: secret("old-refresh"),
-                expires: 1_200,
-                account_id: Some("acct-1".to_string()),
-            },
-        );
-
-        let resolved = resolve_credentials_for_startup_with(
-            &config,
-            &store,
-            &path,
-            |_| None,
-            || Ok(1_000),
-            |_refresh| async { Err(AuthError::OAuth("temporary refresh failure".to_string())) },
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(
-            resolved,
-            ResolvedAuth::OpenAiOAuth {
-                access: secret("old-access"),
-                refresh: secret("old-refresh"),
-                expires: 1_200,
-                account_id: "acct-1".to_string(),
-            }
-        );
-    }
-}
+mod tests;
