@@ -1,0 +1,658 @@
+{
+  "feature": "shell-permission-rules",
+  "spec": "docs/specs/2026-09-27-shell-permission-rules/design.md",
+  "goal": "Let a shell command skip the approval prompt when every segment matches a Default, Config, or Session rule; anything else prompts exactly as it does today.",
+  "phases": [
+    {
+      "id": "P0",
+      "name": "Docs",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Amend design.md and ADR-0003 for post-merge decisions",
+          "depends_on": [],
+          "inputs": [
+            "D1-D5 decisions recorded in this plan's Context section",
+            "Corrections to the design found in the post-merge re-check (config path, production wiring, six session-replacement sites, Default list typo, propose_rules shapes, pwd test behavior, remember-as-field, mixed-batch acceptance, dialect note, attribution, dependency versions)"
+          ],
+          "description": "Update docs/specs/2026-09-27-shell-permission-rules/design.md to record D1 (child 'don't ask again' saved to root Session via route_command, no new AgentEvent/ChildEvent), D2 (children see root rules live, documented exception to subagent settings-snapshot rule), D3 (rule change re-checks waiting approvals in every session, replacing the same-batch re-scan), D4 (/permissions can remove Session rules), D5 (no per-definition shell rules). Fix stale anchors: config path is ~/.config/miso/miso.toml not config.toml; production wiring is app.rs MisoAgent::spawn -> runtime_tools -> agent_task_with_subagents_and_questions; six session-replacement sites (wait_for_stream_start, process_idle_command, process_stream_command, each with NewSession and SwitchSession lines); Default list 'git status *' (not 'git status*'). Amend docs/adr/0003-shell-permission-rules.md wording from 'nothing removes a rule once it's in effect for a Session' to 'no source can deny or override another source'; clarify Session scope means the root Session and its agents.",
+          "files": {
+            "create": [],
+            "modify": [
+              "docs/specs/2026-09-27-shell-permission-rules/design.md",
+              "docs/adr/0003-shell-permission-rules.md"
+            ]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "design.md contains no references to 'config.toml' (only 'miso.toml')",
+              "design.md records D1 through D5 with the mechanism chosen for each",
+              "design.md's Context/Architecture sections reference current file:line anchors, not pre-merge ones",
+              "ADR-0003 no longer states that a Session rule can never be removed"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P1",
+      "name": "Shell Segment Parser",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "Add tree-sitter dependencies and pin redirect grammar node kinds",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Codex shell-command/src/bash.rs as parser reference",
+            "tree-sitter 0.25.10 and tree-sitter-bash 0.25.1 as candidate versions (confirm via cargo add)"
+          ],
+          "description": "Add tree-sitter and tree-sitter-bash as dependencies (confirm exact compatible versions with cargo add; both compile C via `cc`, so note the toolchain requirement). Create a stub src/agent/shell_segments.rs module registered in src/agent/mod.rs. Write a pinning test that parses each of: '2>&1', '>/dev/null', '2>/dev/null', the spaced form '> /dev/null', prefix-position redirects, several redirects on one statement, redirects inside a pipeline, and the rejected forms '1>', '&>', '>file'. Record the confirmed grammar node kinds and the chosen matching rule (exact three forms, any position, no other target) in design.md as the resolution of Open Question 1.",
+          "files": {
+            "create": ["src/agent/shell_segments.rs"],
+            "modify": ["Cargo.toml", "Cargo.lock", "src/agent/mod.rs", "docs/specs/2026-09-27-shell-permission-rules/design.md"]
+          },
+          "validation": {
+            "tests": ["bash_grammar_redirect_node_kinds_are_pinned"],
+            "acceptance": [
+              "cargo build --locked succeeds with the new dependencies",
+              "the pinning test documents the exact node kinds used by later tasks"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Port the word-only command sequence parser",
+          "depends_on": ["T2"],
+          "inputs": [
+            "Codex try_parse_word_only_commands_sequence and is_literal_word_or_number",
+            "Codex's ALLOWED_KINDS (11 node kinds) and ALLOWED_PUNCT_TOKENS"
+          ],
+          "description": "Port Codex's word-only parser into shell_segments.rs, exposing Segment { words: Vec<String> }, ParseOutcome { Segments(Vec<Segment>), Rejected }, and parse(canonical_command: &str) -> ParseOutcome. A missing tree or has_error means Rejected. Reuse Codex's allowed node kinds and punctuation tokens exactly. All redirects are rejected at this stage (added in T4). Include the Apache-2.0 attribution header for the ported code, since Miso currently has no LICENSE file addressing this.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/shell_segments.rs"]
+          },
+          "validation": {
+            "tests": [
+              "parses_simple_pipeline_and_list_segments",
+              "parses_single_and_double_quoted_literals",
+              "rejects_substitution_backticks_subshell_and_control_flow",
+              "rejects_globs_variables_tilde_and_equals_prefixed_words",
+              "rejects_comments_background_heredoc_and_syntax_errors"
+            ],
+            "acceptance": [
+              "a pipeline/;/&&/|| sequence parses into one Segment per command",
+              "any construct outside the word-only allow-list yields Rejected, never a partial Segments result"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Allow exactly the three redirect forms",
+          "depends_on": ["T3"],
+          "inputs": [
+            "Grammar node kinds pinned in T2",
+            "The three allowed forms: 2>&1, >/dev/null, 2>/dev/null"
+          ],
+          "description": "Add a dedicated check for redirect subtrees (using the node kinds pinned in T2) that accepts only the three canonical forms, in any position (prefix or suffix) and any count per statement, and rejects every other redirect form or target. Redirect text must never contribute words to a Segment.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/shell_segments.rs"]
+          },
+          "validation": {
+            "tests": [
+              "allows_exactly_three_redirect_forms_in_any_position",
+              "rejects_other_redirects_and_targets",
+              "redirects_do_not_leak_into_segment_words"
+            ],
+            "acceptance": [
+              "'cmd 2>&1', 'cmd >/dev/null', 'cmd 2>/dev/null' parse to Segments with unchanged words",
+              "'cmd >file', 'cmd 1>', 'cmd &>', 'cmd >>x', 'cmd <in', 'cmd 2>&-' all yield Rejected"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Permission Matching Engine",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Rule parsing, matching, Default rules, and bounds",
+          "depends_on": ["T3"],
+          "inputs": [
+            "Design's Default Permissions list, corrected to 'git status *'",
+            "src/agent/todo.rs MAX_TODOS / validate_todos as the reject-not-truncate precedent"
+          ],
+          "description": "Create src/agent/shell_permissions.rs. Define a Rule as a whitespace-tokenized sequence of literal words with an optional final standalone '*' meaning zero or more trailing words; '*' anywhere else is a literal character. Build the corrected Default rule list as a static Vec<Rule>. Implement permits(segments) requiring every Segment to match at least one rule in the union of Default, Config, and Session sources (union only, no precedence). Add MAX_SESSION_PERMISSION_RULES and MAX_PERMISSION_RULE_BYTES constants and validate_session_rules, which rejects an out-of-bounds rule set rather than truncating it.",
+          "files": {
+            "create": ["src/agent/shell_permissions.rs"],
+            "modify": ["src/agent/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "trailing_star_matches_zero_or_more_words",
+              "bare_rules_match_exact_invocation_only",
+              "cargo_test_rule_does_not_permit_cargo_publish",
+              "every_segment_must_match",
+              "session_rule_bounds_reject_oversized_sets"
+            ],
+            "acceptance": [
+              "US-1: 'git status' matches a Default rule and permits() is true",
+              "US-2: 'cargo test --lib' matches 'cargo test *'; 'cargo publish' does not",
+              "US-6: 'git status; rm -rf /tmp/x' is not permitted because one segment is unmatched"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "propose_rules for unmatched segments",
+          "depends_on": ["T5"],
+          "inputs": [
+            "Corrected proposal shapes: '<program> *' generally; '<program> <subcommand> *' for git/cargo/npm/go/docker; exact segment when the second word starts with '-'"
+          ],
+          "description": "Implement propose_rules(segments) returning one glob proposal per segment that failed to match any rule, de-duplicated. Use '<program> *' by default, '<program> <subcommand> *' for the named subcommand-shaped tools, and the exact segment (no widening) when the second word starts with '-'.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/shell_permissions.rs"]
+          },
+          "validation": {
+            "tests": [
+              "proposes_subcommand_globs_for_subcommand_tools",
+              "proposes_program_glob_otherwise",
+              "skips_already_matched_segments_and_dedupes",
+              "flag_second_word_proposes_exact_segment"
+            ],
+            "acceptance": [
+              "'cargo publish --dry-run' proposes 'cargo publish *'",
+              "a fully matched segment never appears in the proposal list"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "ShellPermissions shared handle with root-only writer and change signal",
+          "depends_on": ["T5", "T6"],
+          "inputs": [
+            "SharedSpawnBinding pattern (loop_task.rs:438-519) as the precedent for a handle refreshed per root session",
+            "tokio::sync::watch semantics (pending-until-read change notification)"
+          ],
+          "description": "Implement ShellPermissions holding fixed Default and Config rules, Session rules behind a std::sync::RwLock<Vec<Rule>>, and a tokio::sync::watch change counter. Provide permits, propose_rules, read-only views per source, and subscribe() on the read handle. Provide constructors new(config_rules, session_rules) and prompt_always() (no rules at all, used by tests and legacy entry points). Provide a separate SessionRuleWriter newtype (root-only) with replace, append-with-dedupe, and remove operations, each bumping the change counter. No lock is ever held across an .await. A poisoned lock recovers its inner value.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/shell_permissions.rs"]
+          },
+          "validation": {
+            "tests": [
+              "prompt_always_permits_nothing",
+              "writer_changes_are_visible_to_clones_and_bump_generation",
+              "append_dedupes_and_remove_is_exact",
+              "poisoned_lock_recovers_inner_value"
+            ],
+            "acceptance": [
+              "a clone of the handle observes a writer's change without any additional synchronization",
+              "prompt_always() never permits any command, matching legacy/test behavior"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Data Model",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Add Session.permissions",
+          "depends_on": ["T5"],
+          "inputs": [
+            "The todos field precedent in src/agent/types.rs (#[serde(default)], Default literal, serde test literal)",
+            "D1: delegated (child) Sessions must never carry rules"
+          ],
+          "description": "Add pub(crate) permissions: SessionPermissions to Session with #[serde(default)], positioned after todos. Define SessionPermissions { #[serde(default)] pub shell: Vec<String> }. Update Session::default() and the session_serde_omits_runtime_settings test's struct literal. Extend Session::validate to call validate_session_rules and to reject a non-empty shell rule list when the Session is delegated (a new SessionValidationError variant). Add a permissions() accessor for the UI.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/types.rs"]
+          },
+          "validation": {
+            "tests": [
+              "session_serde_omits_runtime_settings",
+              "legacy_session_without_permissions_deserializes_empty",
+              "validate_rejects_out_of_bounds_shell_rules",
+              "validate_rejects_rules_on_delegated_session"
+            ],
+            "acceptance": [
+              "an old Session record without the permissions field deserializes to an empty rule set",
+              "Session::validate rejects any delegated Session carrying shell rules"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Add Config.permissions",
+          "depends_on": ["T5"],
+          "inputs": [
+            "ToolsConfig / AgentsConfig shape in src/config.rs as the precedent",
+            "Confirmed config path: ~/.config/miso/miso.toml"
+          ],
+          "description": "Add pub permissions: PermissionsConfig to Config with #[serde(default)], following the ToolsConfig/AgentsConfig shape. Define PermissionsConfig { #[serde(default)] pub shell: Vec<String> }. Add it to Default for Config. Apply the same count/length bounds used for Session rules during config validation (reject, don't truncate). Do not add a [permissions] section to the first-run scaffold (default_config_toml) — an absent key already deserializes to an empty rule set.",
+          "files": {
+            "create": [],
+            "modify": ["src/config.rs"]
+          },
+          "validation": {
+            "tests": [
+              "permissions_shell_parses_from_toml",
+              "absent_permissions_section_defaults_empty",
+              "oversized_permissions_config_is_rejected",
+              "default_config_scaffold_omits_permissions"
+            ],
+            "acceptance": [
+              "US-2: [permissions]\\nshell = [\"cargo test *\"] in miso.toml is parsed into Config.permissions.shell",
+              "the generated default config file has no [permissions] section"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Tool Wiring",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "ShellTool decides approval before building the gate",
+          "depends_on": ["T4", "T6", "T7"],
+          "inputs": [
+            "Current ShellTool::execute in src/agent/tools/shell.rs (gate.approval always Some)",
+            "The model-facing sentence at src/agent/shell.rs:219"
+          ],
+          "description": "Add ShellTool::with_permissions(workspace_root, shell, limits, permissions: ShellPermissions). ShellTool::new and with_limits continue to use ShellPermissions::prompt_always() so existing tests that expect a prompt for e.g. 'pwd' keep passing. In execute: run shell_segments::parse on the canonical command; if Segments and permissions.permits(&segments), leave gate.approval as None (unchanged Stage::Ready path); if Segments but not fully permitted, attach the approval with details.propose_rules populated; if Rejected, attach the approval with propose_rules: []. Rewrite the tool description sentence at shell.rs:219 to no longer claim every command requires approval.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/tools/shell.rs", "src/agent/shell.rs"]
+          },
+          "validation": {
+            "tests": [
+              "permitted_command_sends_gate_without_approval",
+              "unmatched_command_attaches_proposed_rules",
+              "rejected_parse_attaches_empty_proposals",
+              "partially_permitted_sequence_still_prompts",
+              "tool_definition_names_the_resolved_shell_and_workspace_behavior"
+            ],
+            "acceptance": [
+              "US-1: a fully-permitted command reaches Stage::Ready with no AwaitingApproval state",
+              "US-3 second scenario: a structurally rejected command's approval has propose_rules: [] and offers no 'don't ask again'"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Wire ShellPermissions into production construction",
+          "depends_on": ["T8", "T9", "T10"],
+          "inputs": [
+            "Current wiring: app.rs MisoAgent::spawn -> runtime_tools (loop_task.rs:140-182) -> agent_task_with_subagents_and_questions",
+            "agent_task_with_skills as the legacy/test entry point"
+          ],
+          "description": "Change runtime_tools to take a ShellPermissions argument and thread it into ShellTool::with_permissions. In MisoAgent::spawn, build ShellPermissions::new(config.permissions.shell, initial_session.permissions.shell) and pass it through. Legacy entry points (agent_task_with_skills and other test-only constructors) continue to pass ShellPermissions::prompt_always().",
+          "files": {
+            "create": [],
+            "modify": ["src/app.rs", "src/agent/loop_task.rs"]
+          },
+          "validation": {
+            "tests": ["configured_shell_rules_reach_runtime_tools"],
+            "acceptance": [
+              "the existing tests that run 'pwd' and expect a prompt still pass unchanged",
+              "a config-configured rule reaches the production ShellTool instance"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Pass read and write handles into root and child loops",
+          "depends_on": ["T11"],
+          "inputs": [
+            "child_task passing None for root-only parameters (loop_task.rs:693-710)",
+            "CoordinatorConfig -> launch -> child_task path (src/agent/subagents.rs)"
+          ],
+          "description": "Add shell_rules: Option<ShellPermissions> (read handle) and rule_writer: Option<SessionRuleWriter> (root-only write handle) parameters to run_agent_loop. agent_task_with_subagents_and_questions receives both and puts the read handle into CoordinatorConfig so it reaches every child via launch -> child_task, with None for the writer. Legacy entry points pass None, None for both.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop_task.rs", "src/agent/subagents.rs", "src/app.rs"]
+          },
+          "validation": {
+            "tests": ["child_task_receives_reader_but_no_writer"],
+            "acceptance": [
+              "the crate builds with the new parameters threaded through every call site",
+              "a child loop has a working read handle and no write capability"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Agent and Protocol Wiring",
+      "tasks": [
+        {
+          "id": "T13",
+          "name": "Protocol changes for remember and rule management commands",
+          "depends_on": ["T8"],
+          "inputs": [
+            "Command::ToolApproval's 26 construction sites (loop_task.rs, protocol.rs, subagents.rs, model.rs, tests/agent_loop.rs)",
+            "Existing matches!(.., ToolApproval { .. }) filters in child/coordinator command routing"
+          ],
+          "description": "Add remember: Vec<String> to Command::ToolApproval (a field, not a new variant, since existing filters match ToolApproval { .. } and a new variant would be silently dropped for children) and update all construction sites. Add root-scoped Command::AddSessionShellRule(String) and Command::RemoveSessionShellRule(String). Handle both new commands in the startup, idle, and stream command-processing states. Ensure the child and coordinator command filters continue to reject the two new root-scoped commands.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/subagents.rs",
+              "src/agent/loop_task.rs",
+              "src/ui/realm/model.rs",
+              "tests/agent_loop.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "command_variants_exist",
+              "only_owned_child_approval_commands_are_routed",
+              "children_reject_session_rule_commands"
+            ],
+            "acceptance": [
+              "every existing Command::ToolApproval construction site compiles with the new field",
+              "a child session command handler rejects AddSessionShellRule/RemoveSessionShellRule"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Resync the live rule handle on session activation",
+          "depends_on": ["T12", "T13"],
+          "inputs": [
+            "The six session-replacement sites: wait_for_stream_start (:1868, :1939), process_idle_command (:2203, :2274), process_stream_command (:2443, :2527)",
+            "Each site already awaits drain_children before replacing *session, and calls prepare_activated_session after"
+          ],
+          "description": "Add a helper activate_session_rules(writer, session) used only when a root-only writer is present. Call it once at loop start (initial activation) and at all six session-replacement sites, immediately after '*session = ...' and before prepare_activated_session (i.e. after drain_children has completed, so no child is alive during the swap).",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop_task.rs"]
+          },
+          "validation": {
+            "tests": [
+              "new_session_clears_live_session_rules",
+              "switch_session_loads_target_rules_before_recovered_work",
+              "child_loop_never_overwrites_live_rules"
+            ],
+            "acceptance": [
+              "after NewSession, the live handle has no Session rules left over from the previous session",
+              "after SwitchSession, the live handle matches the target session's rules before any recovered work resumes"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Rule write helper and root write paths",
+          "depends_on": ["T14"],
+          "inputs": [
+            "Session store validate-on-every-write behavior (session_store.rs:341-362)",
+            "The existing clone -> persist -> commit pattern in the ToolApproval handler (loop_task.rs:2074-2119)"
+          ],
+          "description": "Implement apply_session_rule_change: clone the Session, apply the rule change, validate bounds, persist_required, commit, update the writer's live state, and produce a fresh snapshot. If the bound would be exceeded, the triggering approval still succeeds but the rule is not remembered, and an AgentError is surfaced. Wire this helper to: the root's own ToolApproval handling when remember is non-empty, and to AddSessionShellRule/RemoveSessionShellRule in the startup, idle, and stream states.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop_task.rs"]
+          },
+          "validation": {
+            "tests": [
+              "root_remember_persists_and_permits_next_call",
+              "remember_overflow_approves_without_breaking_persistence",
+              "add_and_remove_session_rule_while_streaming"
+            ],
+            "acceptance": [
+              "US-3: after 'don't ask again', the rule is present in the reloaded Session record and a later matching call skips approval",
+              "an over-bound remember still approves the call but leaves the rule set unchanged and reports an error"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Child remember is saved to the root via route_command (D1)",
+          "depends_on": ["T15"],
+          "inputs": [
+            "root_scoped_command / route_command in loop_task.rs:546-597, which already sees every child ToolApproval before forwarding it",
+            "D1: no new AgentEvent/ChildEvent variants; the root applies remember directly in route_command"
+          ],
+          "description": "When the root routes a SessionCommand{child_id, ToolApproval{approved: true, remember}} to a child it owns, apply remember to the root Session via the T15 helper before forwarding the plain approval (without remember, or with it left for the child to ignore) to the child. Child loops never write remember to their own Session; enforce via Session::validate rejecting rules on delegated Sessions (T8).",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop_task.rs"]
+          },
+          "validation": {
+            "tests": [
+              "child_remember_persists_to_root_record_not_child",
+              "remember_for_unowned_child_is_not_applied"
+            ],
+            "acceptance": [
+              "US-3/US-4 extended to subagents: clicking 'don't ask again' on a child's approval adds the rule to the root Session's durable record, not the child's",
+              "a SessionCommand for a session the root does not currently own has no effect on rules"
+            ]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Extract the single-call approval helper",
+          "depends_on": ["T13"],
+          "inputs": ["The existing ToolApproval arm at loop_task.rs:2074-2119"],
+          "description": "Pull the 'approve these item ids in one prepared clone, persist, snapshot, send batch' logic out of the ToolApproval command arm into a standalone helper with no behavior change, so T18's rule-change re-check can reuse it for approving multiple matched calls at once.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop_task.rs"]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": ["all existing approval-handling tests in tests/agent_loop.rs and loop_task.rs pass unchanged"]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Re-check waiting approvals in every session on a rule change (D3)",
+          "depends_on": ["T12", "T15", "T17"],
+          "inputs": [
+            "The !scheduler.is_idle() select loop at loop_task.rs:931-1045",
+            "D3: replaces the design's same-batch-only re-scan"
+          ],
+          "description": "Add a 'changed()' arm to each loop's idle-wait select that fires when the loop holds a read handle and its change counter advances. On a change, re-parse each of this loop's own AwaitingApproval shell calls' canonical command via shell_segments::parse and check permits; approve every now-matching call through the T17 helper. Never auto-send ExecuteApprovedTools — execution stays an explicit user step.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop_task.rs"]
+          },
+          "validation": {
+            "tests": [
+              "rule_change_auto_approves_own_awaiting_siblings",
+              "auto_approval_still_requires_execute",
+              "non_shell_approvals_are_never_auto_approved",
+              "changes_during_stream_apply_when_idle"
+            ],
+            "acceptance": [
+              "US-4 extended: remembering a rule flips every other now-matching AwaitingApproval call across every session's batch, not just the same batch",
+              "a flipped call still requires an explicit ExecuteApprovedTools to run"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "UI",
+      "tasks": [
+        {
+          "id": "T19",
+          "name": "Approval panel 'don't ask again' action",
+          "depends_on": ["T13"],
+          "inputs": [
+            "src/ui/realm/components/approval.rs current ApprovalSurface state and key handling",
+            "approval_command / decide_approval in model.rs (owner-wrapping via SessionCommand)"
+          ],
+          "description": "Add a third action alongside Approve/Deny, shown only when the selected call's details.propose_rules is non-empty (a missing key counts as empty, for pre-feature records). Copy lists the proposed rules and states they apply to 'this session and all its agents'. Add UiMsg::ApprovalRemember; route it through approval_command so the existing owner-wrapping (SessionCommand) is preserved, sending Command::ToolApproval{approved: true, remember: propose_rules}. Update the panel's footer/help text.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/approval.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "remember_action_hidden_without_proposals",
+              "remember_sends_owner_scoped_tool_approval_with_rules"
+            ],
+            "acceptance": [
+              "US-3: the 'don't ask again' action is absent for a structurally rejected command's approval",
+              "selecting the action on a child's approval still sends an owner-scoped command that reaches the child via the existing routing"
+            ]
+          }
+        },
+        {
+          "id": "T20",
+          "name": "Clip long commands in the approval panel",
+          "depends_on": [],
+          "inputs": ["Current unclipped command rendering in approval.rs (around :94-103)"],
+          "description": "Clip a long command's rendering after N lines with an '[N more lines] view all' affordance and a per-call view-all toggle keyed by the call's tool_item_id. Approve and the new 'don't ask again' action stay enabled regardless of command length; no scroll-to-unlock gate.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/realm/components/approval.rs", "src/ui/realm/types.rs"]
+          },
+          "validation": {
+            "tests": ["long_command_is_clipped_with_view_all", "approve_enabled_while_clipped"],
+            "acceptance": ["a command exceeding the clip threshold shows a view-all toggle and Approve remains clickable before it is used"]
+          }
+        },
+        {
+          "id": "T21",
+          "name": "Register the /permissions slash command",
+          "depends_on": ["T9"],
+          "inputs": [
+            "src/ui/realm/slash/registry.rs BUILTIN_COMMANDS (currently 7 entries) and dispatch.rs SlashOutcome",
+            "Startup metadata carrying config-derived data to the UI (model.rs)"
+          ],
+          "description": "Add an 8th builtin command: SlashCommandId::Permissions, dispatched to a new SlashOutcome::OpenPermissions (not OpenPicker, since the panel needs add/remove interaction, not single-select). Thread the Config rules and the resolved miso.toml path into the startup metadata so the panel can show them; add a config_path field to MisoAppInputs.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/slash/registry.rs",
+              "src/ui/realm/slash/dispatch.rs",
+              "src/ui/realm/model.rs",
+              "src/app.rs",
+              "src/main.rs"
+            ]
+          },
+          "validation": {
+            "tests": ["permissions_dispatches_to_permissions_panel"],
+            "acceptance": ["typing /permissions opens the new outcome; existing registry-count tests are updated for 8 builtins"]
+          }
+        },
+        {
+          "id": "T22",
+          "name": "Permissions panel component",
+          "depends_on": ["T15", "T21"],
+          "inputs": [
+            "components/todos.rs and components/approval.rs as precedents for a non-Picker Agent-state panel",
+            "US-5: Session rules editable; Config and Default read-only, Config annotated with its file path"
+          ],
+          "description": "Create a new panel component rendering three grouped sections: Session (editable — add via text entry, remove per row), Config (read-only, annotated with the resolved miso.toml path), Default (read-only). Session add/remove send the root-scoped AddSessionShellRule/RemoveSessionShellRule commands. The panel always reflects the root Session's effective rules, even while an approval's owner is a child.",
+          "files": {
+            "create": ["src/ui/realm/components/permissions.rs"],
+            "modify": ["src/ui/realm/components/mod.rs", "src/ui/realm/types.rs", "src/ui/realm/model.rs"]
+          },
+          "validation": {
+            "tests": [
+              "permissions_panel_groups_sources_and_locks_readonly",
+              "add_and_remove_emit_root_commands",
+              "panel_refreshes_on_root_snapshot"
+            ],
+            "acceptance": [
+              "US-5: the panel shows every effective rule grouped by source; Config and Default rows offer no edit/remove action",
+              "adding or removing a Session rule from the panel updates the live rule set and the persisted Session"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "Integration and Quality Gate",
+      "tasks": [
+        {
+          "id": "T23",
+          "name": "Mixed permitted/prompted batch regression test",
+          "depends_on": ["T10"],
+          "inputs": ["Existing precedent generic_approval_batch_waits_for_all_gates_without_blocking_ready_work (tests/agent_loop.rs:7916)"],
+          "description": "Add a public-API test using ShellTool::with_permissions and the production-shaped agent task entry point. One batch contains a permitted 'git status' and a prompted 'cargo publish'. Assert the permitted call never appears in any ApprovalBatch and executes without waiting for the other decision, that the batch contains only the prompted call, that denying it leaves the permitted result intact, and that 'git status; rm -rf x' prompts as a whole because one segment is unmatched.",
+          "files": {
+            "create": [],
+            "modify": ["tests/agent_loop.rs"]
+          },
+          "validation": {
+            "tests": [
+              "permitted_and_prompted_calls_share_a_batch_without_blocking",
+              "one_unmatched_segment_prompts_whole_call"
+            ],
+            "acceptance": [
+              "US-1 and US-6 both hold under a mixed batch",
+              "the accepted 'permitted call starts before the prompted decision' behavior is exercised and asserted, not merely allowed"
+            ]
+          }
+        },
+        {
+          "id": "T24",
+          "name": "Subagent interaction tests",
+          "depends_on": ["T16", "T18", "T22"],
+          "inputs": [
+            "Existing subagent test harness (e.g. root_runtime_launches_routes_and_drains_owned_children)",
+            "D1-D4 as implemented in T16, T18, T22"
+          ],
+          "description": "Add tests in the loop_task.rs test module covering: a child call permitted by a root Session rule runs with no approval; a child's 'don't ask again' lands in the reloaded root record while the child record carries none, and the root's next matching call is permitted; with root and a child both holding an AwaitingApproval 'cargo test', remembering in one flips the other to Approved (still requiring Execute); a /permissions removal immediately affects a running child's next call; after NewSession/SwitchSession, the old root's rules are no longer in effect for any new call.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/loop_task.rs"]
+          },
+          "validation": {
+            "tests": [
+              "child_inherits_root_rules_live",
+              "child_remember_scopes_to_root",
+              "rule_change_auto_approves_across_sessions",
+              "session_rule_removal_reaches_running_child",
+              "session_change_isolates_rules"
+            ],
+            "acceptance": [
+              "D1 through D4 are each covered by at least one passing test",
+              "no test observes a delegated (child) Session record carrying shell rules"
+            ]
+          }
+        },
+        {
+          "id": "T25",
+          "name": "Quality gate and manual verification",
+          "depends_on": ["T19", "T20", "T23", "T24"],
+          "inputs": ["Project build/test commands from CLAUDE.md (cargo build, cargo test)"],
+          "description": "Run cargo fmt --check, cargo clippy --all-targets --all-features --locked -- -D warnings, cargo test --locked, and cargo build --release. Manually verify in a real terminal session (cargo run): a Default rule (e.g. git status) skips the prompt; 'don't ask again' works from both a root approval and a child/subagent approval; /permissions add and remove work; a long command shows clipped with a working view-all toggle.",
+          "files": {
+            "create": [],
+            "modify": []
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "all four quality-gate commands pass with no warnings or failures",
+              "each of the four manual checks is confirmed working and recorded in the PR description"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
