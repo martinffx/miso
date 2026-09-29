@@ -41,14 +41,14 @@ fn operational_limit_overrides_are_loaded() {
 
 #[test]
 fn operational_limits_reject_zero_with_setting_name() {
-    // A zero tool limit is now a parse-time `NonZeroUsize` rejection (via
-    // `RawToolLimits`'s `TryFrom`), not a runtime `validate()` check, so the
-    // TOML itself fails to deserialize into `Config`.
+    // A zero tool limit is a parse-time `NonZeroUsize` rejection, not a
+    // runtime `validate()` check, so the TOML itself fails to deserialize
+    // into `Config`. serde's message does not name the key; toml's span
+    // snippet does.
     for (name, _) in OPERATIONAL_DEFAULTS {
         let err = toml::from_str::<Config>(&format!("[tools.limits]\n{name} = 0")).unwrap_err();
         assert!(
-            err.to_string()
-                .contains(&format!("tools.limits.{name} must be greater than zero")),
+            err.to_string().contains(&format!("{name} = 0")) && err.to_string().contains("nonzero"),
             "{name}: {err}"
         );
     }
@@ -251,8 +251,7 @@ fn partial_tool_limit_overrides_preserve_defaults() {
 #[test]
 fn tool_limits_must_be_positive() {
     // `NonZeroUsize` can no longer represent zero, so this is exercised via
-    // TOML parsing (a `RawToolLimits` -> `ToolLimits` `TryFrom` rejection)
-    // rather than a struct literal followed by a runtime `validate()` call.
+    // TOML parsing (a `NonZeroUsize` rejection) rather than a struct literal followed by a runtime `validate()` call.
     for name in [
         "arguments_bytes",
         "calls_per_turn",
@@ -263,8 +262,7 @@ fn tool_limits_must_be_positive() {
         let err = toml::from_str::<Config>(&format!("[tools.limits]\n{name} = 0")).unwrap_err();
 
         assert!(
-            err.to_string()
-                .contains(&format!("tools.limits.{name} must be greater than zero")),
+            err.to_string().contains(&format!("{name} = 0")) && err.to_string().contains("nonzero"),
             "{name}: {err}"
         );
     }
