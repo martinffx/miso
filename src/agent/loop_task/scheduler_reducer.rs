@@ -1,6 +1,7 @@
 //! Settles scheduler events into the session: the reducer the root loop, its
 //! cancellation drains, and the loop tests all drive.
 
+use super::WorkState;
 use super::{
     has_user_turn_provider_start, map_tool_item_update_error, map_user_turn_update_error,
     persist_completed_outcome, persist_required, restoration_event, send_snapshot,
@@ -9,7 +10,7 @@ use crate::agent::materialization::{MaterializationCoordinator, MaterializationO
 use crate::agent::protocol::{AgentError, AgentEvent};
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::types::{Session, ToolItemStatus};
-use crate::tool::{Scheduler, SchedulerEvent};
+use crate::tool::SchedulerEvent;
 use tokio::sync::mpsc;
 
 pub(super) fn apply_materialization_outcome(
@@ -43,9 +44,7 @@ pub(super) async fn handle_scheduler_event(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
-    scheduler: &mut Scheduler,
-    materialization: &mut Option<MaterializationCoordinator>,
-    allow_startup_call: &mut bool,
+    work: &mut WorkState,
     event: Option<SchedulerEvent>,
     emit_snapshot: bool,
 ) -> Result<bool, AgentError> {
@@ -55,7 +54,7 @@ pub(super) async fn handle_scheduler_event(
     {
         return match event {
             Some(SchedulerEvent::Started { item_id, .. }) => {
-                if !scheduler.acknowledge_started(item_id) {
+                if !work.scheduler.acknowledge_started(item_id) {
                     return Err(AgentError::Other(
                         "scheduler could not acknowledge a started user context load".to_string(),
                     ));
@@ -65,16 +64,20 @@ pub(super) async fn handle_scheduler_event(
             Some(SchedulerEvent::Finished {
                 item_id, result, ..
             }) => {
-                let Some(coordinator) = materialization.as_mut() else {
+                let Some(coordinator) = work.materialization.as_mut() else {
                     return Ok(true);
                 };
                 let turn_id = coordinator.turn_id();
                 let Some(outcome) = coordinator.settle(item_id, result) else {
                     return Ok(true);
                 };
-                let rejection =
-                    apply_materialization_outcome(session, materialization, turn_id, outcome)?;
-                *allow_startup_call = has_user_turn_provider_start(session);
+                let rejection = apply_materialization_outcome(
+                    session,
+                    &mut work.materialization,
+                    turn_id,
+                    outcome,
+                )?;
+                work.allow_startup_call = has_user_turn_provider_start(session);
                 persist_completed_outcome(session_runtime, session, event_tx).await?;
                 if !send_snapshot(event_tx, session).await {
                     return Ok(false);
@@ -117,7 +120,7 @@ pub(super) async fn handle_scheduler_event(
                     return Ok(false);
                 }
             }
-            if !scheduler.acknowledge_started(item_id) {
+            if !work.scheduler.acknowledge_started(item_id) {
                 return Err(AgentError::Other(
                     "scheduler could not acknowledge a started tool".to_string(),
                 ));
@@ -164,7 +167,7 @@ pub(super) async fn handle_scheduler_event(
                 if let Some(candidate) = candidate {
                     *session = candidate;
                 }
-                *allow_startup_call |= allow_continuation;
+                work.allow_startup_call |= allow_continuation;
                 return Ok(!emit_snapshot || send_snapshot(event_tx, session).await);
             }
             Ok(true)
@@ -187,24 +190,12 @@ pub(super) async fn cancel_and_drain_provider_tools(
     session: &mut Session,
     runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
-    scheduler: &mut Scheduler,
-    materialization: &mut Option<MaterializationCoordinator>,
-    allow_startup: &mut bool,
+    work: &mut WorkState,
 ) -> Result<(), AgentError> {
-    scheduler.cancel_provider_tools();
-    while scheduler.has_provider_work() {
-        let event = scheduler.next_event().await;
-        handle_scheduler_event(
-            session,
-            runtime,
-            event_tx,
-            scheduler,
-            materialization,
-            allow_startup,
-            event,
-            false,
-        )
-        .await?;
+    work.scheduler.cancel_provider_tools();
+    while work.scheduler.has_provider_work() {
+        let event = work.scheduler.next_event().await;
+        handle_scheduler_event(session, runtime, event_tx, work, event, false).await?;
     }
     session.interrupt_open_tool_items();
     session.cancel_running_tool_items();
@@ -215,30 +206,17 @@ pub(super) async fn cancel_and_drain_scheduler(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
-    scheduler: &mut Scheduler,
-    materialization: &mut Option<MaterializationCoordinator>,
-    allow_startup_call: &mut bool,
+    work: &mut WorkState,
 ) -> Result<(), AgentError> {
     // Detach before draining: a completed read may still have an undelivered result.
     // Switch and shutdown retain durable Materializing text for activation recovery.
-    *materialization = None;
-    let had_scheduler_work = !scheduler.is_idle();
-    scheduler.cancel();
+    work.materialization = None;
+    let had_scheduler_work = !work.scheduler.is_idle();
+    work.scheduler.cancel();
     let mut first_error = None;
-    while !scheduler.is_idle() {
-        let event = scheduler.next_event().await;
-        match handle_scheduler_event(
-            session,
-            session_runtime,
-            event_tx,
-            scheduler,
-            materialization,
-            allow_startup_call,
-            event,
-            false,
-        )
-        .await
-        {
+    while !work.scheduler.is_idle() {
+        let event = work.scheduler.next_event().await;
+        match handle_scheduler_event(session, session_runtime, event_tx, work, event, false).await {
             Ok(_) => {}
             Err(err) => {
                 first_error.get_or_insert(err);

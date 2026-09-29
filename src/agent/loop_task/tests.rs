@@ -427,13 +427,12 @@ async fn finish_todo(
     id: ItemId,
     result: crate::tool::ToolResult,
 ) -> Result<bool, AgentError> {
-    handle_scheduler_event(
+    let mut work = WorkState::new(Scheduler::new(), *allow);
+    let settled = handle_scheduler_event(
         session,
         runtime,
         tx,
-        &mut Scheduler::new(),
-        &mut None,
-        allow,
+        &mut work,
         Some(SchedulerEvent::Finished {
             sequence: 0,
             item_id: id,
@@ -442,7 +441,9 @@ async fn finish_todo(
         }),
         true,
     )
-    .await
+    .await;
+    *allow = work.allow_startup_call;
+    settled
 }
 
 #[tokio::test]
@@ -724,8 +725,8 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
         let id = pending_todo(&mut session, "drained");
         let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
         let expected = todo_snapshot("completed before interruption", "done");
-        let mut scheduler = Scheduler::new();
-        scheduler.admit(ToolInvocation::registered(
+        let mut work = WorkState::new(Scheduler::new(), false);
+        work.scheduler.admit(ToolInvocation::registered(
             0,
             id,
             Arc::new(NotifyingTodo {
@@ -735,38 +736,21 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             expected.clone(),
         ));
         let (tx, _rx) = mpsc::channel(32);
-        let mut allow = false;
         for _ in 0..2 {
-            let event = scheduler.next_event().await;
+            let event = work.scheduler.next_event().await;
             assert!(matches!(
                 event,
                 Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
             ));
-            handle_scheduler_event(
-                &mut session,
-                &mut runtime,
-                &tx,
-                &mut scheduler,
-                &mut None,
-                &mut allow,
-                event,
-                true,
-            )
-            .await
-            .unwrap();
+            handle_scheduler_event(&mut session, &mut runtime, &tx, &mut work, event, true)
+                .await
+                .unwrap();
         }
         // Completion is ready, but the Agent has not consumed its terminal event.
         completed_rx.await.unwrap();
-        cancel_and_drain_scheduler(
-            &mut session,
-            &mut runtime,
-            &tx,
-            &mut scheduler,
-            &mut None,
-            &mut allow,
-        )
-        .await
-        .unwrap();
+        cancel_and_drain_scheduler(&mut session, &mut runtime, &tx, &mut work)
+            .await
+            .unwrap();
         if new_session {
             session = runtime.begin_new_session(CallSettings::default());
             assert!(session.todos().is_empty());
@@ -1090,31 +1074,20 @@ async fn failed_running_checkpoint_never_releases_the_registered_execution_gate(
         .append_provider_tool_call("p", "c", "write", arguments.to_string())
         .unwrap();
     let registry = crate::agent::projection::test_registry_at(workspace.path());
-    let mut scheduler = Scheduler::new();
-    scheduler.admit(ToolInvocation::registered(
+    let mut work = WorkState::new(Scheduler::new(), false);
+    work.scheduler.admit(ToolInvocation::registered(
         0,
         id,
         registry.lookup("write", &arguments, "code").unwrap(),
         arguments,
     ));
     let (tx, _rx) = mpsc::channel(64);
-    let mut materialization = None;
-    let mut allow = false;
-    let prepared = scheduler.next_event().await;
+    let prepared = work.scheduler.next_event().await;
     assert!(matches!(prepared, Some(SchedulerEvent::Prepared { .. })));
-    handle_scheduler_event(
-        &mut session,
-        &mut runtime,
-        &tx,
-        &mut scheduler,
-        &mut materialization,
-        &mut allow,
-        prepared,
-        true,
-    )
-    .await
-    .unwrap();
-    let started = scheduler.next_event().await;
+    handle_scheduler_event(&mut session, &mut runtime, &tx, &mut work, prepared, true)
+        .await
+        .unwrap();
+    let started = work.scheduler.next_event().await;
     assert!(matches!(started, Some(SchedulerEvent::Started { .. })));
     let directory = store
         .session_path(session.id())
@@ -1125,21 +1098,12 @@ async fn failed_running_checkpoint_never_releases_the_registered_execution_gate(
     std::fs::rename(&directory, &backup).unwrap();
     std::fs::write(&directory, "block checkpoint").unwrap();
     assert!(
-        handle_scheduler_event(
-            &mut session,
-            &mut runtime,
-            &tx,
-            &mut scheduler,
-            &mut materialization,
-            &mut allow,
-            started,
-            true
-        )
-        .await
-        .is_err()
+        handle_scheduler_event(&mut session, &mut runtime, &tx, &mut work, started, true)
+            .await
+            .is_err()
     );
-    scheduler.cancel();
-    while let Some(event) = scheduler.next_event().await {
+    work.scheduler.cancel();
+    while let Some(event) = work.scheduler.next_event().await {
         if let SchedulerEvent::Finished { result, .. } = event {
             assert_eq!(result.status(), crate::tool::ToolStatus::Cancelled);
         }
@@ -1512,34 +1476,30 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let (mut runtime, mut session) =
         SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
     let (event_tx, _event_rx) = mpsc::channel(64);
-    let mut scheduler = Scheduler::new();
-    let mut materialization = None;
-    let mut allow_startup = false;
+    let mut work = WorkState::new(Scheduler::new(), false);
     enqueue_user_message(
         None,
         &mut session,
         &mut runtime,
         &event_tx,
-        &mut scheduler,
-        &mut materialization,
+        &mut work,
         &crate::agent::projection::test_registry_at(workspace.path()),
         &ToolLimits::default(),
-        &mut allow_startup,
         uuid::Uuid::new_v4(),
         UserMessage::new("read @context.txt"),
     )
     .await
     .unwrap();
     let Some(SchedulerEvent::Started { item_id, .. }) = (loop {
-        let event = scheduler.next_event().await;
+        let event = work.scheduler.next_event().await;
         if !matches!(event, Some(SchedulerEvent::Prepared { .. })) {
             break event;
         }
     }) else {
         panic!("expected read start")
     };
-    assert!(scheduler.acknowledge_started(item_id));
-    let late_success = scheduler.next_event().await;
+    assert!(work.scheduler.acknowledge_started(item_id));
+    let late_success = work.scheduler.next_event().await;
     assert!(matches!(
         &late_success,
         Some(SchedulerEvent::Finished {
@@ -1547,23 +1507,14 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             ..
         })
     ));
-    cancel_and_drain_scheduler(
-        &mut session,
-        &mut runtime,
-        &event_tx,
-        &mut scheduler,
-        &mut materialization,
-        &mut allow_startup,
-    )
-    .await
-    .unwrap();
+    cancel_and_drain_scheduler(&mut session, &mut runtime, &event_tx, &mut work)
+        .await
+        .unwrap();
     handle_scheduler_event(
         &mut session,
         &mut runtime,
         &event_tx,
-        &mut scheduler,
-        &mut materialization,
-        &mut allow_startup,
+        &mut work,
         late_success,
         true,
     )
