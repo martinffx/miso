@@ -1,4 +1,5 @@
 use super::harness::{ChannelProvider, HoldTool, LoopHarness};
+use super::root_subagents::root_scoped_command;
 use super::*;
 use crate::agent::session_runtime::StartupSessionMode;
 use crate::project::Project;

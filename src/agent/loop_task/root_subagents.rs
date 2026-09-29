@@ -1,4 +1,4 @@
-use crate::agent::loop_task::{persist_required, root_scoped_command, send_error, send_snapshot};
+use super::{persist_required, send_error, send_snapshot};
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::subagents::{ChildEvent, LaunchContext, SubagentCoordinator};
@@ -55,12 +55,12 @@ impl ChildSignal {
 }
 
 pub(super) struct RootSubagents {
-    pub(super) owner: SubagentCoordinator,
-    pub(super) events: mpsc::UnboundedReceiver<ChildEvent>,
+    owner: SubagentCoordinator,
+    events: mpsc::UnboundedReceiver<ChildEvent>,
     factory: CoordinatorFactory,
-    pub(super) binding: SharedSpawnBinding,
-    pub(super) provider: String,
-    pub(super) signal: ChildSignal,
+    binding: SharedSpawnBinding,
+    provider: String,
+    signal: ChildSignal,
 }
 impl RootSubagents {
     pub(super) fn new(id: uuid::Uuid, provider: String, factory: CoordinatorFactory) -> Self {
@@ -73,6 +73,34 @@ impl RootSubagents {
             provider,
             signal: ChildSignal::Idle,
         }
+    }
+    pub(super) fn binding(&self) -> SharedSpawnBinding {
+        self.binding.clone()
+    }
+    pub(super) fn provider(&self) -> &str {
+        &self.provider
+    }
+    pub(super) fn signal(&self) -> ChildSignal {
+        self.signal
+    }
+    pub(super) fn raise_wake(&mut self) {
+        self.signal.raise_wake();
+    }
+    pub(super) fn clear_wake(&mut self) {
+        self.signal.clear_wake();
+    }
+    /// Next child event; re-reads the receiver on every call so it stays correct
+    /// across `refresh` swapping in a new one.
+    pub(super) async fn recv_event(&mut self) -> Option<ChildEvent> {
+        self.events.recv().await
+    }
+    #[cfg(test)]
+    pub(super) fn replace_events(&mut self, events: mpsc::UnboundedReceiver<ChildEvent>) {
+        self.events = events;
+    }
+    #[cfg(test)]
+    pub(super) fn delegating_session_id(&self) -> uuid::Uuid {
+        self.owner.delegating_session_id
     }
     pub(super) async fn refresh(
         &mut self,
@@ -120,6 +148,19 @@ impl RootSubagents {
     }
 }
 
+pub(super) fn root_scoped_command(
+    root: uuid::Uuid,
+    owner: uuid::Uuid,
+    command: Command,
+) -> Option<Command> {
+    (root == owner
+        && matches!(
+            command,
+            Command::Cancel | Command::ToolApproval { .. } | Command::ExecuteApprovedTools
+        ))
+    .then_some(command)
+}
+
 pub(super) fn signal_child_cancellation(
     subagents: Option<&mut RootSubagents>,
 ) -> Result<(), AgentError> {
@@ -138,7 +179,7 @@ pub(super) async fn drain_children(
 ) -> Result<(), AgentError> {
     if let Some(children) = subagents {
         children.drain().await?;
-        children.signal.clear_wake();
+        children.clear_wake();
         while let Ok(event) = children.events.try_recv() {
             // The Wake signal `forward_child_event` reports here is intentionally
             // discarded: the signal was just reset above as part of quiescing

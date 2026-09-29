@@ -6,11 +6,8 @@ use crate::agent::protocol::{
     AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, SubmissionId,
 };
 use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
+mod root_subagents;
 mod scheduler_reducer;
-use crate::agent::root_subagents::{
-    ChildSignal, RootSubagents, drain_children, events_send_child_snapshot, forward_child_event,
-    route_command, signal_child_cancellation,
-};
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::shell::resolved_shell;
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
@@ -28,6 +25,10 @@ use crate::provider::types::ProviderEvent;
 use crate::tool::SchedulerEvent;
 use crate::tool::{Scheduler, ToolInvocation, ToolRegistry};
 use futures::StreamExt;
+use root_subagents::{
+    ChildSignal, RootSubagents, drain_children, events_send_child_snapshot, forward_child_event,
+    route_command, signal_child_cancellation,
+};
 use scheduler_reducer::{
     apply_materialization_outcome, cancel_and_drain_provider_tools, cancel_and_drain_scheduler,
     handle_scheduler_event,
@@ -225,42 +226,6 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn agent_task_with_modes_and_tools_and_catalog<P: Provider>(
-    catalog: Arc<AgentCatalog>,
-    command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
-    provider: P,
-    initial_settings: CallSettings,
-    initial_session: Session,
-    session_runtime: SessionRuntime,
-    prompt_modes: PromptModeRegistry,
-    initial_mode_id: String,
-    instruction_set: InstructionSet,
-    registry: Arc<ToolRegistry>,
-    tool_limits: ToolLimits,
-) -> Result<(), AgentError> {
-    run_agent_loop(
-        command_rx,
-        event_tx,
-        provider,
-        initial_settings,
-        initial_session,
-        session_runtime,
-        prompt_modes,
-        initial_mode_id,
-        instruction_set,
-        registry,
-        tool_limits,
-        None,
-        Some(catalog),
-        None,
-        None,
-    )
-    .await
-    .map(|_| ())
-}
-
-#[allow(clippy::too_many_arguments)]
 pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
@@ -294,46 +259,6 @@ pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
     )
     .await
     .map(|_| ())
-}
-
-/// Production root runtime; legacy entry points retain their unscoped event contract.
-#[allow(clippy::too_many_arguments)]
-pub async fn agent_task_with_subagents<P: Provider>(
-    command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
-    provider: P,
-    provider_identity: String,
-    providers: ProviderPool,
-    initial_settings: CallSettings,
-    initial_session: Session,
-    session_runtime: SessionRuntime,
-    prompt_modes: PromptModeRegistry,
-    initial_mode_id: String,
-    instruction_set: InstructionSet,
-    registry: Arc<ToolRegistry>,
-    tool_limits: ToolLimits,
-    catalog: Arc<AgentCatalog>,
-    max_children: usize,
-) -> Result<(), AgentError> {
-    agent_task_with_subagents_and_questions(
-        command_rx,
-        event_tx,
-        provider,
-        provider_identity,
-        providers,
-        initial_settings,
-        initial_session,
-        session_runtime,
-        prompt_modes,
-        initial_mode_id,
-        instruction_set,
-        registry,
-        tool_limits,
-        catalog,
-        max_children,
-        None,
-    )
-    .await
 }
 
 /// Production root runtime; legacy entry points retain their unscoped event contract.
@@ -377,7 +302,7 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
     let subagents = RootSubagents::new(initial_session.id(), provider_identity, factory);
     let mut registry = (*registry).clone();
     registry
-        .register_all(delegation_tools(&catalog, subagents.binding.clone()))
+        .register_all(delegation_tools(&catalog, subagents.binding()))
         .map_err(|error| AgentError::Config(error.to_string()))?;
     let (root_tx, root_rx) = mpsc::channel(64);
     root_tx
@@ -493,7 +418,7 @@ trait NextChildEvent {
 impl NextChildEvent for Option<RootSubagents> {
     async fn next_event(&mut self) -> Option<ChildEvent> {
         match self {
-            Some(children) => children.events.recv().await,
+            Some(children) => children.recv_event().await,
             None => std::future::pending().await,
         }
     }
@@ -573,7 +498,7 @@ async fn forward_and_wake(
 ) -> Result<(), AgentError> {
     let wake = forward_child_event(event, events, session, runtime).await?;
     if wake && let Some(children) = role.root_subagents_mut() {
-        children.signal.raise_wake();
+        children.raise_wake();
     }
     Ok(())
 }
@@ -677,7 +602,7 @@ async fn run_agent_loop<P: Provider>(
     let mut displayed_batch = None;
     let mut last_launch_generation: Option<LaunchGeneration> = None;
     loop {
-        match role.root_subagents().map(|children| children.signal) {
+        match role.root_subagents().map(RootSubagents::signal) {
             Some(ChildSignal::Cancel) => {
                 drain_children(
                     role.root_subagents_mut(),
@@ -705,7 +630,7 @@ async fn run_agent_loop<P: Provider>(
             if launch_context_stale(last_launch_generation.as_ref(), &generation) {
                 let mode = prompt_modes.get(&active_mode_id).expect("validated prompt mode").clone();
                 let context = LaunchContext {
-                    provider: children.provider.clone(), settings: runtime_settings.clone(),
+                    provider: children.provider().to_owned(), settings: runtime_settings.clone(),
                     tools: Arc::new(registry.for_child(mode.id(), None)), mode,
                     instructions: instruction_set.clone(),
                 };
@@ -1301,19 +1226,6 @@ fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
     }
 }
 
-pub(super) fn root_scoped_command(
-    root: uuid::Uuid,
-    owner: uuid::Uuid,
-    command: Command,
-) -> Option<Command> {
-    (root == owner
-        && matches!(
-            command,
-            Command::Cancel | Command::ToolApproval { .. } | Command::ExecuteApprovedTools
-        ))
-    .then_some(command)
-}
-
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
     matches!(session.kind(), SessionKind::Root)
         || matches!(
@@ -1655,7 +1567,7 @@ async fn wait_for_stream_start<P: Provider>(
     if !continuation_start {
         session.select_child_results(session.has_submitting_user_turn());
         if let Some(children) = role.root_subagents_mut() {
-            children.signal.clear_wake();
+            children.clear_wake();
         }
     }
     persist_required(session_runtime, session, event_tx).await?;
@@ -2972,7 +2884,7 @@ async fn shutdown_without_stream(
 
 /// Send a session snapshot to the UI.
 /// Returns false if the event channel is closed (time to shut down).
-pub(super) async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -> bool {
+async fn send_snapshot(event_tx: &mpsc::Sender<AgentEvent>, session: &Session) -> bool {
     event_tx
         .send(AgentEvent::SessionSnapshot(session.clone()))
         .await
@@ -3032,7 +2944,7 @@ async fn send_mode_changed(event_tx: &mpsc::Sender<AgentEvent>, mode_id: String)
         .is_ok()
 }
 
-pub(super) async fn send_error(event_tx: &mpsc::Sender<AgentEvent>, err: AgentError) -> bool {
+async fn send_error(event_tx: &mpsc::Sender<AgentEvent>, err: AgentError) -> bool {
     event_tx.send(AgentEvent::Error(err)).await.is_ok()
 }
 
@@ -3082,7 +2994,7 @@ async fn persist_completed_outcome(
     }
 }
 
-pub(super) async fn persist_required(
+async fn persist_required(
     session_runtime: &mut SessionRuntime,
     session: &Session,
     event_tx: &mpsc::Sender<AgentEvent>,

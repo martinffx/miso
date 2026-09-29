@@ -1,7 +1,7 @@
 use super::harness::{HoldTool, LoopHarness};
+use super::root_subagents::CoordinatorFactory;
 use super::*;
 use crate::agent::projection::{PromptProjection, PromptTurn};
-use crate::agent::root_subagents::CoordinatorFactory;
 use crate::agent::session_runtime::StartupSessionMode;
 use crate::agent::subagents::ChildEvent;
 use crate::agent::types::RunOutcome;
@@ -192,7 +192,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             }),
         );
         let (child_tx, child_rx) = mpsc::unbounded_channel();
-        children.events = child_rx;
+        children.replace_events(child_rx);
         let (calls, mut prompts) = mpsc::unbounded_channel();
         let (commands, input) = mpsc::unbounded_channel();
         let (output, mut events) = mpsc::channel(128);
@@ -446,7 +446,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         }),
     );
     let (child_tx, child_rx) = mpsc::unbounded_channel();
-    children.events = child_rx;
+    children.replace_events(child_rx);
 
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
@@ -682,7 +682,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         );
         let mut registry = ToolRegistry::default();
         registry
-            .register_all(delegation_tools(&catalog, children.binding.clone()))
+            .register_all(delegation_tools(&catalog, children.binding()))
             .unwrap();
         let (commands, input) = mpsc::unbounded_channel();
         let (output, mut events) = mpsc::channel(128);
@@ -894,14 +894,14 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 
     let first = Session::new();
     let mut children = RootSubagents::new(first.id(), "test".into(), factory);
-    assert_eq!(children.owner.delegating_session_id, first.id());
+    assert_eq!(children.delegating_session_id(), first.id());
 
     // Same session id: no swap.
     children
         .refresh(&first, context(), HashMap::new())
         .await
         .unwrap();
-    assert_eq!(children.owner.delegating_session_id, first.id());
+    assert_eq!(children.delegating_session_id(), first.id());
 
     // Repeated session changes each force a swap-then-shutdown-old-owner cycle.
     // None of them may panic, and `owner` must reflect the latest session
@@ -912,7 +912,7 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
             .refresh(&next, context(), HashMap::new())
             .await
             .unwrap();
-        assert_eq!(children.owner.delegating_session_id, next.id());
+        assert_eq!(children.delegating_session_id(), next.id());
     }
 
     // The final owner is still fully usable for the normal cleanup path.
@@ -957,7 +957,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         }),
     );
 
-    let binding = children.binding.clone();
+    let binding = children.binding();
     let launch_tools = move || {
         binding
             .read()
@@ -1147,7 +1147,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         }))
         .unwrap();
     registry
-        .register_all(delegation_tools(&catalog, children.binding.clone()))
+        .register_all(delegation_tools(&catalog, children.binding()))
         .unwrap();
     let (commands, input) = mpsc::unbounded_channel();
     let (output, mut events) = mpsc::channel(128);

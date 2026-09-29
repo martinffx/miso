@@ -130,7 +130,7 @@ impl LoopHarness {
         );
         let mut registry = ToolRegistry::default();
         registry
-            .register_all(delegation_tools(&catalog, children.binding.clone()))
+            .register_all(delegation_tools(&catalog, children.binding()))
             .unwrap();
         registry.register_all(tools).unwrap();
         let (commands, input) = mpsc::unbounded_channel();
