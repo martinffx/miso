@@ -10,7 +10,9 @@
 //! the result is compared *structurally* (`serde_json::Value` equality)
 //! against the original file so that insignificant whitespace/formatting
 //! differences never cause a false failure, while a dropped, renamed, or
-//! reordered field does.
+//! retyped field does. Key order is deliberately not checked: `serde_json`
+//! objects here are order-insensitive maps, and no reader of these files
+//! depends on key order.
 
 use super::*;
 use crate::agent::types::{

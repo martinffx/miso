@@ -320,6 +320,15 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             };
             assert_eq!(user.tool_items()[0].name(), "skill");
             assert_eq!(user.tool_items()[0].output(), Some("Full instructions"));
+            // The snapshot must not get ahead of the durable checkpoint: the
+            // stored record already holds the materialized skill result. (Its
+            // turn status may have moved on to a provider attempt by now, so
+            // only the persisted result is asserted.)
+            let record = harness.record(harness.id);
+            let Turn::User(stored) = &record.turns()[0] else {
+                panic!("stored user turn")
+            };
+            assert_eq!(stored.tool_items()[0].output(), Some("Full instructions"));
         } else {
             let restored = harness
                 .events_until(|event| matches!(event, AgentEvent::UserTurnsRestored { .. }))
@@ -1047,6 +1056,17 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
         1,
         "a retried checkpoint must not re-execute the tool"
     );
+    // The retried checkpoint persisted the result captured before the failure,
+    // not a blank or re-derived one.
+    let stored = harness.record(harness.id);
+    let persisted_output = stored.turns().iter().find_map(|turn| match turn {
+        Turn::Assistant(assistant) => assistant.items.iter().find_map(|item| match item {
+            crate::agent::types::Item::Tool(tool) if tool.name() == "hold" => tool.output(),
+            _ => None,
+        }),
+        _ => None,
+    });
+    assert_eq!(persisted_output, Some("held"));
 }
 
 /// Stays a direct reducer test: the failure it forces (the `Started` checkpoint)
@@ -1194,12 +1214,14 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
 }
 
 /// Converted via `LoopHarness::root_resumed` rather than stepping the
-/// scheduler by hand. `mark_user_turn_ready` never closes the accumulation
-/// window (only explicit submission or rejection does -- see
-/// `Session::mark_user_turn_ready`/`select_ready_user_turns`), so the second
-/// enqueue below lands on the same open turn and produces the same converged
-/// state whether it beats the first read's completion or not; there is no
-/// pause point needed (or available) to force that race deterministically.
+/// scheduler by hand. `mark_user_turn_ready` itself doesn't close the
+/// accumulation window, but `select_ready_user_turns` does once the loop starts
+/// a provider call for the Ready turn -- so this test relies on the second
+/// enqueue being handled before the first read settles and the turn starts
+/// submitting. It is queued before the spawned loop first runs on the
+/// current-thread test runtime, which makes that ordering hold in practice;
+/// it is not forced by a pause point. If this ever times out, suspect that
+/// ordering rather than the accumulation rule.
 #[tokio::test]
 async fn activated_pending_references_keep_accumulating_while_reads_are_running() {
     let workspace = tempfile::tempdir().unwrap();
@@ -1457,6 +1479,14 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
         assert!(
             matches!(&session.turns()[1], Turn::Assistant(turn) if turn.status() == crate::agent::types::TurnStatus::Interrupted)
         );
+        // The preserved read is durable, not just in the emitted snapshot. (The
+        // turn's status may already be a provider attempt by now, so only the
+        // stored read output is asserted.)
+        let stored = harness.record(harness.id);
+        let Some(Turn::User(stored_user)) = stored.turns().last() else {
+            panic!("stored next user turn")
+        };
+        assert_eq!(stored_user.tool_items()[0].output(), Some("next context"));
         assert_eq!(session.select_ready_user_turns().len(), 1);
         let prompt = crate::agent::projection::prompt_turns_for_pending_call(&session);
         assert!(prompt.iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::ToolOutput {output, ..} if output.contains("next context"))));

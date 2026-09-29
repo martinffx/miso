@@ -26,11 +26,16 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
         "typed @context.txt pasted @./context.txt picker @\"space name.txt\" alias @alias.txt",
         "unchanged @context.txt",
         "changed @context.txt",
+        "reverted @context.txt",
     ];
     let mut session_id = Uuid::nil();
     for (index, text) in texts.into_iter().enumerate() {
-        if index == 2 {
-            fs::write(workspace.path().join("context.txt"), "changed").unwrap();
+        match index {
+            2 => fs::write(workspace.path().join("context.txt"), "changed").unwrap(),
+            // Reverting to an earlier content must re-emit a snapshot: the
+            // dedupe is against the latest snapshot per path, not "ever seen".
+            3 => fs::write(workspace.path().join("context.txt"), "original").unwrap(),
+            _ => {}
         }
         let submission_id = Uuid::new_v4();
         agent
@@ -58,7 +63,7 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
         // The first materialized reference is always `context.txt`; its captured
         // hash must round-trip the exact bytes read at that point (folded in from
         // the former loop_task.rs private-helper test `file_hashes_round_trip_*`).
-        let expected_content = if index < 2 { "original" } else { "changed" };
+        let expected_content = if index == 2 { "changed" } else { "original" };
         assert_eq!(
             user.tool_items()[0]
                 .result()
@@ -102,8 +107,11 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
             ("space name.txt".into(), "1: quoted".into()),
             ("alias.txt".into(), "1: original".into()),
         ];
-        if index == 2 {
+        if index >= 2 {
             expected.push(("context.txt".into(), "1: changed".into()));
+        }
+        if index == 3 {
+            expected.push(("context.txt".into(), "1: original".into()));
         }
         assert_eq!(pairs, expected);
     }

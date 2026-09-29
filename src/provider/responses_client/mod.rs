@@ -23,20 +23,20 @@ use reqwest_middleware::ClientWithMiddleware;
 use uuid::Uuid;
 
 pub(crate) use errors::{MAX_ERROR_BODY_BYTES, non_success_error, read_error_body_capped};
-// Some of these are only reached from other modules' `#[cfg(test)]` code
-// (e.g. `openai.rs`/`openrouter.rs` test helpers), so they look unused to
-// the non-test build even though they're part of this facade's crate-wide
-// surface.
-#[allow(unused_imports)]
+pub(crate) use events::{SseDecoder, process_sse_messages, stream_end_error};
+pub(crate) use request::{ResponsesRequest, build_request};
+
+// Reached only from `#[cfg(test)]` code (this module's tests and the
+// `openai`/`openrouter` test helpers).
+#[cfg(test)]
 pub(crate) use events::{
-    MAX_SSE_BUFFER_BYTES, SseDecoder, SseMessage, parse_response_event, parse_sse_message,
-    process_sse_messages, stream_end_error,
+    MAX_SSE_BUFFER_BYTES, SseMessage, parse_response_event, parse_sse_message,
 };
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use request::{
     ResponsesContentPart, ResponsesInputItem, ResponsesInputMessage, ResponsesReasoning,
     ResponsesReasoningContent, ResponsesReasoningEffort, ResponsesReasoningItem,
-    ResponsesReasoningSummary, ResponsesRequest, build_request,
+    ResponsesReasoningSummary,
 };
 
 #[derive(Clone, Copy, Debug)]

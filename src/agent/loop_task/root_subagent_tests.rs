@@ -927,12 +927,12 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 /// `launch_context_stale_first_call_and_on_any_generation_change` in
 /// `loop_task/tests.rs`, which exercises the pure gate function
 /// (`launch_context_stale`) that `run_agent_loop` calls before refreshing.
-/// This test no longer counts refreshes (the `#[cfg(test)]` `refresh_calls`
-/// counter on `RootSubagents` was deleted: a refresh that runs redundantly
-/// with unchanged inputs is not otherwise externally observable, since it
-/// writes back an equivalent `SpawnBinding`); it stays only to confirm that
-/// many rapid stream events still assemble into the correct finalized turn
-/// end to end with a subagent coordinator wired in.
+/// This test also covers the loop's wiring of that gate without a
+/// `#[cfg(test)]` counter: every refresh builds a fresh `Arc<ToolRegistry>`
+/// into the shared `SpawnBinding`, so the binding's `tools` pointer is an
+/// observable "was the launch context rebuilt" signal. It must not change
+/// across many deltas and a finalization, and the finalized turn must still
+/// assemble correctly end to end with a subagent coordinator wired in.
 #[tokio::test]
 async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let dir = tempfile::tempdir().unwrap();
@@ -956,6 +956,15 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
             )
         }),
     );
+
+    let binding = children.binding.clone();
+    let launch_tools = move || {
+        binding
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_ref()
+            .map(|binding| Arc::as_ptr(&binding.context.tools) as usize)
+    };
 
     let (calls, mut prompts) = mpsc::unbounded_channel();
     let (commands, input) = mpsc::unbounded_channel();
@@ -989,6 +998,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         .await
         .unwrap()
         .unwrap();
+    let launched_with = launch_tools().expect("launch context is bound before the first call");
     const DELTAS: usize = 20;
     let expected: String = (0..DELTAS).map(|i| format!("chunk {i} ")).collect();
     for i in 0..DELTAS {
@@ -1021,6 +1031,11 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     })
     .await
     .expect("delta delivery must complete within the timeout");
+    assert_eq!(
+        launch_tools(),
+        Some(launched_with),
+        "unchanged session/model/mode/tool calls must not rebuild the launch context"
+    );
 
     commands.send(Command::Shutdown).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), run)

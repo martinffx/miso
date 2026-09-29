@@ -4437,6 +4437,24 @@ fn stale_file_reference_search_generation_is_ignored() {
         !rows.iter().any(|row| row.contains("tests/main.rs")),
         "a stale generation's results must be ignored:\n{rows:?}"
     );
+
+    // Ignoring the stale completion must leave the picker open with its
+    // query intact: the current generation's results still arrive and rank.
+    model.update(UiMsg::FileReferenceSearchFinished {
+        generation: 1,
+        files: vec![
+            FileReference::from_path("src/main.rs"),
+            FileReference::from_path("tests/main.rs"),
+        ],
+    });
+    let rows = rendered_picker(&mut model);
+    assert!(
+        rows.iter().any(|row| {
+            row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL)
+                && row.contains("tests/main.rs")
+        }),
+        "the picker must still be open with query \"t\" after a stale completion:\n{rows:?}"
+    );
 }
 
 #[test]
@@ -6191,13 +6209,53 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
         model.tick();
         model.view().unwrap();
     }
+    // A rebuild replaces the cached `Arc`, so pointer identity is the
+    // observable "was this re-rendered" signal (no `#[cfg(test)]` counter).
+    let cached = |model: &Model<FakeTerminal>| {
+        Arc::clone(
+            &model
+                .render_cache
+                .as_ref()
+                .expect("cache is populated")
+                .rendered,
+        )
+    };
+    let built = cached(&model);
     // Idle ticks and a screen-height-only change leave the rendered content
     // untouched: the cache is keyed on width/theme/thinking-tick, not height.
+    for _ in 0..3 {
+        model.tick();
+        model.view().unwrap();
+    }
     model.composer_changed(3);
     model.terminal.as_mut().unwrap().screen_height = Some(12);
     model.view().unwrap();
-    let unchanged = model.projection.live_text.clone();
-    assert_eq!(model.projection.live_text, unchanged);
+    assert!(
+        Arc::ptr_eq(&built, &cached(&model)),
+        "idle ticks and a height-only change must not re-render the session"
+    );
+    // Width, theme and shell-output dirtiness each rebuild it, through the
+    // real `Model` wiring of `session_render_cache_stale`'s inputs.
+    model.terminal.as_mut().unwrap().width = 30;
+    model.view().unwrap();
+    let after_width = cached(&model);
+    assert!(
+        !Arc::ptr_eq(&built, &after_width),
+        "a width change rebuilds"
+    );
+    model.apply_theme("catppuccin");
+    model.view().unwrap();
+    let after_theme = cached(&model);
+    assert!(
+        !Arc::ptr_eq(&after_width, &after_theme),
+        "a theme change rebuilds"
+    );
+    model.shell_output_projection_dirty = true;
+    model.view().unwrap();
+    assert!(
+        !Arc::ptr_eq(&after_theme, &cached(&model)),
+        "a dirty shell-output projection rebuilds"
+    );
     session.create_pending_user_turn(UserMessage::new("New content"));
     model.apply_session_snapshot(session);
     assert!(model.projection.live_text.as_str().contains("New content"));
