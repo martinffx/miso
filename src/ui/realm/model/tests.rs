@@ -1194,8 +1194,8 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
         })
         .unwrap();
     root.import_child_result(&child);
-    root.select_child_results(true);
-    root.accept_child_results();
+    root.test_select_child_results(true);
+    root.test_accept_child_results();
     // Root attribution wins even before a terminal child snapshot arrives.
     model.apply_session_snapshot(root.clone());
     // Un-hide the child (through the same picker toggle used to hide it
@@ -1311,8 +1311,8 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         );
         send_focused_key(&mut model, Key::Esc);
         root.import_child_result(&child);
-        root.select_child_results(true);
-        root.accept_child_results();
+        root.test_select_child_results(true);
+        root.test_accept_child_results();
         model.apply_session_snapshot(root);
         let lines: Vec<_> = model
             .terminal
@@ -1391,8 +1391,8 @@ fn terminal_child_waits_for_durable_result_and_recovered_children_stay_out_of_vi
         assert_eq!(pending[0].spans[0].style.fg, color);
         assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
         root.import_child_result(&child);
-        root.select_child_results(true);
-        root.accept_child_results();
+        root.test_select_child_results(true);
+        root.test_accept_child_results();
         model.apply_session_snapshot(root.clone());
         assert!(model.agent_viewport_lines(80, 10).is_empty());
         let stale = unsettled;
@@ -6525,9 +6525,11 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
 
 fn completed_child_of(root: &Session, response: &str) -> Session {
     let mut child = viewport_child(root, "Reviewer");
-    child.delegation_mut().unwrap().outcome = Some(crate::agent::types::RunOutcome::Completed {
-        response: response.into(),
-    });
+    child
+        .settle_delegation(crate::agent::types::RunOutcome::Completed {
+            response: response.into(),
+        })
+        .unwrap();
     child
 }
 
@@ -6558,8 +6560,8 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
     // Narrow, then a later prompt delivers the result: it moves behind the new turn.
     model.terminal.as_mut().unwrap().width = 16;
     root.turns.push(user_turn("ask q2"));
-    root.select_child_results(true);
-    root.accept_child_results();
+    root.test_select_child_results(true);
+    root.test_accept_child_results();
     model.apply_session_snapshot(root.clone());
     root.turns
         .push(assistant_turn("second answer", TurnStatus::Finalized));
@@ -6603,7 +6605,7 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
         .push(assistant_turn("answer a1", TurnStatus::Finalized));
     let child = completed_child_of(&root, "REVIEW");
     assert!(root.import_child_result(&child));
-    root.select_child_results(true);
+    root.test_select_child_results(true);
     model.apply_session_snapshot(root.clone());
     let history = inserted_text(&model);
     assert!(
@@ -6612,11 +6614,11 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
     );
 
     // Delivery fails and reverts; a later turn arrives before redelivery.
-    root.revert_child_results();
+    root.test_revert_child_results();
     root.turns.push(user_turn("ask q2"));
     model.apply_session_snapshot(root.clone());
-    root.select_child_results(true);
-    root.accept_child_results();
+    root.test_select_child_results(true);
+    root.test_accept_child_results();
     root.turns
         .push(assistant_turn("answer a2", TurnStatus::Finalized));
     model.apply_session_snapshot(root.clone());
@@ -6675,10 +6677,10 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
 
     root.turns
         .push(user_turn("ask q2 alpha beta gamma delta epsilon"));
-    root.select_child_results(true);
+    root.test_select_child_results(true);
     model.terminal.as_mut().unwrap().width = 70;
     model.apply_session_snapshot(root.clone());
-    root.accept_child_results();
+    root.test_accept_child_results();
     model.terminal.as_mut().unwrap().width = 18;
     model.apply_session_snapshot(root.clone());
     root.turns.push(assistant_turn(
