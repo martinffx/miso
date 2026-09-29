@@ -11,7 +11,7 @@ use super::{ItemId, TurnId};
 /// happens once, here, at the storage boundary — `TryFrom` rejects any
 /// combination where "status is terminal" and "ended_at is set" disagree,
 /// the same mismatch `Session::validate()` used to catch later.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct RawAssistantTurn {
     id: TurnId,
     started_at: DateTime<Utc>,
@@ -55,17 +55,27 @@ impl TryFrom<RawAssistantTurn> for AssistantTurn {
     }
 }
 
-impl From<AssistantTurn> for RawAssistantTurn {
-    fn from(turn: AssistantTurn) -> Self {
-        let ended_at = turn.status.ended_at();
-        let status = turn.status.tag();
-        Self {
-            id: turn.id,
-            started_at: turn.started_at,
-            ended_at,
-            items: turn.items,
-            status,
+/// Borrowed serialization view of `AssistantTurn`: same field names and order
+/// as `RawAssistantTurn`, without cloning the items.
+#[derive(Serialize)]
+struct RawAssistantTurnRef<'a> {
+    id: TurnId,
+    started_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+    items: &'a [Item],
+    status: TurnStatus,
+}
+
+impl Serialize for AssistantTurn {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RawAssistantTurnRef {
+            id: self.id,
+            started_at: self.started_at,
+            ended_at: self.status.ended_at(),
+            items: &self.items,
+            status: self.status.tag(),
         }
+        .serialize(serializer)
     }
 }
 
@@ -105,8 +115,8 @@ impl AssistantTurnStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "RawAssistantTurn", into = "RawAssistantTurn")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawAssistantTurn")]
 pub struct AssistantTurn {
     pub(crate) id: TurnId,
     pub(crate) started_at: DateTime<Utc>,

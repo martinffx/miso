@@ -163,8 +163,8 @@ pub enum ToolStatus {
 /// combination cannot drift out of sync with the status — there is no status
 /// field to drift from. The on-disk shape (status + all four keys) is
 /// preserved exactly via `RawToolResult` below.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "RawToolResult", into = "RawToolResult")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawToolResult")]
 pub enum ToolResult {
     Completed {
         output: ToolOutput,
@@ -264,7 +264,7 @@ impl ToolResult {
 /// happens once, here, at the storage boundary — `TryFrom` rejects any
 /// combination that doesn't match a known variant instead of leaving the
 /// mismatch to be caught later by `Session::validate()`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct RawToolResult {
     status: ToolStatus,
     output: Option<ToolOutput>,
@@ -323,40 +323,46 @@ impl TryFrom<RawToolResult> for ToolResult {
     }
 }
 
-impl From<ToolResult> for RawToolResult {
-    fn from(result: ToolResult) -> Self {
-        match result {
-            ToolResult::Completed { output } => Self {
-                status: ToolStatus::Completed,
+/// Borrowed serialization view of `ToolResult`: same field names and order as
+/// `RawToolResult`, without cloning the output.
+#[derive(Serialize)]
+struct RawToolResultRef<'a> {
+    status: ToolStatus,
+    output: Option<&'a ToolOutput>,
+    code: Option<&'a str>,
+    message: Option<&'a str>,
+}
+
+impl Serialize for ToolResult {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let status = self.status();
+        let raw = match self {
+            Self::Completed { output } => RawToolResultRef {
+                status,
                 output: Some(output),
                 code: None,
                 message: None,
             },
-            ToolResult::Failed { code, message } => Self {
-                status: ToolStatus::Failed,
+            Self::Failed { code, message } => RawToolResultRef {
+                status,
                 output: None,
                 code: Some(code),
                 message: Some(message),
             },
-            ToolResult::Denied { message } => Self {
-                status: ToolStatus::Denied,
+            Self::Denied { message } => RawToolResultRef {
+                status,
                 output: None,
                 code: None,
                 message: Some(message),
             },
-            ToolResult::Cancelled { output } => Self {
-                status: ToolStatus::Cancelled,
-                output,
+            Self::Cancelled { output } | Self::Interrupted { output } => RawToolResultRef {
+                status,
+                output: output.as_ref(),
                 code: None,
                 message: None,
             },
-            ToolResult::Interrupted { output } => Self {
-                status: ToolStatus::Interrupted,
-                output,
-                code: None,
-                message: None,
-            },
-        }
+        };
+        raw.serialize(serializer)
     }
 }
 

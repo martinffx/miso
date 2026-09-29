@@ -419,3 +419,6 @@ mod tests;
 
 #[cfg(test)]
 mod golden_tests;
+
+#[cfg(test)]
+mod pinned_serialization_tests;

@@ -10,9 +10,14 @@
 //! the result is compared *structurally* (`serde_json::Value` equality)
 //! against the original file so that insignificant whitespace/formatting
 //! differences never cause a false failure, while a dropped, renamed, or
-//! retyped field does. Key order is deliberately not checked: `serde_json`
-//! objects here are order-insensitive maps, and no reader of these files
-//! depends on key order.
+//! retyped field does. Key order is deliberately not checked here: `serde_json`
+//! objects in this comparison are order-insensitive maps.
+//!
+//! Key order is now pinned by the exact string comparison in
+//! `pinned_serialization_tests`: `ToolResult`, `ToolItem` and `AssistantTurn`
+//! serialize through hand-written borrowed views, and that test compares
+//! `serde_json::to_string` output against strings captured from the previous
+//! `into = "Raw*"` implementation.
 
 use super::*;
 use crate::agent::types::{

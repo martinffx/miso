@@ -91,15 +91,8 @@ impl ToolItemOrigin {
         }
     }
 
-    fn into_raw(self) -> (Option<String>, Option<String>) {
-        match self {
-            Self::Legacy => (None, None),
-            Self::Provider {
-                provider_item_id,
-                call_id,
-            } => (Some(provider_item_id.0), Some(call_id.0)),
-            Self::UserContext { call_id } => (None, Some(call_id.0)),
-        }
+    fn as_raw(&self) -> (Option<&str>, Option<&str>) {
+        (self.provider_item_id(), self.call_id())
     }
 
     pub(crate) fn provider(
@@ -243,14 +236,8 @@ impl ToolItemLifecycle {
         )
     }
 
-    fn into_raw(self) -> (ToolItemStatus, Option<crate::tool::ToolResult>) {
-        let status = self.status();
-        match self {
-            Self::Settled(result) => (status, Some(result)),
-            Self::Pending | Self::AwaitingApproval | Self::Approved | Self::Running => {
-                (status, None)
-            }
-        }
+    fn as_raw(&self) -> (ToolItemStatus, Option<&crate::tool::ToolResult>) {
+        (self.status(), self.result())
     }
 }
 
@@ -320,7 +307,7 @@ mod lifecycle_tests {
             let lifecycle = ToolItemLifecycle::parse(status, output.clone())
                 .unwrap_or_else(|error| panic!("expected {status:?}/{output:?} to parse: {error}"));
             assert_eq!(lifecycle.status(), status);
-            assert_eq!(lifecycle.into_raw(), (status, output));
+            assert_eq!(lifecycle.as_raw(), (status, output.as_ref()));
         }
     }
 
@@ -362,7 +349,7 @@ mod lifecycle_tests {
 /// `ToolItemOrigin` via `TryFrom` rather than re-derived at every call site
 /// that needs to know which kind of correlation (or none) a tool item
 /// carries.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct RawToolItem {
     format: ToolRecordFormat,
     canonical_arguments: Option<serde_json::Value>,
@@ -413,28 +400,47 @@ impl TryFrom<RawToolItem> for ToolItem {
     }
 }
 
-impl From<ToolItem> for RawToolItem {
-    fn from(item: ToolItem) -> Self {
-        let (provider_item_id, call_id) = item.origin.into_raw();
-        let (status, output) = item.lifecycle.into_raw();
-        Self {
-            format: item.format,
-            canonical_arguments: item.canonical_arguments,
-            approval: item.approval,
-            id: item.id,
+/// Borrowed serialization view of `ToolItem`: same field names, order and
+/// skip behavior as `RawToolItem`, without cloning the item.
+#[derive(Serialize)]
+struct RawToolItemRef<'a> {
+    format: ToolRecordFormat,
+    canonical_arguments: Option<&'a serde_json::Value>,
+    approval: Option<&'a crate::tool::ToolApproval>,
+    id: ItemId,
+    provider_item_id: Option<&'a str>,
+    call_id: Option<&'a str>,
+    name: &'a str,
+    status: ToolItemStatus,
+    input: &'a str,
+    output: Option<&'a crate::tool::ToolResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_sha256: Option<&'a str>,
+}
+
+impl Serialize for ToolItem {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (provider_item_id, call_id) = self.origin.as_raw();
+        let (status, output) = self.lifecycle.as_raw();
+        RawToolItemRef {
+            format: self.format,
+            canonical_arguments: self.canonical_arguments.as_ref(),
+            approval: self.approval.as_ref(),
+            id: self.id,
             provider_item_id,
             call_id,
-            name: item.name,
+            name: &self.name,
             status,
-            input: item.input,
+            input: &self.input,
             output,
-            source_sha256: item.source_sha256,
+            source_sha256: self.source_sha256.as_deref(),
         }
+        .serialize(serializer)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "RawToolItem", into = "RawToolItem")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawToolItem")]
 pub struct ToolItem {
     pub(crate) format: ToolRecordFormat,
     pub(crate) canonical_arguments: Option<serde_json::Value>,
@@ -444,7 +450,7 @@ pub struct ToolItem {
     pub(crate) name: String,
     pub(crate) lifecycle: ToolItemLifecycle,
     pub(crate) input: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub(crate) source_sha256: Option<String>,
 }
 
