@@ -58,21 +58,6 @@ impl OpenAiBackend {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OpenAiAuthMode {
-    ApiKey,
-    OAuth,
-}
-
-impl OpenAiAuthMode {
-    fn label(self) -> &'static str {
-        match self {
-            Self::ApiKey => "api_key",
-            Self::OAuth => "oauth",
-        }
-    }
-}
-
 #[derive(Debug)]
 struct DiagnosticsMiddleware;
 
@@ -113,7 +98,6 @@ impl Middleware for DiagnosticsMiddleware {
 pub struct OpenAiProvider {
     credentials: OpenAiCredentials,
     backend: OpenAiBackend,
-    auth_mode: OpenAiAuthMode,
     responses_client: ResponsesClient,
 }
 
@@ -121,7 +105,7 @@ impl std::fmt::Debug for OpenAiProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpenAiProvider")
             .field("backend", &self.backend)
-            .field("auth_mode", &self.auth_mode)
+            .field("auth_mode", &self.credentials.label())
             .finish_non_exhaustive()
     }
 }
@@ -132,13 +116,27 @@ enum OpenAiCredentials {
     OAuth(Arc<Mutex<OAuthSession>>),
 }
 
-/// What `OpenAiProvider::new` needs beyond the shared `bearer_token`: the
-/// OAuth-only fields, bundled so they arrive already valid (parsed once by
-/// `OAuthCredentials::try_new` in `auth.rs`) instead of as four separate
-/// `Option`s that each have to be unwrapped here.
+impl OpenAiCredentials {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::ApiKey(_) => "api_key",
+            Self::OAuth(_) => "oauth",
+        }
+    }
+}
+
+/// The OAuth-only fields, bundled so they arrive already valid (parsed once by
+/// `OAuthCredentials::try_new` in `auth.rs`).
 struct OAuthProviderContext {
     credentials: OAuthCredentials,
     auth_path: PathBuf,
+}
+
+/// How `OpenAiProvider::new` authenticates: each variant carries exactly the
+/// data that mode needs, so mismatched combinations cannot be constructed.
+enum OpenAiAuthInput {
+    ApiKey(SecretValue),
+    OAuth(OAuthProviderContext),
 }
 
 struct OAuthSession {
@@ -150,12 +148,7 @@ struct OAuthSession {
 
 impl OpenAiProvider {
     pub fn for_api_key(api_key: SecretValue) -> Result<Self, ProviderError> {
-        Self::new(
-            api_key,
-            OpenAiBackend::PublicApi,
-            OpenAiAuthMode::ApiKey,
-            None,
-        )
+        Self::new(OpenAiAuthInput::ApiKey(api_key), OpenAiBackend::PublicApi)
     }
 
     #[cfg(test)]
@@ -174,41 +167,34 @@ impl OpenAiProvider {
         credentials: OAuthCredentials,
         auth_path: PathBuf,
     ) -> Result<Self, ProviderError> {
-        let bearer_token = credentials.access.clone();
         Self::new(
-            bearer_token,
-            OpenAiBackend::ChatGptCodex,
-            OpenAiAuthMode::OAuth,
-            Some(OAuthProviderContext {
+            OpenAiAuthInput::OAuth(OAuthProviderContext {
                 credentials,
                 auth_path,
             }),
+            OpenAiBackend::ChatGptCodex,
         )
     }
 
-    fn new(
-        bearer_token: SecretValue,
-        backend: OpenAiBackend,
-        auth_mode: OpenAiAuthMode,
-        oauth: Option<OAuthProviderContext>,
-    ) -> Result<Self, ProviderError> {
+    fn new(auth: OpenAiAuthInput, backend: OpenAiBackend) -> Result<Self, ProviderError> {
+        let bearer_token = match &auth {
+            OpenAiAuthInput::ApiKey(api_key) => api_key,
+            OpenAiAuthInput::OAuth(ctx) => &ctx.credentials.access,
+        };
         if bearer_token.expose_secret().trim().is_empty() {
             return Err(ProviderError::Credential(
                 "OpenAI credentials must not be empty".to_string(),
             ));
         }
 
-        let credentials = match (auth_mode, oauth) {
-            (OpenAiAuthMode::ApiKey, _) => {
-                OpenAiCredentials::ApiKey(build_client(bearer_token.expose_secret(), None)?)
+        let credentials = match auth {
+            OpenAiAuthInput::ApiKey(api_key) => {
+                OpenAiCredentials::ApiKey(build_client(api_key.expose_secret(), None)?)
             }
-            (
-                OpenAiAuthMode::OAuth,
-                Some(OAuthProviderContext {
-                    credentials,
-                    auth_path,
-                }),
-            ) => {
+            OpenAiAuthInput::OAuth(OAuthProviderContext {
+                credentials,
+                auth_path,
+            }) => {
                 let client = build_client(
                     credentials.access.expose_secret(),
                     Some(&credentials.account_id),
@@ -220,17 +206,11 @@ impl OpenAiProvider {
                     client,
                 })))
             }
-            (OpenAiAuthMode::OAuth, None) => {
-                return Err(ProviderError::Configuration(
-                    "OpenAI OAuth context missing during provider construction".to_string(),
-                ));
-            }
         };
 
         Ok(Self {
             credentials,
             backend,
-            auth_mode,
             responses_client: ResponsesClient::new(responses_policy(backend)),
         })
     }
@@ -545,7 +525,7 @@ impl Provider for OpenAiProvider {
     {
         let request = self.responses_client.build_request(projection, settings);
         let credentials = self.credentials.clone();
-        let auth_mode = self.auth_mode;
+        let auth_mode = self.credentials.label();
         let responses_client = self.responses_client.clone();
 
         async move {
@@ -554,7 +534,7 @@ impl Provider for OpenAiProvider {
                 provider = "openai",
                 endpoint = "responses",
                 backend = responses_client.backend_label(),
-                auth_mode = auth_mode.label(),
+                auth_mode,
                 model = %model,
                 "starting OpenAI Responses request"
             );
