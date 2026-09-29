@@ -7,6 +7,28 @@ pub(crate) type RenderedLine = Line<'static>;
 pub(crate) struct RenderedSession {
     pub(crate) lines: Vec<RenderedLine>,
     pub(crate) stable_line_count: usize,
+    /// Where `stable_line_count` ends in the session, independent of width.
+    /// `None` when nothing is stable.
+    pub(crate) boundary: Option<CommitBoundary>,
+}
+
+/// The width-independent end of the stable (committable) prefix of a session
+/// projection. Everything before it belongs to a turn that can no longer be
+/// removed, moved or rewritten (done user turns, accepted delegated results,
+/// finalized assistant turns, terminal item cards), so it can be located in the
+/// live session and re-measured at any width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CommitBoundary {
+    /// The delegated-assignment banner.
+    Banner,
+    /// The end of projected block `block` of turn `turn` (0 for user and
+    /// delegated-result turns). For a streaming Answer, `answer_lines` is the
+    /// number of complete logical lines of its response text that are stable.
+    Block {
+        turn: usize,
+        block: usize,
+        answer_lines: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -1,6 +1,6 @@
 use super::block::{
-    AssistantBlockStreaming, LineCommitPlan, ProjectedAssistantBlock, RenderBlock, RenderedBlocks,
-    RenderedLine, RenderedSession, UserBlock,
+    AssistantBlockStreaming, CommitBoundary, LineCommitPlan, ProjectedAssistantBlock, RenderBlock,
+    RenderedBlocks, RenderedLine, RenderedSession, UserBlock,
 };
 use super::item::{project_assistant_blocks_with_live_shell_output, project_user_blocks};
 use super::render::{
@@ -67,6 +67,56 @@ pub(crate) fn render_session_content(
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     assignment_banner: bool,
 ) -> RenderedSession {
+    render_session_until(
+        session,
+        theme,
+        width,
+        thinking_tick,
+        live_shell_output,
+        assignment_banner,
+        None,
+    )
+}
+
+/// Number of lines the stable prefix ending at `boundary` occupies when the
+/// live `session` is rendered at `width`, or `None` when the boundary cannot be
+/// located (which the commit invariants make unreachable).
+///
+/// Everything before a boundary is immutable, so this equals the
+/// `stable_line_count` a copy of the session taken when the boundary was
+/// recorded would have at `width`, without keeping that copy.
+pub(crate) fn committed_prefix_line_count(
+    session: &Session,
+    boundary: Option<&CommitBoundary>,
+    theme: &UiTheme,
+    width: u16,
+    thinking_tick: usize,
+) -> Option<usize> {
+    let Some(boundary) = boundary else {
+        return Some(0);
+    };
+    let rendered = render_session_until(
+        session,
+        theme,
+        width,
+        thinking_tick,
+        &HashMap::new(),
+        true,
+        Some(boundary),
+    );
+    (rendered.boundary.as_ref() == Some(boundary)).then_some(rendered.stable_line_count)
+}
+
+/// Renders the session, stopping as soon as the stable prefix reaches `stop`.
+fn render_session_until(
+    session: &Session,
+    theme: &UiTheme,
+    width: u16,
+    thinking_tick: usize,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    assignment_banner: bool,
+    stop: Option<&CommitBoundary>,
+) -> RenderedSession {
     let mut rendered = RenderedSession::default();
     let mut stable_prefix_open = true;
     if let Some(delegation) = session.delegation().filter(|_| assignment_banner) {
@@ -85,10 +135,18 @@ pub(crate) fn render_session_content(
             width,
         );
         let stable_until = Some(lines.len());
-        push_rendered_lines(&mut rendered, lines, stable_until);
+        push_rendered_lines(&mut rendered, lines, stable_until, CommitBoundary::Banner);
+        if stop == Some(&CommitBoundary::Banner) {
+            return rendered;
+        }
     }
 
-    for turn in &session.turns {
+    for (turn_index, turn) in session.turns.iter().enumerate() {
+        let whole_turn = CommitBoundary::Block {
+            turn: turn_index,
+            block: 0,
+            answer_lines: None,
+        };
         match turn {
             Turn::User(user) => {
                 if user.status != crate::agent::types::UserTurnStatus::Done {
@@ -106,7 +164,10 @@ pub(crate) fn render_session_content(
                 } else {
                     None
                 };
-                push_rendered_lines(&mut rendered, lines, stable_until);
+                push_rendered_lines(&mut rendered, lines, stable_until, whole_turn.clone());
+                if stop == Some(&whole_turn) && stable_until.is_some() {
+                    return rendered;
+                }
             }
             Turn::DelegatedResult(result) => {
                 let lines =
@@ -129,16 +190,27 @@ pub(crate) fn render_session_content(
                     stable_prefix_open = false;
                 }
                 let stable_until = stable_prefix_open.then_some(rendered.lines.len() + lines.len());
-                push_rendered_lines(&mut rendered, lines, stable_until);
+                push_rendered_lines(&mut rendered, lines, stable_until, whole_turn.clone());
+                if stop == Some(&whole_turn) && stable_until.is_some() {
+                    return rendered;
+                }
             }
             Turn::Assistant(assistant) => {
                 let mut turn_started = false;
-                for projected in project_assistant_blocks_with_live_shell_output(
+                for (block_index, projected) in project_assistant_blocks_with_live_shell_output(
                     &assistant.items,
                     thinking_tick,
                     live_shell_output,
-                ) {
+                )
+                .into_iter()
+                .enumerate()
+                {
                     let ProjectedAssistantBlock { block, streaming } = projected;
+                    let block_end = CommitBoundary::Block {
+                        turn: turn_index,
+                        block: block_index,
+                        answer_lines: None,
+                    };
 
                     let lines = render_blocks_to_lines(
                         &RenderedBlocks {
@@ -159,6 +231,34 @@ pub(crate) fn render_session_content(
                     let lines =
                         prepend_blank_lines(lines, block_separator_count, Style::default(), width);
 
+                    // The recorded boundary sits inside this Answer block, at the
+                    // stable logical lines the streaming projection had then.
+                    // The block may have grown or finalized since; its stable
+                    // prefix is measured from the same leading text.
+                    if let Some(CommitBoundary::Block {
+                        turn,
+                        block,
+                        answer_lines: Some(answer_lines),
+                    }) = stop
+                        && (*turn, *block) == (turn_index, block_index)
+                    {
+                        if let AssistantBlockStreaming::Answer { response_text } = &streaming {
+                            let count = wrapped_answer_prefix_line_count(
+                                response_text,
+                                *answer_lines,
+                                width,
+                            );
+                            rendered.stable_line_count = rendered.lines.len()
+                                + if count == 0 {
+                                    0
+                                } else {
+                                    block_separator_count + count
+                                };
+                            rendered.boundary = stop.cloned();
+                        }
+                        return rendered;
+                    }
+
                     match assistant.status() {
                         TurnStatus::Finalized | TurnStatus::Interrupted => {
                             let stable_until = if stable_prefix_open {
@@ -166,7 +266,15 @@ pub(crate) fn render_session_content(
                             } else {
                                 None
                             };
-                            push_rendered_lines(&mut rendered, lines, stable_until);
+                            push_rendered_lines(
+                                &mut rendered,
+                                lines,
+                                stable_until,
+                                block_end.clone(),
+                            );
+                            if stop == Some(&block_end) && stable_until.is_some() {
+                                return rendered;
+                            }
                         }
                         TurnStatus::Streaming | TurnStatus::AwaitingToolResponse => match streaming
                         {
@@ -176,8 +284,12 @@ pub(crate) fn render_session_content(
                                     continue;
                                 }
 
-                                let stable_response_line_count =
-                                    streaming_stable_response_line_count(&response_text, width);
+                                let answer_lines = stable_answer_logical_lines(&response_text);
+                                let stable_response_line_count = wrapped_answer_prefix_line_count(
+                                    &response_text,
+                                    answer_lines,
+                                    width,
+                                );
                                 let stable_line_count = if stable_prefix_open {
                                     if stable_response_line_count == 0 {
                                         0
@@ -193,7 +305,16 @@ pub(crate) fn render_session_content(
                                 } else {
                                     None
                                 };
-                                push_rendered_lines(&mut rendered, lines, stable_until);
+                                push_rendered_lines(
+                                    &mut rendered,
+                                    lines,
+                                    stable_until,
+                                    CommitBoundary::Block {
+                                        turn: turn_index,
+                                        block: block_index,
+                                        answer_lines: Some(answer_lines),
+                                    },
+                                );
 
                                 if stable_line_count < line_count {
                                     stable_prefix_open = false;
@@ -206,14 +327,27 @@ pub(crate) fn render_session_content(
                             } => {
                                 if !stable_while_streaming {
                                     stable_prefix_open = false;
-                                    push_rendered_lines(&mut rendered, lines, None);
+                                    push_rendered_lines(
+                                        &mut rendered,
+                                        lines,
+                                        None,
+                                        block_end.clone(),
+                                    );
                                 } else {
                                     let stable_until = if stable_prefix_open {
                                         Some(rendered.lines.len() + lines.len())
                                     } else {
                                         None
                                     };
-                                    push_rendered_lines(&mut rendered, lines, stable_until);
+                                    push_rendered_lines(
+                                        &mut rendered,
+                                        lines,
+                                        stable_until,
+                                        block_end.clone(),
+                                    );
+                                    if stop == Some(&block_end) && stable_until.is_some() {
+                                        return rendered;
+                                    }
                                 }
                             }
                         },
@@ -238,16 +372,21 @@ pub(crate) fn render_session_content(
     rendered
 }
 
-fn streaming_stable_response_line_count(text: &str, width: u16) -> usize {
-    let sanitized = sanitize_terminal_text(text);
-    let stable_logical_line_count = sanitized.matches('\n').count();
-    if stable_logical_line_count == 0 {
+/// Complete logical lines of a streaming answer: those already ended by `\n`.
+fn stable_answer_logical_lines(text: &str) -> usize {
+    sanitize_terminal_text(text).matches('\n').count()
+}
+
+/// Wrapped height of the first `logical_lines` logical lines of `text`.
+fn wrapped_answer_prefix_line_count(text: &str, logical_lines: usize, width: u16) -> usize {
+    if logical_lines == 0 {
         return 0;
     }
 
+    let sanitized = sanitize_terminal_text(text);
     let stable_prefix = sanitized
         .split('\n')
-        .take(stable_logical_line_count)
+        .take(logical_lines)
         .collect::<Vec<_>>()
         .join("\n");
     split_and_wrap_lines(
@@ -257,14 +396,18 @@ fn streaming_stable_response_line_count(text: &str, width: u16) -> usize {
     .len()
 }
 
+/// Appends `lines`; when they are stable, the stable prefix now ends at
+/// `stable_until`, which `boundary` names independently of width.
 fn push_rendered_lines(
     rendered: &mut RenderedSession,
     lines: Vec<RenderedLine>,
     stable_until: Option<usize>,
+    boundary: CommitBoundary,
 ) {
     rendered.lines.extend(lines);
     if let Some(stable_until) = stable_until {
         rendered.stable_line_count = stable_until;
+        rendered.boundary = Some(boundary);
     }
 }
 

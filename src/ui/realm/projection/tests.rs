@@ -507,6 +507,7 @@ fn commit_plan_clips_the_viewport_but_retains_unstable_lines_for_later_commit() 
         .map(|line| Line::from(line.to_string()))
         .collect(),
         stable_line_count: 2,
+        boundary: None,
     };
 
     let plan = plan_line_commit(&rendered, 0, 1);

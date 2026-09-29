@@ -38,8 +38,8 @@ use crate::ui::realm::file_reference::{
     rank_file_references,
 };
 use crate::ui::realm::projection::{
-    plan_line_commit, render_session_lines_with_live_shell_output,
-    render_session_lines_with_style_and_tick,
+    CommitBoundary, committed_prefix_line_count, plan_line_commit,
+    render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
 };
 use crate::ui::realm::question_state::QuestionState;
 use crate::ui::realm::slash::{
@@ -208,6 +208,13 @@ pub(super) fn session_needs_tick_reprojection(session: &Session) -> bool {
     })
 }
 
+/// Where the last Native Scrollback commit ended and the width it was measured
+/// at. Re-measured against the live session when the width changes.
+struct CommittedBoundary {
+    boundary: Option<CommitBoundary>,
+    width: u16,
+}
+
 pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
     terminal: Option<T>,
@@ -222,7 +229,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
     inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
     projection: RenderProjection,
-    committed_snapshot: Option<(Session, u16)>,
+    committed_boundary: Option<CommittedBoundary>,
     render_cache: Option<SessionRenderCache>,
     stream_line_count: usize,
     turn: TurnSummary,
@@ -374,7 +381,7 @@ impl<T: MisoTerminal> Model<T> {
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
             projection: RenderProjection::default(),
-            committed_snapshot: None,
+            committed_boundary: None,
             render_cache: None,
             stream_line_count: 0,
             turn: TurnSummary::Idle,
@@ -427,7 +434,7 @@ impl<T: MisoTerminal> Model<T> {
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
             projection: RenderProjection::default(),
-            committed_snapshot: None,
+            committed_boundary: None,
             render_cache: None,
             stream_line_count: 0,
             turn: TurnSummary::Idle,
@@ -687,7 +694,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             self.clear_question();
             self.projection = RenderProjection::default();
-            self.committed_snapshot = None;
+            self.committed_boundary = None;
             let _ = self.app.attr(
                 &Id::Stream,
                 Attribute::Content,
@@ -793,18 +800,28 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         let width = self.current_stream_width();
-        if let Some((snapshot, previous_width)) = &self.committed_snapshot
-            && *previous_width != width
+        if let Some(committed) = &self.committed_boundary
+            && committed.width != width
         {
             // Recompute the same committed logical prefix at the new width;
             // old physical line counts would duplicate history after resize.
-            self.projection.committed_line_count = render_session_lines_with_style_and_tick(
-                snapshot,
-                &self.theme,
-                width,
-                self.status_tick,
-            )
-            .stable_line_count;
+            let thinking_tick = self.status_tick;
+            self.projection.committed_line_count = self
+                .latest_session
+                .as_ref()
+                .and_then(|session| {
+                    committed_prefix_line_count(
+                        session,
+                        committed.boundary.as_ref(),
+                        &self.theme,
+                        width,
+                        thinking_tick,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    tracing::warn!("committed boundary missing from the live session");
+                    rendered.stable_line_count
+                });
         }
         let next_committed = self
             .projection
@@ -829,12 +846,15 @@ impl<T: MisoTerminal> Model<T> {
 
         let visible_tail = if history_inserted {
             if self.projection.committed_line_count != plan.next_committed_line_count
-                || self.committed_snapshot.is_none()
+                || self.committed_boundary.is_none()
             {
-                self.committed_snapshot =
-                    self.latest_session.clone().map(|session| (session, width));
-            } else if let Some((_, previous_width)) = self.committed_snapshot.as_mut() {
-                *previous_width = width;
+                self.committed_boundary =
+                    self.latest_session.is_some().then(|| CommittedBoundary {
+                        boundary: rendered.boundary.clone(),
+                        width,
+                    });
+            } else if let Some(committed) = self.committed_boundary.as_mut() {
+                committed.width = width;
             }
             self.projection.committed_line_count = plan.next_committed_line_count;
             plan.visible_tail
