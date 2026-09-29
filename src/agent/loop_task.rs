@@ -690,10 +690,15 @@ async fn run_agent_loop<P: Provider>(
     let mut owned_session = initial_session;
     let session = &mut owned_session;
     // Built once from the session's own kind: a delegated child never receives
-    // a `RootSubagents` (see call sites of `run_agent_loop`/`child_task`), so
-    // `subagents` only ever makes sense to carry into the `Root` role.
+    // a `RootSubagents`, so `subagents` only makes sense in the `Root` role;
+    // handing one to a delegated session is rejected here, not dropped.
     let mut role = match session.kind() {
         SessionKind::Root => LoopRole::Root(subagents),
+        SessionKind::Delegated(_) if subagents.is_some() => {
+            return Err(AgentError::Config(
+                "a delegated child session cannot own a subagent coordinator".into(),
+            ));
+        }
         SessionKind::Delegated(_) => LoopRole::Child(ChildRun {
             provider_failure: None,
         }),

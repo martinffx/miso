@@ -1519,3 +1519,55 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         harness.finish().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn delegated_session_refuses_a_subagent_coordinator() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let (runtime, _) = SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+    let child = terminal_child(
+        uuid::Uuid::new_v4(),
+        RunOutcome::Completed {
+            response: "done".into(),
+        },
+    );
+    let catalog = Arc::new(AgentCatalog::default());
+    let children = RootSubagents::new(
+        child.id(),
+        "test".into(),
+        Box::new(move |id| {
+            SubagentCoordinator::start_with(
+                CoordinatorConfig {
+                    delegating_session_id: id,
+                    store: store.clone(),
+                    catalog: Arc::new(AgentCatalog::default()),
+                    limits: ToolLimits::default(),
+                    admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                    max_concurrent: 1,
+                },
+                |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
+            )
+        }),
+    );
+    let (_commands, input) = mpsc::unbounded_channel();
+    let (output, _events) = mpsc::channel(8);
+    let result = run_agent_loop(
+        input,
+        output,
+        RootProvider(AtomicUsize::new(0), false),
+        CallSettings::default(),
+        child,
+        runtime,
+        PromptModeRegistry::built_in(),
+        "code".into(),
+        InstructionSet::default(),
+        Arc::new(ToolRegistry::default()),
+        ToolLimits::default(),
+        None,
+        Some(catalog),
+        Some(children),
+        None,
+    )
+    .await;
+    assert!(matches!(result, Err(AgentError::Config(_))));
+}
