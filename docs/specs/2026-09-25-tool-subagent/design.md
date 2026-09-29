@@ -114,6 +114,8 @@ As a user, I want child transcripts and outcomes preserved for later inspection.
 - After restart, unfinished children are interrupted and never rerun automatically.
 - Child records do not appear as ordinary root Sessions for listing, continue, or
   resume. Legacy root records remain readable.
+
+> **Superseded (2026-09-29):** the record's `delegation` field is now a required `kind` (Root | Delegated), and root records without the `miso-session-v2` `format` marker are no longer readable (not migrated).
 - A completed child has one assignment. Further work starts another child.
 
 ## Context and research
@@ -329,7 +331,7 @@ Those results remain available for the next explicit parent prompt. Late outcome
 stay attached to their original root and cannot enter a different active Session.
 
 Absent delegation metadata identifies an ordinary root record, preserving legacy
-compatibility. Child records are available for inspection but excluded from root
+compatibility. (Superseded 2026-09-29: `kind` is required and legacy records are unsupported; see the note under Scope.) Child records are available for inspection but excluded from root
 listing and continue/resume activation. Recovery marks unfinished children
 interrupted, preserves committed history, and never launches their inference loop.
 

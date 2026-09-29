@@ -216,7 +216,7 @@ Add a serialized `Session.todos: Vec<TodoItem>` with a default empty value.
 `in_progress`, or `done`.
 
 Older records missing the field load with an empty checklist; no migration is
-required. Malformed present checklist data fails validation. The same item and
+required. (Superseded 2026-09-29: records without the `miso-session-v2` format marker are no longer loaded, so this applies only within v2.) Malformed present checklist data fails validation. The same item and
 list validation rules apply to accepted tool results and stored current state.
 
 The Session field is the source of current state. Historical Tool results retain
