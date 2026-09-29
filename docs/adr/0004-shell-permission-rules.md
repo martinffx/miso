@@ -65,5 +65,5 @@ anything resembling a security check. Nothing about what an approved call can do
 permitted call and a manually-approved call have identical authority and identical execution
 behavior, and are rendered identically to the user — there is deliberately no record of *why*
 a given call didn't need approval, because that distinction has no security or operational
-consequence worth tracking. A future decision to add real sandboxing would need to revisit this
+consequence worth tracking. A permitted call is an ordinary no-approval call, so it can run during Provider streaming and alongside other ready tools; that timing difference is accepted. A future decision to add real sandboxing would need to revisit this
 ADR's rejections list, not extend it.

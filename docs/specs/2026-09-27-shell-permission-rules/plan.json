@@ -15,7 +15,7 @@
             "D1-D5 decisions from spec-plan",
             "Refactor c7e3216 (#27): split modules, Session/RawSession, SwitchSession removed, ApprovalQueue/ApprovalSurface, 7 slash builtins"
           ],
-          "description": "Done by the 2026-09-29 revision. design.md now records D1 (child 'don't ask again' saved to the root Session via route_command), D2 (children read root rules live through the shared ShellTool Arc), D3 (a rule change re-checks waiting approvals in every session), D4 (/permissions removes Session rules), D5 (no per-definition rules), re-anchors every file:line to the post-refactor tree, corrects config.toml to miso.toml and the Default list to 'git status *', and adds the type-driven shape (PermissionRule/ShellRules, root-only enforcement). The shell-permission ADR is renumbered to docs/adr/0004-shell-permission-rules.md because ADR-0003 is now the type-driven ADR; its wording says Session rules are removable by the user and that 'Session' means the root Session and its agents.",
+          "description": "Done by the 2026-09-29 revision. design.md now records D1 (child 'don't ask again' saved to the root Session as an unscoped AddSessionShellRules plus the normal scoped approval, no route_command change), D2 (children read root rules live through the shared ShellTool Arc), D3 (a rule change re-checks waiting approvals in every session), D4 (/permissions removes Session rules), D5 (no per-definition rules), re-anchors every file:line to the post-refactor tree, corrects config.toml to miso.toml and the Default list to 'git status *', and adds the type-driven shape (PermissionRule/ShellRules, root-only enforcement). The shell-permission ADR is renumbered to docs/adr/0004-shell-permission-rules.md because ADR-0003 is now the type-driven ADR; its wording says Session rules are removable by the user and that 'Session' means the root Session and its agents.",
           "files": {
             "create": [],
             "modify": [
@@ -249,7 +249,7 @@
             "SessionKind::Delegated in src/agent/types/delegation.rs; D1: delegated Sessions must never carry rules",
             "src/session_store/golden_tests.rs and fixtures/*.json (existing fixtures must not change)"
           ],
-          "description": "Add a private permissions: SessionPermissions to Session with #[serde(default, skip_serializing_if = is_empty)], and the same field with #[serde(default)] to RawSession (src/agent/types/mod.rs:41-95). SessionPermissions { shell: ShellRules }. Update the TryFrom<RawSession> destructure, Default for Session, and the struct literal in session_serde_omits_runtime_settings (types/tests.rs:241). Add a permissions() accessor and rule transitions (replace_shell_rules, remember_shell_rules, remove_shell_rule) that return an error on a Delegated session. Add SessionValidationError::DelegatedSessionHasShellRules to validate(). The format marker stays miso-session-v2: empty permissions are omitted, so the three existing golden fixtures still round-trip; add one new fixture, root_session_with_shell_rules.json, pinning the shape with rules.",
+          "description": "Add a private permissions: SessionPermissions to Session with #[serde(skip_serializing_if = is_empty)] (Session is Serialize-only), and the same field with #[serde(default)] to RawSession (src/agent/types/mod.rs:41-95). SessionPermissions { shell: ShellRules }. Update the TryFrom<RawSession> destructure, Default for Session, and the struct literal in session_serde_omits_runtime_settings (types/tests.rs:241). Add a permissions() accessor and rule transitions (replace_shell_rules, add_shell_rules, remove_shell_rule) that return an error on a Delegated session. Add SessionValidationError::DelegatedSessionHasShellRules to validate(). The format marker stays miso-session-v2: empty permissions are omitted, so the three existing golden fixtures still round-trip; add one new fixture, root_session_with_shell_rules.json, pinning the shape with rules.",
           "files": {
             "create": [
               "src/session_store/fixtures/root_session_with_shell_rules.json"
@@ -419,36 +419,33 @@
       "tasks": [
         {
           "id": "T13",
-          "name": "Protocol changes for remember and rule management commands",
+          "name": "Protocol: unscoped rule commands (no ToolApproval change)",
           "depends_on": [
             "T8"
           ],
           "inputs": [
-            "Every Command::ToolApproval construction site (loop_task.rs, protocol.rs, subagents.rs, ui/realm/approval_queue.rs, model.rs, tests/agent_loop/)",
-            "child_command_allowed (loop_task.rs:1314), SubagentCoordinator::command (subagents.rs:153) and root_scoped_command (root_subagents.rs:151) as the filters that must reject the new root-scoped commands"
+            "child_command_allowed (loop_task.rs:1314), SubagentCoordinator::command (subagents.rs:153) and root_scoped_command (root_subagents.rs:151): children must reject the new commands, and the new commands must be unscoped because root_scoped_command would silently drop a SessionCommand{root, …} wrapper"
           ],
-          "description": "Add remember: Vec<PermissionRule> to Command::ToolApproval (protocol.rs:113-117) — a field, not a new variant, since existing filters match ToolApproval { .. } and a new variant would be silently dropped for children — and update all construction sites (ApprovalQueue in src/ui/realm/approval_queue.rs, tests). Add root-scoped Command::AddSessionShellRule(PermissionRule) and Command::RemoveSessionShellRule(PermissionRule). Handle both in wait_for_stream_start, process_idle_command, and process_stream_command. Ensure child_command_allowed (loop_task.rs:1314), SubagentCoordinator::command (subagents.rs:153), and root_scoped_command (root_subagents.rs:151) continue to reject the two new commands for children.",
+          "description": "Add two unscoped root commands to Command (protocol.rs:89-131): AddSessionShellRules(Vec<PermissionRule>) and RemoveSessionShellRule(PermissionRule). Command::ToolApproval keeps its shape (no remember field). Handle both in wait_for_stream_start, process_idle_command and process_stream_command (safe mid-stream: they touch only Session rules; persisting mid-stream already happens via enqueue_user_message). Ensure child_command_allowed drops them and SubagentCoordinator::command errors on them (surfaces as a SessionEvent Error).",
           "files": {
             "create": [],
             "modify": [
               "src/agent/protocol.rs",
               "src/agent/subagents.rs",
               "src/agent/loop_task.rs",
-              "src/agent/loop_task/root_subagents.rs",
-              "src/ui/realm/approval_queue.rs",
-              "src/ui/realm/model.rs",
-              "tests/agent_loop/approvals.rs"
+              "src/agent/loop_task/root_subagents.rs"
             ]
           },
           "validation": {
             "tests": [
               "command_variants_exist",
               "only_owned_child_approval_commands_are_routed",
-              "children_reject_session_rule_commands"
+              "children_reject_session_rule_commands",
+              "session_rule_commands_are_not_wrapped_by_root_scoping"
             ],
             "acceptance": [
-              "every existing Command::ToolApproval construction site compiles with the new field",
-              "a child session command handler rejects AddSessionShellRule/RemoveSessionShellRule"
+              "a child session command handler rejects AddSessionShellRules/RemoveSessionShellRule",
+              "no existing Command::ToolApproval construction site changes"
             ]
           }
         },
@@ -463,7 +460,7 @@
             "The three NewSession sites: wait_for_stream_start (loop_task.rs:1764), process_idle_command (:2014), process_stream_command (:2175); SwitchSession no longer exists",
             "Each site already awaits drain_children before replacing *session, and calls prepare_activated_session after"
           ],
-          "description": "Add a helper activate_session_rules(writer, session) used only when a root-only writer is present. Call it once at loop start (initial activation, including a resumed session) and immediately after '*session = begin_new_session(...)' at the three NewSession sites — wait_for_stream_start (loop_task.rs:1764), process_idle_command (:2014), process_stream_command (:2175) — before prepare_activated_session and after drain_children, so no child is alive during the swap. SwitchSession and activate_switch no longer exist.",
+          "description": "Add a helper activate_session_rules(writer, session) used only when a root-only writer is present. Call it once at loop start (initial activation, including a resumed session) and immediately after '*session = begin_new_session(...)' at the three NewSession sites — wait_for_stream_start (loop_task.rs:1764), process_idle_command (:2014), process_stream_command (:2175) — after drain_children so no child is alive during the swap. prepare_activated_session runs only at loop start (:752); at the NewSession sites the code after '*session = …' clears allow_startup_call, sends the snapshot and returns, so the resync goes directly after the assignment. SwitchSession and activate_switch no longer exist.",
           "files": {
             "create": [],
             "modify": [
@@ -492,7 +489,7 @@
             "The todo clone -> persist -> commit pattern (loop_task/scheduler_reducer.rs:130-175) and persist_required (loop_task.rs:3001)",
             "The ToolApproval handler (loop_task.rs:1897-1940)"
           ],
-          "description": "Implement apply_session_rule_change following the todo clone -> transition -> persist_required (loop_task.rs:3001) -> swap pattern (scheduler_reducer.rs:130-175): clone the Session, apply the change through a Session transition (which refuses a delegated session and enforces the ShellRules bound), persist_required, commit the clone, update the writer's live state, and send a fresh snapshot. If the bound would be exceeded, the triggering approval still succeeds but the rule is not remembered, and an AgentError is surfaced. Wire this to: the root's own ToolApproval handling (process_idle_command, loop_task.rs:1897) when remember is non-empty, and to AddSessionShellRule/RemoveSessionShellRule in the startup, idle, and stream states.",
+          "description": "Implement apply_session_rule_change following clone -> Session transition -> persist_required (loop_task.rs:3001) -> swap, as the ToolApproval arm does (loop_task.rs:1897-1940), not the todo path (which uses persist_completed_outcome, scheduler_reducer.rs:169). Failure handling follows the arm (:1920-1925), not '?': a failed persist, or an over-bound ShellRules, leaves the Session and live rules unchanged, surfaces an AgentError, and lets the loop continue. On success update the writer's live state and send a fresh snapshot. Wire it to AddSessionShellRules and RemoveSessionShellRule in the startup, idle and stream states (D1: the UI sends the unscoped add command, then the ordinary scoped ToolApproval).",
           "files": {
             "create": [],
             "modify": [
@@ -501,27 +498,28 @@
           },
           "validation": {
             "tests": [
-              "root_remember_persists_and_permits_next_call",
-              "remember_overflow_approves_without_breaking_persistence",
+              "add_rules_persists_and_permits_next_call",
+              "over_bound_add_reports_error_and_keeps_loop_running",
+              "failed_persist_leaves_rules_unchanged",
               "add_and_remove_session_rule_while_streaming"
             ],
             "acceptance": [
               "US-3: after 'don't ask again', the rule is present in the reloaded Session record and a later matching call skips approval",
-              "an over-bound remember still approves the call but leaves the rule set unchanged and reports an error"
+              "an over-bound or unpersistable add leaves the rule set unchanged, reports an error, and does not end the loop"
             ]
           }
         },
         {
           "id": "T16",
-          "name": "Child remember is saved to the root via route_command (D1)",
+          "name": "Child 'don't ask again' reaches the root Session via the unscoped add command (D1)",
           "depends_on": [
             "T15"
           ],
           "inputs": [
-            "root_scoped_command / route_command in loop_task/root_subagents.rs:151-244, which already sees every child ToolApproval before forwarding it",
-            "D1: no new AgentEvent/ChildEvent variants; the root applies remember directly in route_command"
+            "D1: no route_command change; the UI sends unscoped AddSessionShellRules, then the owner-scoped ToolApproval",
+            "route_command cannot reach the root Session (root_subagents.rs:197-202) and learns child ownership only after forwarding"
           ],
-          "description": "When the root routes a SessionCommand{child_id, ToolApproval{approved: true, remember}} to a child it owns, apply remember to the root Session via the T15 helper before forwarding the plain approval (without remember, or with it left for the child to ignore) to the child. Child loops never write remember to their own Session; enforce via Session::validate rejecting rules on delegated Sessions (T8).",
+          "description": "Verify and test that a Subagent Run's 'don't ask again' lands on the root Session: the unscoped AddSessionShellRules is applied by the root (T15) regardless of which agent's approval was on screen, and the owner-scoped ToolApproval still reaches the child through the existing routing. Add Session-level assertions that the delegated Session record never carries rules (T8). No route_command or coordinator change; the already-Approved no-op is in T17.",
           "files": {
             "create": [],
             "modify": [
@@ -530,12 +528,12 @@
           },
           "validation": {
             "tests": [
-              "child_remember_persists_to_root_record_not_child",
-              "remember_for_unowned_child_is_not_applied"
+              "child_add_rules_persist_to_root_record_not_child",
+              "child_approval_still_routes_after_rules_added"
             ],
             "acceptance": [
-              "US-3/US-4 extended to subagents: clicking 'don't ask again' on a child's approval adds the rule to the root Session's durable record, not the child's",
-              "a SessionCommand for a session the root does not currently own has no effect on rules"
+              "US-3/US-4 extended to subagents: clicking \"don't ask again\" on a child's approval adds the rule to the root Session's durable record, not the child's",
+              "the child receives only the plain approval"
             ]
           }
         },
@@ -548,7 +546,7 @@
           "inputs": [
             "The existing ToolApproval arm at loop_task.rs:1897-1940"
           ],
-          "description": "Pull the 'approve these item ids in one prepared clone, persist, snapshot, send batch' logic out of the ToolApproval command arm (loop_task.rs:1897-1940) into a standalone helper with no behavior change, so T18's rule-change re-check can approve multiple matched calls at once.",
+          "description": "Pull the 'approve these item ids in one prepared clone, persist, snapshot, send batch' logic out of the ToolApproval command arm (loop_task.rs:1897-1940) into a standalone helper, so T18's rule-change re-check can approve multiple matched calls at once. One deliberate behavior change: approving an already-Approved call is a no-op success rather than InvalidToolStatus (tool_item.rs:357-361, error path loop_task.rs:1914-1918), so a D3 auto-approval that beat the explicit approval (the D1/D3 race) does not produce an error.",
           "files": {
             "create": [],
             "modify": [
@@ -556,9 +554,12 @@
             ]
           },
           "validation": {
-            "tests": [],
+            "tests": [
+              "approving_an_already_approved_call_is_a_noop"
+            ],
             "acceptance": [
-              "all existing approval-handling tests in tests/agent_loop.rs and loop_task.rs pass unchanged"
+              "all existing approval-handling tests in tests/agent_loop/ and the loop_task tests pass unchanged",
+              "approving an already-Approved call succeeds without changing state"
             ]
           }
         },
@@ -571,10 +572,10 @@
             "T17"
           ],
           "inputs": [
-            "The main loop (loop_task.rs:772) and the displayed_batch recompute (:829-842)",
+            "The scheduler-busy select! (loop_task.rs:893-991): an AwaitingApproval call keeps the scheduler non-idle (scheduler.rs:418-420, 521-522), so approvals wait there; the idle select (:992-1019) never sees them",
             "D3: replaces the design's same-batch-only re-scan"
           ],
-          "description": "Add a 'changed()' arm to each loop's idle-wait select that fires when the loop holds a read handle and its change counter advances. On a change, re-parse each of this loop's own AwaitingApproval shell calls' canonical command via shell_segments::parse and check permits; approve every now-matching call through the T17 helper. Never auto-send ExecuteApprovedTools — execution stays an explicit user step.",
+          "description": "Add a 'changed()' arm to the scheduler-busy select! (loop_task.rs:893-991) that fires when the loop holds a read handle and its change counter advances; children run the same run_agent_loop, so one arm serves roots and children. Disable the arm after the first Err (a dropped watch::Sender makes changed() return Err immediately, which busy-loops a biased select); prompt_always() has no live writer and never registers it. On a change, re-parse each of this loop's own AwaitingApproval shell calls' canonical command via shell_segments::parse and check permits; approve every now-matching call through the T17 helper. ToolApproval is not accepted while streaming and a watch receiver retains an unseen change, so a change during a stream applies when the loop next reaches that select. Never auto-send ExecuteApprovedTools.",
           "files": {
             "create": [],
             "modify": [
@@ -586,7 +587,8 @@
               "rule_change_auto_approves_own_awaiting_siblings",
               "auto_approval_still_requires_execute",
               "non_shell_approvals_are_never_auto_approved",
-              "changes_during_stream_apply_when_idle"
+              "change_during_stream_applies_after_stream",
+              "dropped_writer_does_not_busy_loop"
             ],
             "acceptance": [
               "US-4 extended: remembering a rule flips every other now-matching AwaitingApproval call across every session's batch, not just the same batch",
@@ -610,7 +612,7 @@
             "ApprovalQueue (src/ui/realm/approval_queue.rs:104, scope() :251, command_for :266) and ApprovalSurface (components/approval.rs:18, on() :212)",
             "decide_approval in model.rs (:1478); there is no approval_command function any more"
           ],
-          "description": "Add a third action alongside Approve/Deny, shown only when the selected call's propose_rules is non-empty. ApprovalQueue (approval_queue.rs) parses details.propose_rules once into Vec<PermissionRule> on receipt (a missing or unparsable value means no offer) and gains remember_command(index) next to command_for, building an owner-scoped Command::ToolApproval{approved: true, remember} through the existing scope() (:251) so a child's approval still reaches the child. Add UiMsg::ApprovalRemember, a new key in ApprovalSurface::on (components/approval.rs:212), routing in model.rs beside decide_approval, and updated footer/help text. Copy lists the proposed rules and says they apply to 'this session and all its agents'.",
+          "description": "Add a third action alongside Approve/Deny, shown only when the selected call's propose_rules is non-empty. ApprovalQueue (approval_queue.rs) parses details.propose_rules once into Vec<PermissionRule> on receipt (a missing or unparsable value means no offer) and gains remember_commands(index) next to command_for, returning two commands: an unscoped Command::AddSessionShellRules(rules) and the ordinary owner-scoped ToolApproval built through the existing scope() (:251), so a child's approval still reaches the child and the rules land on the root Session. Hand the parsed proposals to ApprovalSurface through its attribute (it keeps its own copy of the batch, components/approval.rs:18-25) so the surface never re-parses strings. Add UiMsg::ApprovalRemember, a new key in ApprovalSurface::on (components/approval.rs:212), routing in model.rs beside decide_approval, and updated footer/help text. Copy lists the proposed rules and says they apply to 'this session and its Subagent Runs'.",
           "files": {
             "create": [],
             "modify": [
@@ -623,7 +625,8 @@
           "validation": {
             "tests": [
               "remember_action_hidden_without_proposals",
-              "remember_sends_owner_scoped_tool_approval_with_rules"
+              "remember_sends_add_rules_then_owner_scoped_approval",
+              "surface_receives_parsed_proposals"
             ],
             "acceptance": [
               "US-3: the 'don't ask again' action is absent for a structurally rejected command's approval",
@@ -666,7 +669,7 @@
             "src/ui/realm/slash/registry.rs BUILTIN_COMMANDS (currently 7 entries) and dispatch.rs SlashOutcome",
             "Startup metadata carrying config-derived data to the UI (model.rs)"
           ],
-          "description": "Add an 8th builtin command (7 today, including agents): SlashCommandId::Permissions in registry.rs, dispatched by the exhaustive dispatch() to a new SlashOutcome::OpenPermissions (not OpenPicker, since the panel needs add/remove interaction), applied in Model::apply_slash_outcome. Update the [SlashCommand; 7] array and registry_contains_all_v1_builtins. Thread the Config rules and the resolved miso.toml path into the UI by adding a config_path field to MisoAppInputs (app.rs:120).",
+          "description": "Add an 8th builtin command (7 today, including agents): SlashCommandId::Permissions in registry.rs, dispatched by the exhaustive dispatch() to a new SlashOutcome::OpenPermissions (not OpenPicker, since the panel needs add/remove interaction), applied in Model::apply_slash_outcome. Update the [SlashCommand; 7] array and registry_contains_all_v1_builtins. MisoAppInputs already carries config (app.rs:126) but MisoUi (app.rs:136-140) and Model::new_with_io (model.rs:344-356) do not: pass an EffectiveRules snapshot (Default + Config rules and the resolved miso.toml path) to the Model through StartupSelectionMetadata or a setter like set_agent_catalog (model.rs:360), adding a config_path field to MisoAppInputs.",
           "files": {
             "create": [],
             "modify": [
@@ -697,7 +700,7 @@
             "QuestionPanel (components/question.rs:26, mounted at model.rs:1180) as the on-demand panel precedent; TodoView (components/todos.rs:11) as the Model-drawn precedent",
             "US-5: Session rules editable; Config and Default read-only, Config annotated with its file path"
           ],
-          "description": "Create a new panel component rendering three grouped sections: Session (editable — add via text entry, remove per row), Config (read-only, annotated with the resolved miso.toml path), Default (read-only). Register a new Id::Permissions, mounted and unmounted on demand like QuestionPanel (model.rs:1180/1152). Session add/remove send the root-scoped AddSessionShellRule/RemoveSessionShellRule commands. The panel renders from the root latest_session (model.rs:223), so it always reflects the root Session's effective rules, even while a child's approval is on screen.",
+          "description": "Create a new panel component rendering three grouped sections: Session (editable — add via text entry, remove per row), Config (read-only, annotated with the resolved miso.toml path), Default (read-only). Register a new Id::Permissions, mounted and unmounted on demand like QuestionPanel (model.rs:1180/1152). Session add/remove send the unscoped AddSessionShellRules/RemoveSessionShellRule commands. Default and Config rules come from the startup EffectiveRules snapshot (T21); the Model never holds the live ShellPermissions handle. The panel renders from the root latest_session (model.rs:223), so it always reflects the root Session's effective rules, even while a child's approval is on screen.",
           "files": {
             "create": [
               "src/ui/realm/components/permissions.rs"
@@ -810,6 +813,30 @@
             "acceptance": [
               "all four quality-gate commands pass with no warnings or failures",
               "each of the four manual checks is confirmed working and recorded in the PR description"
+            ]
+          }
+        },
+        {
+          "id": "T26",
+          "name": "Glossary: Permission Rule, Default Permissions, Session Rules",
+          "depends_on": [],
+          "inputs": [
+            "CONTEXT.md and src/agent/CONTEXT.md Shell Tool / Approval Batch / operational-rule entries",
+            "design.md 'Domain terms' section"
+          ],
+          "description": "Add Permission Rule, Default Permissions and Session Rules to root CONTEXT.md and src/agent/CONTEXT.md; amend the Shell Tool entry (approval is conditional on Permission Rules), the launch-time settings snapshot rule (src/agent/CONTEXT.md:181, D2 exception) and the no-approval-calls line (src/agent/CONTEXT.md:208). Done in the 2026-09-29 audit revision; keep in sync if the design's terms change.",
+          "files": {
+            "create": [],
+            "modify": [
+              "CONTEXT.md",
+              "src/agent/CONTEXT.md"
+            ]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "CONTEXT.md defines Permission Rule, Default Permissions and Session Rules",
+              "the snapshot rule and the no-approval-calls line mention the shell Permission Rule exceptions"
             ]
           }
         }
