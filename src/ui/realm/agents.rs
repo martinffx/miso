@@ -168,6 +168,12 @@ impl AgentViews {
     pub(super) fn apply_child(&mut self, owner: uuid::Uuid, event: AgentEvent) -> ChildChange {
         match event {
             AgentEvent::SessionSnapshot(session) if session.id() == owner => {
+                // A child view only ever holds a delegated session: a snapshot
+                // without delegation metadata isn't a child's, so it's dropped
+                // here rather than trusted (and re-checked) by every reader.
+                if session.delegation().is_none() {
+                    return ChildChange::Ignored;
+                }
                 let existing = self.children.get(&owner);
                 let stale = existing.is_some_and(|view| {
                     view.session
@@ -482,9 +488,9 @@ impl AgentViews {
         let mut blocks = Vec::new();
         for view in children.into_iter().take(visible) {
             let session = &view.session;
-            let d = match session.kind() {
-                SessionKind::Delegated(metadata) => metadata,
-                SessionKind::Root => unreachable!("filtered to delegated sessions above"),
+            // `apply_child` only admits delegated sessions, so this always matches.
+            let SessionKind::Delegated(d) = session.kind() else {
+                continue;
             };
             let progress = view
                 .progress
@@ -876,6 +882,22 @@ mod tests {
         let change = views.apply_child(child.id(), AgentEvent::SessionSnapshot(child));
 
         assert_eq!(change, ChildChange::Updated { settled: false });
+    }
+
+    #[test]
+    fn apply_child_ignores_a_snapshot_without_delegation_and_viewport_stays_renderable() {
+        let mut views = AgentViews::default();
+        let not_a_child = Session::new();
+
+        let change = views.apply_child(not_a_child.id(), AgentEvent::SessionSnapshot(not_a_child));
+
+        assert_eq!(change, ChildChange::Ignored);
+        assert!(!views.has_children());
+        assert!(
+            views
+                .viewport_lines(&UiTheme::default(), 0, 80, 10)
+                .is_empty()
+        );
     }
 
     #[test]

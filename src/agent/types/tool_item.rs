@@ -215,43 +215,32 @@ impl ToolItemLifecycle {
         status: ToolItemStatus,
         output: Option<crate::tool::ToolResult>,
     ) -> Result<Self, String> {
-        fn terminal_tag(status: ToolItemStatus) -> Option<crate::tool::ToolStatus> {
-            match status {
-                ToolItemStatus::Completed => Some(crate::tool::ToolStatus::Completed),
-                ToolItemStatus::Failed => Some(crate::tool::ToolStatus::Failed),
-                ToolItemStatus::Denied => Some(crate::tool::ToolStatus::Denied),
-                ToolItemStatus::Cancelled => Some(crate::tool::ToolStatus::Cancelled),
-                ToolItemStatus::Interrupted => Some(crate::tool::ToolStatus::Interrupted),
-                ToolItemStatus::Pending
-                | ToolItemStatus::AwaitingApproval
-                | ToolItemStatus::Approved
-                | ToolItemStatus::Running => None,
-            }
-        }
-        match (terminal_tag(status), output) {
-            (None, None) => Ok(match status {
-                ToolItemStatus::Pending => Self::Pending,
-                ToolItemStatus::AwaitingApproval => Self::AwaitingApproval,
-                ToolItemStatus::Approved => Self::Approved,
-                ToolItemStatus::Running => Self::Running,
-                ToolItemStatus::Completed
-                | ToolItemStatus::Failed
-                | ToolItemStatus::Denied
-                | ToolItemStatus::Cancelled
-                | ToolItemStatus::Interrupted => {
-                    unreachable!("terminal_tag returned None only for non-terminal statuses")
+        match (status, output) {
+            (ToolItemStatus::Pending, None) => Ok(Self::Pending),
+            (ToolItemStatus::AwaitingApproval, None) => Ok(Self::AwaitingApproval),
+            (ToolItemStatus::Approved, None) => Ok(Self::Approved),
+            (ToolItemStatus::Running, None) => Ok(Self::Running),
+            // Any output makes the item settled; it only parses if the settled
+            // status (derived from the result) is the status that was stored.
+            // A non-terminal status can never equal a settled one.
+            (_, Some(result)) => {
+                let settled = Self::Settled(result);
+                if settled.status() == status {
+                    Ok(settled)
+                } else {
+                    Err(Self::mismatch(status, settled.result()))
                 }
-            }),
-            (Some(expected), Some(result)) if result.status() == expected => {
-                Ok(Self::Settled(result))
             }
-            (terminal, output) => Err(format!(
-                "tool item status {status:?} disagrees with its output {output:?} \
-                 (terminal tag: {terminal:?}): non-terminal statuses (Pending, \
-                 AwaitingApproval, Approved, Running) require no output, and each terminal \
-                 status requires output whose own status matches"
-            )),
+            (_, None) => Err(Self::mismatch(status, None)),
         }
+    }
+
+    fn mismatch(status: ToolItemStatus, output: Option<&crate::tool::ToolResult>) -> String {
+        format!(
+            "tool item status {status:?} disagrees with its output {output:?}: non-terminal \
+             statuses (Pending, AwaitingApproval, Approved, Running) require no output, and \
+             each terminal status requires output whose own status matches"
+        )
     }
 
     fn into_raw(self) -> (ToolItemStatus, Option<crate::tool::ToolResult>) {

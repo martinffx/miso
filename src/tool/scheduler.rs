@@ -350,26 +350,26 @@ impl Scheduler {
         let Some(state) = self.invocations.get_mut(&item_id) else {
             return false;
         };
-        // A release for an item that isn't (or is no longer) awaiting approval is a stale or
-        // duplicate call, not an illegal state to construct; it stays a runtime check.
-        if !matches!(state.stage, Stage::AwaitingApproval { .. }) {
-            return false;
-        }
-        let Stage::AwaitingApproval { gate, resource } =
-            std::mem::replace(&mut state.stage, Stage::Cancelled)
-        else {
-            unreachable!("checked AwaitingApproval above")
-        };
-        if approved {
-            self.admission.queue(item_id, state.work, resource);
-            state.stage = Stage::Ready { gate };
-            self.ready.push_back(item_id);
-        } else {
-            // Stage is already Cancelled from the replace above; only the decision send
-            // still needs to happen before `gate` is dropped.
-            let _ = gate
-                .decision
-                .send(Err(ToolError::denied("tool execution denied")));
+        match std::mem::replace(&mut state.stage, Stage::Cancelled) {
+            Stage::AwaitingApproval { gate, resource } => {
+                if approved {
+                    self.admission.queue(item_id, state.work, resource);
+                    state.stage = Stage::Ready { gate };
+                    self.ready.push_back(item_id);
+                } else {
+                    // Stage is already Cancelled from the replace above; only the decision
+                    // send still needs to happen before `gate` is dropped.
+                    let _ = gate
+                        .decision
+                        .send(Err(ToolError::denied("tool execution denied")));
+                }
+            }
+            // A release for an item that isn't (or is no longer) awaiting approval is a stale
+            // or duplicate call, not an illegal state to construct: put the stage back.
+            other => {
+                state.stage = other;
+                return false;
+            }
         }
         self.start_ready();
         true
@@ -559,17 +559,19 @@ impl Scheduler {
             let Some(state) = self.invocations.get_mut(&item_id) else {
                 continue;
             };
-            // `available` only ever selects ids still in `Stage::Ready`, so this always matches.
-            let Stage::Ready { gate } = std::mem::replace(&mut state.stage, Stage::Cancelled)
-            else {
-                unreachable!("start_ready only selects ids in Stage::Ready")
-            };
-            state.stage = Stage::Starting { gate };
-            self.events.push_back(SchedulerEvent::Started {
-                sequence: state.sequence,
-                item_id,
-                work: state.work,
-            });
+            // `available` only ever selects ids still in `Stage::Ready`; anything else is put
+            // back untouched.
+            match std::mem::replace(&mut state.stage, Stage::Cancelled) {
+                Stage::Ready { gate } => {
+                    state.stage = Stage::Starting { gate };
+                    self.events.push_back(SchedulerEvent::Started {
+                        sequence: state.sequence,
+                        item_id,
+                        work: state.work,
+                    });
+                }
+                other => state.stage = other,
+            }
         }
     }
 
@@ -577,16 +579,18 @@ impl Scheduler {
         let Some(state) = self.invocations.get_mut(&item_id) else {
             return self.cancelled;
         };
-        if !matches!(state.stage, Stage::Starting { .. }) {
-            return self.cancelled || matches!(state.stage, Stage::Cancelled);
-        }
         // `Stage::Starting` is only ever constructed with a real gate, so extracting it here
         // can't fail the way the old `Option::take()` could.
-        let Stage::Starting { gate } = std::mem::replace(&mut state.stage, Stage::Running) else {
-            unreachable!("checked Starting above")
-        };
-        state.admitted.store(true, Ordering::Release);
-        gate.decision.send(Ok(())).is_ok()
+        match std::mem::replace(&mut state.stage, Stage::Running) {
+            Stage::Starting { gate } => {
+                state.admitted.store(true, Ordering::Release);
+                gate.decision.send(Ok(())).is_ok()
+            }
+            other => {
+                state.stage = other;
+                self.cancelled || matches!(state.stage, Stage::Cancelled)
+            }
+        }
     }
 }
 
