@@ -831,6 +831,26 @@ fn malformed_tool_item_origin_raw_shapes_are_rejected_at_the_parse_boundary() {
 }
 
 #[test]
+fn durable_snapshot_drops_streamed_text_but_keeps_tool_checkpoints() {
+    let mut text_only = Session::default();
+    text_only.start_assistant_turn();
+    text_only.append_response_text("partial");
+    assert!(text_only.durable_snapshot().turns().is_empty());
+    assert_eq!(text_only.turns().len(), 1, "the live session is untouched");
+
+    let mut with_tool = Session::default();
+    with_tool.start_assistant_turn();
+    with_tool.append_response_text("partial");
+    with_tool
+        .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
+        .unwrap();
+    let durable = with_tool.durable_snapshot();
+    let assistant = durable.turns()[0].as_assistant().unwrap();
+    assert!(matches!(assistant.items(), [Item::Tool(_)]));
+    durable.validate().unwrap();
+}
+
+#[test]
 fn validate_accepts_multiple_done_user_turns() {
     let session = Session {
         turns: vec![

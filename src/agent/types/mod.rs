@@ -274,11 +274,11 @@ impl Session {
         true
     }
 
-    pub(crate) fn has_pending_child_results(&self) -> bool {
+    pub(super) fn has_pending_child_results(&self) -> bool {
         self.has_child_delivery(ResultDeliveryState::Pending)
     }
 
-    pub(crate) fn has_submitting_child_results(&self) -> bool {
+    pub(super) fn has_submitting_child_results(&self) -> bool {
         self.has_child_delivery(ResultDeliveryState::Submitting)
     }
 
@@ -294,7 +294,7 @@ impl Session {
     /// turns are moved to the end, in their relative order, so a result that only
     /// now becomes visible is presented as new rather than spliced into a past
     /// position the model has already replied past.
-    pub(crate) fn select_child_results(&mut self, explicit_prompt: bool) {
+    pub(super) fn select_child_results(&mut self, explicit_prompt: bool) {
         let turns = std::mem::take(&mut self.turns);
         let mut kept = Vec::with_capacity(turns.len());
         let mut selected = Vec::new();
@@ -321,14 +321,14 @@ impl Session {
         self.turns = kept;
     }
 
-    pub(crate) fn accept_child_results(&mut self) -> bool {
+    pub(super) fn accept_child_results(&mut self) -> bool {
         self.update_child_delivery(
             ResultDeliveryState::Submitting,
             ResultDeliveryState::Accepted,
         )
     }
 
-    pub(crate) fn revert_child_results(&mut self) {
+    pub(super) fn revert_child_results(&mut self) {
         self.update_child_delivery(
             ResultDeliveryState::Submitting,
             ResultDeliveryState::Pending,
@@ -383,6 +383,25 @@ impl Session {
         &self.turns
     }
 
+    /// The Session as it may be checkpointed: in-flight streamed text is not
+    /// a durable state, so a Streaming assistant turn keeps only its Tool
+    /// Items (the checkpointed tool calls) and is dropped entirely when it
+    /// has none. Every other turn is unchanged.
+    pub fn durable_snapshot(&self) -> Session {
+        let mut durable = self.clone();
+        durable.turns.retain_mut(|turn| {
+            let Some(assistant) = turn.as_assistant_mut() else {
+                return true;
+            };
+            if assistant.status() != TurnStatus::Streaming {
+                return true;
+            }
+            assistant.items.retain(|item| matches!(item, Item::Tool(_)));
+            !assistant.items.is_empty()
+        });
+        durable
+    }
+
     pub fn todos(&self) -> &[super::todo::TodoItem] {
         &self.todos
     }
@@ -391,7 +410,7 @@ impl Session {
         &self.pending_restorations
     }
 
-    pub(crate) fn acknowledge_restorations(&mut self, turn_ids: &[TurnId]) {
+    pub(super) fn acknowledge_restorations(&mut self, turn_ids: &[TurnId]) {
         self.pending_restorations
             .retain(|turn| !turn_ids.contains(&turn.turn_id));
     }
@@ -404,7 +423,7 @@ impl Session {
     /// again after session restore, where the runtime-only pointer was
     /// reset). Session-internal turn creation opens accumulation itself; use
     /// this only to reopen a turn that already exists.
-    pub(crate) fn reopen_accumulation(&mut self, turn_id: TurnId) {
+    pub(super) fn reopen_accumulation(&mut self, turn_id: TurnId) {
         self.accumulation = Accumulation::Open(turn_id);
     }
 
@@ -653,7 +672,7 @@ impl Session {
         self.accumulation.close();
     }
 
-    pub(crate) fn recover_materializing_user_turns(&mut self) -> Vec<RestoredUserTurn> {
+    pub(super) fn recover_materializing_user_turns(&mut self) -> Vec<RestoredUserTurn> {
         let mut restored = Vec::new();
         self.turns.retain(|turn| {
             let Some(user) = turn.as_user() else {
@@ -1431,7 +1450,7 @@ impl SessionValidationError {
     /// Prefixes the message serde carries when parsing rejects a `Session`, so
     /// the session store can keep classifying a rule violation as a
     /// validation failure rather than malformed JSON (serde erases the type).
-    pub(crate) const PARSE_MARKER: &str = "invalid session: ";
+    pub(super) const PARSE_MARKER: &str = "invalid session: ";
 
     /// The rule-violation message inside a serde error produced by
     /// `Session`'s parse boundary, or `None` for any other parse failure.

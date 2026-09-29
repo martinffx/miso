@@ -1,4 +1,4 @@
-use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId, TurnStatus};
+use crate::agent::types::{CallSettings, RunOutcome, Session, SessionKind, TurnId};
 use crate::session_store::{SessionRecord, SessionStore, SessionStoreError};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -91,12 +91,11 @@ impl SessionRuntime {
             created_at: now,
             branch: self.store.project_branch().map(str::to_string),
         });
-        let durable_session = durable_session(session);
         self.store.write(&SessionRecord {
             branch: active_record.branch.clone(),
             created_at: active_record.created_at,
             updated_at: now,
-            session: durable_session,
+            session: session.durable_snapshot(),
         })?;
         Ok(())
     }
@@ -210,24 +209,6 @@ impl ActiveRecord {
             branch: record.branch.clone(),
         }
     }
-}
-
-fn durable_session(session: &Session) -> Session {
-    let mut durable = session.clone();
-    durable.turns.retain_mut(|turn| {
-        let Some(assistant) = turn.as_assistant_mut() else {
-            return true;
-        };
-        if assistant.status() != TurnStatus::Streaming {
-            return true;
-        }
-
-        assistant
-            .items
-            .retain(|item| matches!(item, crate::agent::types::Item::Tool(_)));
-        !assistant.items.is_empty()
-    });
-    durable
 }
 
 fn recover_startup_session(mut session: Session) -> SessionRecovery {

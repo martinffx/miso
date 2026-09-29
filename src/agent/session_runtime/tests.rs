@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, Item, RestoredUserTurn, ToolItem, ToolItemOrigin,
-    ToolItemStatus, Turn, UserMessage, UserTurnStatus,
+    ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
 };
 use crate::project::Project;
 use chrono::Duration;

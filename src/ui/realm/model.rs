@@ -550,7 +550,7 @@ impl<T: MisoTerminal> Model<T> {
         if session.is_in_flight()
             || session.has_pending_user_turn()
             || session.has_submitting_user_turn()
-            || session.turns.iter().any(|turn| matches!(turn, Turn::User(user) if matches!(user.status, UserTurnStatus::Materializing | UserTurnStatus::Ready)))
+            || session.turns().iter().any(|turn| matches!(turn, Turn::User(user) if matches!(user.status(), UserTurnStatus::Materializing | UserTurnStatus::Ready)))
         {
             TurnSummary::Streaming
         } else if session.has_active_assistant_turn() {
@@ -705,7 +705,7 @@ impl<T: MisoTerminal> Model<T> {
         if self
             .pending_model
             .as_deref()
-            .is_some_and(|model| model == session.settings.model)
+            .is_some_and(|model| model == session.settings().model)
         {
             self.pending_model = None;
         }
@@ -1294,7 +1294,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn is_materializing(&self) -> bool {
-        self.latest_session.as_ref().is_some_and(|session| session.turns.iter().any(|turn| matches!(turn, Turn::User(user) if user.status == UserTurnStatus::Materializing)))
+        self.latest_session.as_ref().is_some_and(|session| session.turns().iter().any(|turn| matches!(turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)))
     }
 
     fn submit_composer(&mut self, text: String) {
@@ -2111,7 +2111,7 @@ impl<T: MisoTerminal> Model<T> {
 
         self.latest_session
             .as_ref()
-            .map(|session| session.settings.model.as_str())
+            .map(|session| session.settings().model.as_str())
             .unwrap_or(&self.selection_metadata.current_model)
     }
 
