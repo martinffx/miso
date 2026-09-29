@@ -867,3 +867,57 @@ fn children_are_isolated_per_root_and_unaffected_by_other_roots_children() {
     // root_b's own scan still tolerates its own corrupt sibling.
     assert_eq!(store.children(root_b).unwrap(), vec![child_b]);
 }
+
+fn record_with_two_pending_user_turns() -> SessionRecord {
+    let now = Utc::now();
+    let pending = || {
+        Turn::User(UserTurn {
+            id: Uuid::new_v4(),
+            started_at: now,
+            ended_at: now,
+            items: vec![],
+            tool_items: vec![],
+            status: UserTurnStatus::Pending,
+        })
+    };
+    SessionRecord {
+        branch: None,
+        created_at: now,
+        updated_at: now,
+        session: Session {
+            turns: vec![pending(), pending()],
+            ..Session::default()
+        },
+    }
+}
+
+#[test]
+fn read_reports_a_rule_violating_stored_session_as_validation_with_the_rule_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let record = record_with_two_pending_user_turns();
+    let path = store.session_path(record.id());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string_pretty(&record).unwrap()).unwrap();
+
+    let err = store.read(record.id()).unwrap_err();
+
+    assert!(matches!(&err, SessionStoreError::Validation(_)), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "invalid session record: session contains multiple pending user turns"
+    );
+}
+
+#[test]
+fn session_deserialization_rejects_rule_violations_at_the_parse_boundary() {
+    let json = serde_json::to_string(&record_with_two_pending_user_turns().session).unwrap();
+
+    let err = serde_json::from_str::<Session>(&json).unwrap_err();
+
+    assert!(
+        err.to_string()
+            .contains("session contains multiple pending user turns"),
+        "{err}"
+    );
+}

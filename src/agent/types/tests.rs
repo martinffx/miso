@@ -16,7 +16,11 @@ fn user_turn(status: UserTurnStatus) -> Turn {
     })
 }
 
-fn session_with_user_tool_item(mut tool_item: serde_json::Value) -> Session {
+fn session_with_user_tool_item(tool_item: serde_json::Value) -> Session {
+    serde_json::from_value(session_json_with_user_tool_item(tool_item)).unwrap()
+}
+
+fn session_json_with_user_tool_item(mut tool_item: serde_json::Value) -> serde_json::Value {
     let now = Utc::now();
     tool_item["id"] = serde_json::json!(Uuid::new_v4());
     tool_item["format"] = serde_json::json!("miso-tool-v1");
@@ -27,7 +31,7 @@ fn session_with_user_tool_item(mut tool_item: serde_json::Value) -> Session {
         );
         tool_item["output"] = serde_json::to_value(result).unwrap();
     }
-    serde_json::from_value(serde_json::json!({
+    serde_json::json!({
         "id": Uuid::new_v4(),
         "turns": [{
             "User": {
@@ -39,8 +43,7 @@ fn session_with_user_tool_item(mut tool_item: serde_json::Value) -> Session {
                 "status": "Ready"
             }
         }]
-    }))
-    .unwrap()
+    })
 }
 
 fn assistant_turn(status: TurnStatus, items: Vec<Item>) -> Turn {
@@ -764,7 +767,16 @@ fn validate_rejects_invalid_user_owned_tool_items() {
         // them inside a user turn.
         serde_json::json!({ "provider_item_id": "fc_1", "call_id": "user_read_1", "canonical_arguments": {}, "name": "read", "status": "Completed", "input": "{}", "output": "done" }),
     ] {
-        assert!(session_with_user_tool_item(tool_item).validate().is_err());
+        // The placement rule now runs inside `Session`'s parse boundary, so
+        // these shapes never become a `Session` at all.
+        let error = serde_json::from_value::<Session>(session_json_with_user_tool_item(tool_item))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("user-owned tool items must be completed read or skill results"),
+            "{error}"
+        );
     }
 }
 

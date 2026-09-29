@@ -83,8 +83,9 @@ fn skill_projection_references_unchanged_bodies_across_origins_with_current_argu
     assert_eq!(serde_json::to_string(&session).unwrap(), original);
     // A projection with no predecessor must include its first body in full.
     assert!(projected_outputs(vec![session.turns[1].clone()])[0].contains("UNIQUE BODY A"));
-    let replay: Session = serde_json::from_str(&original).unwrap();
-    assert_eq!(prompt_turns_for_pending_call(&replay), projection);
+    // No serde replay here: this fixture deliberately places user-context
+    // tool items in assistant turns to exercise cross-origin dedup, which is
+    // not a legal stored Session and is rejected at `Session`'s parse boundary.
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use crate::agent::types::{Session, SessionKind};
+use crate::agent::types::{Session, SessionKind, SessionValidationError};
 use crate::project::Project;
 use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
@@ -194,13 +194,13 @@ impl SessionStore {
             io::ErrorKind::NotFound => not_found(),
             _ => SessionStoreError::Io(err),
         })?;
-        let record = serde_json::from_str::<SessionRecord>(&contents)?;
+        let record = parse_record(&contents)?;
         if record.id() != session_id {
             return Err(SessionStoreError::Validation(
                 "record id must match requested session id".to_string(),
             ));
         }
-        validate_record(&record)?;
+        check_persistable(&record)?;
         Ok(record)
     }
 
@@ -297,13 +297,13 @@ impl SessionStore {
     ) -> Result<SessionRecord, SessionStoreError> {
         repair_private_file(path)?;
         let contents = fs::read_to_string(path)?;
-        let record = serde_json::from_str::<SessionRecord>(&contents)?;
+        let record = parse_record(&contents)?;
         if record.id() != expected_id {
             return Err(SessionStoreError::Validation(
                 "record id must match scanned session id".to_string(),
             ));
         }
-        validate_record(&record)?;
+        check_persistable(&record)?;
         Ok(record)
     }
 
@@ -395,7 +395,33 @@ pub enum SessionStoreError {
     Validation(String),
 }
 
+/// Parses stored bytes. A `Session` rule violation is rejected inside
+/// `Session`'s own parse boundary; it is re-classified here as `Validation`
+/// (not `Parse`) so callers see the same error class and message as before
+/// the rules moved into deserialization.
+fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
+    serde_json::from_str::<SessionRecord>(contents).map_err(|error| {
+        match SessionValidationError::from_parse_message(&error.to_string()) {
+            Some(reason) => SessionStoreError::Validation(reason.to_string()),
+            None => SessionStoreError::Parse(error),
+        }
+    })
+}
+
+/// Write-side gate: in-memory sessions can be mutated (or built by tests)
+/// after parsing, so the same `Session::validate()` that guards parse runs
+/// again before persisting.
 fn validate_record(record: &SessionRecord) -> Result<(), SessionStoreError> {
+    check_persistable(record)?;
+    record
+        .session
+        .validate()
+        .map_err(|err| SessionStoreError::Validation(err.to_string()))
+}
+
+/// Store policy (not a `Session` rule): a streaming assistant turn with no
+/// tool checkpoint is in-flight text and is never a stored state.
+fn check_persistable(record: &SessionRecord) -> Result<(), SessionStoreError> {
     if record.session.turns().iter().any(|turn| {
         matches!(
             turn,
@@ -408,10 +434,7 @@ fn validate_record(record: &SessionRecord) -> Result<(), SessionStoreError> {
             "stored sessions must not contain streaming assistant turns".to_string(),
         ));
     }
-    record
-        .session
-        .validate()
-        .map_err(|err| SessionStoreError::Validation(err.to_string()))
+    Ok(())
 }
 
 #[cfg(test)]

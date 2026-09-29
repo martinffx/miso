@@ -38,19 +38,63 @@ pub type TurnId = Uuid;
 /// Unique identifier for a durable assistant item.
 pub type ItemId = Uuid;
 
+/// Mirrors `Session`'s persisted shape exactly (same field names, order and
+/// defaults; `settings`/`accumulation` are runtime-only and never on disk).
+/// Deserialize-only: `Session` parses through it once at the storage
+/// boundary, so a `Session` that came from bytes has already passed every
+/// cross-turn rule in `Session::validate()`.
+#[derive(Deserialize)]
+struct RawSession {
+    #[serde(default)]
+    delegation: SessionKind,
+    id: Uuid,
+    #[serde(default)]
+    todos: Vec<super::todo::TodoItem>,
+    turns: Vec<Turn>,
+    #[serde(default)]
+    pending_restorations: Vec<RestoredUserTurn>,
+}
+
+impl TryFrom<RawSession> for Session {
+    type Error = String;
+
+    fn try_from(raw: RawSession) -> Result<Self, Self::Error> {
+        let RawSession {
+            delegation,
+            id,
+            todos,
+            turns,
+            pending_restorations,
+        } = raw;
+        let session = Session {
+            delegation,
+            id,
+            todos,
+            turns,
+            pending_restorations,
+            settings: CallSettings::default(),
+            accumulation: Accumulation::default(),
+        };
+        session
+            .validate()
+            .map_err(|error| format!("{}{error}", SessionValidationError::PARSE_MARKER))?;
+        Ok(session)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawSession")]
 pub struct Session {
-    #[serde(default, skip_serializing_if = "SessionKind::is_root")]
+    #[serde(skip_serializing_if = "SessionKind::is_root")]
     pub(crate) delegation: SessionKind,
     pub(crate) id: Uuid,
-    #[serde(default)]
     pub(crate) todos: Vec<super::todo::TodoItem>,
     pub(crate) turns: Vec<Turn>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) pending_restorations: Vec<RestoredUserTurn>,
-    #[serde(skip, default)]
+    #[serde(skip)]
     pub(crate) settings: CallSettings,
-    #[serde(skip, default)]
+    #[serde(skip)]
     pub(crate) accumulation: Accumulation,
 }
 
@@ -1381,6 +1425,23 @@ fn is_user_context_result(tool: &ToolItem) -> bool {
             Some(crate::tool::ToolResult::Completed { .. })
         )
         && tool.origin.is_user_context()
+}
+
+impl SessionValidationError {
+    /// Prefixes the message serde carries when parsing rejects a `Session`, so
+    /// the session store can keep classifying a rule violation as a
+    /// validation failure rather than malformed JSON (serde erases the type).
+    pub(crate) const PARSE_MARKER: &str = "invalid session: ";
+
+    /// The rule-violation message inside a serde error produced by
+    /// `Session`'s parse boundary, or `None` for any other parse failure.
+    pub(crate) fn from_parse_message(message: &str) -> Option<&str> {
+        let rest = message.split_once(Self::PARSE_MARKER)?.1;
+        Some(
+            rest.rsplit_once(" at line ")
+                .map_or(rest, |(reason, _)| reason),
+        )
+    }
 }
 
 #[derive(Debug, Error)]
