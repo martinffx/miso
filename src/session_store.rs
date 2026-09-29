@@ -408,9 +408,13 @@ fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
     })
 }
 
-/// Write-side gate: in-memory sessions can be mutated (or built by tests)
-/// after parsing, so the same `Session::validate()` that guards parse runs
-/// again before persisting.
+/// Write-side gate: the same `Session::validate()` that guards parse runs
+/// again before persisting. It is not redundant: the cross-turn rules
+/// (at most one Pending user turn, at most one active assistant turn, unique
+/// tool call ids) are not preserved by the transitions themselves —
+/// `Session::create_pending_user_turn` appends a Pending turn
+/// unconditionally, so a second call yields a state `validate()` rejects —
+/// and this is the only place that stops such a session reaching disk.
 fn validate_record(record: &SessionRecord) -> Result<(), SessionStoreError> {
     check_persistable(record)?;
     record
