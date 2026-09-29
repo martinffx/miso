@@ -66,12 +66,12 @@ fn submitting_with_pending_session(submitting_text: &str, pending_text: &str) ->
 }
 
 fn record_for(session: Session, updated_at: DateTime<Utc>) -> SessionRecord {
-    SessionRecord {
-        branch: Some("main".to_string()),
-        created_at: updated_at - Duration::seconds(5),
+    SessionRecord::new(
+        Some("main".to_string()),
+        updated_at - Duration::seconds(5),
         updated_at,
         session,
-    }
+    )
 }
 
 fn delegated(session: Session, parent: Uuid) -> Session {

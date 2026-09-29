@@ -332,12 +332,12 @@ pub(crate) fn session_store(root: &Path) -> SessionStore {
 }
 
 pub(crate) fn stored_record(session: Session, updated_at: chrono::DateTime<Utc>) -> SessionRecord {
-    SessionRecord {
-        branch: Some("main".to_string()),
-        created_at: updated_at - Duration::seconds(5),
+    SessionRecord::new(
+        Some("main".to_string()),
+        updated_at - Duration::seconds(5),
         updated_at,
         session,
-    }
+    )
 }
 
 pub(crate) fn finalized_session(user_text: &str, assistant_text: &str) -> Session {

@@ -255,7 +255,9 @@ fn main() -> std::io::Result<()> {
                         startup_error(std::io::ErrorKind::NotFound, err)
                     }
                     miso::session_store::SessionStoreError::Parse(_)
-                    | miso::session_store::SessionStoreError::Validation(_) => {
+                    | miso::session_store::SessionStoreError::Validation(_)
+                    | miso::session_store::SessionStoreError::UnsupportedFormat { .. }
+                    | miso::session_store::SessionStoreError::OnlyUnsupportedSessions { .. } => {
                         startup_error(std::io::ErrorKind::InvalidData, err)
                     }
                 },

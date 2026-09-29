@@ -8,8 +8,17 @@ use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The on-disk format marker. A record without exactly this marker was written
+/// by an older miso and is not migrated (`SessionStoreError::UnsupportedFormat`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SessionFormat {
+    #[serde(rename = "miso-session-v2")]
+    V2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SessionRecord {
+    pub format: SessionFormat,
     pub branch: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -17,41 +26,33 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
-    /// The record's identity is the session's own id; there is no separately
-    /// stored `id` field to drift out of sync with it. Kept as an on-disk
-    /// JSON key for backward compatibility (existing tooling/scripts may read
-    /// the raw file), but derived here rather than independently settable.
+    pub fn new(
+        branch: Option<String>,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+        session: Session,
+    ) -> Self {
+        Self {
+            format: SessionFormat::V2,
+            branch,
+            created_at,
+            updated_at,
+            session,
+        }
+    }
+
+    /// The record's identity is the session's own id; it is not stored as a
+    /// separate key that could drift out of sync with it.
     pub fn id(&self) -> Uuid {
         self.session.id()
     }
 }
 
-impl serde::Serialize for SessionRecord {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("SessionRecord", 5)?;
-        state.serialize_field("id", &self.id())?;
-        state.serialize_field("branch", &self.branch)?;
-        state.serialize_field("created_at", &self.created_at)?;
-        state.serialize_field("updated_at", &self.updated_at)?;
-        state.serialize_field("session", &self.session)?;
-        state.end()
-    }
-}
-
 /// The input struct for a stored record. `SessionRecord` is not
-/// `Deserialize`: `SessionRecord::try_from(raw)` validates the session and
-/// checks the redundant top-level `id` against it.
+/// `Deserialize`: `SessionRecord::try_from(raw)` validates the session.
 #[derive(serde::Deserialize)]
 struct RawSessionRecord {
-    // `id` is redundant with `session.id`, which is the source of truth.
-    // A missing `id` is accepted (legacy/derived); a present one must agree
-    // with the session's id or the record is rejected.
-    #[serde(default)]
-    id: Option<Uuid>,
+    format: SessionFormat,
     branch: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -78,18 +79,21 @@ impl TryFrom<RawSessionRecord> for SessionRecord {
     fn try_from(raw: RawSessionRecord) -> Result<Self, Self::Error> {
         let session = Session::try_from(raw.session)
             .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
-        if raw.id.is_some_and(|id| id != session.id()) {
-            return Err(SessionStoreError::Parse(
-                <SerdeError as serde::de::Error>::custom("record id must match session id"),
-            ));
-        }
         Ok(SessionRecord {
+            format: raw.format,
             branch: raw.branch,
             created_at: raw.created_at,
             updated_at: raw.updated_at,
             session,
         })
     }
+}
+
+#[derive(Default)]
+struct DirectoryScan {
+    records: Vec<SessionRecord>,
+    /// Files skipped because an older miso wrote them.
+    unsupported: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -227,22 +231,36 @@ impl SessionStore {
         Ok(record)
     }
 
+    /// The most recently updated readable root. Files from an older miso are
+    /// skipped; if they are all there is, that is an error rather than "no
+    /// sessions", so the user learns why `--continue` found nothing.
     pub fn latest(&self) -> Result<Option<SessionRecord>, SessionStoreError> {
-        Ok(self
-            .roots()?
+        let scan = self.scan_roots()?;
+        if scan.records.is_empty() && scan.unsupported > 0 {
+            return Err(SessionStoreError::OnlyUnsupportedSessions {
+                count: scan.unsupported,
+            });
+        }
+        Ok(scan
+            .records
             .into_iter()
             .max_by_key(|record| record.updated_at))
     }
 
     /// Ordinary Sessions eligible for root activation. A corrupt record here fails
-    /// the call, matching the existing behavior `latest()` relies on. Children live
-    /// in their own root's subdirectory (see `child_session_path`), so this scan
-    /// never encounters them, corrupt or otherwise.
+    /// the call, matching the existing behavior `latest()` relies on; a record
+    /// from an older miso is skipped with a warning. Children live in their own
+    /// root's subdirectory (see `child_session_path`), so this scan never
+    /// encounters them, corrupt or otherwise.
     pub fn roots(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
-        Ok(Self::scan_directory(&self.project_dir(), false)?
-            .into_iter()
-            .filter(|record| matches!(record.session.kind(), SessionKind::Root))
-            .collect())
+        Ok(self.scan_roots()?.records)
+    }
+
+    fn scan_roots(&self) -> Result<DirectoryScan, SessionStoreError> {
+        let mut scan = Self::scan_directory(&self.project_dir(), false)?;
+        scan.records
+            .retain(|record| matches!(record.session.kind(), SessionKind::Root));
+        Ok(scan)
     }
 
     /// Child transcripts for inspection, without recovery or execution. Reads
@@ -259,6 +277,7 @@ impl SessionStore {
             .join(delegating_session_id.to_string())
             .join("children");
         Ok(Self::scan_directory(&dir, true)?
+            .records
             .into_iter()
             .filter(|record| match record.session.kind() {
                 SessionKind::Delegated(metadata) => {
@@ -272,15 +291,17 @@ impl SessionStore {
     fn scan_directory(
         dir: &std::path::Path,
         skip_invalid: bool,
-    ) -> Result<Vec<SessionRecord>, SessionStoreError> {
+    ) -> Result<DirectoryScan, SessionStoreError> {
         match fs::symlink_metadata(dir) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(DirectoryScan::default());
+            }
             Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
         repair_private_directory(dir)?;
 
-        let mut records = Vec::new();
+        let mut scan = DirectoryScan::default();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let file_type = entry.file_type()?;
@@ -299,7 +320,17 @@ impl SessionStore {
                 continue;
             };
             match Self::load_record(&entry.path(), expected_id) {
-                Ok(record) => records.push(record),
+                Ok(record) => scan.records.push(record),
+                Err(error @ SessionStoreError::UnsupportedFormat { .. }) => {
+                    // Not corruption: a file written by an older miso. Skipped
+                    // even in strict mode so it cannot block newer sessions.
+                    tracing::warn!(
+                        path = %entry.path().display(),
+                        error = %error,
+                        "skipping session record from an older miso"
+                    );
+                    scan.unsupported += 1;
+                }
                 Err(error) if skip_invalid => {
                     tracing::warn!(
                         path = %entry.path().display(),
@@ -311,7 +342,7 @@ impl SessionStore {
             }
         }
 
-        Ok(records)
+        Ok(scan)
     }
 
     fn load_record(
@@ -416,12 +447,31 @@ pub enum SessionStoreError {
     },
     #[error("invalid session record: {0}")]
     Validation(String),
+    #[error(
+        "session record format {found:?} is not supported; it was written by an older miso and is not migrated"
+    )]
+    UnsupportedFormat { found: Option<String> },
+    #[error("{count} session(s) from an older miso are not supported")]
+    OnlyUnsupportedSessions { count: usize },
+}
+
+/// Reads only the format marker, so an old file is reported as unsupported
+/// instead of failing deep inside `session` (serde reports missing fields last).
+#[derive(serde::Deserialize)]
+struct FormatProbe {
+    format: Option<String>,
 }
 
 /// Parses stored bytes: JSON into the input structs, then the validating
 /// conversion. A rule violation is a `Validation` error carrying the rule's
 /// message; malformed JSON is a `Parse` error.
 fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
+    let probe = serde_json::from_str::<FormatProbe>(contents)?;
+    if probe.format.as_deref() != Some("miso-session-v2") {
+        return Err(SessionStoreError::UnsupportedFormat {
+            found: probe.format,
+        });
+    }
     SessionRecord::try_from(serde_json::from_str::<RawSessionRecord>(contents)?)
 }
 

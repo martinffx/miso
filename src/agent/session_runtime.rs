@@ -91,12 +91,12 @@ impl SessionRuntime {
             created_at: now,
             branch: self.store.project_branch().map(str::to_string),
         });
-        self.store.write(&SessionRecord {
-            branch: active_record.branch.clone(),
-            created_at: active_record.created_at,
-            updated_at: now,
-            session: session.durable_snapshot(),
-        })?;
+        self.store.write(&SessionRecord::new(
+            active_record.branch.clone(),
+            active_record.created_at,
+            now,
+            session.durable_snapshot(),
+        ))?;
         Ok(())
     }
 

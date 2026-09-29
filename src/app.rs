@@ -277,7 +277,10 @@ fn map_session_store_error(err: SessionStoreError) -> io::Error {
     match err {
         SessionStoreError::Io(err) => err,
         SessionStoreError::NotFound { .. } => io::Error::new(io::ErrorKind::NotFound, err),
-        SessionStoreError::Parse(_) | SessionStoreError::Validation(_) => {
+        SessionStoreError::Parse(_)
+        | SessionStoreError::Validation(_)
+        | SessionStoreError::UnsupportedFormat { .. }
+        | SessionStoreError::OnlyUnsupportedSessions { .. } => {
             io::Error::new(io::ErrorKind::InvalidData, err)
         }
     }

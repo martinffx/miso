@@ -16,12 +16,12 @@ fn session_record(updated_at: DateTime<Utc>) -> SessionRecord {
     session.append_response_text("world");
     session.finalize_assistant_turn().unwrap();
 
-    SessionRecord {
-        branch: Some("feat/session-storage".to_string()),
+    SessionRecord::new(
+        Some("feat/session-storage".to_string()),
         created_at,
         updated_at,
         session,
-    }
+    )
 }
 
 fn project() -> Project {
@@ -224,28 +224,13 @@ fn session_record_json_round_trips_with_metadata_and_session_content() {
 }
 
 #[test]
-fn session_record_top_level_id_must_match_session_id_when_present() {
+fn record_carries_the_format_marker_and_no_redundant_id() {
     let record = session_record(Utc::now());
-    let mut value = serde_json::to_value(&record).unwrap();
+    let value = serde_json::to_value(&record).unwrap();
 
-    // Matching id (as serialized) loads.
-    let loaded: SessionRecord = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(loaded, record);
-
-    // Missing id (legacy) loads.
-    value.as_object_mut().unwrap().remove("id");
-    let loaded: SessionRecord = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(loaded, record);
-
-    // Mismatching id is rejected.
-    value["id"] = serde_json::json!(Uuid::new_v4().to_string());
-    let error = serde_json::from_value::<SessionRecord>(value).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("record id must match session id"),
-        "unexpected error: {error}"
-    );
+    assert_eq!(value["format"], "miso-session-v2");
+    assert!(value.get("id").is_none());
+    assert_eq!(value["session"]["id"], record.id().to_string());
 }
 
 #[test]
@@ -253,7 +238,7 @@ fn session_record_deserializes_legacy_user_turns_without_tool_items() {
     let now = Utc::now();
     let session_id = Uuid::new_v4();
     let record: SessionRecord = serde_json::from_value(serde_json::json!({
-        "id": session_id,
+        "format": "miso-session-v2",
         "branch": null,
         "created_at": now,
         "updated_at": now,
@@ -639,12 +624,12 @@ fn read_rejects_streaming_assistant_turns_in_stored_records() {
     let _ = session.select_ready_user_turns();
     session.start_assistant_turn().unwrap();
     session.append_response_text("partial");
-    let record = SessionRecord {
-        branch: Some("feat/session-storage".to_string()),
-        created_at: Utc::now() - Duration::seconds(5),
-        updated_at: Utc::now(),
+    let record = SessionRecord::new(
+        Some("feat/session-storage".to_string()),
+        Utc::now() - Duration::seconds(5),
+        Utc::now(),
         session,
-    };
+    );
     let path = store.session_path(record.id());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_string_pretty(&record).unwrap()).unwrap();
@@ -663,12 +648,7 @@ fn write_accepts_streaming_assistant_turn_with_a_tool_checkpoint() {
     session
         .append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"README.md\"}")
         .unwrap();
-    let record = SessionRecord {
-        branch: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-        session,
-    };
+    let record = SessionRecord::new(None, Utc::now(), Utc::now(), session);
 
     store.write(&record).unwrap();
     assert_eq!(store.read(record.id()).unwrap(), record);
@@ -726,12 +706,7 @@ fn children_skips_unreadable_siblings_and_keeps_valid_records() {
     let parent = Uuid::new_v4();
     let now = Utc::now();
     let session = delegated_session(parent);
-    let child = SessionRecord {
-        branch: None,
-        created_at: now,
-        updated_at: now,
-        session,
-    };
+    let child = SessionRecord::new(None, now, now, session);
     store.write(&child).unwrap();
 
     // A corrupt file inside this parent's own children/ directory (a true
@@ -764,21 +739,11 @@ fn children_are_isolated_per_root_and_unaffected_by_other_roots_children() {
     let now = Utc::now();
 
     let session_a = delegated_session(root_a);
-    let child_a = SessionRecord {
-        branch: None,
-        created_at: now,
-        updated_at: now,
-        session: session_a,
-    };
+    let child_a = SessionRecord::new(None, now, now, session_a);
     store.write(&child_a).unwrap();
 
     let session_b = delegated_session(root_b);
-    let child_b = SessionRecord {
-        branch: None,
-        created_at: now,
-        updated_at: now,
-        session: session_b,
-    };
+    let child_b = SessionRecord::new(None, now, now, session_b);
     store.write(&child_b).unwrap();
 
     // Each root only ever sees its own children.
@@ -804,12 +769,12 @@ fn record_with_two_pending_user_turns() -> SessionRecord {
             UserTurnStatus::Pending,
         ))
     };
-    SessionRecord {
-        branch: None,
-        created_at: now,
-        updated_at: now,
-        session: Session::with_turns_for_test(vec![pending(), pending()]),
-    }
+    SessionRecord::new(
+        None,
+        now,
+        now,
+        Session::with_turns_for_test(vec![pending(), pending()]),
+    )
 }
 
 #[test]
@@ -841,4 +806,116 @@ fn session_deserialization_rejects_rule_violations_at_the_parse_boundary() {
             .contains("session contains multiple pending user turns"),
         "{err}"
     );
+}
+
+const OLD_FORMAT_SESSION: &str = include_str!("fixtures/old_format_session.json");
+
+/// Writes the pre-marker fixture under a fresh id, as an old miso would have
+/// left it in the project directory, and returns that id.
+fn write_old_format_root(store: &SessionStore) -> Uuid {
+    let id = Uuid::new_v4();
+    let mut value: serde_json::Value = serde_json::from_str(OLD_FORMAT_SESSION).unwrap();
+    value["id"] = serde_json::json!(id);
+    value["session"]["id"] = serde_json::json!(id);
+    let path = store.session_path(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    id
+}
+
+#[test]
+fn read_reports_an_old_format_session_as_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let id = write_old_format_root(&store);
+
+    let err = store.read(id).unwrap_err();
+
+    assert!(
+        matches!(&err, SessionStoreError::UnsupportedFormat { found: None }),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "session record format None is not supported; it was written by an older miso and is not migrated"
+    );
+}
+
+#[test]
+fn read_reports_a_foreign_format_marker_as_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let record = session_record(Utc::now());
+    let mut value = serde_json::to_value(&record).unwrap();
+    value["format"] = serde_json::json!("miso-session-v1");
+    let path = store.session_path(record.id());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+    let err = store.read(record.id()).unwrap_err();
+
+    assert!(
+        matches!(&err, SessionStoreError::UnsupportedFormat { found: Some(found) } if found == "miso-session-v1"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn latest_skips_old_format_roots_and_returns_the_current_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    write_old_format_root(&store);
+    let current = session_record(Utc::now() - Duration::hours(1));
+    store.write(&current).unwrap();
+
+    assert_eq!(store.latest().unwrap(), Some(current.clone()));
+    assert_eq!(store.roots().unwrap(), vec![current]);
+}
+
+#[test]
+fn latest_with_only_old_format_roots_reports_how_many_are_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    write_old_format_root(&store);
+    write_old_format_root(&store);
+
+    let err = store.latest().unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "2 session(s) from an older miso are not supported"
+    );
+}
+
+#[test]
+fn latest_still_fails_strictly_on_a_corrupt_file_next_to_an_old_format_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    write_old_format_root(&store);
+    store.write(&session_record(Utc::now())).unwrap();
+    std::fs::write(store.session_path(Uuid::new_v4()), "{not-json").unwrap();
+
+    let err = store.latest().unwrap_err();
+
+    assert!(matches!(err, SessionStoreError::Parse(_)), "{err:?}");
+}
+
+#[test]
+fn children_skip_old_format_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), project());
+    let parent = Uuid::new_v4();
+    let now = Utc::now();
+    let child = SessionRecord::new(None, now, now, delegated_session(parent));
+    store.write(&child).unwrap();
+    let old_id = Uuid::new_v4();
+    let mut value: serde_json::Value = serde_json::from_str(OLD_FORMAT_SESSION).unwrap();
+    value["session"]["id"] = serde_json::json!(old_id);
+    std::fs::write(
+        store.child_session_path(parent, old_id),
+        serde_json::to_string(&value).unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(store.children(parent).unwrap(), vec![child]);
 }
