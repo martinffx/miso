@@ -1,0 +1,466 @@
+{
+  "id": "00000000-0000-0000-0000-00000000000a",
+  "branch": "refactor/type-driven-simplification",
+  "created_at": "2023-11-14T22:13:20Z",
+  "updated_at": "2023-11-14T22:13:33Z",
+  "session": {
+    "id": "00000000-0000-0000-0000-00000000000a",
+    "todos": [
+      {
+        "content": "Investigate the flaky sort test",
+        "status": "in_progress"
+      },
+      {
+        "content": "Add golden fixture tests",
+        "status": "done"
+      }
+    ],
+    "turns": [
+      {
+        "User": {
+          "id": "00000000-0000-0000-0000-00000000000b",
+          "started_at": "2023-11-14T22:13:20Z",
+          "ended_at": "2023-11-14T22:13:22Z",
+          "items": [
+            {
+              "text": "Investigate the flaky sort test"
+            },
+            {
+              "text": "/review @src/ui/realm/model.rs",
+              "skill_request": {
+                "name": "review",
+                "arguments": "@src/ui/realm/model.rs"
+              }
+            }
+          ],
+          "tool_items": [
+            {
+              "format": "miso-tool-v1",
+              "canonical_arguments": null,
+              "approval": null,
+              "id": "00000000-0000-0000-0000-00000000000c",
+              "provider_item_id": null,
+              "call_id": "call_read_user",
+              "name": "read",
+              "status": "Completed",
+              "input": "{\"path\":\"src/ui/realm/model.rs\"}",
+              "output": {
+                "status": "completed",
+                "output": {
+                  "text": "file contents"
+                },
+                "code": null,
+                "message": null
+              },
+              "source_sha256": "deadbeef"
+            },
+            {
+              "format": "miso-tool-v1",
+              "canonical_arguments": null,
+              "approval": null,
+              "id": "00000000-0000-0000-0000-00000000000d",
+              "provider_item_id": null,
+              "call_id": "call_skill_user",
+              "name": "skill",
+              "status": "Completed",
+              "input": "{\"name\":\"review\"}",
+              "output": {
+                "status": "completed",
+                "output": {
+                  "text": "Stored instructions"
+                },
+                "code": null,
+                "message": null
+              }
+            }
+          ],
+          "status": "Done"
+        }
+      },
+      {
+        "Assistant": {
+          "id": "00000000-0000-0000-0000-000000000014",
+          "started_at": "2023-11-14T22:13:23Z",
+          "ended_at": null,
+          "items": [
+            {
+              "Response": {
+                "id": "00000000-0000-0000-0000-000000000015",
+                "text": "Let me check the test first."
+              }
+            },
+            {
+              "Reasoning": {
+                "id": "00000000-0000-0000-0000-000000000016",
+                "provider_id": "reason_1",
+                "summary": "Considering the sort comparator",
+                "content": [
+                  "The comparator ignores launch order under a tie"
+                ],
+                "encrypted_content": "enc-blob",
+                "status": "Completed",
+                "started_at": {
+                  "secs_since_epoch": 1700000003,
+                  "nanos_since_epoch": 0
+                },
+                "ended_at": {
+                  "secs_since_epoch": 1700000004,
+                  "nanos_since_epoch": 0
+                }
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "command": "cargo test agents_sort"
+                },
+                "approval": {
+                  "title": "Run shell command",
+                  "details": {
+                    "command": "cargo test agents_sort"
+                  }
+                },
+                "id": "00000000-0000-0000-0000-000000000017",
+                "provider_item_id": "fc_shell_running",
+                "call_id": "call_shell_running",
+                "name": "shell",
+                "status": "Running",
+                "input": "{\"command\":\"cargo test agents_sort\"}",
+                "output": null
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": null,
+                "approval": null,
+                "id": "00000000-0000-0000-0000-000000000018",
+                "provider_item_id": "fc_shell_pending",
+                "call_id": "call_shell_pending",
+                "name": "shell",
+                "status": "Pending",
+                "input": "{\"command\":\"cargo test agents_sort_again\"}",
+                "output": null
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "command": "rm -rf target"
+                },
+                "approval": {
+                  "title": "Run shell command",
+                  "details": {
+                    "command": "rm -rf target"
+                  }
+                },
+                "id": "00000000-0000-0000-0000-000000000019",
+                "provider_item_id": "fc_shell_awaiting_approval",
+                "call_id": "call_shell_awaiting_approval",
+                "name": "shell",
+                "status": "AwaitingApproval",
+                "input": "{\"command\":\"rm -rf target\"}",
+                "output": null
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "command": "cargo clean"
+                },
+                "approval": {
+                  "title": "Run shell command",
+                  "details": {
+                    "command": "cargo clean"
+                  }
+                },
+                "id": "00000000-0000-0000-0000-00000000001a",
+                "provider_item_id": "fc_shell_approved",
+                "call_id": "call_shell_approved",
+                "name": "shell",
+                "status": "Approved",
+                "input": "{\"command\":\"cargo clean\"}",
+                "output": null
+              }
+            }
+          ],
+          "status": "Streaming"
+        }
+      },
+      {
+        "Assistant": {
+          "id": "00000000-0000-0000-0000-00000000001e",
+          "started_at": "2023-11-14T22:13:25Z",
+          "ended_at": "2023-11-14T22:13:29Z",
+          "items": [
+            {
+              "Response": {
+                "id": "00000000-0000-0000-0000-00000000001f",
+                "text": "Fixed the comparator and updated the docs."
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "command": "pwd"
+                },
+                "approval": {
+                  "title": "Run shell command",
+                  "details": {
+                    "command": "pwd"
+                  }
+                },
+                "id": "00000000-0000-0000-0000-000000000020",
+                "provider_item_id": "fc_shell_done",
+                "call_id": "call_shell_done",
+                "name": "shell",
+                "status": "Completed",
+                "input": "{\"command\":\"pwd\"}",
+                "output": {
+                  "status": "completed",
+                  "output": {
+                    "text": "/workspace"
+                  },
+                  "code": null,
+                  "message": null
+                }
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "path": "src/lib.rs"
+                },
+                "approval": null,
+                "id": "00000000-0000-0000-0000-000000000021",
+                "provider_item_id": "fc_read_done",
+                "call_id": "call_read_done",
+                "name": "read",
+                "status": "Completed",
+                "input": "{\"path\":\"src/lib.rs\"}",
+                "output": {
+                  "status": "completed",
+                  "output": {
+                    "text": "pub mod agent;"
+                  },
+                  "code": null,
+                  "message": null
+                },
+                "source_sha256": "cafef00d"
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "content": "pub mod agent;\npub mod tool;\n",
+                  "path": "src/lib.rs"
+                },
+                "approval": null,
+                "id": "00000000-0000-0000-0000-000000000022",
+                "provider_item_id": "fc_write_done",
+                "call_id": "call_write_done",
+                "name": "write",
+                "status": "Completed",
+                "input": "{\"path\":\"src/lib.rs\"}",
+                "output": {
+                  "status": "completed",
+                  "output": {
+                    "text": "wrote 2 lines"
+                  },
+                  "code": null,
+                  "message": null
+                }
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "new_string": "agent2",
+                  "old_string": "agent",
+                  "path": "src/lib.rs"
+                },
+                "approval": null,
+                "id": "00000000-0000-0000-0000-000000000023",
+                "provider_item_id": "fc_edit_done",
+                "call_id": "call_edit_done",
+                "name": "edit",
+                "status": "Completed",
+                "input": "{\"path\":\"src/lib.rs\"}",
+                "output": {
+                  "status": "completed",
+                  "output": {
+                    "text": "applied edit"
+                  },
+                  "code": null,
+                  "message": null
+                }
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "name": "review"
+                },
+                "approval": null,
+                "id": "00000000-0000-0000-0000-000000000024",
+                "provider_item_id": "fc_skill_done",
+                "call_id": "call_skill_done",
+                "name": "skill",
+                "status": "Completed",
+                "input": "{\"name\":\"review\"}",
+                "output": {
+                  "status": "completed",
+                  "output": {
+                    "text": "Stored instructions"
+                  },
+                  "code": null,
+                  "message": null
+                }
+              }
+            }
+          ],
+          "status": "Finalized"
+        }
+      },
+      {
+        "Assistant": {
+          "id": "00000000-0000-0000-0000-000000000028",
+          "started_at": "2023-11-14T22:13:30Z",
+          "ended_at": "2023-11-14T22:13:32Z",
+          "items": [
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": null,
+                "approval": null,
+                "id": "00000000-0000-0000-0000-000000000029",
+                "provider_item_id": "fc_shell_failed",
+                "call_id": "call_shell_failed",
+                "name": "shell",
+                "status": "Failed",
+                "input": "{\"command\":\"false\"}",
+                "output": {
+                  "status": "failed",
+                  "output": null,
+                  "code": "test_failure",
+                  "message": "exit status 1"
+                }
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "command": "rm -rf /"
+                },
+                "approval": {
+                  "title": "Run shell command",
+                  "details": {
+                    "command": "rm -rf /"
+                  }
+                },
+                "id": "00000000-0000-0000-0000-00000000002a",
+                "provider_item_id": "fc_shell_denied",
+                "call_id": "call_shell_denied",
+                "name": "shell",
+                "status": "Denied",
+                "input": "{\"command\":\"rm -rf /\"}",
+                "output": {
+                  "status": "denied",
+                  "output": null,
+                  "code": null,
+                  "message": "not authorized"
+                }
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": {
+                  "command": "sleep 100"
+                },
+                "approval": {
+                  "title": "Run shell command",
+                  "details": {
+                    "command": "sleep 100"
+                  }
+                },
+                "id": "00000000-0000-0000-0000-00000000002b",
+                "provider_item_id": "fc_shell_interrupted",
+                "call_id": "call_shell_interrupted",
+                "name": "shell",
+                "status": "Interrupted",
+                "input": "{\"command\":\"sleep 100\"}",
+                "output": {
+                  "status": "interrupted",
+                  "output": {
+                    "text": "partial output"
+                  },
+                  "code": null,
+                  "message": null
+                }
+              }
+            },
+            {
+              "Tool": {
+                "format": "miso-tool-v1",
+                "canonical_arguments": null,
+                "approval": null,
+                "id": "00000000-0000-0000-0000-00000000002c",
+                "provider_item_id": null,
+                "call_id": null,
+                "name": "shell",
+                "status": "Cancelled",
+                "input": "{\"command\":\"echo hi\"}",
+                "output": {
+                  "status": "cancelled",
+                  "output": {
+                    "text": "cancelled before start"
+                  },
+                  "code": null,
+                  "message": null
+                }
+              }
+            }
+          ],
+          "status": "Interrupted"
+        }
+      },
+      {
+        "DelegatedResult": {
+          "id": "00000000-0000-0000-0000-000000000032",
+          "delivered_at": "2023-11-14T22:13:33Z",
+          "attribution": {
+            "child_session_id": "00000000-0000-0000-0000-0000000003e7",
+            "definition": "reviewer",
+            "color": "blue",
+            "label": "Code Review",
+            "outcome": {
+              "Failed": {
+                "error": "compile error",
+                "incomplete_response": "Got partway through the review"
+              }
+            },
+            "delivery": "Accepted"
+          }
+        }
+      }
+    ],
+    "pending_restorations": [
+      {
+        "turn_id": "00000000-0000-0000-0000-00000000003c",
+        "items": [
+          "a draft that needs redoing"
+        ]
+      }
+    ]
+  }
+}

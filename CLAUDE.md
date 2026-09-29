@@ -77,4 +77,6 @@ _Add a brief overview of your project architecture_
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- Domain state is modeled so invalid combinations can't be constructed: parse untrusted/external input into a valid type once at the boundary, replace correlated `Option`/`bool` fields with enums that encode the real states, and let the type system carry the rule instead of a runtime guard. See [ADR-0003](docs/adr/0003-type-driven-simplification-and-file-size.md).
+- Tests are written at component boundaries (public inputs/outputs, external dependencies faked) rather than asserting on private fields or `#[cfg(test)]`-only counters. See ADR-0003.
+- File size follows from clear types, not the other way around: a soft guideline of ~800 production lines per file (tests excluded) is a prompt to look for an unencoded state machine, not a rule to satisfy by splitting arbitrarily.

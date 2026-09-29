@@ -115,28 +115,51 @@ impl ShellResult {
     }
 }
 
-pub fn parse_shell_input(arguments: &str) -> Result<ShellInput, ShellResult> {
+/// The only failure mode of `parse_shell_input[_with_limits]`: malformed or
+/// out-of-range arguments. Earlier this borrowed the whole four-variant
+/// `ShellResult` as its error type, even though a parser can only ever
+/// produce `ShellResult::Error`; every caller either discarded the error or
+/// had to `unreachable!()` the other three variants. `code` is always
+/// `ShellErrorCode::InvalidArguments` today, but is kept as a field (rather
+/// than hardcoded at each call site) so a future argument-parsing failure
+/// mode has somewhere to report a different code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellParseError {
+    pub code: ShellErrorCode,
+    pub message: String,
+}
+
+impl ShellParseError {
+    fn new(code: ShellErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+pub fn parse_shell_input(arguments: &str) -> Result<ShellInput, ShellParseError> {
     parse_shell_input_with_limits(arguments, &ToolLimits::default())
 }
 
 pub fn parse_shell_input_with_limits(
     arguments: &str,
     limits: &ToolLimits,
-) -> Result<ShellInput, ShellResult> {
+) -> Result<ShellInput, ShellParseError> {
     let raw: RawShellInput = serde_json::from_str(arguments).map_err(|_| {
-        ShellResult::error(
+        ShellParseError::new(
             ShellErrorCode::InvalidArguments,
             "arguments must be a JSON object",
         )
     })?;
     let command = normalize_command(&raw.command.ok_or_else(|| {
-        ShellResult::error(
+        ShellParseError::new(
             ShellErrorCode::InvalidArguments,
             "missing required field: command",
         )
     })?);
-    if command.len() > limits.shell_command_bytes {
-        return Err(ShellResult::error(
+    if command.len() > limits.shell_command_bytes.get() {
+        return Err(ShellParseError::new(
             ShellErrorCode::InvalidArguments,
             format!(
                 "command must be at most {} bytes",
@@ -147,9 +170,9 @@ pub fn parse_shell_input_with_limits(
 
     let timeout_ms = raw
         .timeout_ms
-        .unwrap_or(limits.shell_default_timeout_ms as u64);
-    if !(1..=limits.shell_max_timeout_ms as u64).contains(&timeout_ms) {
-        return Err(ShellResult::error(
+        .unwrap_or(limits.shell_default_timeout_ms.get() as u64);
+    if !(1..=limits.shell_max_timeout_ms.get() as u64).contains(&timeout_ms) {
+        return Err(ShellParseError::new(
             ShellErrorCode::InvalidArguments,
             format!(
                 "timeout_ms must be between 1 and {}",

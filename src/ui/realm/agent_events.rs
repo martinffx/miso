@@ -98,10 +98,14 @@ mod tests {
     fn coalesces_ready_session_snapshots_to_latest() {
         let (tx, rx) = mpsc::channel(4);
         let mut first = Session::default();
-        first.create_pending_user_turn(UserMessage::new("first"));
+        first
+            .create_pending_user_turn(UserMessage::new("first"))
+            .unwrap();
         let mut second = first.clone();
-        second.turns.clear();
-        second.create_pending_user_turn(UserMessage::new("second"));
+        second.turns_mut_for_test().clear();
+        second
+            .create_pending_user_turn(UserMessage::new("second"))
+            .unwrap();
         tx.try_send(AgentEvent::SessionSnapshot(first)).unwrap();
         tx.try_send(AgentEvent::SessionSnapshot(second)).unwrap();
         let mut source = AgentEventSource::new(rx);
@@ -112,7 +116,7 @@ mod tests {
         let AgentEvent::SessionSnapshot(session) = &drain.events[0] else {
             panic!("expected latest session snapshot");
         };
-        let Some(crate::agent::types::Turn::User(user)) = session.turns.first() else {
+        let Some(crate::agent::types::Turn::User(user)) = session.turns().first() else {
             panic!("expected user turn");
         };
         assert_eq!(user.text(), "second");
@@ -173,7 +177,8 @@ mod tests {
             tool_item_id: uuid::Uuid::new_v4(),
             ..id
         };
-        let request = serde_json::from_value(serde_json::json!({"questions":[{"id":"a", "question":"Which?", "options":[{"label":"One"}]}]})).unwrap();
+        let request: crate::agent::question::QuestionRequest = serde_json::from_value(serde_json::json!({"questions":[{"id":"a", "question":"Which?", "options":[{"label":"One"}]}]})).unwrap();
+        let request = request.validated().unwrap();
         let expected = vec![
             AgentEvent::SessionSnapshot(session.clone()),
             AgentEvent::Question(QuestionEvent::Completed { id }),

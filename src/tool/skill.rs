@@ -42,7 +42,7 @@ impl SkillTool {
                 }, "required":["name"]}),
             },
             catalog,
-            source_bytes: limits.skill_source_bytes,
+            source_bytes: limits.skill_source_bytes.get(),
         }
     }
 }
@@ -113,6 +113,7 @@ mod tests {
     use super::*;
     use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolResult, ToolStatus};
     use std::fs;
+    use std::num::NonZeroUsize;
     use tempfile::tempdir;
 
     fn setup(
@@ -178,9 +179,9 @@ mod tests {
                     )
                     .await;
                     let allowed = if user { user_allowed } else { !model_disabled };
-                    assert_eq!(result.status == ToolStatus::Completed, allowed);
+                    assert_eq!(result.status() == ToolStatus::Completed, allowed);
                     if allowed {
-                        let output = result.output.unwrap();
+                        let output = result.output().unwrap().clone();
                         assert_eq!(output.text, "Original body\n");
                         assert_eq!(
                             output.data.as_ref().unwrap()["arguments"],
@@ -191,7 +192,7 @@ mod tests {
                             Some(format!("{:x}", Sha256::digest(b"Original body\n")))
                         );
                     } else {
-                        assert_eq!(result.code.as_deref(), Some("skill_invocation_disabled"));
+                        assert_eq!(result.code(), Some("skill_invocation_disabled"));
                     }
                 }
             }
@@ -244,7 +245,7 @@ mod tests {
                 &ToolLimits::default(),
             );
             let result = run(tool, args, false).await;
-            assert_eq!(result.status, ToolStatus::Failed);
+            assert_eq!(result.status(), ToolStatus::Failed);
         }
         let root = tempdir().unwrap();
         let (_, file) = setup(root.path(), "", &ToolLimits::default());
@@ -261,7 +262,7 @@ mod tests {
             true,
         )
         .await;
-        assert_eq!(result.code.as_deref(), Some("invalid_skill"));
+        assert_eq!(result.code(), Some("invalid_skill"));
     }
 
     #[tokio::test]
@@ -274,7 +275,7 @@ mod tests {
         ] {
             let root = tempdir().unwrap();
             let limits = ToolLimits {
-                skill_source_bytes: 512,
+                skill_source_bytes: NonZeroUsize::new(512).unwrap(),
                 ..Default::default()
             };
             let (tool, file) = setup(root.path(), "", &limits);
@@ -284,7 +285,7 @@ mod tests {
                 fs::remove_file(file).unwrap();
             }
             let result = run(tool, json!({"name":"review"}), false).await;
-            assert_eq!(result.code.as_deref(), Some(code));
+            assert_eq!(result.code(), Some(code));
         }
     }
 

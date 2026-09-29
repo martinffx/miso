@@ -40,7 +40,7 @@ impl WriteTool {
     pub fn with_limits(root: impl AsRef<Path>, limits: &ToolLimits) -> Result<Self, ToolError> {
         Ok(Self {
             definition: write_definition(limits),
-            content_bytes: limits.write_content_bytes,
+            content_bytes: limits.write_content_bytes.get(),
             resolver: WorkspaceResolver::new(root)?,
         })
     }

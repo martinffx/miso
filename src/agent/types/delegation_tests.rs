@@ -1,0 +1,274 @@
+use super::*;
+
+fn child(parent: &Session, outcome: RunOutcome) -> Session {
+    child_with(parent, None, Some(outcome))
+}
+
+fn child_with(parent: &Session, color: Option<AgentColor>, outcome: Option<RunOutcome>) -> Session {
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            parent.id(),
+            "spawn-1".into(),
+            "general".into(),
+            color,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect the code".into(),
+            },
+            "Inspection".into(),
+        )
+        .with_outcome(outcome),
+    )
+}
+
+#[test]
+fn identity_color_survives_import_and_legacy_records_default_to_automatic() {
+    let mut parent = Session::new();
+    let child = child_with(
+        &parent,
+        Some(AgentColor::Purple),
+        Some(RunOutcome::Completed {
+            response: "Full answer\nwith all details".into(),
+        }),
+    );
+    let encoded = serde_json::to_value(&child).unwrap();
+    assert_eq!(encoded["kind"]["Delegated"]["color"], "purple");
+    let restored = Session::from_value_for_test(encoded).unwrap();
+    assert!(parent.import_child_result(&restored));
+    let encoded = serde_json::to_value(&parent).unwrap();
+    let restored = Session::from_value_for_test(encoded).unwrap();
+    let Turn::DelegatedResult(turn) = &restored.turns[0] else {
+        panic!()
+    };
+    assert_eq!(turn.attribution().color, Some(AgentColor::Purple));
+    assert_eq!(
+        turn.attribution().outcome.response(),
+        "Full answer\nwith all details"
+    );
+
+    let mut delegation = serde_json::to_value(child.delegation().unwrap()).unwrap();
+    delegation.as_object_mut().unwrap().remove("color");
+    let legacy: DelegationMetadata = serde_json::from_value(delegation).unwrap();
+    assert_eq!(legacy.color, None);
+    let mut attribution = serde_json::to_value(turn.attribution()).unwrap();
+    attribution.as_object_mut().unwrap().remove("color");
+    let legacy: ResultAttribution = serde_json::from_value(attribution).unwrap();
+    assert_eq!(legacy.color, None);
+    assert!(serde_json::to_value(legacy).unwrap().get("color").is_none());
+}
+
+#[test]
+fn child_delivery_selects_only_pending_and_accepts_only_selected() {
+    let mut parent = Session::new();
+    let first = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "first".into(),
+        },
+    );
+    parent.import_child_result(&first);
+    assert!(parent.has_pending_child_results());
+    parent.select_child_results(true);
+    let second = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "second".into(),
+        },
+    );
+    parent.import_child_result(&second);
+    assert!(parent.accept_child_results());
+    let deliveries: Vec<_> = parent
+        .turns()
+        .iter()
+        .filter_map(|t| match t {
+            Turn::DelegatedResult(t) => Some(t.attribution().delivery),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deliveries,
+        [ResultDeliveryState::Accepted, ResultDeliveryState::Pending]
+    );
+    parent.select_child_results(true);
+    parent.revert_child_results();
+    assert!(parent.has_pending_child_results());
+    assert!(!parent.has_submitting_child_results());
+}
+
+#[test]
+fn cancelled_result_selected_later_moves_after_intervening_turns() {
+    let mut parent = Session::new();
+    let cancelled = child(
+        &parent,
+        RunOutcome::Cancelled {
+            incomplete_response: "partial".into(),
+        },
+    );
+    parent.import_child_result(&cancelled);
+    // Cancelled outcomes wait for an explicit prompt; a non-explicit selection
+    // must leave it Pending, invisible to the projection.
+    parent.select_child_results(false);
+    assert!(parent.has_pending_child_results());
+
+    // Work continues while the result stays hidden: a later turn is appended
+    // and answered without the model ever having seen the pending result.
+    parent.start_assistant_turn().unwrap();
+    parent.append_response_text("later reply");
+    parent.finalize_assistant_turn().unwrap();
+    assert_eq!(parent.turns().len(), 2);
+    assert!(matches!(&parent.turns()[0], Turn::DelegatedResult(_)));
+
+    // Now the result becomes visible. It must be appended after the turn the
+    // model already replied to, not spliced back into its original position.
+    parent.select_child_results(true);
+    assert_eq!(parent.turns().len(), 2);
+    assert!(matches!(&parent.turns()[0], Turn::Assistant(_)));
+    let Turn::DelegatedResult(result_turn) = &parent.turns()[1] else {
+        panic!("expected the child result turn last");
+    };
+    assert_eq!(
+        result_turn.attribution().delivery,
+        ResultDeliveryState::Submitting
+    );
+}
+
+#[test]
+fn delegation_metadata_and_delivery_round_trip() {
+    for outcome in [
+        RunOutcome::Completed {
+            response: "I could not solve this".into(),
+        },
+        RunOutcome::Failed {
+            error: "provider disconnected".into(),
+            incomplete_response: "Partial answer".into(),
+        },
+        RunOutcome::Cancelled {
+            incomplete_response: "Partial answer".into(),
+        },
+        RunOutcome::Interrupted {
+            incomplete_response: "Partial answer".into(),
+        },
+    ] {
+        let mut parent = Session::new();
+        let child = child(&parent, outcome.clone());
+        let decoded = Session::from_json_for_test(&serde_json::to_string(&child).unwrap()).unwrap();
+        assert_eq!(decoded, child);
+        assert!(parent.import_child_result(&child));
+        for delivery in [
+            ResultDeliveryState::Pending,
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Accepted,
+        ] {
+            let Turn::DelegatedResult(turn) = &mut parent.turns[0] else {
+                panic!()
+            };
+            let attribution = &mut turn.attribution;
+            attribution.delivery = delivery;
+            assert_eq!(attribution.outcome, outcome);
+            let decoded =
+                Session::from_json_for_test(&serde_json::to_string(&parent).unwrap()).unwrap();
+            assert_eq!(decoded, parent);
+            parent.assert_round_trips_for_test();
+        }
+    }
+}
+
+#[test]
+fn root_sessions_and_locally_authored_turns_have_no_metadata() {
+    let mut session = Session::new();
+    session.start_assistant_turn().unwrap();
+    let value = serde_json::to_value(&session).unwrap();
+    assert_eq!(value["kind"], "Root");
+    assert!(value["turns"][0]["Assistant"].get("attribution").is_none());
+    let decoded = Session::from_value_for_test(value).unwrap();
+    assert!(decoded.delegation().is_none());
+    assert!(decoded.has_active_assistant_turn());
+}
+
+#[test]
+fn child_results_deduplicate_and_preserve_parent_ownership() {
+    let mut parent = Session::new();
+    let child = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "Unable to answer".into(),
+        },
+    );
+    assert!(!Session::new().import_child_result(&child));
+    assert!(parent.import_child_result(&child));
+    assert!(!parent.import_child_result(&child));
+    assert_eq!(parent.turns.len(), 1);
+    let Turn::DelegatedResult(turn) = &parent.turns[0] else {
+        panic!()
+    };
+    assert_eq!(turn.attribution().outcome.response(), "Unable to answer");
+    assert!(!turn.attribution().outcome.is_incomplete());
+}
+
+#[test]
+fn imported_results_never_become_active_continuations_or_interruption_targets() {
+    // A DelegatedResult turn carries no status field at all, so unlike the
+    // old attributed-AssistantTurn representation there is no way to force
+    // it into Streaming/AwaitingToolResponse/Interrupted — the compiler
+    // rules it out by construction. This just confirms the session-level
+    // invariants still hold for a freshly imported result.
+    let mut parent = Session::new();
+    let child = child(
+        &parent,
+        RunOutcome::Cancelled {
+            incomplete_response: "partial".into(),
+        },
+    );
+    parent.import_child_result(&child);
+    assert!(matches!(parent.turns[0], Turn::DelegatedResult(_)));
+    let before = parent.clone();
+    assert!(!parent.has_active_assistant_turn());
+    assert!(!parent.has_assistant_continuation_ready());
+    assert!(!parent.is_in_flight());
+    assert!(!parent.last_turn_interrupted());
+    assert!(!parent.resume_assistant_continuation());
+    parent.interrupt_assistant_turn();
+    assert!(!parent.recover_open_tool_response_turns());
+    assert_eq!(parent, before);
+}
+
+#[test]
+fn unfinished_children_are_not_imported() {
+    let mut parent = Session::new();
+    let child = child_with(&parent, None, None);
+    let decoded = Session::from_json_for_test(&serde_json::to_string(&child).unwrap()).unwrap();
+    assert_eq!(decoded, child);
+    assert!(!parent.import_child_result(&child));
+    assert!(parent.turns().is_empty());
+}
+
+#[test]
+fn imported_result_does_not_hide_or_interrupt_local_work() {
+    let mut parent = Session::new();
+    parent.start_assistant_turn().unwrap();
+    parent.append_response_text("root");
+    parent.await_tool_response();
+    let child = child(
+        &parent,
+        RunOutcome::Failed {
+            error: "network".into(),
+            incomplete_response: "partial".into(),
+        },
+    );
+    parent.import_child_result(&child);
+    assert!(parent.has_assistant_continuation_ready());
+    assert!(parent.resume_assistant_continuation());
+    parent.append_response_text(" response");
+    parent.interrupt_assistant_turn();
+    let Turn::Assistant(local) = &parent.turns[0] else {
+        panic!()
+    };
+    assert_eq!(local.response_text(), "root response");
+    assert_eq!(local.status(), TurnStatus::Interrupted);
+    let Turn::DelegatedResult(imported) = &parent.turns[1] else {
+        panic!()
+    };
+    assert_eq!(imported.attribution().outcome.response(), "partial");
+    assert!(imported.attribution().outcome.is_incomplete());
+}

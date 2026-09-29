@@ -1,0 +1,63 @@
+{
+  "format": "miso-session-v2",
+  "branch": null,
+  "created_at": "2023-11-14T22:13:40Z",
+  "updated_at": "2023-11-14T22:13:45Z",
+  "session": {
+    "kind": {
+      "Delegated": {
+        "delegating_session_id": "00000000-0000-0000-0000-000000000384",
+        "spawn_tool_call_id": "spawn_call_1",
+        "definition": "investigator",
+        "color": "purple",
+        "assignment": {
+          "provenance": "DelegatingAssistant",
+          "text": "Investigate the flaky sort test"
+        },
+        "label": "Investigator",
+        "outcome": {
+          "Completed": {
+            "response": "Investigation complete: no issues found"
+          }
+        }
+      }
+    },
+    "id": "00000000-0000-0000-0000-0000000003e7",
+    "todos": [],
+    "turns": [
+      {
+        "User": {
+          "id": "00000000-0000-0000-0000-000000000065",
+          "started_at": "2023-11-14T22:13:40Z",
+          "ended_at": "2023-11-14T22:13:40Z",
+          "items": [
+            {
+              "text": "Investigate the flaky sort test and report back"
+            }
+          ],
+          "tool_items": [],
+          "status": "Done"
+        }
+      },
+      {
+        "Assistant": {
+          "id": "00000000-0000-0000-0000-000000000066",
+          "started_at": "2023-11-14T22:13:41Z",
+          "items": [
+            {
+              "Response": {
+                "id": "00000000-0000-0000-0000-000000000067",
+                "text": "Investigation complete: no issues found"
+              }
+            }
+          ],
+          "status": {
+            "Finalized": {
+              "ended_at": "2023-11-14T22:13:45Z"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -156,59 +156,107 @@ pub enum ToolStatus {
     Interrupted,
 }
 
+/// A tool's terminal outcome, replacing a `status: ToolStatus` field plus
+/// three independently-optional `output`/`code`/`message` fields whose valid
+/// combination depended on which status was present. Each real state now
+/// carries only the data that is actually meaningful for it, so the
+/// combination cannot drift out of sync with the status — there is no status
+/// field to drift from. Serialized internally tagged by `status`; unknown keys
+/// (e.g. a `code` on a completed result) are rejected at parse.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolResult {
-    pub status: ToolStatus,
-    pub output: Option<ToolOutput>,
-    pub code: Option<String>,
-    pub message: Option<String>,
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToolResult {
+    Completed {
+        output: ToolOutput,
+    },
+    Failed {
+        code: String,
+        message: String,
+    },
+    Denied {
+        message: String,
+    },
+    /// Cancelled before the tool's implementation started; may still carry
+    /// output when the underlying `ToolError::Cancelled` was constructed
+    /// with some (e.g. a tool that produced partial output before the
+    /// runtime decided admission never happened).
+    Cancelled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<ToolOutput>,
+    },
+    /// Cancelled after the tool's implementation had already started.
+    Interrupted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<ToolOutput>,
+    },
 }
 
 impl ToolResult {
+    /// The status this result corresponds to, derived from the variant
+    /// rather than stored redundantly alongside it.
+    pub fn status(&self) -> ToolStatus {
+        match self {
+            Self::Completed { .. } => ToolStatus::Completed,
+            Self::Failed { .. } => ToolStatus::Failed,
+            Self::Denied { .. } => ToolStatus::Denied,
+            Self::Cancelled { .. } => ToolStatus::Cancelled,
+            Self::Interrupted { .. } => ToolStatus::Interrupted,
+        }
+    }
+
+    /// The tool output this result carries, when it carries one. Every
+    /// variant but `Failed`/`Denied` can carry output.
+    pub fn output(&self) -> Option<&ToolOutput> {
+        match self {
+            Self::Completed { output } => Some(output),
+            Self::Cancelled { output } | Self::Interrupted { output } => output.as_ref(),
+            Self::Failed { .. } | Self::Denied { .. } => None,
+        }
+    }
+
+    /// The machine-readable failure code, present only on `Failed`.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Self::Failed { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+
+    /// The human-readable failure/denial message, present on `Failed` and
+    /// `Denied`.
+    pub fn message(&self) -> Option<&str> {
+        match self {
+            Self::Failed { message, .. } | Self::Denied { message } => Some(message),
+            _ => None,
+        }
+    }
+
     pub fn model_content(&self) -> String {
-        if let Some(output) = &self.output {
+        if let Some(output) = self.output() {
             return output.model_content();
         }
-        match self.status {
-            ToolStatus::Failed => format!(
-                "Error [{}]: {}",
-                self.code.as_deref().unwrap_or("tool_failed"),
-                self.message.as_deref().unwrap_or("tool execution failed")
-            ),
-            ToolStatus::Denied => format!(
-                "Denied: {}",
-                self.message.as_deref().unwrap_or("tool execution denied")
-            ),
-            ToolStatus::Cancelled => "Tool execution cancelled.".into(),
-            ToolStatus::Interrupted => "Tool execution interrupted.".into(),
-            ToolStatus::Completed => String::new(),
+        match self {
+            Self::Failed { code, message } => format!("Error [{code}]: {message}"),
+            Self::Denied { message } => format!("Denied: {message}"),
+            Self::Cancelled { .. } => "Tool execution cancelled.".into(),
+            Self::Interrupted { .. } => "Tool execution interrupted.".into(),
+            Self::Completed { .. } => String::new(),
         }
     }
 
     /// `started` records runtime admission, not entry into the tool's async method.
     pub fn from_execution(result: Result<ToolOutput, ToolError>, started: bool) -> Self {
-        let (status, output, code, message) = match result {
-            Ok(output) => (ToolStatus::Completed, Some(output), None, None),
-            Err(ToolError::Failure { code, message }) => {
-                (ToolStatus::Failed, None, Some(code), Some(message))
-            }
-            Err(ToolError::Denied { message }) => (ToolStatus::Denied, None, None, Some(message)),
-            Err(ToolError::Cancelled { output }) => (
+        match result {
+            Ok(output) => Self::Completed { output },
+            Err(ToolError::Failure { code, message }) => Self::Failed { code, message },
+            Err(ToolError::Denied { message }) => Self::Denied { message },
+            Err(ToolError::Cancelled { output }) => {
                 if started {
-                    ToolStatus::Interrupted
+                    Self::Interrupted { output }
                 } else {
-                    ToolStatus::Cancelled
-                },
-                output,
-                None,
-                None,
-            ),
-        };
-        Self {
-            status,
-            output,
-            code,
-            message,
+                    Self::Cancelled { output }
+                }
+            }
         }
     }
 }
@@ -241,15 +289,89 @@ mod tests {
         ];
         for (result, started, expected) in cases {
             let terminal = ToolResult::from_execution(result, started);
-            assert_eq!(terminal.status, expected);
+            assert_eq!(terminal.status(), expected);
             let encoded = serde_json::to_value(&terminal).unwrap();
             assert_eq!(
                 serde_json::from_value::<ToolResult>(encoded).unwrap(),
                 terminal
             );
             if expected == ToolStatus::Interrupted {
-                assert_eq!(terminal.output.unwrap().text, "partial");
+                assert_eq!(terminal.output().unwrap().text, "partial");
             }
+        }
+    }
+
+    #[test]
+    fn every_result_variant_round_trips_in_its_tagged_shape() {
+        let cases = [
+            (
+                ToolResult::Completed {
+                    output: ToolOutput::from("done"),
+                },
+                json!({"status": "completed", "output": {"text": "done"}}),
+            ),
+            (
+                ToolResult::Failed {
+                    code: "test_failure".into(),
+                    message: "exit status 1".into(),
+                },
+                json!({"status": "failed", "code": "test_failure", "message": "exit status 1"}),
+            ),
+            (
+                ToolResult::Denied {
+                    message: "not authorized".into(),
+                },
+                json!({"status": "denied", "message": "not authorized"}),
+            ),
+            (
+                ToolResult::Cancelled {
+                    output: Some(ToolOutput::from("cancelled before start")),
+                },
+                json!({"status": "cancelled", "output": {"text": "cancelled before start"}}),
+            ),
+            (
+                ToolResult::Cancelled { output: None },
+                json!({"status": "cancelled"}),
+            ),
+            (
+                ToolResult::Interrupted {
+                    output: Some(ToolOutput::from("partial output")),
+                },
+                json!({"status": "interrupted", "output": {"text": "partial output"}}),
+            ),
+            (
+                ToolResult::Interrupted { output: None },
+                json!({"status": "interrupted"}),
+            ),
+        ];
+        for (result, expected_json) in cases {
+            let encoded = serde_json::to_value(&result).unwrap();
+            assert_eq!(encoded, expected_json);
+            assert_eq!(
+                serde_json::from_value::<ToolResult>(encoded).unwrap(),
+                result
+            );
+        }
+    }
+
+    /// The tagged enum carries only the keys its variant needs, so a result
+    /// mixing keys from different outcomes is rejected at parse.
+    #[test]
+    fn results_with_keys_foreign_to_their_status_are_rejected() {
+        let malformed = [
+            json!({"status": "completed", "output": {"text": "ok"}, "code": "x"}),
+            json!({"status": "failed", "code": "e", "message": "oops", "output": {"text": "ok"}}),
+            json!({"status": "denied", "message": "no", "code": "e"}),
+            json!({"status": "cancelled", "message": "no"}),
+            // Missing required keys.
+            json!({"status": "completed"}),
+            json!({"status": "failed", "code": "e"}),
+            json!({"status": "denied"}),
+            json!({"status": "no-such-status"}),
+        ];
+        for raw in malformed {
+            serde_json::from_value::<ToolResult>(raw.clone())
+                .expect_err(&format!("expected {raw} to be rejected"));
         }
     }
 

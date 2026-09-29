@@ -22,7 +22,7 @@ pub struct QuestionResponse {
 pub enum QuestionEvent {
     Presented {
         id: QuestionId,
-        request: crate::agent::question::QuestionRequest,
+        request: crate::agent::question::ValidatedQuestionRequest,
     },
     Completed {
         id: QuestionId,
@@ -127,8 +127,6 @@ pub enum Command {
     SetModel(String),
     /// Update the active prompt Mode for future provider calls.
     SetMode(String),
-    /// Load a different project-scoped session as the active session.
-    SwitchSession(Uuid),
     // Approve(ApprovalId, Decision) is stubbed for v2
 }
 
@@ -212,7 +210,6 @@ mod tests {
         let _ = Command::NewSession;
         let _ = Command::SetModel("gpt-test".to_string());
         let _ = Command::SetMode("plan".to_string());
-        let _ = Command::SwitchSession(Uuid::nil());
     }
 
     #[test]

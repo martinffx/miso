@@ -1,0 +1,282 @@
+use super::tool_item::ToolPreparation;
+use super::*;
+use crate::tool::{GateRequest, ToolApproval, ToolError, ToolResult};
+use serde_json::json;
+
+#[test]
+fn generic_approval_and_terminal_result_preserve_domain_errors() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("provider", "call", "runtime_action", "{}")
+        .unwrap();
+    let mut request = GateRequest::new(json!({"resolved":true}));
+    request.approval = Some(ToolApproval {
+        title: "Review runtime action".into(),
+        details: json!({"resource":"record"}),
+    });
+    session.prepare_provider_tool(id, request).unwrap();
+    session.approve_provider_tool(id).unwrap();
+    session.start_provider_tool_item(id).unwrap();
+    let result =
+        ToolResult::from_execution(Err(ToolError::failure("service_busy", "try later")), true);
+    session.settle_provider_tool(id, result.clone()).unwrap();
+    assert_eq!(
+        session.provider_tool_item(id).unwrap().result(),
+        Some(&result)
+    );
+    assert!(session.settle_provider_tool(id, result).is_err());
+}
+
+#[test]
+fn generic_settlement_rejects_invalid_transitions_and_payloads_atomically() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("p", "c", "runtime", "{}")
+        .unwrap();
+    let before = session.clone();
+    assert!(
+        session
+            .settle_provider_tool(
+                id,
+                ToolResult::from_execution(Err(ToolError::denied("no")), false)
+            )
+            .is_err()
+    );
+    assert_eq!(session, before);
+    session
+        .prepare_provider_tool(id, GateRequest::new(json!({})))
+        .unwrap();
+    session.start_provider_tool_item(id).unwrap();
+    let before = session.clone();
+    assert!(
+        session
+            .settle_provider_tool(
+                id,
+                ToolResult::from_execution(Err(ToolError::cancelled()), false)
+            )
+            .is_err()
+    );
+    assert_eq!(session, before);
+}
+
+/// A session with one provider tool item in an open assistant turn, as JSON
+/// whose `lifecycle` the caller replaces.
+fn session_json_with_lifecycle(lifecycle: serde_json::Value) -> serde_json::Value {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "runtime", "{}")
+        .unwrap();
+    let mut value = serde_json::to_value(&session).unwrap();
+    value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = lifecycle;
+    value
+}
+
+fn completed_settlement(preparation: serde_json::Value) -> serde_json::Value {
+    json!({"Settled": {
+        "result": {"status": "completed", "output": {"text": "ok"}},
+        "preparation": preparation,
+    }})
+}
+
+fn denied_settlement(preparation: serde_json::Value) -> serde_json::Value {
+    json!({"Settled": {
+        "result": {"status": "denied", "message": "no"},
+        "preparation": preparation,
+    }})
+}
+
+fn gated() -> serde_json::Value {
+    json!({"Gated": {"arguments": {}, "approval": {"title": "approve", "details": {}}}})
+}
+
+/// The two rules derived deserialization cannot express are enforced when a
+/// stored session is parsed.
+#[test]
+fn a_provider_call_that_ran_without_canonical_arguments_is_rejected_at_parse() {
+    for lifecycle in [
+        json!({"Running": "Unprepared"}),
+        completed_settlement(json!("Unprepared")),
+        json!({"Settled": {
+            "result": {"status": "interrupted"},
+            "preparation": "Unprepared",
+        }}),
+    ] {
+        let error = Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
+            .expect_err(&format!("{lifecycle} was accepted"));
+        assert!(error.contains("canonical arguments"), "{error}");
+    }
+    for lifecycle in [
+        json!({"Running": {"Prepared": {}}}),
+        completed_settlement(json!({"Prepared": {}})),
+        // Not every status needs the facts: a pending call has none yet.
+        json!({"Pending": "Unprepared"}),
+    ] {
+        Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
+            .unwrap_or_else(|error| panic!("{lifecycle} was rejected: {error}"));
+    }
+}
+
+#[test]
+fn a_denied_result_without_an_approval_gate_is_rejected_at_parse() {
+    for preparation in [json!("Unprepared"), json!({"Prepared": {}})] {
+        let lifecycle = denied_settlement(preparation);
+        let error = Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
+            .expect_err(&format!("{lifecycle} was accepted"));
+        assert!(
+            error.contains("denied call needs an approval gate"),
+            "{error}"
+        );
+    }
+    Session::from_value_for_test(session_json_with_lifecycle(denied_settlement(gated()))).unwrap();
+}
+
+fn session_violating_provider_arguments_rule() -> Session {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("p", "c", "runtime", "{}")
+        .unwrap();
+    let Some(Turn::Assistant(assistant)) = session.turns.last_mut() else {
+        unreachable!()
+    };
+    let Item::Tool(tool) = &mut assistant.items[0] else {
+        unreachable!()
+    };
+    assert_eq!(tool.id, id);
+    tool.lifecycle = ToolItemLifecycle::Running(ToolPreparation::Unprepared);
+    session
+}
+
+fn session_violating_denied_gate_rule() -> Session {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "runtime", "{}")
+        .unwrap();
+    let Some(Turn::Assistant(assistant)) = session.turns.last_mut() else {
+        unreachable!()
+    };
+    let Item::Tool(tool) = &mut assistant.items[0] else {
+        unreachable!()
+    };
+    tool.lifecycle = ToolItemLifecycle::ungated_denial_for_test();
+    session
+}
+
+#[test]
+#[should_panic(expected = "session violates an invariant")]
+fn debug_assert_valid_catches_a_provider_call_that_ran_without_arguments() {
+    session_violating_provider_arguments_rule().debug_assert_valid();
+}
+
+#[test]
+#[should_panic(expected = "session violates an invariant")]
+fn debug_assert_valid_catches_a_denied_result_without_a_gate() {
+    session_violating_denied_gate_rule().debug_assert_valid();
+}
+
+/// Shapes the lifecycle types make impossible are rejected by derive alone.
+#[test]
+fn a_gated_lifecycle_without_its_approval_is_rejected_at_parse() {
+    let error = Session::from_value_for_test(session_json_with_lifecycle(
+        json!({"AwaitingApproval": {"arguments": {}}}),
+    ))
+    .unwrap_err();
+    assert!(error.contains("approval"), "{error}");
+}
+
+#[test]
+fn provider_transitions_cannot_reach_a_state_missing_approval_facts() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("p", "c", "runtime", "{}")
+        .unwrap();
+    // Unprepared: cannot be approved, started, or denied.
+    assert!(session.approve_provider_tool(id).is_err());
+    assert!(session.start_provider_tool_item(id).is_err());
+    assert!(
+        session
+            .settle_provider_tool(
+                id,
+                ToolResult::from_execution(Err(ToolError::denied("no")), false)
+            )
+            .is_err()
+    );
+    session.assert_round_trips_for_test();
+}
+
+#[test]
+fn tool_items_reject_unknown_keys_and_empty_correlation_ids() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "read", "{}")
+        .unwrap();
+    let item = serde_json::to_value(&session).unwrap()["turns"][0]["Assistant"]["items"][0]["Tool"]
+        .clone();
+    serde_json::from_value::<ToolItem>(item.clone()).unwrap();
+
+    // A key from the removed per-item format is not silently ignored.
+    let mut with_format = item.clone();
+    with_format["format"] = json!("miso-tool-v1");
+    let error = serde_json::from_value::<ToolItem>(with_format).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `format`"),
+        "{error}"
+    );
+
+    for (key, origin) in [
+        (
+            "call_id",
+            json!({"kind": "provider", "provider_item_id": "p", "call_id": ""}),
+        ),
+        (
+            "provider_item_id",
+            json!({"kind": "provider", "provider_item_id": "", "call_id": "c"}),
+        ),
+        ("call_id", json!({"kind": "user_context", "call_id": ""})),
+    ] {
+        let mut empty = item.clone();
+        empty["origin"] = origin;
+        let error = serde_json::from_value::<ToolItem>(empty).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{key} is present but empty")),
+            "{error}"
+        );
+    }
+
+    let mut foreign_origin_key = item;
+    foreign_origin_key["origin"]["extra"] = json!(true);
+    assert!(serde_json::from_value::<ToolItem>(foreign_origin_key).is_err());
+}
+
+#[test]
+fn complete_tool_item_refuses_a_provider_call_that_was_never_prepared() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("fc_1", "call_1", "read", "{}")
+        .unwrap();
+    session.await_tool_response();
+    let before = session.clone();
+
+    let result = session.complete_tool_item(id, UserMessage::new("done"));
+
+    assert_eq!(result, Err(ToolItemUpdateError::InvalidToolStatus));
+    assert_eq!(session, before);
+    session.assert_round_trips_for_test();
+
+    session
+        .prepare_provider_tool(id, GateRequest::new(json!({})))
+        .unwrap();
+    session
+        .complete_tool_item(id, UserMessage::new("done"))
+        .unwrap();
+    session.assert_round_trips_for_test();
+}

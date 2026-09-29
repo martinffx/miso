@@ -175,7 +175,7 @@ mod tests {
     use super::*;
     use crate::agent::projection::PromptProjection;
     use crate::agent::subagents::{ChildEvent, CoordinatorConfig, SubagentCoordinator};
-    use crate::agent::types::CallSettings;
+    use crate::agent::types::{CallSettings, SessionKind};
     use crate::config::ToolLimits;
     use crate::instructions::InstructionSet;
     use crate::project::Project;
@@ -356,10 +356,13 @@ mod tests {
             .store
             .read_child(f.owner.delegating_session_id, id)
             .unwrap();
-        let metadata = record.session.delegation().unwrap();
+        let metadata = match record.session.kind() {
+            SessionKind::Delegated(metadata) => metadata,
+            SessionKind::Root => unreachable!("spawn_agent always creates a delegated child"),
+        };
         assert_eq!(metadata.spawn_tool_call_id, "provider-call-id");
         assert_eq!(metadata.assignment.text, "assignment @file");
-        assert!(metadata.outcome.is_none());
+        assert!(!metadata.is_settled());
         let original = receipt.clone();
         f.release.notify_one();
         loop {
@@ -510,7 +513,8 @@ mod tests {
                         .session
                         .delegation()
                         .unwrap()
-                        .outcome
+                        .outcome()
+                        .cloned()
                         .is_none()
                 );
             } else {
@@ -533,8 +537,8 @@ mod tests {
             let SchedulerEvent::Finished { result, .. } = next(&mut scheduled).await else {
                 panic!("delegation result")
             };
-            assert_eq!(result.status, ToolStatus::Completed);
-            let data = result.output.unwrap().data.unwrap();
+            assert_eq!(result.status(), ToolStatus::Completed);
+            let data = result.output().unwrap().data.clone().unwrap();
             if name == "spawn_agent" {
                 child = Some(Uuid::parse_str(data["agent_id"].as_str().unwrap()).unwrap());
             } else {
@@ -597,7 +601,8 @@ mod tests {
                 .session
                 .delegation()
                 .unwrap()
-                .outcome
+                .outcome()
+                .cloned()
                 .is_none()
         );
         release.notify_one();

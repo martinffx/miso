@@ -33,8 +33,7 @@ impl TodoUpdate {
 
     pub(crate) fn from_result(result: &crate::tool::ToolResult) -> Result<Self, String> {
         let data = result
-            .output
-            .as_ref()
+            .output()
             .and_then(|output| output.data.as_deref())
             .ok_or_else(|| "successful todo result is missing its checklist snapshot".to_owned())?;
         Self::decode(data.clone())

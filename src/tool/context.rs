@@ -130,7 +130,7 @@ impl ToolContext {
 
     pub fn channel_with_limits(item_id: Uuid, limits: &ToolLimits) -> (Self, ToolRuntime) {
         let (requests, receiver) = mpsc::channel(1);
-        let (progress, progress_receiver) = mpsc::channel(limits.progress_queue_capacity);
+        let (progress, progress_receiver) = mpsc::channel(limits.progress_queue_capacity.get());
         let cancellation = ToolCancellation::new();
         (
             Self {
@@ -140,8 +140,8 @@ impl ToolContext {
                 requests,
                 progress,
                 requested: false,
-                progress_text_bytes: limits.progress_text_bytes,
-                progress_data_bytes: limits.progress_data_bytes,
+                progress_text_bytes: limits.progress_text_bytes.get(),
+                progress_data_bytes: limits.progress_data_bytes.get(),
             },
             ToolRuntime {
                 requests: receiver,
@@ -217,13 +217,14 @@ mod tests {
     use super::*;
     use crate::tool::protocol::{ToolError, ToolOutput, ToolResult, ToolStatus};
     use serde_json::json;
+    use std::num::NonZeroUsize;
 
     #[tokio::test]
     async fn configured_progress_limits_bound_queue_utf8_and_structured_data() {
         let limits = crate::config::ToolLimits {
-            progress_queue_capacity: 1,
-            progress_text_bytes: 3,
-            progress_data_bytes: 4,
+            progress_queue_capacity: NonZeroUsize::new(1).unwrap(),
+            progress_text_bytes: NonZeroUsize::new(3).unwrap(),
+            progress_data_bytes: NonZeroUsize::new(4).unwrap(),
             ..Default::default()
         };
         let (context, mut runtime) =
@@ -273,7 +274,7 @@ mod tests {
         runtime.cancellation.cancel();
         assert!(context.cancellation.check().is_ok());
         let result = ToolResult::from_execution(Ok(ToolOutput::from("committed")), true);
-        assert_eq!(result.status, ToolStatus::Completed);
+        assert_eq!(result.status(), ToolStatus::Completed);
     }
 
     #[tokio::test]
@@ -302,16 +303,19 @@ mod tests {
     #[test]
     fn progress_is_bounded_without_blocking_the_tool() {
         let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
-        for _ in 0..ToolLimits::default().progress_queue_capacity * 2 {
-            context.report_progress("界".repeat(ToolLimits::default().progress_text_bytes));
+        for _ in 0..ToolLimits::default().progress_queue_capacity.get() * 2 {
+            context.report_progress("界".repeat(ToolLimits::default().progress_text_bytes.get()));
         }
         let mut received = 0;
         while let Ok(progress) = runtime.progress.try_recv() {
-            assert!(progress.text.len() <= ToolLimits::default().progress_text_bytes);
+            assert!(progress.text.len() <= ToolLimits::default().progress_text_bytes.get());
             assert!(progress.text.chars().all(|c| c == '界'));
             received += 1;
         }
-        assert_eq!(received, ToolLimits::default().progress_queue_capacity);
+        assert_eq!(
+            received,
+            ToolLimits::default().progress_queue_capacity.get()
+        );
     }
 
     #[test]

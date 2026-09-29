@@ -54,7 +54,7 @@ impl Tool for QuestionTool {
     ) -> Result<ToolOutput, ToolError> {
         let request: QuestionRequest = serde_json::from_value(arguments.clone())
             .map_err(|error| ToolError::failure("invalid_arguments", error.to_string()))?;
-        request.validate()?;
+        let request = request.validated()?;
         context.permission(GateRequest::new(arguments)).await?;
         let result = self.client.ask(request, &context).await?;
         Ok(ToolOutput {
@@ -168,7 +168,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                ToolResult::from_execution(result, true).status,
+                ToolResult::from_execution(result, true).status(),
                 if cancel {
                     ToolStatus::Interrupted
                 } else {
