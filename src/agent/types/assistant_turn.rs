@@ -118,10 +118,10 @@ impl AssistantTurnStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RawAssistantTurn")]
 pub struct AssistantTurn {
-    pub(crate) id: TurnId,
-    pub(crate) started_at: DateTime<Utc>,
-    pub(crate) items: Vec<Item>,
-    pub(crate) status: AssistantTurnStatus,
+    pub(super) id: TurnId,
+    pub(super) started_at: DateTime<Utc>,
+    pub(super) items: Vec<Item>,
+    pub(super) status: AssistantTurnStatus,
 }
 
 impl AssistantTurn {
@@ -192,8 +192,8 @@ pub enum Item {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseItem {
-    pub(crate) id: ItemId,
-    pub(crate) text: String,
+    pub(super) id: ItemId,
+    pub(super) text: String,
 }
 
 #[cfg(test)]
@@ -224,13 +224,13 @@ impl ResponseItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReasoningItem {
     pub(super) id: ItemId,
-    pub(crate) provider_id: Option<String>,
+    pub(super) provider_id: Option<String>,
     pub(super) summary: String,
     pub(super) content: Vec<String>,
-    pub(crate) encrypted_content: Option<String>,
-    pub(crate) status: ReasoningItemStatus,
-    pub(crate) started_at: Option<SystemTime>,
-    pub(crate) ended_at: Option<SystemTime>,
+    pub(super) encrypted_content: Option<String>,
+    pub(super) status: ReasoningItemStatus,
+    pub(super) started_at: Option<SystemTime>,
+    pub(super) ended_at: Option<SystemTime>,
 }
 
 #[cfg(test)]

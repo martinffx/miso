@@ -86,16 +86,16 @@ impl TryFrom<RawSession> for Session {
 #[serde(try_from = "RawSession")]
 pub struct Session {
     #[serde(skip_serializing_if = "SessionKind::is_root")]
-    pub(crate) delegation: SessionKind,
-    pub(crate) id: Uuid,
-    pub(crate) todos: Vec<super::todo::TodoItem>,
-    pub(crate) turns: Vec<Turn>,
+    delegation: SessionKind,
+    id: Uuid,
+    todos: Vec<super::todo::TodoItem>,
+    turns: Vec<Turn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) pending_restorations: Vec<RestoredUserTurn>,
+    pending_restorations: Vec<RestoredUserTurn>,
     #[serde(skip)]
-    pub(crate) settings: CallSettings,
+    settings: CallSettings,
     #[serde(skip)]
-    pub(crate) accumulation: Accumulation,
+    accumulation: Accumulation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,10 +146,10 @@ impl Turn {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryTurn {
-    pub(crate) id: TurnId,
-    pub(crate) started_at: DateTime<Utc>,
-    pub(crate) ended_at: DateTime<Utc>,
-    pub(crate) summary: String,
+    id: TurnId,
+    started_at: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+    summary: String,
 }
 
 #[cfg(test)]

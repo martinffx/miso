@@ -58,13 +58,13 @@ impl Accumulation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserTurn {
-    pub(crate) id: TurnId,
-    pub(crate) started_at: DateTime<Utc>,
-    pub(crate) ended_at: DateTime<Utc>,
-    pub(crate) items: Vec<UserItem>,
+    pub(super) id: TurnId,
+    pub(super) started_at: DateTime<Utc>,
+    pub(super) ended_at: DateTime<Utc>,
+    pub(super) items: Vec<UserItem>,
     #[serde(default)]
-    pub(crate) tool_items: Vec<ToolItem>,
-    pub(crate) status: UserTurnStatus,
+    pub(super) tool_items: Vec<ToolItem>,
+    pub(super) status: UserTurnStatus,
 }
 
 impl UserTurn {
@@ -103,9 +103,9 @@ impl UserTurn {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserItem {
-    pub(crate) text: String,
+    pub(super) text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) skill_request: Option<SkillRequest>,
+    pub(super) skill_request: Option<SkillRequest>,
 }
 
 #[cfg(test)]

@@ -224,9 +224,9 @@ pub struct ResultAttribution {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelegatedResultTurn {
-    pub(crate) id: TurnId,
-    pub(crate) delivered_at: DateTime<Utc>,
-    pub(crate) attribution: ResultAttribution,
+    pub(super) id: TurnId,
+    pub(super) delivered_at: DateTime<Utc>,
+    pub(super) attribution: ResultAttribution,
 }
 
 #[cfg(test)]
