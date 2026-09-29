@@ -854,6 +854,86 @@ fn parse_response_event_maps_failed() {
     );
 }
 
+fn api_error(message: &str, error_code: Option<&str>) -> Option<ProviderEvent> {
+    Some(ProviderEvent::Error(ProviderError::Api {
+        message: message.to_string(),
+        status_code: None,
+        error_code: error_code.map(str::to_string),
+    }))
+}
+
+#[test]
+fn parse_response_event_keeps_message_when_failed_code_is_numeric() {
+    // Proxied upstreams (OpenRouter) send numeric error codes; the upstream
+    // message must survive instead of becoming a serde type error.
+    let event = parse_response_event(
+        test_policy().provider_label,
+        r#"{"type":"response.failed","response":{"error":{"message":"upstream","code":502}}}"#,
+    )
+    .unwrap();
+
+    assert_eq!(event, api_error("upstream", Some("502")));
+}
+
+#[test]
+fn parse_response_event_accepts_bare_string_error() {
+    let event = parse_response_event(
+        test_policy().provider_label,
+        r#"{"type":"response.failed","error":"boom"}"#,
+    )
+    .unwrap();
+
+    assert_eq!(event, api_error("boom", None));
+}
+
+#[test]
+fn parse_response_event_maps_stream_error_event() {
+    for (data, expected) in [
+        (
+            r#"{"type":"error","code":"rate_limit_exceeded","message":"slow down","param":null}"#,
+            api_error("slow down", Some("rate_limit_exceeded")),
+        ),
+        (
+            r#"{"type":"error","error":{"message":"nested","code":429}}"#,
+            api_error("nested", Some("429")),
+        ),
+    ] {
+        assert_eq!(
+            parse_response_event(test_policy().provider_label, data).unwrap(),
+            expected,
+            "{data}"
+        );
+    }
+}
+
+#[test]
+fn parse_response_event_ignores_loosely_typed_diagnostic_fields() {
+    let event = parse_response_event(
+        test_policy().provider_label,
+        r#"{"type":"response.reasoning_summary_text.delta","item_id":"rs_1","output_index":"0","summary_index":-1,"delta":"thinking"}"#,
+    )
+    .unwrap();
+
+    assert_eq!(
+        event,
+        Some(ProviderEvent::ReasoningSummaryDelta {
+            provider_id: Some("rs_1".to_string()),
+            delta: "thinking".to_string(),
+        })
+    );
+}
+
+#[test]
+fn parse_response_event_skips_text_delta_with_non_string_delta() {
+    let event = parse_response_event(
+        test_policy().provider_label,
+        r#"{"type":"response.output_text.delta","delta":7}"#,
+    )
+    .unwrap();
+
+    assert_eq!(event, None);
+}
+
 #[test]
 fn parse_response_event_maps_max_output_truncation_to_length_stop() {
     let event = parse_response_event(

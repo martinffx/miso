@@ -94,6 +94,21 @@ pub(crate) fn parse_sse_message(frame: &str) -> Option<SseMessage> {
     })
 }
 
+/// A field of the wrong JSON type is treated as absent rather than failing the
+/// whole event, matching how the `Value::as_str`/`as_u64` chains this enum
+/// replaced behaved: a loosely-typed field from an upstream (OpenRouter proxies
+/// many) must not abort the stream.
+fn lenient_str<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        Some(Value::String(value)) => Some(value),
+        _ => None,
+    })
+}
+
+fn lenient_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(Option::<Value>::deserialize(d)?.and_then(|value| value.as_u64()))
+}
+
 /// A single Responses stream event, discriminated by the `type` field every
 /// message carries. This replaces manually chasing `Value::get`/
 /// `Value::pointer` chains keyed by a string re-matched at every call site
@@ -101,30 +116,45 @@ pub(crate) fn parse_sse_message(frame: &str) -> Option<SseMessage> {
 /// required for a given event (e.g. `delta` on `response.reasoning.delta`)
 /// is still enforced explicitly below via `required_field`/
 /// `required_non_empty_field`, so the "missing X"/"empty X" errors callers
-/// depend on are unchanged.
+/// depend on are unchanged. Every scalar is deserialized leniently (see
+/// `lenient_str`/`lenient_u64`).
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 enum ResponseStreamEvent {
     #[serde(rename = "response.output_text.delta")]
-    OutputTextDelta { delta: Option<String> },
+    OutputTextDelta {
+        #[serde(default, deserialize_with = "lenient_str")]
+        delta: Option<String>,
+    },
     #[serde(rename = "response.reasoning_summary_text.delta")]
     ReasoningSummaryTextDelta {
+        #[serde(default, deserialize_with = "lenient_str")]
         item_id: Option<String>,
+        #[serde(default, deserialize_with = "lenient_u64")]
         output_index: Option<u64>,
+        #[serde(default, deserialize_with = "lenient_u64")]
         summary_index: Option<u64>,
+        #[serde(default, deserialize_with = "lenient_str")]
         delta: Option<String>,
     },
     #[serde(rename = "response.reasoning.delta")]
     ReasoningDelta {
+        #[serde(default, deserialize_with = "lenient_str")]
         item_id: Option<String>,
+        #[serde(default, deserialize_with = "lenient_str")]
         delta: Option<String>,
     },
     #[serde(rename = "response.reasoning_summary_text.done")]
     ReasoningSummaryTextDone {
+        #[serde(default, deserialize_with = "lenient_str")]
         item_id: Option<String>,
+        #[serde(default, deserialize_with = "lenient_u64")]
         output_index: Option<u64>,
+        #[serde(default, deserialize_with = "lenient_u64")]
         summary_index: Option<u64>,
+        #[serde(default, deserialize_with = "lenient_str")]
         text: Option<String>,
+        #[serde(default, deserialize_with = "lenient_str")]
         delta: Option<String>,
     },
     #[serde(rename = "response.output_item.added")]
@@ -133,12 +163,16 @@ enum ResponseStreamEvent {
     OutputItemDone { item: Option<Value> },
     #[serde(rename = "response.function_call_arguments.delta")]
     FunctionCallArgumentsDelta {
+        #[serde(default, deserialize_with = "lenient_str")]
         item_id: Option<String>,
+        #[serde(default, deserialize_with = "lenient_str")]
         delta: Option<String>,
     },
     #[serde(rename = "response.function_call_arguments.done")]
     FunctionCallArgumentsDone {
+        #[serde(default, deserialize_with = "lenient_str")]
         item_id: Option<String>,
+        #[serde(default, deserialize_with = "lenient_str")]
         arguments: Option<String>,
     },
     #[serde(rename = "response.content_part.delta")]
@@ -163,92 +197,94 @@ enum ResponseStreamEvent {
     Failed(ResponseOutcomePayload),
     #[serde(rename = "response.incomplete")]
     Incomplete(ResponseOutcomePayload),
+    /// A mid-stream `{"type":"error","code":..,"message":..}` event. Same
+    /// payload shape as a failed response, with `code`/`message` at the top
+    /// level.
+    #[serde(rename = "error")]
+    StreamError(ResponseOutcomePayload),
     /// Any event type this client doesn't act on.
     #[serde(other)]
     Unknown,
 }
 
-/// The outcome payload shared by `response.done`, `response.failed` and
-/// `response.incomplete`. Some backends nest it under a `response` object
-/// (matching the non-streaming Responses API shape); others put it at the
-/// top level of the event itself. Both are accepted, nested taking priority,
-/// matching the `/response/x` `.or_else` `/x` pointer fallbacks this
-/// replaces - previously duplicated once for the top-level `"response.failed"`/
-/// `"response.incomplete"` event kinds and again inside the `"response.done"`
-/// handler.
-#[derive(Debug, Deserialize, Default)]
+/// The outcome payload shared by `response.done`, `response.failed`,
+/// `response.incomplete` and the mid-stream `error` event. Some backends nest
+/// it under a `response` object (matching the non-streaming Responses API
+/// shape); others put it at the top level of the event itself. Both are
+/// accepted, nested taking priority, matching the `/response/x` `.or_else`
+/// `/x` pointer fallbacks this replaces.
+///
+/// It is read out of the raw `Value` rather than derived: this is external,
+/// loosely-typed input (`error` may be an object or a bare string, `code` a
+/// string or a number), and a field of an unexpected type must degrade to
+/// "absent" instead of failing the event and losing the upstream message.
+#[derive(Debug, Default)]
 struct ResponseOutcomePayload {
-    #[serde(default)]
-    response: Option<ResponseEnvelope>,
-    #[serde(default)]
     status: Option<String>,
-    #[serde(default)]
-    error: Option<ResponseErrorDetails>,
-    #[serde(default)]
-    incomplete_details: Option<ResponseIncompleteDetails>,
+    error_message: Option<String>,
+    error_code: Option<String>,
+    incomplete_reason: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Default)]
-struct ResponseEnvelope {
-    #[serde(default)]
-    status: Option<String>,
-    #[serde(default)]
-    error: Option<ResponseErrorDetails>,
-    #[serde(default)]
-    incomplete_details: Option<ResponseIncompleteDetails>,
+impl<'de> Deserialize<'de> for ResponseOutcomePayload {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(d)?;
+        let str_at = |pointer: &str| value.pointer(pointer).and_then(Value::as_str);
+        let errors = [value.pointer("/response/error"), value.get("error")];
+
+        Ok(Self {
+            status: str_at("/response/status")
+                .or_else(|| str_at("/status"))
+                .map(str::to_string),
+            error_message: errors
+                .iter()
+                .flatten()
+                .find_map(|error| match error {
+                    Value::String(message) => Some(message.as_str()),
+                    other => other.get("message").and_then(Value::as_str),
+                })
+                .or_else(|| str_at("/message"))
+                .map(str::to_string),
+            error_code: errors
+                .iter()
+                .flatten()
+                .filter_map(|error| error.get("code"))
+                .chain(value.get("code"))
+                .find_map(lenient_code),
+            incomplete_reason: str_at("/response/incomplete_details/reason")
+                .or_else(|| str_at("/incomplete_details/reason"))
+                .map(str::to_string),
+        })
+    }
 }
 
-#[derive(Debug, Deserialize, Default)]
-struct ResponseErrorDetails {
-    message: Option<String>,
-    code: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct ResponseIncompleteDetails {
-    reason: Option<String>,
+/// Error codes are strings on OpenAI but numeric on some proxied upstreams.
+fn lenient_code(value: &Value) -> Option<String> {
+    match value {
+        Value::String(code) => Some(code.clone()),
+        Value::Number(code) => Some(code.to_string()),
+        _ => None,
+    }
 }
 
 impl ResponseOutcomePayload {
     fn status(&self) -> Option<&str> {
-        self.response
-            .as_ref()
-            .and_then(|response| response.status.as_deref())
-            .or(self.status.as_deref())
-    }
-
-    fn error(&self) -> Option<&ResponseErrorDetails> {
-        self.response
-            .as_ref()
-            .and_then(|response| response.error.as_ref())
-            .or(self.error.as_ref())
+        self.status.as_deref()
     }
 
     fn incomplete_reason(&self) -> Option<&str> {
-        self.response
-            .as_ref()
-            .and_then(|response| response.incomplete_details.as_ref())
-            .and_then(|details| details.reason.as_deref())
-            .or_else(|| {
-                self.incomplete_details
-                    .as_ref()
-                    .and_then(|details| details.reason.as_deref())
-            })
+        self.incomplete_reason.as_deref()
     }
 }
 
 fn provider_event_for_failure(payload: &ResponseOutcomePayload) -> ProviderEvent {
-    let error = payload.error();
-    let message = error
-        .and_then(|error| error.message.as_deref())
-        .unwrap_or("Responses request failed")
-        .to_string();
-    let error_code = error.and_then(|error| error.code.clone());
-
     ProviderEvent::Error(ProviderError::Api {
-        message,
+        message: payload
+            .error_message
+            .clone()
+            .unwrap_or_else(|| "Responses request failed".to_string()),
         status_code: None,
-        error_code,
+        error_code: payload.error_code.clone(),
     })
 }
 
@@ -341,7 +377,9 @@ pub(crate) fn parse_response_event(
                 _ => return Ok(None),
             }))
         }
-        ResponseStreamEvent::Failed(payload) => Ok(Some(provider_event_for_failure(&payload))),
+        ResponseStreamEvent::Failed(payload) | ResponseStreamEvent::StreamError(payload) => {
+            Ok(Some(provider_event_for_failure(&payload)))
+        }
         ResponseStreamEvent::Incomplete(payload) => Ok(Some(provider_event_for_incomplete(
             provider_label,
             &payload,
