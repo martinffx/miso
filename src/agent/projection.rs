@@ -155,7 +155,8 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                     prompt.push(PromptTurn::User { content });
                 }
                 for tool in user.tool_items() {
-                    if let (Some(call_id), Some(output)) = (tool.call_id(), tool.model_output()) {
+                    if let Some(output) = tool.model_output() {
+                        let call_id = tool.call_id();
                         let output = projected_skill_output(tool, output, &mut skill_bodies);
                         if tool.kind() == ToolKind::Read
                             && let Some(arguments) = read_arguments(tool)
@@ -214,7 +215,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
             }
             Turn::Assistant(assistant) if assistant.status() == TurnStatus::Streaming => {}
             Turn::Assistant(assistant) => {
-                prompt.extend(prompt_assistant_turns(assistant, limits, &mut skill_bodies));
+                prompt.extend(prompt_assistant_turns(assistant, &mut skill_bodies));
                 for item in assistant.items() {
                     let Item::Tool(tool) = item else { continue };
                     if !matches!(tool.kind(), ToolKind::Write | ToolKind::Edit)
@@ -264,7 +265,6 @@ fn mutation_path(tool: &ToolItem) -> Option<String> {
 
 fn prompt_assistant_turns(
     assistant: &AssistantTurn,
-    limits: &ToolLimits,
     skill_bodies: &mut HashMap<(String, String), String>,
 ) -> Vec<PromptTurn> {
     let mut turns = Vec::new();
@@ -306,9 +306,6 @@ fn prompt_assistant_turns(
                     if !response.is_empty() {
                         blocks.push(std::mem::take(&mut response));
                     }
-                    if let Some(block) = prompt_tool_item_text(tool, limits) {
-                        blocks.push(block);
-                    }
                 }
             }
         }
@@ -322,7 +319,7 @@ fn prompt_tool_item_call_and_result(
     tool: &ToolItem,
     skill_bodies: &mut HashMap<(String, String), String>,
 ) -> Option<(PromptTurn, PromptTurn)> {
-    let call_id = tool.call_id()?;
+    let call_id = tool.call_id();
     let output = tool.model_output()?;
     match tool.status() {
         ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed => Some((
@@ -394,48 +391,6 @@ fn projected_skill_output(
         output: reference_output,
     }
     .model_content()
-}
-
-fn prompt_tool_item_text(tool: &ToolItem, limits: &ToolLimits) -> Option<String> {
-    if tool.call_id().is_some() {
-        return None;
-    }
-
-    match tool.status() {
-        ToolItemStatus::Completed => Some(format!(
-            "[tool: {}]\ninput: {}\noutput: {}",
-            tool.name,
-            bounded_tool_text(&tool.input, limits.projection_tool_input_chars.get()),
-            bounded_tool_text(
-                tool.model_output().as_deref().unwrap_or(""),
-                limits.projection_tool_output_chars.get()
-            )
-        )),
-        ToolItemStatus::Failed => Some(format!(
-            "[tool: {}]\ninput: {}\nerror: {}",
-            tool.name,
-            bounded_tool_text(&tool.input, limits.projection_tool_input_chars.get()),
-            bounded_tool_text(
-                tool.model_output().as_deref().unwrap_or("failed"),
-                limits.projection_tool_output_chars.get()
-            )
-        )),
-        ToolItemStatus::Cancelled => Some(format!(
-            "[tool: {}]\ninput: {}\nstatus: cancelled",
-            tool.name,
-            bounded_tool_text(&tool.input, limits.projection_tool_input_chars.get())
-        )),
-        ToolItemStatus::Denied => Some(format!(
-            "[tool: {}]\ninput: {}\nstatus: denied",
-            tool.name,
-            bounded_tool_text(&tool.input, limits.projection_tool_input_chars.get())
-        )),
-        ToolItemStatus::Pending
-        | ToolItemStatus::AwaitingApproval
-        | ToolItemStatus::Approved
-        | ToolItemStatus::Running
-        | ToolItemStatus::Interrupted => None,
-    }
 }
 
 /// Bounds the outcome's response text before serializing, so truncation never

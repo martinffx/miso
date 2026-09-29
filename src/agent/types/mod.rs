@@ -651,7 +651,7 @@ impl Session {
         let mut call_ids = HashSet::new();
         if snapshots
             .iter()
-            .filter_map(|tool| tool.call_id())
+            .map(|tool| tool.call_id())
             .any(|call_id| !call_ids.insert(call_id) || self.has_tool_call_id(call_id))
         {
             return Err(UserTurnUpdateError::InvalidUserSnapshot);
@@ -966,7 +966,7 @@ impl Session {
             return Err(AssistantTurnUpdateError::InvalidToolCall);
         }
         if assistant.items.iter().any(|item| {
-            matches!(item, Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id.as_str()) || tool.call_id() == Some(call_id.as_str()))
+            matches!(item, Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id.as_str()) || tool.call_id() == call_id.as_str())
         }) {
             return Err(AssistantTurnUpdateError::InvalidToolCall);
         }
@@ -1366,14 +1366,11 @@ impl Session {
 
     fn has_tool_call_id(&self, call_id: &str) -> bool {
         self.turns.iter().any(|turn| match turn {
-            Turn::User(user) => user
-                .tool_items
-                .iter()
-                .any(|tool| tool.call_id() == Some(call_id)),
+            Turn::User(user) => user.tool_items.iter().any(|tool| tool.call_id() == call_id),
             Turn::Assistant(assistant) => assistant
                 .items
                 .iter()
-                .any(|item| matches!(item, Item::Tool(tool) if tool.call_id() == Some(call_id))),
+                .any(|item| matches!(item, Item::Tool(tool) if tool.call_id() == call_id)),
             Turn::DelegatedResult(_) | Turn::Summary(_) => false,
         })
     }
@@ -1485,13 +1482,12 @@ impl Session {
                         {
                             return Err(SessionValidationError::InvalidUserToolItem);
                         }
-                        if let Some(call_id) = tool.call_id() {
-                            if !call_ids.insert(call_id) {
-                                return Err(SessionValidationError::InvalidUserToolItem);
-                            }
-                            if !tool_call_ids.insert(call_id) {
-                                return Err(SessionValidationError::DuplicateToolCorrelation);
-                            }
+                        let call_id = tool.call_id();
+                        if !call_ids.insert(call_id) {
+                            return Err(SessionValidationError::InvalidUserToolItem);
+                        }
+                        if !tool_call_ids.insert(call_id) {
+                            return Err(SessionValidationError::DuplicateToolCorrelation);
                         }
                     }
                 }

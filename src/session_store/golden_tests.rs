@@ -78,12 +78,12 @@ fn root_session_with_turns_round_trips() {
     let read = &user.tool_items()[0];
     assert_eq!(read.name(), "read");
     assert_eq!(read.status(), ToolItemStatus::Completed);
-    assert_eq!(read.call_id(), Some("call_read_user"));
+    assert_eq!(read.call_id(), "call_read_user");
     assert_eq!(read.provider_item_id(), None);
     assert_eq!(read.result().unwrap().model_content(), "file contents");
     let skill = &user.tool_items()[1];
     assert_eq!(skill.name(), "skill");
-    assert_eq!(skill.call_id(), Some("call_skill_user"));
+    assert_eq!(skill.call_id(), "call_skill_user");
 
     // Turn 1: a Streaming assistant turn (ended_at: null) with an open,
     // Running provider tool item — the exact shape `AssistantTurn.ended_at`
@@ -101,7 +101,7 @@ fn root_session_with_turns_round_trips() {
     };
     assert_eq!(running_shell.status(), ToolItemStatus::Running);
     assert_eq!(running_shell.provider_item_id(), Some("fc_shell_running"));
-    assert_eq!(running_shell.call_id(), Some("call_shell_running"));
+    assert_eq!(running_shell.call_id(), "call_shell_running");
     assert!(running_shell.result().is_none());
 
     // The three non-terminal, non-Running statuses `root_session_with_turns`
@@ -113,7 +113,7 @@ fn root_session_with_turns_round_trips() {
     };
     assert_eq!(pending_shell.status(), ToolItemStatus::Pending);
     assert_eq!(pending_shell.provider_item_id(), Some("fc_shell_pending"));
-    assert_eq!(pending_shell.call_id(), Some("call_shell_pending"));
+    assert_eq!(pending_shell.call_id(), "call_shell_pending");
     assert!(pending_shell.result().is_none());
 
     let Item::Tool(awaiting_approval_shell) = &streaming.items()[4] else {
@@ -129,7 +129,7 @@ fn root_session_with_turns_round_trips() {
     );
     assert_eq!(
         awaiting_approval_shell.call_id(),
-        Some("call_shell_awaiting_approval")
+        "call_shell_awaiting_approval"
     );
     assert!(awaiting_approval_shell.approval().is_some());
     assert!(awaiting_approval_shell.result().is_none());
@@ -139,7 +139,7 @@ fn root_session_with_turns_round_trips() {
     };
     assert_eq!(approved_shell.status(), ToolItemStatus::Approved);
     assert_eq!(approved_shell.provider_item_id(), Some("fc_shell_approved"));
-    assert_eq!(approved_shell.call_id(), Some("call_shell_approved"));
+    assert_eq!(approved_shell.call_id(), "call_shell_approved");
     assert!(approved_shell.approval().is_some());
     assert!(approved_shell.result().is_none());
 
@@ -197,7 +197,7 @@ fn root_session_with_turns_round_trips() {
         panic!("expected the cancelled tool item last");
     };
     assert_eq!(cancelled.provider_item_id(), Some("fc_shell_cancelled"));
-    assert_eq!(cancelled.call_id(), Some("call_shell_cancelled"));
+    assert_eq!(cancelled.call_id(), "call_shell_cancelled");
 
     // Turn 4: a DelegatedResult turn, never root assistant speech.
     let Turn::DelegatedResult(delegated) = &turns[4] else {

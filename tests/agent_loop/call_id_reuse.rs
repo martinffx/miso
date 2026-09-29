@@ -81,7 +81,7 @@ async fn provider_call_id_reused_from_an_earlier_turn_is_a_protocol_error_and_se
         .turns()
         .iter()
         .flat_map(provider_tool_items)
-        .filter_map(|tool| tool.call_id().map(str::to_owned))
+        .map(|tool| tool.call_id().to_owned())
         .collect();
     assert_eq!(call_ids, vec!["call_reused".to_string()]);
 

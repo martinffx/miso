@@ -104,7 +104,6 @@ pub struct ToolLimits {
     pub progress_text_bytes: NonZeroUsize,
     pub progress_data_bytes: NonZeroUsize,
     pub scheduler_signal_capacity: NonZeroUsize,
-    pub projection_tool_input_chars: NonZeroUsize,
     pub projection_tool_output_chars: NonZeroUsize,
 }
 
@@ -134,7 +133,6 @@ impl Default for ToolLimits {
             progress_text_bytes: nz(2048),
             progress_data_bytes: nz(16384),
             scheduler_signal_capacity: nz(32),
-            projection_tool_input_chars: nz(8000),
             projection_tool_output_chars: nz(24000),
         }
     }
@@ -548,7 +546,6 @@ fn default_config_toml() -> &'static str {
         "progress_text_bytes = 2048\n",
         "progress_data_bytes = 16384\n",
         "scheduler_signal_capacity = 32\n",
-        "projection_tool_input_chars = 8000\n",
         "projection_tool_output_chars = 24000\n"
     )
 }

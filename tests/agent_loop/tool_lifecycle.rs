@@ -122,7 +122,7 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
     let tools = provider_tool_items(&session.turns()[1]);
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].provider_item_id(), Some("fc_1"));
-    assert_eq!(tools[0].call_id(), Some("call_1"));
+    assert_eq!(tools[0].call_id(), "call_1");
     assert_eq!(tools[0].name(), "read");
     assert_eq!(tools[0].input(), r#"{"path":"src/lib.rs"}"#);
     assert_eq!(tools[0].status(), ToolItemStatus::Completed);
@@ -939,10 +939,7 @@ async fn shell_batch_continues_once_after_denial_failure_and_gated_success_settl
     let stored = store.read(session.id()).unwrap();
     let tools = provider_tool_items(&stored.session.turns()[1]);
     assert_eq!(
-        tools
-            .iter()
-            .map(|tool| tool.call_id().unwrap())
-            .collect::<Vec<_>>(),
+        tools.iter().map(|tool| tool.call_id()).collect::<Vec<_>>(),
         ["call_denied", "call_failure", "call_success"]
     );
     assert_eq!(tools[0].status(), ToolItemStatus::Denied);
@@ -975,7 +972,7 @@ async fn shell_batch_continues_once_after_denial_failure_and_gated_success_settl
         outputs,
         tools
             .iter()
-            .map(|tool| (tool.call_id().unwrap(), tool.model_output().unwrap()))
+            .map(|tool| (tool.call_id(), tool.model_output().unwrap()))
             .collect::<Vec<_>>()
     );
 }
