@@ -12,7 +12,7 @@ use crate::agent::protocol::ApprovalCall;
 use crate::agent::protocol::{
     AgentEvent, ApprovalBatch, ApprovalDecision, Command, FileReferenceFailureReason,
 };
-use crate::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
+use crate::agent::protocol::{QuestionEvent, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
     Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserMessage,
@@ -41,6 +41,7 @@ use crate::ui::realm::projection::{
     plan_line_commit, render_session_lines_with_live_shell_output,
     render_session_lines_with_style_and_tick,
 };
+use crate::ui::realm::question_state::QuestionState;
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, SlashOutcome, dispatch, mode_catalog,
     model_catalog, render_picker_inline, theme_catalog,
@@ -246,8 +247,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
-    active_question: Option<QuestionId>,
-    question_submitted: bool,
+    question: QuestionState,
     shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     shell_output_projection_dirty: bool,
 }
@@ -399,8 +399,7 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: true,
             startup_banner_inserted: false,
-            active_question: None,
-            question_submitted: false,
+            question: QuestionState::Idle,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
         };
@@ -453,8 +452,7 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
-            active_question: None,
-            question_submitted: false,
+            question: QuestionState::Idle,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
         };
@@ -640,10 +638,10 @@ impl<T: MisoTerminal> Model<T> {
             self.agent_events = None;
             self.agent_disconnected = true;
             self.finish_submission(false);
-            if self.active_question.is_some() {
+            if self.question.is_active() {
                 self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
             }
-            if self.composer_text().is_empty() && self.active_question.is_none() {
+            if self.composer_text().is_empty() && !self.question.is_active() {
                 self.quit = true;
             } else {
                 if !matches!(self.turn, TurnSummary::Error(_)) {
@@ -900,7 +898,7 @@ impl<T: MisoTerminal> Model<T> {
         match msg {
             UiMsg::InspectKey(key) => self.inspect_key(key),
             UiMsg::ToggleTodos => {
-                if self.active_question.is_none()
+                if !self.question.is_active()
                     && !self.approval_active()
                     && self.picker.is_none()
                     && self
@@ -914,7 +912,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::PageTodos(down) => {
                 if self.todo_view.is_full()
-                    && self.active_question.is_none()
+                    && !self.question.is_active()
                     && !self.approval_active()
                     && self.picker.is_none()
                 {
@@ -1111,7 +1109,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn restore_input_focus(&mut self) {
-        let target = if self.active_question.is_some() {
+        let target = if self.question.is_active() {
             Id::Question
         } else if self.approval_active() {
             Id::Approval
@@ -1129,16 +1127,15 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn clear_question(&mut self) {
-        if self.active_question.take().is_some() {
+        if self.question.clear() {
             let _ = self.app.umount(&Id::Question);
         }
-        self.question_submitted = false;
         self.restore_input_focus();
         self.redraw = true;
     }
 
     fn question_error(&mut self, error: String) {
-        self.question_submitted = false;
+        self.question.reopen();
         let _ = self.app.attr(
             &Id::Question,
             Attribute::Custom(QUESTION_ERROR_ATTR),
@@ -1150,7 +1147,7 @@ impl<T: MisoTerminal> Model<T> {
     fn question_event(&mut self, event: QuestionEvent) {
         match event {
             QuestionEvent::Presented { id, request } => {
-                if self.active_question.is_some()
+                if self.question.is_active()
                     || self
                         .latest_session
                         .as_ref()
@@ -1169,17 +1166,16 @@ impl<T: MisoTerminal> Model<T> {
                     self.refresh_status();
                     return;
                 }
-                self.active_question = Some(id);
-                self.question_submitted = false;
+                self.question.present(id);
                 self.restore_input_focus();
             }
             QuestionEvent::Completed { id } | QuestionEvent::Withdrawn { id } => {
-                if self.active_question == Some(id) {
+                if self.question.is_active_id(id) {
                     self.clear_question();
                 }
             }
             QuestionEvent::Failed { id, error } => {
-                if self.active_question == Some(id) {
+                if self.question.is_active_id(id) {
                     self.question_error(error.to_string());
                 }
             }
@@ -1188,7 +1184,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn reply_to_question(&mut self, response: QuestionResponse) {
-        if self.active_question != Some(response.id) || self.question_submitted {
+        if !self.question.accepts_reply(response.id) {
             return;
         }
         let declined = matches!(
@@ -1200,7 +1196,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         if self.send_agent_command(Command::QuestionResponse(response)) {
-            self.question_submitted = true;
+            self.question.submit();
         } else {
             self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
             if declined {
@@ -1287,7 +1283,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        if self.approval_active() || self.active_question.is_some() {
+        if self.approval_active() || self.question.is_active() {
             return;
         }
         if !crate::input_limits::input_fits(&text) {
@@ -1499,7 +1495,7 @@ impl<T: MisoTerminal> Model<T> {
     fn view_inspector(&mut self) -> io::Result<()> {
         use ratatui::{layout::Rect, widgets::Paragraph};
         let approval_active = self.approval_active();
-        let question_active = self.active_question.is_some();
+        let question_active = self.question.is_active();
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
@@ -2373,7 +2369,7 @@ impl<T: MisoTerminal> Model<T> {
         // Width, composer and picker changes can alter both wrapping and the
         // available live area even without a new Agent snapshot.
         self.replan_latest_session();
-        let question_active = self.active_question.is_some();
+        let question_active = self.question.is_active();
         let approval_active = self.approval_active() && !question_active;
         let picker = self.picker.clone();
         let theme = self.theme.clone();
@@ -2435,7 +2431,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn composer_line_count(&self) -> usize {
-        if self.active_question.is_some() {
+        if self.question.is_active() {
             let height = self
                 .terminal
                 .as_ref()

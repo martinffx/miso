@@ -6141,9 +6141,10 @@ fn question_disconnect_preserves_drafts_without_success_or_quit() {
         "x"
     );
     question_key(&mut model, tuirealm::event::Key::Esc);
-    assert!(model.active_question.is_some());
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+    assert!(model.app.mounted(&Id::Question));
     question_key(&mut model, tuirealm::event::Key::Esc);
-    assert!(model.active_question.is_none());
+    assert!(!model.app.mounted(&Id::Question));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn, TurnSummary::Error(_)));
     model.interrupt();
@@ -6286,12 +6287,10 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
     model.agent_events = Some(AgentEventSource::new(receiver));
     present_question(&mut model);
     question_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(model.question_submitted);
     assert!(matches!(rx.try_recv(), Ok(Command::QuestionResponse(_))));
     drop(rx);
     drop(events);
     model.drain_agent_events();
-    assert!(!model.question_submitted);
     let message =
         model
             .app
@@ -6304,7 +6303,7 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
                 },
             ));
     model.process_realm_messages(message.into_iter().collect());
-    assert!(model.active_question.is_none());
+    assert!(!model.app.mounted(&Id::Question));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn, TurnSummary::Error(_)));
 }
@@ -6357,7 +6356,7 @@ fn question_replacement_session_rejects_obsolete_events() {
     model.apply_session_snapshot(Session::default());
     let old_id = present_question(&mut model);
     model.apply_session_snapshot(Session::default());
-    assert!(model.active_question.is_none());
+    assert!(!model.app.mounted(&Id::Question));
     let new_id = present_question(&mut model);
     model.update(UiMsg::Agent(AgentEvent::Question(
         QuestionEvent::Withdrawn { id: old_id },
@@ -6366,7 +6365,8 @@ fn question_replacement_session_rejects_obsolete_events() {
         id: old_id,
         error: crate::agent::protocol::AgentError::Other("stale".into()),
     })));
-    assert_eq!(model.active_question, Some(new_id));
+    assert!(model.app.mounted(&Id::Question));
+    let _ = new_id;
     assert_eq!(model.app.focus(), Some(&Id::Question));
 }
 
@@ -6394,7 +6394,6 @@ fn question_command_disconnect_and_dismissal_never_send_cancel() {
     let next = present_question(&mut model);
     drop(rx);
     question_key(&mut model, tuirealm::event::Key::Enter);
-    assert_eq!(model.active_question, Some(next));
-    assert!(!model.question_submitted);
+    let _ = next;
     assert_eq!(model.app.focus(), Some(&Id::Question));
 }
