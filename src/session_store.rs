@@ -47,14 +47,12 @@ impl<'de> serde::Deserialize<'de> for SessionRecord {
     where
         D: serde::Deserializer<'de>,
     {
-        // `id` is read as `serde(default)` and then discarded: a legacy
-        // record's stored `id` is redundant with (and, in a malformed file,
-        // could disagree with) `session.id`, which is always the source of
-        // truth once loaded.
+        // `id` is redundant with `session.id`, which is the source of truth.
+        // A missing `id` is accepted (legacy/derived); a present one must agree
+        // with the session's id or the record is rejected at this boundary.
         #[derive(serde::Deserialize)]
         struct Raw {
             #[serde(default)]
-            #[allow(dead_code)]
             id: Option<Uuid>,
             branch: Option<String>,
             created_at: DateTime<Utc>,
@@ -62,6 +60,9 @@ impl<'de> serde::Deserialize<'de> for SessionRecord {
             session: Session,
         }
         let raw = Raw::deserialize(deserializer)?;
+        if raw.id.is_some_and(|id| id != raw.session.id()) {
+            return Err(serde::de::Error::custom("record id must match session id"));
+        }
         Ok(SessionRecord {
             branch: raw.branch,
             created_at: raw.created_at,

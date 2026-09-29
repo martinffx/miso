@@ -222,15 +222,41 @@ fn session_record_json_round_trips_with_metadata_and_session_content() {
 }
 
 #[test]
+fn session_record_top_level_id_must_match_session_id_when_present() {
+    let record = session_record(Utc::now());
+    let mut value = serde_json::to_value(&record).unwrap();
+
+    // Matching id (as serialized) loads.
+    let loaded: SessionRecord = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(loaded, record);
+
+    // Missing id (legacy) loads.
+    value.as_object_mut().unwrap().remove("id");
+    let loaded: SessionRecord = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(loaded, record);
+
+    // Mismatching id is rejected.
+    value["id"] = serde_json::json!(Uuid::new_v4().to_string());
+    let error = serde_json::from_value::<SessionRecord>(value).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("record id must match session id"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
 fn session_record_deserializes_legacy_user_turns_without_tool_items() {
     let now = Utc::now();
+    let session_id = Uuid::new_v4();
     let record: SessionRecord = serde_json::from_value(serde_json::json!({
-        "id": Uuid::new_v4(),
+        "id": session_id,
         "branch": null,
         "created_at": now,
         "updated_at": now,
         "session": {
-            "id": Uuid::new_v4(),
+            "id": session_id,
             "turns": [{
                 "User": {
                     "id": Uuid::new_v4(),
