@@ -72,11 +72,11 @@ impl MaterializationCoordinator {
         limits: &ToolLimits,
         catalog: Option<&crate::agent::definitions::AgentCatalog>,
     ) -> MaterializationUpdate {
-        debug_assert_eq!(turn.id, self.turn_id);
+        debug_assert_eq!(turn.id(), self.turn_id);
         self.max_output_bytes = limits.materialization_output_bytes.get();
         let mut invocations = Vec::new();
-        for item in turn.items.iter().skip(self.processed_items) {
-            if let Some(request) = &item.skill_request {
+        for item in turn.items().iter().skip(self.processed_items) {
+            if let Some(request) = item.skill_request() {
                 let sequence = self.next_sequence;
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 self.observed_calls = self.observed_calls.saturating_add(1);
@@ -117,7 +117,7 @@ impl MaterializationCoordinator {
                     }
                 }
             }
-            for parsed in parse_file_references_with_catalog(&item.text, catalog) {
+            for parsed in parse_file_references_with_catalog(item.text(), catalog) {
                 let sequence = self.next_sequence;
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 match parsed {
@@ -194,7 +194,7 @@ impl MaterializationCoordinator {
                 }
             }
         }
-        self.processed_items = turn.items.len();
+        self.processed_items = turn.items().len();
         let outcome = self.in_flight.is_empty().then(|| self.finish_batch());
         MaterializationUpdate {
             invocations,

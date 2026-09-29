@@ -145,7 +145,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
     let mut snapshots = HashMap::new();
     let mut skill_bodies = HashMap::new();
 
-    for turn in &session.turns {
+    for turn in session.turns() {
         match turn {
             Turn::User(user) => {
                 if matches!(
@@ -189,7 +189,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                 }
             }
             Turn::DelegatedResult(result) => {
-                let attribution = &result.attribution;
+                let attribution = result.attribution();
                 if attribution.delivery != crate::agent::types::ResultDeliveryState::Pending {
                     // Child output is untrusted input data, never root assistant speech or instructions.
                     let truncated = attribution.outcome.response().chars().count()
@@ -220,7 +220,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
             Turn::Assistant(assistant) if assistant.status() == TurnStatus::Streaming => {}
             Turn::Assistant(assistant) => {
                 prompt.extend(prompt_assistant_turns(assistant, limits, &mut skill_bodies));
-                for item in &assistant.items {
+                for item in assistant.items() {
                     let Item::Tool(tool) = item else { continue };
                     if !matches!(tool.kind(), ToolKind::Write | ToolKind::Edit)
                         || matches!(
@@ -288,12 +288,12 @@ fn prompt_assistant_turns(
             }
         };
 
-    for item in &assistant.items {
+    for item in assistant.items() {
         match item {
-            Item::Response(chunk) => response.push_str(&chunk.text),
+            Item::Response(chunk) => response.push_str(chunk.text()),
             Item::Reasoning(reasoning) => {
                 flush_text(&mut turns, &mut blocks, &mut response);
-                if reasoning.status == crate::agent::types::ReasoningItemStatus::Completed {
+                if reasoning.status() == crate::agent::types::ReasoningItemStatus::Completed {
                     turns.push(PromptTurn::Reasoning {
                         provider_id: reasoning.provider_id().map(str::to_string),
                         summaries: reasoning.summaries(),

@@ -95,6 +95,10 @@ impl UserTurn {
     pub fn tool_items(&self) -> &[ToolItem] {
         &self.tool_items
     }
+
+    pub fn items(&self) -> &[UserItem] {
+        &self.items
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +106,16 @@ pub struct UserItem {
     pub(crate) text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) skill_request: Option<SkillRequest>,
+}
+
+impl UserItem {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn skill_request(&self) -> Option<&SkillRequest> {
+        self.skill_request.as_ref()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

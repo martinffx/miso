@@ -1300,7 +1300,7 @@ fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
             turn.items()[index + 1..]
                 .iter()
                 .filter_map(|item| match item {
-                    crate::agent::types::Item::Response(response) => Some(response.text.as_str()),
+                    crate::agent::types::Item::Response(response) => Some(response.text()),
                     _ => None,
                 })
                 .collect::<String>()
@@ -1361,9 +1361,9 @@ async fn prepare_activated_session(
     };
     session.reopen_accumulation(turn_id);
     let needs_preparation = session.turns().iter().any(|turn| match turn {
-        Turn::User(user) if user.id == turn_id => user.items.iter().any(|item| {
-            item.skill_request.is_some()
-                || !parse_file_references_with_catalog(&item.text, catalog).is_empty()
+        Turn::User(user) if user.id() == turn_id => user.items().iter().any(|item| {
+            item.skill_request().is_some()
+                || !parse_file_references_with_catalog(item.text(), catalog).is_empty()
         }),
         _ => false,
     });
@@ -1393,7 +1393,7 @@ fn append_pending_user_turn(
     let turn_id = if let Some(turn_id) = session.open_accumulation_turn_id() {
         let invalidates_ready = (message.skill_request.is_some() || !parse_file_references_with_catalog(&message.content, catalog).is_empty())
             && session.turns().iter().any(|turn| {
-                matches!(turn, Turn::User(user) if user.id == turn_id && user.status() == UserTurnStatus::Ready)
+                matches!(turn, Turn::User(user) if user.id() == turn_id && user.status() == UserTurnStatus::Ready)
             });
         session
             .append_to_user_turn(turn_id, message)
@@ -1455,10 +1455,12 @@ async fn enqueue_user_message(
         .turns()
         .iter()
         .find_map(|turn| match turn {
-            Turn::User(user) if user.id == turn_id => Some(user.items.last().is_some_and(|item| {
-                item.skill_request.is_some()
-                    || !parse_file_references_with_catalog(&item.text, catalog).is_empty()
-            })),
+            Turn::User(user) if user.id() == turn_id => {
+                Some(user.items().last().is_some_and(|item| {
+                    item.skill_request().is_some()
+                        || !parse_file_references_with_catalog(item.text(), catalog).is_empty()
+                }))
+            }
             Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
                 None
             }
@@ -1503,7 +1505,7 @@ async fn prepare_user_turn(
         .turns()
         .iter()
         .find_map(|turn| match turn {
-            Turn::User(user) if user.id == turn_id => Some(user.status),
+            Turn::User(user) if user.id() == turn_id => Some(user.status()),
             Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
                 None
             }
@@ -1530,7 +1532,7 @@ async fn prepare_user_turn(
         .turns()
         .iter()
         .find_map(|turn| match turn {
-            Turn::User(user) if user.id == turn_id => Some(user),
+            Turn::User(user) if user.id() == turn_id => Some(user),
             Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {
                 None
             }
@@ -2277,7 +2279,7 @@ async fn restore_cancelled_materialization(
     let turn_id = coordinator.turn_id();
     if !session.turns().iter().any(|turn| {
         matches!(turn, Turn::User(user)
-        if user.id == turn_id && user.status() == UserTurnStatus::Materializing)
+        if user.id() == turn_id && user.status() == UserTurnStatus::Materializing)
     }) {
         return Ok(false);
     }

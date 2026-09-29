@@ -220,6 +220,18 @@ impl ReasoningItem {
     pub fn encrypted_content(&self) -> Option<&str> {
         self.encrypted_content.as_deref()
     }
+
+    pub fn status(&self) -> ReasoningItemStatus {
+        self.status
+    }
+
+    pub fn started_at(&self) -> Option<SystemTime> {
+        self.started_at
+    }
+
+    pub fn ended_at(&self) -> Option<SystemTime> {
+        self.ended_at
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

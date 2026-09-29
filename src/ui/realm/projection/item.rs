@@ -137,10 +137,10 @@ pub(super) fn project_assistant_blocks_with_live_shell_output(
     for item in items {
         match item {
             Item::Response(response) => {
-                if response.text.is_empty() {
+                if response.text().is_empty() {
                     state.empty_response_before = true;
                 } else {
-                    response_buffer.push_str(&response.text);
+                    response_buffer.push_str(response.text());
                     state.empty_response_before = false;
                 }
             }
@@ -185,10 +185,10 @@ fn project_assistant_item_block(
     match item {
         Item::Response(_) => None,
         Item::Reasoning(thinking) => {
-            if thinking.text().is_empty() && thinking.status == ReasoningItemStatus::Completed {
+            if thinking.text().is_empty() && thinking.status() == ReasoningItemStatus::Completed {
                 return None;
             }
-            let title = match thinking.status {
+            let title = match thinking.status() {
                 ReasoningItemStatus::Running if thinking.text().is_empty() => {
                     crate::ui::realm::thinking_indicator::running_thinking_placeholder_title(
                         thinking_tick,
@@ -203,8 +203,8 @@ fn project_assistant_item_block(
                 ReasoningItemStatus::Completed => {
                     crate::ui::realm::thinking_indicator::completed_thinking_title(
                         thinking.text(),
-                        thinking.started_at,
-                        thinking.ended_at,
+                        thinking.started_at(),
+                        thinking.ended_at(),
                     )
                 }
             };
@@ -218,7 +218,7 @@ fn project_assistant_item_block(
                 }),
                 streaming: AssistantBlockStreaming::ItemCard {
                     stable_while_streaming: !state.empty_response_before
-                        && thinking.status == ReasoningItemStatus::Completed,
+                        && thinking.status() == ReasoningItemStatus::Completed,
                 },
             })
         }

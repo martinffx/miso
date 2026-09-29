@@ -144,7 +144,7 @@ pub(super) async fn handle_scheduler_event(
                 let settling = candidate.as_mut().unwrap_or(session);
                 if is_todo && result.status() == crate::tool::ToolStatus::Completed {
                     match crate::agent::todo::TodoUpdate::from_result(&result) {
-                        Ok(update) => settling.todos = update.todos,
+                        Ok(update) => settling.replace_todos(update.todos),
                         Err(message) => {
                             result = crate::tool::ToolResult::from_execution(
                                 Err(crate::tool::ToolError::failure("protocol_error", message)),

@@ -141,7 +141,7 @@ fn render_session_until(
         }
     }
 
-    for (turn_index, turn) in session.turns.iter().enumerate() {
+    for (turn_index, turn) in session.turns().iter().enumerate() {
         let whole_turn = CommitBoundary::Block {
             turn: turn_index,
             block: 0,
@@ -149,7 +149,7 @@ fn render_session_until(
         };
         match turn {
             Turn::User(user) => {
-                if user.status != crate::agent::types::UserTurnStatus::Done {
+                if user.status() != crate::agent::types::UserTurnStatus::Done {
                     stable_prefix_open = false;
                 }
                 let blocks = project_user_blocks(user);
@@ -198,7 +198,7 @@ fn render_session_until(
             Turn::Assistant(assistant) => {
                 let mut turn_started = false;
                 for (block_index, projected) in project_assistant_blocks_with_live_shell_output(
-                    &assistant.items,
+                    assistant.items(),
                     thinking_tick,
                     live_shell_output,
                 )
@@ -359,8 +359,8 @@ fn render_session_until(
                 if matches!(
                     assistant.status(),
                     TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-                ) && assistant.items.iter().any(
-                    |item| matches!(item, Item::Response(response) if response.text.is_empty()),
+                ) && assistant.items().iter().any(
+                    |item| matches!(item, Item::Response(response) if response.text().is_empty()),
                 ) {
                     stable_prefix_open = false;
                 }

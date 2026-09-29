@@ -425,6 +425,12 @@ impl Session {
         &self.todos
     }
 
+    /// Replaces the checklist wholesale. The caller supplies a checklist
+    /// already validated by `TodoUpdate::from_result`.
+    pub(crate) fn replace_todos(&mut self, todos: Vec<super::todo::TodoItem>) {
+        self.todos = todos;
+    }
+
     pub fn pending_restorations(&self) -> &[RestoredUserTurn] {
         &self.pending_restorations
     }

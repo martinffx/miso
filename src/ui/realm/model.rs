@@ -196,10 +196,10 @@ fn theme_name_for(theme: &UiTheme, configured_name: &str) -> String {
 /// (rather than the raw tick counter) stays valid across idle ticks.
 pub(super) fn session_needs_tick_reprojection(session: &Session) -> bool {
     session.turns().iter().any(|turn| match turn {
-        crate::agent::types::Turn::Assistant(assistant) => assistant.items.iter().any(|item| {
+        crate::agent::types::Turn::Assistant(assistant) => assistant.items().iter().any(|item| {
             matches!(
                 item,
-                Item::Reasoning(thinking) if thinking.status == ReasoningItemStatus::Running
+                Item::Reasoning(thinking) if thinking.status() == ReasoningItemStatus::Running
             )
         }),
         crate::agent::types::Turn::User(_)
@@ -714,7 +714,7 @@ impl<T: MisoTerminal> Model<T> {
         self.refresh_agent_picker();
         self.shell_output.retain(|tool_item_id, _| {
             session.turns().iter().any(|turn| matches!(turn,
-                Turn::Assistant(assistant) if assistant.items.iter().any(|item| matches!(item,
+                Turn::Assistant(assistant) if assistant.items().iter().any(|item| matches!(item,
                     Item::Tool(tool) if tool.id() == *tool_item_id && tool.status() == ToolItemStatus::Running
                 ))
             ))
@@ -1011,7 +1011,7 @@ impl<T: MisoTerminal> Model<T> {
                 let running_tool = self.latest_session.as_ref().and_then(|session| {
                     session.turns().iter().find_map(|turn| match turn {
                         Turn::Assistant(assistant) => {
-                            assistant.items.iter().find_map(|item| match item {
+                            assistant.items().iter().find_map(|item| match item {
                                 Item::Tool(tool)
                                     if tool.id() == tool_item_id
                                         && tool.status() == ToolItemStatus::Running =>
