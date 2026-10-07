@@ -1,17 +1,15 @@
 //! Splits a canonical shell command into word-only command segments.
 //!
-//! A command is parsed with tree-sitter-bash and accepted only when it is a plain sequence of
-//! literal-word commands joined by `|`, `;`, `&&`, `||`. Everything else (substitution,
-//! subshells, control flow, globs, variables, comments, heredocs, background jobs, syntax errors)
-//! is `Rejected`, so permission rules can only ever match a fully understood command.
+//! A command is accepted only when it is a plain sequence of literal-word commands joined by
+//! `|`, `;`, `&&`, `||`, with the redirects `2>&1`, `>/dev/null` and `2>/dev/null`. Everything
+//! else (substitution, subshells, control flow, globs, variables, tilde, comments, heredocs,
+//! background jobs, reserved words, syntax errors) is `Rejected`, so a permission rule can only
+//! ever match a fully understood command. This is an allow-list lexer, not a shell parser: it
+//! recognizes a small safe subset and fails closed on any character outside it, which keeps it
+//! independent of bash versus zsh and of any C toolchain.
 //!
-//! Adapted from OpenAI Codex `codex-rs/shell-command/src/bash.rs`
-//! (`try_parse_word_only_commands_sequence`, `is_literal_word_or_number`,
-//! `parse_double_quoted_string`, `parse_raw_string`), Copyright OpenAI, licensed under the
-//! Apache License, Version 2.0 (<https://www.apache.org/licenses/LICENSE-2.0>). Changes: returns
-//! typed `Segment`s, treats an empty command as `Rejected`.
-
-use tree_sitter::{Node, Parser, Tree};
+//! Validated against `brush-parser` as an oracle: over 3M random shell-ish strings, every command
+//! this lexer accepted was also accepted by brush with identical words.
 
 /// One simple command: its program and arguments with quoting already removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,278 +20,158 @@ pub(crate) struct Segment {
 /// Result of parsing a canonical command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ParseOutcome {
-    /// A structurally valid word-only command sequence, one segment per command, in source order.
+    /// A word-only command sequence, one segment per command, in source order.
     Segments(Vec<Segment>),
-    /// Syntax error, unsupported construct, or no command at all.
+    /// Syntax this lexer does not recognize, or no command at all.
     Rejected,
 }
 
-/// Node kinds a word-only command sequence may contain. Any other named node rejects the command.
-const ALLOWED_KINDS: &[&str] = &[
-    "program",
-    "list",
-    "pipeline",
-    "command",
-    "command_name",
-    "word",
-    "string",
-    "string_content",
-    "raw_string",
-    "number",
-    "concatenation",
-    // Only wrapper kinds: every `file_redirect` inside is checked by `is_allowed_redirect`.
-    "redirected_statement",
+/// Shell reserved words. As the program word they start compound syntax rather than a command.
+const RESERVED: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
+    "in", "function", "select", "time", "coproc",
 ];
 
-/// Operator and quote tokens a word-only command sequence may contain.
-const ALLOWED_PUNCT_TOKENS: &[&str] = &["&&", "||", ";", "|", "\"", "'"];
-
-/// Parses `canonical_command` into one [`Segment`] per simple command, or [`ParseOutcome::Rejected`]
-/// when it is anything other than literal words joined by `|`, `;`, `&&`, `||`.
+/// Parses `canonical_command` into one [`Segment`] per simple command, or
+/// [`ParseOutcome::Rejected`] when it is anything other than literal words joined by
+/// `|`, `;`, `&&`, `||`.
 pub(crate) fn parse(canonical_command: &str) -> ParseOutcome {
-    let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_bash::LANGUAGE.into())
-        .is_err()
-    {
-        return ParseOutcome::Rejected;
-    }
-    let Some(tree) = parser.parse(canonical_command, None) else {
-        return ParseOutcome::Rejected;
-    };
-    word_only_segments(&tree, canonical_command)
-        .map_or(ParseOutcome::Rejected, ParseOutcome::Segments)
+    lex(canonical_command).map_or(ParseOutcome::Rejected, ParseOutcome::Segments)
 }
 
-fn word_only_segments(tree: &Tree, src: &str) -> Option<Vec<Segment>> {
-    if tree.root_node().has_error() {
-        return None;
+#[derive(Default)]
+struct Builder {
+    segments: Vec<Segment>,
+    words: Vec<String>,
+    word: Option<String>,
+}
+
+impl Builder {
+    fn push(&mut self, c: char) {
+        self.word.get_or_insert_with(String::new).push(c);
     }
 
-    let mut cursor = tree.root_node().walk();
-    let mut stack = vec![tree.root_node()];
-    let mut command_nodes = Vec::new();
-    while let Some(node) = stack.pop() {
-        let kind = node.kind();
-        if kind == "file_redirect" {
-            // Checked as a whole, so its operator, descriptor and destination tokens are not
-            // run through the word-only allow-lists below.
-            if !is_allowed_redirect(node, src) {
-                return None;
+    /// Finishes the word in progress. An empty word (`''`) is rejected.
+    fn end_word(&mut self) -> Option<()> {
+        match self.word.take() {
+            Some(word) if word.is_empty() => None,
+            Some(word) => {
+                self.words.push(word);
+                Some(())
             }
-            continue;
+            None => Some(()),
         }
-        if node.is_named() {
-            if !ALLOWED_KINDS.contains(&kind) {
-                return None;
-            }
-            if matches!(kind, "word" | "number") && !is_literal_word_or_number(node, src) {
-                return None;
-            }
-            if kind == "command" {
-                command_nodes.push(node);
-            }
-        } else if !(ALLOWED_PUNCT_TOKENS.contains(&kind) || kind.trim().is_empty()) {
-            // Parentheses, braces, redirects, backticks, `&`, and every other token reject.
+    }
+
+    /// Finishes the segment in progress. An empty segment or a reserved program word is rejected.
+    fn end_segment(&mut self) -> Option<()> {
+        self.end_word()?;
+        if self.words.is_empty() || RESERVED.contains(&self.words[0].as_str()) {
             return None;
         }
-        stack.extend(node.children(&mut cursor));
+        self.segments.push(Segment {
+            words: std::mem::take(&mut self.words),
+        });
+        Some(())
     }
-
-    // The walk is LIFO, so restore source order.
-    command_nodes.sort_by_key(Node::start_byte);
-
-    let segments = command_nodes
-        .into_iter()
-        .map(|node| plain_command_words(node, src).map(|words| Segment { words }))
-        .collect::<Option<Vec<_>>>()?;
-    (!segments.is_empty()).then_some(segments)
 }
 
-fn plain_command_words(cmd: Node<'_>, src: &str) -> Option<Vec<String>> {
-    let mut words = Vec::new();
-    let mut cursor = cmd.walk();
-    for child in cmd.named_children(&mut cursor) {
-        match child.kind() {
-            // Redirects were validated during the walk and never contribute words.
-            "file_redirect" => {}
-            "command_name" => {
-                let word_node = child.named_child(0)?;
-                if word_node.kind() != "word" {
-                    return None;
-                }
-                words.push(word_node.utf8_text(src.as_bytes()).ok()?.to_owned());
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || "_./,:@%+-".contains(c)
+}
+
+fn lex(src: &str) -> Option<Vec<Segment>> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut builder = Builder::default();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            ' ' | '\t' => {
+                builder.end_word()?;
+                i += 1;
             }
-            "word" | "number" => words.push(child.utf8_text(src.as_bytes()).ok()?.to_owned()),
-            "string" => words.push(double_quoted_string(child, src)?),
-            "raw_string" => words.push(raw_string(child, src)?),
-            "concatenation" => {
-                // Concatenated arguments such as -g"*.py".
-                let mut concatenated = String::new();
-                let mut concat_cursor = child.walk();
-                for part in child.named_children(&mut concat_cursor) {
-                    match part.kind() {
-                        "word" | "number" => {
-                            concatenated.push_str(part.utf8_text(src.as_bytes()).ok()?);
-                        }
-                        "string" => concatenated.push_str(&double_quoted_string(part, src)?),
-                        "raw_string" => concatenated.push_str(&raw_string(part, src)?),
-                        _ => return None,
-                    }
-                }
-                if concatenated.is_empty() {
+            '|' => {
+                builder.end_segment()?;
+                i += if chars.get(i + 1) == Some(&'|') { 2 } else { 1 };
+            }
+            '&' => {
+                if chars.get(i + 1) != Some(&'&') {
                     return None;
                 }
-                words.push(concatenated);
+                builder.end_segment()?;
+                i += 2;
+            }
+            ';' => {
+                builder.end_segment()?;
+                i += 1;
+            }
+            '\'' | '"' => {
+                let close = chars[i + 1..].iter().position(|&x| x == c)? + i + 1;
+                let body = &chars[i + 1..close];
+                // Single quotes are literal; double quotes still expand `$`, backtick and `\`.
+                let forbidden: &[char] = if c == '\'' {
+                    &['\n']
+                } else {
+                    &['$', '`', '\\', '!', '\n']
+                };
+                if body.iter().any(|x| forbidden.contains(x)) {
+                    return None;
+                }
+                builder.word.get_or_insert_with(String::new).extend(body);
+                i = close + 1;
+            }
+            '>' if builder.word.is_none() => i = redirect(&chars, i)?,
+            '2' if builder.word.is_none() && chars.get(i + 1) == Some(&'>') => {
+                i = redirect(&chars, i)?;
+            }
+            // `=` never starts a word (zsh `=cmd`) and never appears in the program word
+            // (`FOO=1 ls` is an assignment, not a command).
+            '=' if builder.word.is_some() && !builder.words.is_empty() => {
+                builder.push(c);
+                i += 1;
+            }
+            c if is_word_char(c) => {
+                builder.push(c);
+                i += 1;
             }
             _ => return None,
         }
     }
-    Some(words)
+    builder.end_segment()?;
+    Some(builder.segments)
 }
 
-/// True for exactly `2>&1`, `>/dev/null` and `2>/dev/null`.
-///
-/// The operator token is checked, not just the destination: `&>/dev/null` has the same
-/// `word("/dev/null")` destination as `>/dev/null`.
-fn is_allowed_redirect(node: Node<'_>, src: &str) -> bool {
-    let mut cursor = node.walk();
-    let parts: Vec<(&str, &str)> = node
-        .children(&mut cursor)
-        .map(|child| (child.kind(), &src[child.byte_range()]))
-        .collect();
-    matches!(
-        parts.as_slice(),
-        [("file_descriptor", "2"), (">&", _), ("number", "1")]
-            | [(">", _), ("word", "/dev/null")]
-            | [("file_descriptor", "2"), (">", _), ("word", "/dev/null")]
-    )
-}
-
-fn is_literal_word_or_number(node: Node<'_>, src: &str) -> bool {
-    let mut cursor = node.walk();
-    node.named_children(&mut cursor).next().is_none()
-        && node.utf8_text(src.as_bytes()).is_ok_and(|word| {
-            // A tree-sitter word can still undergo shell expansion or escape removal, so its
-            // source spelling is not proof of the runtime argv. Includes Zsh's equals expansion
-            // and extended glob syntax because commands may run under Zsh.
-            !word.starts_with('=')
-                && !word.contains(['{', '}', '*', '?', '[', ']', '\\', '~', '^', '#', '$', '`'])
-        })
-}
-
-fn double_quoted_string(node: Node<'_>, src: &str) -> Option<String> {
-    let mut cursor = node.walk();
-    for part in node.named_children(&mut cursor) {
-        if part.kind() != "string_content" {
+/// Returns the index after the allowed redirect starting at `start` (`2>&1`, `>/dev/null`,
+/// `2>/dev/null`, optionally spaced after `>`), or `None` for any other redirect. The redirect
+/// must end at whitespace, an operator, or the end of input.
+fn redirect(chars: &[char], start: usize) -> Option<usize> {
+    let mut i = start;
+    let stderr = chars[i] == '2';
+    if stderr {
+        i += 1;
+    }
+    i += 1; // the `>`
+    let end = if stderr && chars.get(i) == Some(&'&') {
+        if chars.get(i + 1) != Some(&'1') {
             return None;
         }
-    }
-    let raw = node.utf8_text(src.as_bytes()).ok()?;
-    let stripped = raw
-        .strip_prefix('"')
-        .and_then(|text| text.strip_suffix('"'))?;
-    // Double quotes suppress globbing and brace expansion, but not escape removal. Only accept
-    // contents whose source spelling is already literal.
-    if stripped
-        .as_bytes()
-        .windows(2)
-        .any(|pair| pair[0] == b'\\' && matches!(pair[1], b'$' | b'`' | b'"' | b'\\' | b'\n'))
-    {
-        return None;
-    }
-    Some(stripped.to_owned())
-}
-
-fn raw_string(node: Node<'_>, src: &str) -> Option<String> {
-    let raw = node.utf8_text(src.as_bytes()).ok()?;
-    raw.strip_prefix('\'')
-        .and_then(|text| text.strip_suffix('\''))
-        .map(str::to_owned)
+        i + 2
+    } else {
+        while matches!(chars.get(i), Some(' ' | '\t')) {
+            i += 1;
+        }
+        let target = chars.get(i..i + 9)?;
+        if !"/dev/null".chars().eq(target.iter().copied()) {
+            return None;
+        }
+        i + 9
+    };
+    matches!(chars.get(end), None | Some(' ' | '\t' | '|' | '&' | ';')).then_some(end)
 }
 
 #[cfg(test)]
 mod tests {
-    use tree_sitter::{Node, Parser};
-
-    /// Each `file_redirect` in the tree, rendered as `[descriptor]operator destination`
-    /// from its children, plus whether the tree has a syntax error.
-    fn redirect_shapes(src: &str) -> (bool, Vec<String>) {
-        fn collect(node: Node<'_>, src: &str, out: &mut Vec<String>) {
-            let mut cursor = node.walk();
-            if node.kind() == "file_redirect" {
-                let parts: Vec<String> = node
-                    .children(&mut cursor)
-                    .map(|child| {
-                        let text = &src[child.byte_range()];
-                        match (child.kind(), child.is_named()) {
-                            ("file_descriptor", _) => format!("fd({text})"),
-                            (kind, true) => format!("{kind}({text})"),
-                            (_, false) => format!("op({text})"),
-                        }
-                    })
-                    .collect();
-                out.push(parts.join(" "));
-            }
-            for child in node.children(&mut cursor) {
-                collect(child, src, out);
-            }
-        }
-
-        let mut parser = Parser::new();
-        parser
-            .set_language(&tree_sitter_bash::LANGUAGE.into())
-            .expect("bash grammar loads");
-        let tree = parser.parse(src, None).expect("parse returns a tree");
-        let mut shapes = Vec::new();
-        collect(tree.root_node(), src, &mut shapes);
-        (tree.root_node().has_error(), shapes)
-    }
-
-    fn shapes(src: &str) -> Vec<String> {
-        let (has_error, shapes) = redirect_shapes(src);
-        assert!(!has_error, "{src:?} should parse without errors");
-        shapes
-    }
-
-    #[test]
-    fn bash_grammar_redirect_node_kinds_are_pinned() {
-        // The three allowed forms: [file_descriptor] operator destination.
-        assert_eq!(shapes("ls 2>&1"), ["fd(2) op(>&) number(1)"]);
-        assert_eq!(shapes("ls >/dev/null"), ["op(>) word(/dev/null)"]);
-        assert_eq!(shapes("ls 2>/dev/null"), ["fd(2) op(>) word(/dev/null)"]);
-        // Whitespace after the operator does not change the shape.
-        assert_eq!(shapes("ls > /dev/null"), ["op(>) word(/dev/null)"]);
-
-        // Position: prefix redirects, repeated redirects, and pipeline members.
-        assert_eq!(shapes("2>&1 ls"), ["fd(2) op(>&) number(1)"]);
-        assert_eq!(
-            shapes("ls >/dev/null 2>&1"),
-            ["op(>) word(/dev/null)", "fd(2) op(>&) number(1)"]
-        );
-        assert_eq!(
-            shapes("a 2>&1 | b >/dev/null"),
-            ["fd(2) op(>&) number(1)", "op(>) word(/dev/null)"]
-        );
-
-        // Rejected forms parse cleanly except `1>`, so the operator and destination
-        // (not the destination alone) must be checked: `&>` shares `>`'s word shape.
-        assert_eq!(shapes("ls &>/dev/null"), ["op(&>) word(/dev/null)"]);
-        assert_eq!(shapes("ls >file"), ["op(>) word(file)"]);
-        assert_eq!(shapes("ls >>x"), ["op(>>) word(x)"]);
-        assert_eq!(shapes("ls <in"), ["op(<) word(in)"]);
-        assert_eq!(shapes("ls >|x"), ["op(>|) word(x)"]);
-        assert_eq!(shapes("ls 2>&-"), ["fd(2) op(>&-)"]);
-        assert_eq!(shapes("ls >&2"), ["op(>&) number(2)"]);
-        assert_eq!(shapes("ls 3>&1"), ["fd(3) op(>&) number(1)"]);
-        assert_eq!(shapes("ls 2>/dev/null2"), ["fd(2) op(>) word(/dev/null2)"]);
-        let (has_error, _) = redirect_shapes("ls 1>");
-        assert!(
-            has_error,
-            "a redirect with no destination is a syntax error"
-        );
-    }
-
     use super::{ParseOutcome, Segment, parse};
 
     fn segments(src: &str) -> Vec<Vec<String>> {
@@ -463,10 +341,89 @@ mod tests {
     }
 
     #[test]
-    fn rejects_words_that_follow_a_redirect() {
-        // tree-sitter-bash folds these into the `file_redirect` as extra destinations, so
-        // accepting them would silently drop `a b` from the segment's words.
-        for src in ["ls >/dev/null a b", "ls 2>&1 -la", "ls 2>/dev/null x | wc"] {
+    fn words_after_a_redirect_stay_in_the_segment() {
+        assert_eq!(segments("ls >/dev/null a b"), [words(&["ls", "a", "b"])]);
+        assert_eq!(segments("ls 2>&1 -la"), [words(&["ls", "-la"])]);
+        assert_eq!(
+            segments("ls 2>/dev/null x | wc"),
+            [words(&["ls", "x"]), words(&["wc"])]
+        );
+    }
+
+    #[test]
+    fn rejects_reserved_words_as_the_program() {
+        for src in [
+            "if",
+            "then ls",
+            "else",
+            "elif",
+            "fi",
+            "for x in a",
+            "while true",
+            "until true",
+            "do ls",
+            "done",
+            "case x in",
+            "esac",
+            "in",
+            "function f",
+            "select x",
+            "time ls",
+            "coproc ls",
+            "ls; then rm x",
+            "ls | do x",
+        ] {
+            assert_eq!(parse(src), ParseOutcome::Rejected, "{src:?}");
+        }
+        // Only the program word is reserved; the same words are fine as arguments.
+        assert_eq!(
+            segments("echo if then done"),
+            [words(&["echo", "if", "then", "done"])]
+        );
+    }
+
+    #[test]
+    fn rejects_shell_specific_expansions_and_glued_redirects() {
+        for src in [
+            "echo !x",
+            "echo \"a!\"",
+            "=ls",
+            "echo ^x",
+            "echo a\nb",
+            "echo 'a\nb'",
+            "ls2>&1",
+            "echo \"x\">/dev/null",
+            "ls >/dev/null\"x\"",
+            "ls 2>&12",
+            "ls >/dev/null&",
+            "ls ''",
+            "FOO=1 ls",
+            "\"FOO\"=1 ls",
+        ] {
+            assert_eq!(parse(src), ParseOutcome::Rejected, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn allows_equals_after_the_program_word() {
+        assert_eq!(
+            segments("cargo test --features=a,b x=1"),
+            [words(&["cargo", "test", "--features=a,b", "x=1"])]
+        );
+    }
+
+    #[test]
+    fn rejects_empty_segments_and_stray_operators() {
+        for src in [
+            "ls ||| x",
+            "ls ;; x",
+            "ls | | x",
+            "&& ls",
+            "ls &&&& x",
+            "ls ; ; x",
+            "| ls",
+            "ls |",
+        ] {
             assert_eq!(parse(src), ParseOutcome::Rejected, "{src:?}");
         }
     }

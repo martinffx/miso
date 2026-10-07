@@ -41,15 +41,15 @@
       "tasks": [
         {
           "id": "T2",
-          "name": "Add tree-sitter dependencies and pin redirect grammar node kinds",
+          "name": "Choose the segment parsing approach and add the shell_segments module",
           "depends_on": [
             "T1"
           ],
           "inputs": [
-            "Codex shell-command/src/bash.rs as parser reference",
-            "tree-sitter 0.25.10 and tree-sitter-bash 0.25.1 as candidate versions (confirm via cargo add)"
+            "Spike of brush-parser versus a hand-written allow-list lexer (scratchpad segment-spike), validated by a differential fuzz",
+            "Constraint: no new dependencies and no C toolchain"
           ],
-          "description": "Add tree-sitter and tree-sitter-bash as dependencies (confirm exact compatible versions with cargo add; both compile C via `cc`, so note the toolchain requirement). Create a stub src/agent/shell_segments.rs module registered in src/agent/mod.rs. Write a pinning test that parses each of: '2>&1', '>/dev/null', '2>/dev/null', the spaced form '> /dev/null', prefix-position redirects, several redirects on one statement, redirects inside a pipeline, and the rejected forms '1>', '&>', '>file'. Record the confirmed grammar node kinds and the chosen matching rule (exact three forms, any position, no other target) in design.md as the resolution of Open Question 1.",
+          "description": "Create src/agent/shell_segments.rs, registered in src/agent/mod.rs, as a dependency-free allow-list lexer (no tree-sitter, no brush-parser). Pin the decision and the accepted subset in design.md as the resolution of Open Question 1. Tests cover the three redirect forms in every position, the rejected forms '1>', '&>', '>file', and redirects inside a pipeline.",
           "files": {
             "create": [
               "src/agent/shell_segments.rs"
@@ -63,25 +63,24 @@
           },
           "validation": {
             "tests": [
-              "bash_grammar_redirect_node_kinds_are_pinned"
+              "allows_exactly_three_redirect_forms_in_any_position"
             ],
             "acceptance": [
-              "cargo build --locked succeeds with the new dependencies",
-              "the pinning test documents the exact node kinds used by later tasks"
+              "cargo build --locked succeeds with no new dependencies in Cargo.toml",
+              "the accepted subset and the rejected alternatives are recorded in design.md"
             ]
           }
         },
         {
           "id": "T3",
-          "name": "Port the word-only command sequence parser",
+          "name": "Lex word-only command sequences into segments",
           "depends_on": [
             "T2"
           ],
           "inputs": [
-            "Codex try_parse_word_only_commands_sequence and is_literal_word_or_number",
-            "Codex's ALLOWED_KINDS (11 node kinds) and ALLOWED_PUNCT_TOKENS"
+            "Accepted subset in design.md: literal words, simple quotes, | ; && ||, reserved words rejected as the program word"
           ],
-          "description": "Port Codex's word-only parser into shell_segments.rs, exposing Segment { words: Vec<String> }, ParseOutcome { Segments(Vec<Segment>), Rejected }, and parse(canonical_command: &str) -> ParseOutcome. A missing tree or has_error means Rejected. Reuse Codex's allowed node kinds and punctuation tokens exactly. All redirects are rejected at this stage (added in T4). Include the Apache-2.0 attribution header for the ported code, since Miso currently has no LICENSE file addressing this.",
+          "description": "Implement the allow-list lexer in shell_segments.rs, exposing Segment { words: Vec<String> }, ParseOutcome { Segments(Vec<Segment>), Rejected }, and parse(canonical_command: &str) -> ParseOutcome. Any character or construct outside the subset yields Rejected, never a partial Segments result; an empty command and a reserved program word are Rejected. All redirects are rejected at this stage (added in T4).",
           "files": {
             "create": [],
             "modify": [
@@ -109,10 +108,10 @@
             "T3"
           ],
           "inputs": [
-            "Grammar node kinds pinned in T2",
+            "Accepted subset and lexer from T3",
             "The three allowed forms: 2>&1, >/dev/null, 2>/dev/null"
           ],
-          "description": "Add a dedicated check for redirect subtrees (using the node kinds pinned in T2) that accepts only the three canonical forms, in any position (prefix or suffix) and any count per statement, and rejects every other redirect form or target. Redirect text must never contribute words to a Segment.",
+          "description": "Add a redirect check to the lexer that accepts only the three canonical forms at a word boundary, in any position (prefix or suffix) and any count per statement, and rejects every other redirect form, target or glued spelling. Redirect text must never contribute words to a Segment, and words after a redirect stay in the segment.",
           "files": {
             "create": [],
             "modify": [

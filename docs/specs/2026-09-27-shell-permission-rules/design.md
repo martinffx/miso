@@ -37,9 +37,9 @@ design follows it — see "Type-driven shape" below.)
 
 - A `PermissionRule` domain type (a shell glob, parsed once at the boundary) and three rule
   sources — Default, Config, Session — combined by union with no precedence.
-- A tree-sitter-bash-backed parser (`shell_segments`) that splits a canonical command into
-  pipeline/`;`/`&&`/`||` segments and fails closed (prompts) on anything it cannot parse into a
-  word-only command sequence.
+- A dependency-free allow-list lexer (`shell_segments`) that splits a canonical command into
+  pipeline/`;`/`&&`/`||` segments and fails closed (prompts) on anything it does not recognize as
+  a word-only command sequence.
 - Per-segment matching: every segment of a command must match some effective Permission Rule
   for the whole call to skip approval; one unmatched segment means the whole call still prompts.
 - Making `ShellTool` skip `gate.approval` when every segment matches, reusing the scheduler's
@@ -155,8 +155,10 @@ unattended.
   (`ShellInput.command`).
 - No sandbox exists and none is being added — restated from Framing because it drives every
   matching-scope decision below.
-- `tree-sitter` and `tree-sitter-bash` are new dependencies; nothing in the current dependency
-  tree provides shell parsing (confirmed: no existing `shell_segments`-shaped module in `src/`).
+- No new dependencies. Nothing in the current dependency tree provides shell parsing (confirmed:
+  no existing `shell_segments`-shaped module in `src/`), so `shell_segments` is a small
+  hand-written lexer. tree-sitter was tried first and removed because it compiles C through `cc`;
+  `brush-parser` was spiked and rejected (see Open Questions, item 1).
 - Union-only permission composition: nothing added here may deny or override a rule from
   another source. There is no rule-precedence concept to design.
 - The persisted session shape stays `miso-session-v2`: `permissions` is an additive field that
@@ -319,7 +321,7 @@ more.
 | Session replacement | three `NewSession` sites, `loop_task.rs:1764,2014,2175` | modify (call sites) | Resync the live handle right after each `*session = …` and once at loop start (US-1, US-3) |
 | Child approval routing | `route_command`/`root_scoped_command`, `root_subagents.rs:151-244` | reuse (unchanged) | The UI sends an unscoped `AddSessionShellRules` plus the normal scoped `ToolApproval`; no routing change (D1) |
 | Config plumbing | `Config`→`ToolsConfig` (`src/config.rs:151-196`) → `MisoAgent` (`src/app.rs:162-264`) → `runtime_tools` (`loop_task.rs:149-191`) | modify | Add `permissions: PermissionsConfig`, read once, threaded as its own `MisoAgent` field (US-2) |
-| Shell parsing | none in the repo today | new | Word-only-command-sequence parsing per segment, ported from Codex (US-1, US-2, US-3, US-6) |
+| Shell parsing | none in the repo today | new | Allow-list lexing of word-only command sequences into segments (US-1, US-2, US-3, US-6) |
 | Slash command registration | `BUILTIN_COMMANDS`, `SlashOutcome`, `dispatch` (`src/ui/realm/slash/*`) | modify | 8th builtin `/permissions` opening a rule-management panel; not a `Picker` (US-5) |
 | Approval panel | `ApprovalQueue`/`ApprovalSurface` (`approval_queue.rs`, `components/approval.rs`) | modify | Third action, owner-scoped via existing `scope()`; command clipping in `lines()` (US-3, US-4) |
 | Model-facing tool description | `src/agent/shell.rs:235` | modify | Must not claim universal approval once it's conditional (US-1) |
@@ -362,40 +364,45 @@ and every downstream site holds a valid type.
 
 ### New modules
 
-**`src/agent/shell_segments.rs`** — the only file that imports `tree_sitter`/`tree_sitter_bash`
-types. Exposes:
+**`src/agent/shell_segments.rs`** — an allow-list lexer, not a shell parser: it recognizes a small
+safe subset and returns `Rejected` on any character or construct outside it. Exposes:
 
 ```rust
 pub struct Segment { pub words: Vec<String> }
 
 pub enum ParseOutcome {
-    Segments(Vec<Segment>),  // structurally valid word-only command sequence
-    Rejected,                 // has_error, disallowed node/token, unsupported redirect, etc.
+    Segments(Vec<Segment>),  // a word-only command sequence, one Segment per command
+    Rejected,                 // anything outside the subset, or no command at all
 }
 
 pub fn parse(canonical_command: &str) -> ParseOutcome;
 ```
 
-Internally ports Codex's `try_parse_word_only_commands_sequence`
-(`~/code/codex/codex-rs/shell-command/src/bash.rs:29-98`) and `is_literal_word_or_number`
-(`:260-274`: rejects a word starting with `=` or containing any of `{ } * ? [ ] \ ~ ^ # $` or a
-backtick) verbatim, including the double-quoted `string_content`-only rule. One deviation from
-Codex: the allow-lists gain the three redirect forms `2>&1`, `>/dev/null`, `2>/dev/null` — Codex
-allows none. Codex's `ALLOWED_KINDS` (11 node kinds: `program, list, pipeline, command,
-command_name, word, string, string_content, raw_string, number, concatenation`) and
-`ALLOWED_PUNCT_TOKENS` (`&& || ; | " '` plus whitespace) are otherwise reused exactly as-is. The
-redirect forms may appear in any position (prefix or suffix) and any count per statement; every
-other redirect form or target (`>file`, `1>`, `&>`, `>>x`, `<in`, `2>&-`) is `Rejected`, and
-redirect text never contributes words to a `Segment`. The precise tree-sitter-bash grammar node
-names for redirects are pinned by a test during implementation (Open Question 1). The port
-carries Codex's Apache-2.0 attribution header.
+The accepted subset, in one pass over the characters:
 
-A segment boundary is `|`, `;`, `&&`, `||` at the top level (the `pipeline`/`list` structure
-tree-sitter already gives us); `*` in a rule never crosses one, which holds structurally because
-rules are matched per-`Segment` and a `Segment` cannot contain a separator.
+- **Words:** unquoted characters are alphanumerics and `_ . / , : @ % + -`; `=` is allowed only
+  after the program word and never at the start of a word (so `--features=a,b x=1` works while
+  zsh's `=cmd` and an assignment prefix `FOO=1 ls` are rejected). `'…'` is literal (no newline).
+  `"…"` may not contain `$`, a backtick, `\`, `!` or a newline. Adjacent quoted and unquoted parts
+  join into one word (`-g"*.py"` is `-g*.py`). An empty word (`''`) is rejected.
+- **Separators:** `|`, `||`, `&&`, `;`. Empty segments (`ls ||| x`, `&& ls`, a trailing operator,
+  empty or whitespace-only input) are rejected, as are a single `&` and a newline.
+- **Reserved words** (`if then else elif fi for while until do done case esac in function select
+  time coproc`) are rejected as the program word, since they start compound syntax. They remain
+  ordinary arguments (`echo if then done`).
+- **Redirects:** exactly `2>&1`, `>/dev/null` and `2>/dev/null` (optional space after `>`), at the
+  start of a word and ending at whitespace, an operator or end of input, in any position and
+  any count. A redirect contributes no words, and words after it stay in the segment
+  (`ls 2>&1 -la` is `["ls", "-la"]`). Every other redirect (`>file`, `1>`, `&>`, `>>x`, `<in`,
+  `2>&-`, `>&2`, `3>&1`) and any glued form (`ls2>&1`, `"x">/dev/null`) is `Rejected`.
+- Everything else is `Rejected`: `$`, backticks, `\`, `* ? [ ] { } ~ ^ # !`, parentheses and
+  braces, `<`, a stray `>` or `&`, comments, heredocs and background jobs.
 
-**`src/agent/shell_permissions.rs`** — the matching/proposal engine, with no tree-sitter
-dependency. Exposes `PermissionRule` and `ShellRules` (see Type-driven shape) and:
+A segment boundary is `|`, `;`, `&&`, `||`; `*` in a rule never crosses one, which holds
+structurally because rules are matched per-`Segment` and a `Segment` cannot contain a separator.
+
+**`src/agent/shell_permissions.rs`** — the matching/proposal engine, which never sees
+shell syntax. Exposes `PermissionRule` and `ShellRules` (see Type-driven shape) and:
 
 ```rust
 /// Read handle: cloned into ShellTool and into every loop (root and children).
@@ -434,7 +441,7 @@ relationship the in-memory `session` has with the on-disk `SessionRecord`.
 A `PermissionRule` is a whitespace-tokenized sequence of literal words with an optional final
 standalone `*` meaning "any number of trailing words, including zero." Rules are hand-written
 Defaults or short user-authored strings like `"cargo test *"`, so a plain whitespace split is
-enough; using the tree-sitter parser for trusted rule strings would be over-engineering.
+enough; using the segment lexer for trusted rule strings would be over-engineering.
 `permits` requires every `Segment` to match at least one rule in the union of all three sources.
 **`ParseOutcome::Rejected` always means "prompt, propose nothing"** — a structural parse failure
 never reaches `permits`/`propose_rules`.
@@ -698,7 +705,7 @@ follows `tests/agent_loop/approvals.rs:188`.
 **Approach chosen — decide in `ShellTool`, before the gate, via a shared read handle.**
 Reuses the scheduler's existing no-approval path unchanged; the only new runtime state is one
 `Arc<RwLock<ShellRules>>` plus a `watch` counter, with a type-level read/write split. Complexity:
-medium — the tree-sitter port is the bulk of the work; the rest is small, mechanical additions to
+medium — the segment lexer is the bulk of the work; the rest is small, mechanical additions to
 already-established patterns (Session field, Config field, Agent-side effect application).
 
 **Alternative considered — a new scheduler stage that consults permissions for every tool.**
@@ -723,7 +730,7 @@ read/write handle split already gives. Revisit if a second root-only field appea
 - `propose_rules` proposes one specific glob shape per unmatched segment; a user who wants a
   different shape (broader or narrower) can't get it from "don't ask again" — they can hand-edit
   Config or add a different Session rule via `/permissions`.
-- Rules are matched only against the tree-sitter-parsed word-only structure; a command that is
+- Rules are matched only against the lexed word-only structure; a command that is
   semantically identical but spelled differently (`git log` vs `git log --`) may or may not match
   the same rule — rules are literal-word globs, not semantic equivalence classes.
 - A rule added while a stream is running applies to calls checked after the write; a call
@@ -755,25 +762,23 @@ Resolved in the 2026-09-29 revision:
 
 Remaining, deferred to implementation as noted at each item (not blocking):
 
-1. **Exact tree-sitter-bash grammar node names for the three allowed redirect forms.**
-   *Resolved in T2* (`tree-sitter` 0.27.0, `tree-sitter-bash` 0.25.1; both compile C through `cc`,
-   so building needs a C toolchain; pinned by `bash_grammar_redirect_node_kinds_are_pinned`).
-   Every redirect is a `file_redirect` node whose children are an optional `file_descriptor`, an
-   anonymous operator token, and an optional destination (`number` or `word`). The three allowed
-   forms are exactly: `file_descriptor("2")` + `>&` + `number("1")`; `>` + `word("/dev/null")`;
-   `file_descriptor("2")` + `>` + `word("/dev/null")`. The check must test the operator token,
-   not only the destination, because `&>/dev/null` parses as `&>` + `word("/dev/null")`, the
-   same destination shape as `>/dev/null`. `>>`, `<`, `>|`, `>&2`, `3>&1`, `2>&-` (no
-   destination) and `2>/dev/null2` all parse cleanly and are rejected by that check; `1>` is a
-   syntax error (`has_error`, MISSING word) and is rejected by the parser's error rule.
-   Placement: a prefix redirect (`2>&1 ls`) sits inside the `command`; a suffix redirect sits in
-   a `redirected_statement` wrapping the `command`, and a redirect after a pipeline's last
-   member wraps the whole `pipeline`, so the check walks every `file_redirect` in the tree
-   rather than only those under a `command`.
-   Trailing words: tree-sitter-bash folds words that follow a redirect into the `file_redirect`
-   as extra `destination` children (`ls >/dev/null a b` has three), which would silently drop
-   `a b` from the segment. The check matches the exact child sequence, so these are `Rejected`.
-   A redirect therefore has to come last in its command or lead it (`2>&1 ls`).
+1. **How to split a command into segments without a C dependency.** *Resolved in T2–T4.* The
+   first attempt used `tree-sitter` + `tree-sitter-bash` (the approach Codex uses to unpack
+   `bash -lc` scripts), but both compile C through `cc`, which the project does not otherwise
+   need, and the grammar is bash-only while commands may run under zsh. It also surprised us
+   twice: `&>/dev/null` has the same destination node as `>/dev/null`, and words after a redirect
+   are folded into the redirect node, silently dropping them from the segment. Two pure-Rust
+   replacements were spiked against one table of 102 cases: `brush-parser` 0.4 (a real bash
+   parser, but 16 new crates including three proc-macro crates, and it still needs our own
+   character allow-list on its `Text` pieces because `*.rs` and `a{b,c}` arrive as plain text) and
+   the hand-written lexer above. Neither offered a better API than `Segment { words }`, since
+   rules match on literal words. The lexer was chosen: no dependencies, about 130 lines we own,
+   and fail-closed by construction. It was validated differentially with `brush-parser` as an
+   oracle: over 3M random shell-ish strings, every command the lexer accepted was also accepted
+   by brush with identical words (0 divergences in 225,085 accepted strings). That check found
+   one real hole, reserved words such as `if true; then ls; fi` lexing as plain commands, which
+   is why they are rejected as the program word. The fuzz is not kept in the tree because it
+   needs brush as a dev-dependency.
 2. **First-run config scaffold:** confirmed absent (`default_config_toml`, `config.rs:515-552`
    gets no `[permissions]` section) — an absent key already deserializes to an empty rule set via
    `#[serde(default)]`, and the `[tools.limits]` scaffold's fully-populated style exists to show
