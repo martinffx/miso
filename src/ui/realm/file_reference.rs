@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use ignore::{DirEntry, WalkBuilder};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher};
+
+use crate::ui::realm::git_probe::run_git_with_timeout;
 
 const MAX_RANKED_MATCHES: usize = 50;
 
@@ -287,37 +288,18 @@ fn relative_file_reference(root: &Path, entry: &DirEntry) -> Option<FileReferenc
 }
 
 fn git_changed_paths(root: &Path, timeout: Duration) -> HashSet<String> {
-    let Ok(mut child) = Command::new("git")
-        .args([
+    let Some(output) = run_git_with_timeout(
+        root,
+        &[
             "status",
             "--porcelain=v1",
             "-z",
             "--untracked-files=all",
             "--",
             ".",
-        ])
-        .current_dir(root)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return HashSet::new();
-    };
-
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return HashSet::new();
-            }
-        }
-    }
-
-    let Ok(output) = child.wait_with_output() else {
+        ],
+        timeout,
+    ) else {
         return HashSet::new();
     };
 

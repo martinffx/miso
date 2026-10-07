@@ -3,6 +3,8 @@ mod agents;
 mod approval_queue;
 mod components;
 mod file_reference;
+mod footer;
+mod git_probe;
 mod model;
 mod projection;
 mod question;
