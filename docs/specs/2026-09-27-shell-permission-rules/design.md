@@ -755,11 +755,25 @@ Resolved in the 2026-09-29 revision:
 
 Remaining, deferred to implementation as noted at each item (not blocking):
 
-1. **Exact tree-sitter-bash grammar node names for the three allowed redirect forms.** This
-   design fixes the behavior (`2>&1`, `>/dev/null`, `2>/dev/null`, in any position and count,
-   nothing else); the concrete node-kind strings need confirming against the crate's grammar
-   during implementation and are pinned by a test, since Codex's reference file never allows
-   redirects and so never names them.
+1. **Exact tree-sitter-bash grammar node names for the three allowed redirect forms.**
+   *Resolved in T2* (`tree-sitter` 0.27.0, `tree-sitter-bash` 0.25.1; both compile C through `cc`,
+   so building needs a C toolchain; pinned by `bash_grammar_redirect_node_kinds_are_pinned`).
+   Every redirect is a `file_redirect` node whose children are an optional `file_descriptor`, an
+   anonymous operator token, and an optional destination (`number` or `word`). The three allowed
+   forms are exactly: `file_descriptor("2")` + `>&` + `number("1")`; `>` + `word("/dev/null")`;
+   `file_descriptor("2")` + `>` + `word("/dev/null")`. The check must test the operator token,
+   not only the destination, because `&>/dev/null` parses as `&>` + `word("/dev/null")`, the
+   same destination shape as `>/dev/null`. `>>`, `<`, `>|`, `>&2`, `3>&1`, `2>&-` (no
+   destination) and `2>/dev/null2` all parse cleanly and are rejected by that check; `1>` is a
+   syntax error (`has_error`, MISSING word) and is rejected by the parser's error rule.
+   Placement: a prefix redirect (`2>&1 ls`) sits inside the `command`; a suffix redirect sits in
+   a `redirected_statement` wrapping the `command`, and a redirect after a pipeline's last
+   member wraps the whole `pipeline`, so the check walks every `file_redirect` in the tree
+   rather than only those under a `command`.
+   Trailing words: tree-sitter-bash folds words that follow a redirect into the `file_redirect`
+   as extra `destination` children (`ls >/dev/null a b` has three), which would silently drop
+   `a b` from the segment. The check matches the exact child sequence, so these are `Rejected`.
+   A redirect therefore has to come last in its command or lead it (`2>&1 ls`).
 2. **First-run config scaffold:** confirmed absent (`default_config_toml`, `config.rs:515-552`
    gets no `[permissions]` section) — an absent key already deserializes to an empty rule set via
    `#[serde(default)]`, and the `[tools.limits]` scaffold's fully-populated style exists to show
