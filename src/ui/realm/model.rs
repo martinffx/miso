@@ -1058,7 +1058,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.selection_metadata.current_mode = mode_id;
                 self.redraw = true;
             }
-            UiMsg::Agent(AgentEvent::SubmissionAccepted { submission_id }) => {
+            UiMsg::Agent(AgentEvent::SubmissionAccepted { submission_id, .. }) => {
                 if self.pending_submission == Some(submission_id) {
                     self.finish_submission(true);
                 }
@@ -1326,13 +1326,13 @@ impl<T: MisoTerminal> Model<T> {
             self.redraw = true;
             return;
         }
-        let skill_request = match crate::ui::realm::slash::registry::resolve_skill(
+        let skill_request = match crate::agent::command::registry::skill_request_for(
             &text,
             &self.selection_metadata.skills,
         ) {
             Ok(request) => request,
             Err(error) => {
-                self.turn = TurnSummary::Error(error);
+                self.turn = TurnSummary::Error(error.to_string());
                 self.refresh_activity();
                 self.refresh_status();
                 self.redraw = true;
@@ -2139,7 +2139,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn composer_changed(&mut self, line_count: usize) {
-        let hint = crate::ui::realm::slash::registry::resolve_skill(
+        let hint = crate::agent::command::registry::skill_request_for(
             &self.composer_text(),
             &self.selection_metadata.skills,
         )

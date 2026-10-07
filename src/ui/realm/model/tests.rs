@@ -3393,6 +3393,7 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
     assert!(rx.try_recv().is_err());
     model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
         submission_id,
+        accepted: crate::agent::protocol::AcceptedSubmission::UserTurn,
     }));
     assert_eq!(model.composer_text(), "first\n\nsecond");
     assert_eq!(
@@ -3511,10 +3512,12 @@ fn submission_waits_for_matching_acceptance() {
     assert!(rx.try_recv().is_err());
     model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
         submission_id: uuid::Uuid::new_v4(),
+        accepted: crate::agent::protocol::AcceptedSubmission::UserTurn,
     }));
     assert_eq!(model.composer_text(), "hello");
     model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
         submission_id,
+        accepted: crate::agent::protocol::AcceptedSubmission::UserTurn,
     }));
     assert_eq!(model.composer_text(), "");
 }
@@ -3602,6 +3605,7 @@ fn accepted_submit_clears_and_refocuses_composer() {
 
     model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
         submission_id: model.pending_submission.unwrap(),
+        accepted: crate::agent::protocol::AcceptedSubmission::UserTurn,
     }));
     assert_eq!(model.composer_text(), "");
     assert_eq!(model.app.focus(), Some(&Id::Composer));
@@ -6093,6 +6097,7 @@ fn question_focus_survives_delayed_composer_acknowledgment() {
     present_question(&mut model);
     model.update(UiMsg::Agent(AgentEvent::SubmissionAccepted {
         submission_id,
+        accepted: crate::agent::protocol::AcceptedSubmission::UserTurn,
     }));
     assert_eq!(model.app.focus(), Some(&Id::Question));
 }

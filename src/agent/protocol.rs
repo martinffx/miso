@@ -1,3 +1,4 @@
+use crate::agent::command::submission::BuiltinCommand;
 use crate::agent::types::{ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
@@ -100,6 +101,11 @@ pub enum Command {
         submission_id: SubmissionId,
         message: UserMessage,
     },
+    /// Submit exactly what the Composer held; the Agent decides what it means.
+    SubmitComposer {
+        submission_id: SubmissionId,
+        text: String,
+    },
     /// Confirm that restored text was installed in the Composer.
     AcknowledgeRestoration {
         session_id: Uuid,
@@ -130,6 +136,15 @@ pub enum Command {
     // Approve(ApprovalId, Decision) is stubbed for v2
 }
 
+/// How the Agent accepted a submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptedSubmission {
+    /// Ordinary input or a Skill request, durably stored as a User Turn.
+    UserTurn,
+    /// A built-in completed without creating a User Turn.
+    Builtin(BuiltinCommand),
+}
+
 /// Events sent from the agent to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
@@ -151,9 +166,10 @@ pub enum AgentEvent {
     ApprovalBatch(Option<ApprovalBatch>),
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
-    /// Submitted text and its preparation state were durably stored.
+    /// The submission was accepted: input was durably stored, or a built-in ran.
     SubmissionAccepted {
         submission_id: SubmissionId,
+        accepted: AcceptedSubmission,
     },
     /// A submission could not be durably accepted.
     SubmissionFailed {
@@ -191,10 +207,31 @@ mod tests {
     use crate::provider::types::ProviderError;
 
     #[test]
+    fn submission_accepted_carries_both_outcomes() {
+        for accepted in [
+            AcceptedSubmission::UserTurn,
+            AcceptedSubmission::Builtin(BuiltinCommand::NewSession),
+        ] {
+            let event = AgentEvent::SubmissionAccepted {
+                submission_id: Uuid::nil(),
+                accepted,
+            };
+            assert!(matches!(
+                event,
+                AgentEvent::SubmissionAccepted { accepted: got, .. } if got == accepted
+            ));
+        }
+    }
+
+    #[test]
     fn command_variants_exist() {
         let _ = Command::Enqueue {
             submission_id: Uuid::nil(),
             message: UserMessage::new("hello"),
+        };
+        let _ = Command::SubmitComposer {
+            submission_id: Uuid::nil(),
+            text: "/help".to_string(),
         };
         let _ = Command::ToolResponse {
             tool_item_id: Uuid::nil(),
@@ -258,6 +295,7 @@ mod tests {
         let _ = AgentEvent::ModeChanged("plan".to_string());
         let _ = AgentEvent::SubmissionAccepted {
             submission_id: Uuid::nil(),
+            accepted: AcceptedSubmission::UserTurn,
         };
         let _ = AgentEvent::UserTurnsRestored {
             session_id: Uuid::nil(),
@@ -295,11 +333,14 @@ mod tests {
     #[test]
     fn submission_acceptance_preserves_submission_id() {
         let submission_id = Uuid::new_v4();
-        let event = AgentEvent::SubmissionAccepted { submission_id };
+        let event = AgentEvent::SubmissionAccepted {
+            submission_id,
+            accepted: AcceptedSubmission::UserTurn,
+        };
 
         assert!(matches!(
             event,
-            AgentEvent::SubmissionAccepted { submission_id: id } if id == submission_id
+            AgentEvent::SubmissionAccepted { submission_id: id, .. } if id == submission_id
         ));
     }
 

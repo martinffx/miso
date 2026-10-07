@@ -151,6 +151,7 @@ impl LoopHarness {
             Some(catalog),
             Some(children),
             None,
+            Arc::default(),
         ));
         Self {
             _dir: dir,

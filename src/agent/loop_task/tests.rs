@@ -1307,7 +1307,7 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
         })
         .await;
     assert!(
-        matches!(event, AgentEvent::SubmissionAccepted { submission_id } if submission_id == accepted_id)
+        matches!(event, AgentEvent::SubmissionAccepted { submission_id, .. } if submission_id == accepted_id)
     );
     assert_eq!(
         harness.record(harness.id).turns().len(),
@@ -1478,6 +1478,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let tool_limits = ToolLimits::default();
     let prompt_modes = PromptModeRegistry::built_in();
     let instruction_set = InstructionSet::default();
+    let skills = crate::skills::SkillCatalog::default();
     enqueue_user_message(
         LoopEnv {
             catalog: None,
@@ -1486,6 +1487,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             instruction_set: &instruction_set,
             registry: &registry,
             tool_limits: &tool_limits,
+            skills: &skills,
         },
         &mut session,
         &mut runtime,

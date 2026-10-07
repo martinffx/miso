@@ -1,5 +1,5 @@
 use super::picker::PickerKind;
-use super::registry::{RecognizedSlash, SlashCommandId, recognize};
+use crate::agent::command::registry::{RecognizedSlash, SlashCommandId, recognize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlashOutcome {

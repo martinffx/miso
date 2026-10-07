@@ -17,7 +17,7 @@ impl ModeCatalogEntry {
 }
 
 pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> Vec<PickerItem> {
-    let mut items: Vec<_> = super::registry::commands()
+    let mut items: Vec<_> = crate::agent::command::registry::commands()
         .iter()
         .map(|command| {
             PickerItem::new(
@@ -33,7 +33,7 @@ pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> Vec<PickerItem> 
             .filter(|skill| skill.metadata().user_invocable)
             .map(|skill| {
                 let metadata = skill.metadata();
-                let name = super::registry::skill_command_name(&metadata.name);
+                let name = crate::agent::command::registry::skill_command_name(&metadata.name);
                 let label = match metadata.argument_hint.as_deref() {
                     Some(hint) => format!("/{name} {hint}"),
                     None => format!("/{name}"),

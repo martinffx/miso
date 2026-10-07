@@ -52,7 +52,10 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
 
     assert_eq!(
         event_rx.recv().await.unwrap(),
-        AgentEvent::SubmissionAccepted { submission_id }
+        AgentEvent::SubmissionAccepted {
+            submission_id,
+            accepted: miso::agent::protocol::AcceptedSubmission::UserTurn,
+        }
     );
     let materializing = next_snapshot(&mut event_rx).await;
     let persisted = store.read(materializing.id()).unwrap();
@@ -224,7 +227,10 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
 
     assert_eq!(
         event_rx.recv().await.unwrap(),
-        AgentEvent::SubmissionAccepted { submission_id }
+        AgentEvent::SubmissionAccepted {
+            submission_id,
+            accepted: miso::agent::protocol::AcceptedSubmission::UserTurn,
+        }
     );
     let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
         session

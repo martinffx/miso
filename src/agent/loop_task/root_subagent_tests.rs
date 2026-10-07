@@ -220,6 +220,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             Some(catalog),
             Some(children),
             None,
+            Arc::default(),
         ));
         let busy_stream = if scenario.starts_with("busy") {
             commands
@@ -488,6 +489,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         Some(Arc::new(AgentCatalog::default())),
         Some(children),
         None,
+        Arc::default(),
     ));
     commands
         .send(Command::Enqueue {
@@ -713,6 +715,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             Some(catalog),
             Some(children),
             None,
+            Arc::default(),
         ));
         if action == "cancel" {
             assert!(
@@ -990,6 +993,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         Some(Arc::new(AgentCatalog::default())),
         Some(children),
         None,
+        Arc::default(),
     ));
     commands
         .send(Command::Enqueue {
@@ -1178,6 +1182,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         Some(catalog),
         Some(children),
         None,
+        Arc::default(),
     ));
     tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
         .await
@@ -1567,6 +1572,7 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
         Some(catalog),
         Some(children),
         None,
+        Arc::default(),
     )
     .await;
     assert!(matches!(result, Err(AgentError::Config(_))));

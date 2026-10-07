@@ -3,7 +3,8 @@ use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
-    AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision, Command, SubmissionId,
+    AcceptedSubmission, AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision,
+    Command, SubmissionId,
 };
 use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
 mod root_subagents;
@@ -128,8 +129,9 @@ pub async fn agent_task_with_skills<P: Provider>(
     tool_limits: ToolLimits,
     skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<(), AgentError> {
-    let (registry, question_requests) = runtime_tools(workspace_root, shell, &tool_limits, skills)?;
-    agent_task_with_modes_and_question_tools(
+    let (registry, question_requests) =
+        runtime_tools(workspace_root, shell, &tool_limits, skills.clone())?;
+    run_agent_loop(
         command_rx,
         event_tx,
         provider,
@@ -141,9 +143,14 @@ pub async fn agent_task_with_skills<P: Provider>(
         instruction_set,
         Arc::new(registry),
         tool_limits,
+        None,
+        None,
+        None,
         Some(question_requests),
+        skills,
     )
     .await
+    .map(|_| ())
 }
 
 pub(crate) fn runtime_tools(
@@ -220,6 +227,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         None,
         None,
         None,
+        Arc::default(),
     )
     .await
     .map(|_| ())
@@ -256,6 +264,7 @@ pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
         None,
         None,
         question_requests,
+        Arc::default(),
     )
     .await
     .map(|_| ())
@@ -280,6 +289,7 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
     catalog: Arc<AgentCatalog>,
     max_children: usize,
     question_requests: Option<mpsc::Receiver<QuestionMessage>>,
+    skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<(), AgentError> {
     let admission = crate::tool::SharedAdmission::new(tool_limits.concurrent_tools);
     let store = session_runtime.store().clone();
@@ -325,6 +335,7 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
         Some(catalog),
         Some(subagents),
         question_requests,
+        skills,
     );
     let (result, ()) = tokio::join!(run, forward_root_events(root_rx, event_tx));
     result.map(|_| ())
@@ -400,6 +411,7 @@ pub(crate) async fn child_task<P: Provider>(
         None,
         None,
         None,
+        Arc::default(),
     )
     .await
 }
@@ -634,6 +646,9 @@ struct LoopEnv<'a> {
     instruction_set: &'a InstructionSet,
     registry: &'a ToolRegistry,
     tool_limits: &'a ToolLimits,
+    /// Startup Skill Catalog shared with the UI and `SkillTool`.
+    #[expect(dead_code, reason = "read by the submission resolver in miso-dtu.5")]
+    skills: &'a crate::skills::SkillCatalog,
 }
 
 /// The model settings and prompt mode the next provider call will use; both
@@ -685,6 +700,7 @@ async fn run_agent_loop<P: Provider>(
     agent_catalog: Option<Arc<AgentCatalog>>,
     subagents: Option<RootSubagents>,
     question_requests: Option<mpsc::Receiver<QuestionMessage>>,
+    skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<Session, AgentError> {
     let catalog = agent_catalog.as_deref();
     let mut owned_session = initial_session;
@@ -731,6 +747,7 @@ async fn run_agent_loop<P: Provider>(
         instruction_set: &instruction_set,
         registry: &registry,
         tool_limits: &tool_limits,
+        skills: &skills,
     };
 
     let result: Result<(), AgentError> = async {
@@ -1311,6 +1328,21 @@ fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
     }
 }
 
+/// Interim answer for raw Composer submissions until the resolver is wired in
+/// (miso-dtu.5). Returns false when the UI event channel is closed.
+async fn reject_unresolved_submission(
+    event_tx: &mpsc::Sender<AgentEvent>,
+    submission_id: SubmissionId,
+) -> bool {
+    event_tx
+        .send(AgentEvent::SubmissionFailed {
+            submission_id,
+            error: AgentError::Other("Composer submissions are not yet supported".into()),
+        })
+        .await
+        .is_ok()
+}
+
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
     matches!(session.kind(), SessionKind::Root)
         || matches!(
@@ -1446,7 +1478,10 @@ async fn enqueue_user_message(
         return Err(error);
     }
     if event_tx
-        .send(AgentEvent::SubmissionAccepted { submission_id })
+        .send(AgentEvent::SubmissionAccepted {
+            submission_id,
+            accepted: AcceptedSubmission::UserTurn,
+        })
         .await
         .is_err()
     {
@@ -1695,6 +1730,11 @@ async fn wait_for_stream_start<P: Provider>(
                                    return Ok(StartupAction::Shutdown);
                                }
                            }
+                           Some(Command::SubmitComposer { submission_id, .. }) => {
+                               if !reject_unresolved_submission(event_tx, submission_id).await {
+                                   return Ok(StartupAction::Shutdown);
+                               }
+                           }
                            Some(Command::AcknowledgeRestoration { session_id, turn_ids }) => {
                                acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids).await;
                            }
@@ -1866,6 +1906,12 @@ async fn process_idle_command(
             if !enqueue_user_message(env, session, session_runtime, work, submission_id, message)
                 .await?
             {
+                return Ok(IdleAction::Shutdown);
+            }
+            Ok(IdleAction::Continue)
+        }
+        Command::SubmitComposer { submission_id, .. } => {
+            if !reject_unresolved_submission(event_tx, submission_id).await {
                 return Ok(IdleAction::Shutdown);
             }
             Ok(IdleAction::Continue)
@@ -2104,6 +2150,14 @@ async fn process_stream_command(
             if !enqueue_user_message(env, session, session_runtime, work, submission_id, message)
                 .await?
             {
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
+            }
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::SubmitComposer { submission_id, .. }) => {
+            if !reject_unresolved_submission(event_tx, submission_id).await {
                 return Ok(StreamCommandAction::Shutdown {
                     emit_snapshot: false,
                 });

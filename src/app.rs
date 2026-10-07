@@ -236,7 +236,7 @@ impl MisoAgent {
                 self.workspace_root,
                 self.shell,
                 &self.tool_limits,
-                self.skills,
+                self.skills.clone(),
             )?;
             let provider = Arc::new(self.provider);
             let providers =
@@ -258,6 +258,7 @@ impl MisoAgent {
                 self.catalog,
                 self.max_children,
                 Some(question_requests),
+                self.skills,
             )
             .await
         })
