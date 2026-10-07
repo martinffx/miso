@@ -109,11 +109,9 @@ impl ToolItemOrigin {
         }
     }
 
-    pub(super) fn call_id(&self) -> Option<&str> {
+    pub(super) fn call_id(&self) -> &str {
         match self {
-            Self::Provider { call_id, .. } | Self::UserContext { call_id } => {
-                Some(call_id.as_str())
-            }
+            Self::Provider { call_id, .. } | Self::UserContext { call_id } => call_id.as_str(),
         }
     }
 
@@ -551,7 +549,7 @@ impl ToolItem {
         self.origin.provider_item_id()
     }
 
-    pub fn call_id(&self) -> Option<&str> {
+    pub fn call_id(&self) -> &str {
         self.origin.call_id()
     }
 

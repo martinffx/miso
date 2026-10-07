@@ -25,7 +25,6 @@ const OPERATIONAL_DEFAULTS: &[(&str, usize)] = &[
     ("progress_text_bytes", 2048),
     ("progress_data_bytes", 16384),
     ("scheduler_signal_capacity", 32),
-    ("projection_tool_input_chars", 8000),
     ("projection_tool_output_chars", 24000),
 ];
 
@@ -611,4 +610,12 @@ fn empty_model_values_return_startup_errors() {
     let err = config.validate().unwrap_err();
 
     assert_eq!(err.to_string(), "model must not be empty");
+}
+
+#[test]
+fn removed_projection_tool_input_chars_key_still_loads() {
+    let config: Config =
+        toml::from_str("[tools.limits]\nprojection_tool_input_chars = 8000").unwrap();
+    config.validate().unwrap();
+    assert_eq!(config.tools.limits, ToolLimits::default());
 }

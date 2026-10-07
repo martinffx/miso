@@ -6,7 +6,6 @@ const BUILTIN_COMMANDS: [SlashCommand; 7] = [
         name: "help",
         aliases: &[],
         description: "Show available commands",
-        source: SlashCommandSource::Builtin,
         available_while_streaming: true,
     },
     SlashCommand {
@@ -14,7 +13,6 @@ const BUILTIN_COMMANDS: [SlashCommand; 7] = [
         name: "clear",
         aliases: &[],
         description: "Start a fresh session",
-        source: SlashCommandSource::Builtin,
         available_while_streaming: true,
     },
     SlashCommand {
@@ -22,7 +20,6 @@ const BUILTIN_COMMANDS: [SlashCommand; 7] = [
         name: "quit",
         aliases: &["exit"],
         description: "Exit Miso",
-        source: SlashCommandSource::Builtin,
         available_while_streaming: true,
     },
     SlashCommand {
@@ -30,7 +27,6 @@ const BUILTIN_COMMANDS: [SlashCommand; 7] = [
         name: "model",
         aliases: &[],
         description: "Choose the active model",
-        source: SlashCommandSource::Builtin,
         available_while_streaming: true,
     },
     SlashCommand {
@@ -38,7 +34,6 @@ const BUILTIN_COMMANDS: [SlashCommand; 7] = [
         name: "theme",
         aliases: &[],
         description: "Choose the active theme",
-        source: SlashCommandSource::Builtin,
         available_while_streaming: true,
     },
     SlashCommand {
@@ -46,7 +41,6 @@ const BUILTIN_COMMANDS: [SlashCommand; 7] = [
         name: "mode",
         aliases: &[],
         description: "Choose the active prompt mode",
-        source: SlashCommandSource::Builtin,
         available_while_streaming: true,
     },
     SlashCommand {
@@ -54,7 +48,6 @@ const BUILTIN_COMMANDS: [SlashCommand; 7] = [
         name: "agents",
         aliases: &[],
         description: "Inspect child agents",
-        source: SlashCommandSource::Builtin,
         available_while_streaming: true,
     },
 ];
@@ -70,21 +63,12 @@ pub enum SlashCommandId {
     Mode,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SlashCommandSource {
-    Builtin,
-    Skill,
-    Command,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommand {
     pub id: SlashCommandId,
     pub name: &'static str,
     pub aliases: &'static [&'static str],
     pub description: &'static str,
-    pub source: SlashCommandSource,
     pub available_while_streaming: bool,
 }
 

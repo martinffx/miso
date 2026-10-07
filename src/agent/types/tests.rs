@@ -1141,7 +1141,7 @@ fn provider_tool_items_retain_correlation_and_lifecycle() {
 
     let tool = session.provider_tool_item(tool_id).unwrap();
     assert_eq!(tool.provider_item_id(), Some("fc_1"));
-    assert_eq!(tool.call_id(), Some("call_1"));
+    assert_eq!(tool.call_id(), "call_1");
     assert_eq!(tool.status(), ToolItemStatus::Completed);
     assert_eq!(tool.output(), Some("Read lines 1-1."));
 }

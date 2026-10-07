@@ -415,6 +415,7 @@ impl Session {
         changed
     }
 
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -521,10 +522,6 @@ impl Session {
         })
     }
 
-    pub fn has_actionable_user_turn(&self) -> bool {
-        self.has_pending_user_turn() || self.has_ready_user_turn()
-    }
-
     pub fn submitting_user_turn_id(&self) -> Option<TurnId> {
         self.turns.iter().find_map(|turn| {
             turn.as_user()
@@ -567,6 +564,7 @@ impl Session {
             .unwrap_or(false)
     }
 
+    #[cfg(test)]
     pub fn has_running_tool_item(&self) -> bool {
         self.open_assistant_turn()
             .map(|assistant| {
@@ -655,7 +653,7 @@ impl Session {
         let mut call_ids = HashSet::new();
         if snapshots
             .iter()
-            .filter_map(|tool| tool.call_id())
+            .map(|tool| tool.call_id())
             .any(|call_id| !call_ids.insert(call_id) || self.has_tool_call_id(call_id))
         {
             return Err(UserTurnUpdateError::InvalidUserSnapshot);
@@ -921,6 +919,7 @@ impl Session {
     /// `Running` with empty canonical arguments. `AwaitingApproval`/`Approved`
     /// need a gate and a terminal status needs a `ToolResult`, so both are
     /// rejected with `InvalidToolCall`. Only tests call this today.
+    #[doc(hidden)]
     pub fn append_tool_call(
         &mut self,
         name: impl Into<String>,
@@ -970,7 +969,7 @@ impl Session {
             return Err(AssistantTurnUpdateError::InvalidToolCall);
         }
         if assistant.items.iter().any(|item| {
-            matches!(item, Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id.as_str()) || tool.call_id() == Some(call_id.as_str()))
+            matches!(item, Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id.as_str()) || tool.call_id() == call_id.as_str())
         }) {
             return Err(AssistantTurnUpdateError::InvalidToolCall);
         }
@@ -1058,6 +1057,7 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     pub fn provider_tool_item_by_provider_item_id(
         &self,
         provider_item_id: &str,
@@ -1274,6 +1274,7 @@ impl Session {
         recovered_any
     }
 
+    #[cfg(test)]
     pub fn recover_awaiting_tool_response_turns(&mut self) -> bool {
         self.recover_open_tool_response_turns()
     }
@@ -1370,14 +1371,11 @@ impl Session {
 
     fn has_tool_call_id(&self, call_id: &str) -> bool {
         self.turns.iter().any(|turn| match turn {
-            Turn::User(user) => user
-                .tool_items
-                .iter()
-                .any(|tool| tool.call_id() == Some(call_id)),
+            Turn::User(user) => user.tool_items.iter().any(|tool| tool.call_id() == call_id),
             Turn::Assistant(assistant) => assistant
                 .items
                 .iter()
-                .any(|item| matches!(item, Item::Tool(tool) if tool.call_id() == Some(call_id))),
+                .any(|item| matches!(item, Item::Tool(tool) if tool.call_id() == call_id)),
             Turn::DelegatedResult(_) | Turn::Summary(_) => false,
         })
     }
@@ -1489,13 +1487,12 @@ impl Session {
                         {
                             return Err(SessionValidationError::InvalidUserToolItem);
                         }
-                        if let Some(call_id) = tool.call_id() {
-                            if !call_ids.insert(call_id) {
-                                return Err(SessionValidationError::InvalidUserToolItem);
-                            }
-                            if !tool_call_ids.insert(call_id) {
-                                return Err(SessionValidationError::DuplicateToolCorrelation);
-                            }
+                        let call_id = tool.call_id();
+                        if !call_ids.insert(call_id) {
+                            return Err(SessionValidationError::InvalidUserToolItem);
+                        }
+                        if !tool_call_ids.insert(call_id) {
+                            return Err(SessionValidationError::DuplicateToolCorrelation);
                         }
                     }
                 }

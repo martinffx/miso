@@ -3,6 +3,7 @@ pub mod shell;
 pub(crate) mod subagent;
 pub mod todo;
 
+#[cfg(test)]
 pub fn shell_tools(
     workspace_root: std::path::PathBuf,
     interpreter: std::path::PathBuf,

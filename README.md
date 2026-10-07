@@ -80,7 +80,6 @@ progress_queue_capacity = 16
 progress_text_bytes = 2048
 progress_data_bytes = 16384
 scheduler_signal_capacity = 32
-projection_tool_input_chars = 8000
 projection_tool_output_chars = 24000
 
 [agents]
@@ -99,9 +98,12 @@ Environment variables can override supported scalar settings:
 
 `tools.limits` bounds tool workloads. All values must be positive; omitted values
 use the defaults shown above. The default shell timeout must not exceed its
-maximum. Byte limits count bytes; `read_line_chars` and projection character
-limits count Unicode characters. Projection limits apply to text fallback only;
-native tool results retain their full accepted output.
+maximum. Byte limits count bytes; `read_line_chars` and
+`projection_tool_output_chars` count Unicode characters.
+`projection_tool_output_chars` caps how much of a delegated child result is
+projected into the parent prompt; native tool results retain their full
+accepted output. A `projection_tool_input_chars` key left in an existing config
+is ignored.
 
 `concurrent_tools` is the shared execution limit across the root and children
 for delegation, file tools, shell, skill loads, and user-requested `@path` reads.

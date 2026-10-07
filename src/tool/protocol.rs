@@ -24,20 +24,6 @@ pub struct ToolDefinition {
     pub scope: ToolScope,
 }
 
-impl ToolDefinition {
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn description(&self) -> &str {
-        &self.description
-    }
-
-    pub fn parameters(&self) -> &Value {
-        &self.parameters
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolEligibility {
     AllModes,

@@ -124,6 +124,7 @@ pub struct ToolContext {
 }
 
 impl ToolContext {
+    #[cfg(test)]
     pub fn channel(item_id: Uuid) -> (Self, ToolRuntime) {
         Self::channel_with_limits(item_id, &ToolLimits::default())
     }

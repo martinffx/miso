@@ -43,10 +43,12 @@ pub struct ReadTool {
 }
 
 impl ReadTool {
+    #[cfg(test)]
     pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
         Self::with_limits(root, &ToolLimits::default())
     }
 
+    #[cfg(test)]
     pub fn with_limits(root: impl AsRef<Path>, limits: &ToolLimits) -> Result<Self, ToolError> {
         Self::with_read_roots(root, limits, &[])
     }

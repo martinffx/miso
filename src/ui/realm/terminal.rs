@@ -125,6 +125,7 @@ fn plan_history_insert(
 }
 
 pub trait MisoTerminal {
+    #[cfg(test)]
     fn draw<F>(&mut self, render: F) -> io::Result<()>
     where
         F: FnOnce(&mut Frame<'_>);
@@ -276,6 +277,7 @@ impl RealmTerminal {
 }
 
 impl MisoTerminal for RealmTerminal {
+    #[cfg(test)]
     fn draw<F>(&mut self, render: F) -> io::Result<()>
     where
         F: FnOnce(&mut Frame<'_>),

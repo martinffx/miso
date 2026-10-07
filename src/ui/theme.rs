@@ -1,4 +1,6 @@
-use ratatui::style::{Color, ParseColorError, Style};
+#[cfg(test)]
+use ratatui::style::ParseColorError;
+use ratatui::style::{Color, Style};
 
 /// A UI theme defining semantic color roles for the realm UI.
 ///
@@ -85,6 +87,7 @@ pub fn resolve(name: &str) -> UiTheme {
 }
 
 /// Parse a user-provided `#RRGGBB` color for custom themes.
+#[cfg(test)]
 pub fn parse_hex_color(value: &str) -> Result<Color, ParseColorError> {
     let value = value.trim();
     if !value.starts_with('#') {

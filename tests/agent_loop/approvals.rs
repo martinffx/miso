@@ -351,7 +351,7 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
         finish_ready.notify_one();
         wait_for_snapshot(&mut events, 5000, |session| {
             provider_tool_items(&session.turns()[1]).iter().any(|tool| {
-                tool.call_id() == Some("call_3") && tool.status() == ToolItemStatus::Completed
+                tool.call_id() == "call_3" && tool.status() == ToolItemStatus::Completed
             })
         })
         .await;
