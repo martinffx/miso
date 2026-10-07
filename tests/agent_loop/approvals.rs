@@ -2,7 +2,7 @@ use crate::common::*;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{AgentEvent, Command};
 use miso::agent::session_runtime::StartupSessionMode;
-use miso::agent::types::{CallSettings, ToolItemStatus, Turn, TurnStatus, UserMessage};
+use miso::agent::types::{CallSettings, ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::PromptModeRegistry;
@@ -100,9 +100,9 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         ToolLimits::default(),
     ));
     commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("lookup"),
+            text: "lookup".into(),
         })
         .unwrap();
     wait_for_snapshot(&mut events, 2000, |session| {
@@ -156,9 +156,9 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
         ToolLimits::default(),
     ));
     commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("continue"),
+            text: "continue".into(),
         })
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -306,9 +306,9 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
             },
         ));
         commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new("run actions"),
+                text: "run actions".into(),
             })
             .unwrap();
         loop {
@@ -427,9 +427,9 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("change @context.txt"),
+            text: "change @context.txt".into(),
         })
         .unwrap();
     let batch = wait_for_approval_batch(&mut agent.events).await;
@@ -458,9 +458,9 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
     assert_ne!(before.source_sha256, after.source_sha256);
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("read again @context.txt"),
+            text: "read again @context.txt".into(),
         })
         .unwrap();
     let second = wait_for_snapshot(&mut agent.events, 5000, |session| {

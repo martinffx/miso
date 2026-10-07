@@ -224,9 +224,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         ));
         let busy_stream = if scenario.starts_with("busy") {
             commands
-                .send(Command::Enqueue {
+                .send(Command::SubmitComposer {
                     submission_id: uuid::Uuid::new_v4(),
-                    message: UserMessage::new("working"),
+                    text: "working".into(),
                 })
                 .unwrap();
             let (_, stream) =
@@ -271,9 +271,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                     .has_pending_child_results()
             );
             commands
-                .send(Command::Enqueue {
+                .send(Command::SubmitComposer {
                     submission_id: uuid::Uuid::new_v4(),
-                    message: UserMessage::new("new root"),
+                    text: "new root".into(),
                 })
                 .unwrap();
             let (prompt, _) =
@@ -305,9 +305,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                     })
                     .unwrap();
                 commands
-                    .send(Command::Enqueue {
+                    .send(Command::SubmitComposer {
                         submission_id: uuid::Uuid::new_v4(),
-                        message: UserMessage::new("human steering"),
+                        text: "human steering".into(),
                     })
                     .unwrap();
                 next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionEvent { session_id, event, .. } if *session_id == second_id && matches!(**event, AgentEvent::SessionSnapshot(_)))).await;
@@ -328,9 +328,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             }
             assert!(prompts.try_recv().is_err());
             commands
-                .send(Command::Enqueue {
+                .send(Command::SubmitComposer {
                     submission_id: uuid::Uuid::new_v4(),
-                    message: UserMessage::new("continue"),
+                    text: "continue".into(),
                 })
                 .unwrap();
         }
@@ -394,9 +394,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         next_delivery_event(&mut observed, |event| matches!(event, AgentEvent::SessionEvent { session_id, event, .. } if *session_id == child_id && matches!(**event, AgentEvent::SessionSnapshot(_)))).await;
         assert!(prompts.try_recv().is_err());
         commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
-                message: UserMessage::new("retry"),
+                text: "retry".into(),
             })
             .unwrap();
         let (_, stream) = tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
@@ -492,9 +492,9 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         Arc::default(),
     ));
     commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("start"),
+            text: "start".into(),
         })
         .unwrap();
 
@@ -694,9 +694,9 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             .send(Command::SetModel("launch-model".into()))
             .unwrap();
         commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
-                message: UserMessage::new("delegate"),
+                text: "delegate".into(),
             })
             .unwrap();
         let run = tokio::spawn(run_agent_loop(
@@ -996,9 +996,9 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         Arc::default(),
     ));
     commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("start"),
+            text: "start".into(),
         })
         .unwrap();
 
@@ -1161,9 +1161,9 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     let (output, mut events) = mpsc::channel(128);
     let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
     commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("delegate"),
+            text: "delegate".into(),
         })
         .unwrap();
     let run = tokio::spawn(run_agent_loop(
@@ -1369,9 +1369,9 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         let mut harness = LoopHarness::root(root_provider, child_provider, tools);
         let root = harness.root;
 
-        harness.send(Command::Enqueue {
+        harness.send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("delegate"),
+            text: "delegate".into(),
         });
 
         let child = tokio::time::timeout(std::time::Duration::from_secs(2), launched.recv())

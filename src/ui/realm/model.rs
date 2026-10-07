@@ -15,8 +15,7 @@ use crate::agent::protocol::{
 use crate::agent::protocol::{QuestionEvent, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
-    Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserMessage,
-    UserTurnStatus,
+    Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserTurnStatus,
 };
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::agents::{ChildChange, InspectAction};
@@ -1326,28 +1325,23 @@ impl<T: MisoTerminal> Model<T> {
             self.redraw = true;
             return;
         }
-        let skill_request = match crate::agent::command::registry::skill_request_for(
+        // Early feedback only: the Agent owns resolution of the submitted text.
+        if let Err(error) = crate::agent::command::registry::skill_request_for(
             &text,
             &self.selection_metadata.skills,
         ) {
-            Ok(request) => request,
-            Err(error) => {
-                self.turn = TurnSummary::Error(error.to_string());
-                self.refresh_activity();
-                self.refresh_status();
-                self.redraw = true;
-                return;
-            }
-        };
+            self.turn = TurnSummary::Error(error.to_string());
+            self.refresh_activity();
+            self.refresh_status();
+            self.redraw = true;
+            return;
+        }
         self.last_interrupt = None;
         let submission_id = uuid::Uuid::new_v4();
         if self.command_sink.is_some()
-            && !self.send_agent_command_or_error(Command::Enqueue {
+            && !self.send_agent_command_or_error(Command::SubmitComposer {
                 submission_id,
-                message: UserMessage {
-                    content: text,
-                    skill_request,
-                },
+                text,
             })
         {
             return;

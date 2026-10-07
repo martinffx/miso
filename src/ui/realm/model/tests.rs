@@ -209,17 +209,11 @@ fn skill_submission_retains_text_and_rejects_disabled_without_enqueue() {
     assert!(model.pending_submission.is_none());
     assert!(status_text(&model).contains("does not allow"));
     model.submit_composer("/skill:help @file arguments".into());
-    let Command::Enqueue { message, .. } = rx.try_recv().unwrap() else {
-        panic!("enqueue")
+    let Command::SubmitComposer { text, .. } = rx.try_recv().unwrap() else {
+        panic!("submission")
     };
-    assert_eq!(message.content, "/skill:help @file arguments");
-    assert_eq!(
-        message.skill_request.unwrap(),
-        crate::agent::types::SkillRequest {
-            name: "help".into(),
-            arguments: "@file arguments".into()
-        }
-    );
+    // The Agent, not the UI, resolves the Skill from the raw text.
+    assert_eq!(text, "/skill:help @file arguments");
 }
 
 fn model_with_cwd(cwd: &Path) -> Model<FakeTerminal> {
@@ -2232,17 +2226,17 @@ fn model_dispatches_existing_agent_command_protocol() {
     )
     .unwrap();
 
-    model.send_agent_command(Command::Enqueue {
+    model.send_agent_command(Command::SubmitComposer {
         submission_id: uuid::Uuid::nil(),
-        message: UserMessage::new("hello"),
+        text: "hello".into(),
     });
     model.send_agent_command(Command::Cancel);
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::Enqueue {
+        Command::SubmitComposer {
             submission_id: uuid::Uuid::nil(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         }
     );
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
@@ -2290,7 +2284,7 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("keep me".into()));
     model.update(UiMsg::SubmitComposer("keep me".into()));
-    let Command::Enqueue { submission_id, .. } = command_rx.try_recv().unwrap() else {
+    let Command::SubmitComposer { submission_id, .. } = command_rx.try_recv().unwrap() else {
         panic!("enqueue");
     };
     event_tx
@@ -3371,7 +3365,7 @@ fn restoration_waits_for_acceptance_and_deduplicates_delivery() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("submitted".into()));
     model.update(UiMsg::SubmitComposer("submitted".into()));
-    let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("enqueue");
     };
     let session_id = uuid::Uuid::new_v4();
@@ -3427,7 +3421,7 @@ fn failed_submission_preserves_draft_before_buffered_restoration() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("new draft".into()));
     model.update(UiMsg::SubmitComposer("new draft".into()));
-    let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("enqueue");
     };
     model.update(UiMsg::Agent(AgentEvent::UserTurnsRestored {
@@ -3495,7 +3489,7 @@ fn submission_waits_for_matching_acceptance() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("hello".into()));
     model.update(UiMsg::SubmitComposer("hello".into()));
-    let Command::Enqueue { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("enqueue");
     };
     assert_eq!(model.composer_text(), "hello");
@@ -3534,7 +3528,7 @@ fn submit_composer_sends_enqueue_command() {
 
     assert!(matches!(
         rx.try_recv().unwrap(),
-        Command::Enqueue { message, .. } if message == UserMessage::new("hello")
+        Command::SubmitComposer { text, .. } if text == "hello"
     ));
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
@@ -3714,7 +3708,7 @@ fn validation_model_can_hold_command_sink_and_agent_events_together() {
     model.update(UiMsg::SubmitComposer("hello".to_string()));
     assert!(matches!(
         command_rx.try_recv().unwrap(),
-        Command::Enqueue { message, .. } if message == UserMessage::new("hello")
+        Command::SubmitComposer { text, .. } if text == "hello"
     ));
     assert_eq!(model.drain_agent_events(), 1);
     assert_eq!(model.turn, TurnSummary::Streaming);
@@ -4793,12 +4787,15 @@ fn typed_and_pasted_agent_mentions_submit_the_same_unnormalized_text() {
         }
         model.close_picker();
         send_key(&mut model, tuirealm::event::Key::Enter);
-        let Command::Enqueue { message, .. } = rx.try_recv().unwrap() else {
+        let Command::SubmitComposer {
+            text: submitted, ..
+        } = rx.try_recv().unwrap()
+        else {
             panic!("expected parent submission")
         };
-        assert_eq!(message.content, text);
+        assert_eq!(submitted, text);
         let references = crate::agent::file_reference::parse_file_references_with_catalog(
-            &message.content,
+            &submitted,
             Some(&catalog),
         );
         assert!(
@@ -5313,7 +5310,7 @@ fn unknown_slash_submission_enqueues_as_ordinary_user_text() {
 
     assert!(matches!(
         rx.try_recv().unwrap(),
-        Command::Enqueue { message, .. } if message == UserMessage::new("/unknown")
+        Command::SubmitComposer { text, .. } if text == "/unknown"
     ));
 }
 
@@ -5338,7 +5335,7 @@ fn command_picker_unknown_query_falls_through_to_ordinary_enqueue() {
 
     assert!(matches!(
         rx.try_recv().unwrap(),
-        Command::Enqueue { message, .. } if message == UserMessage::new("/unknown")
+        Command::SubmitComposer { text, .. } if text == "/unknown"
     ));
     assert!(
         !frame_text(&mut model).contains("/help"),

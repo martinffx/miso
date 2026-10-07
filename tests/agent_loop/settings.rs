@@ -3,7 +3,7 @@ use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{AgentEvent, Command};
 use miso::agent::session_runtime::StartupSessionMode;
-use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus, UserMessage};
+use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::{InstructionFile, InstructionScope, InstructionSet};
 use miso::prompt::PromptModeRegistry;
@@ -30,9 +30,9 @@ async fn initial_settings_are_passed_to_provider() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
@@ -73,17 +73,17 @@ async fn same_agent_session_id_is_reused_across_turns() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
@@ -118,9 +118,9 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
 
@@ -211,9 +211,9 @@ async fn startup_mode_controls_future_request_projection() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
@@ -275,9 +275,9 @@ async fn set_mode_changes_future_projection_without_session_turn() {
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
     assert_eq!(wait_for_mode_changed(&mut event_rx, 500).await, "plan");
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
@@ -350,9 +350,9 @@ async fn provider_receives_composed_instruction_context_without_session_history(
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -449,9 +449,9 @@ async fn plan_mode_rejects_unadvertised_write_without_filesystem_effects() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("plan"),
+            text: "plan".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -520,9 +520,9 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     let _ = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -530,9 +530,9 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
     })
     .await;
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -612,9 +612,9 @@ async fn out_of_order_tool_completions_execute_in_readiness_order() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("write"),
+            text: "write".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -683,9 +683,9 @@ async fn oversized_fragmented_tool_arguments_fail_without_filesystem_effects() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("write"),
+            text: "write".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -762,9 +762,9 @@ async fn configured_argument_limit_rejects_fragmented_and_direct_payloads() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("write"),
+            text: "write".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -837,9 +837,9 @@ async fn configured_call_limit_rejects_excess_calls_without_stalling_ordered_adm
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("write"),
+            text: "write".into(),
         })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -902,9 +902,9 @@ async fn invalid_set_mode_emits_error_and_keeps_current_mode() {
     })
     .await;
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;
@@ -954,9 +954,9 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -970,9 +970,9 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     .await;
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
@@ -1023,9 +1023,9 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
     cmd_tx.send(Command::NewSession).unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().is_empty()).await;
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 2).await;

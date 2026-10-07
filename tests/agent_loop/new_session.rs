@@ -2,7 +2,7 @@ use crate::common::*;
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::protocol::Command;
 use miso::agent::session_runtime::StartupSessionMode;
-use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus, UserMessage};
+use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::PromptModeRegistry;
@@ -32,9 +32,9 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
 
@@ -126,9 +126,9 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("old work"),
+            text: "old work".into(),
         })
         .unwrap();
     let old = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -150,9 +150,9 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("new work"),
+            text: "new work".into(),
         })
         .unwrap();
     let completed = wait_for_snapshot(&mut event_rx, 500, |session| {

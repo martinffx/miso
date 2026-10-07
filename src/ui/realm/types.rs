@@ -83,7 +83,7 @@ pub type RealmApp = Application<Id, UiMsg, AgentEvent>;
 mod tests {
     use super::*;
     use crate::agent::protocol::{AgentEvent, Command};
-    use crate::agent::types::{Session, UserMessage};
+    use crate::agent::types::Session;
 
     #[test]
     fn component_ids_cover_initial_realm_components() {
@@ -109,17 +109,17 @@ mod tests {
     fn command_sink_alias_targets_existing_agent_command_protocol() {
         let (tx, mut rx): (AgentCommandSink, mpsc::UnboundedReceiver<Command>) =
             tokio::sync::mpsc::unbounded_channel();
-        tx.send(Command::Enqueue {
+        tx.send(Command::SubmitComposer {
             submission_id: uuid::Uuid::nil(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
 
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::Enqueue {
+            Command::SubmitComposer {
                 submission_id: uuid::Uuid::nil(),
-                message: UserMessage::new("hello"),
+                text: "hello".into(),
             }
         );
     }

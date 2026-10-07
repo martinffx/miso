@@ -96,11 +96,6 @@ pub enum Command {
         command: Box<Command>,
     },
     QuestionResponse(QuestionResponse),
-    /// Append ordinary user input and wake the loop.
-    Enqueue {
-        submission_id: SubmissionId,
-        message: UserMessage,
-    },
     /// Submit exactly what the Composer held; the Agent decides what it means.
     SubmitComposer {
         submission_id: SubmissionId,
@@ -225,10 +220,6 @@ mod tests {
 
     #[test]
     fn command_variants_exist() {
-        let _ = Command::Enqueue {
-            submission_id: Uuid::nil(),
-            message: UserMessage::new("hello"),
-        };
         let _ = Command::SubmitComposer {
             submission_id: Uuid::nil(),
             text: "/help".to_string(),
@@ -250,11 +241,11 @@ mod tests {
     }
 
     #[test]
-    fn tool_response_command_is_distinct_from_enqueue() {
+    fn tool_response_command_is_distinct_from_submission() {
         assert_ne!(
-            Command::Enqueue {
+            Command::SubmitComposer {
                 submission_id: Uuid::nil(),
-                message: UserMessage::new("hello"),
+                text: "hello".into(),
             },
             Command::ToolResponse {
                 tool_item_id: Uuid::nil(),
