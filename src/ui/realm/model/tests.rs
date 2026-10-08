@@ -1163,6 +1163,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     assert_eq!(
         narrowed
             .iter()
+            .skip(1) // the Modal's title row echoes the query
             .filter(|row| row.contains("Reviewer"))
             .count(),
         1,
@@ -3807,7 +3808,7 @@ fn composer_height_keeps_minimum_for_small_viewports() {
 
 #[test]
 fn layout_metrics_use_full_terminal_height_cap() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0);
+    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, false, 0);
 
     assert_eq!(metrics.viewport_height, 10);
     assert_eq!(metrics.stream_height, 1);
@@ -3819,7 +3820,7 @@ fn layout_metrics_use_full_terminal_height_cap() {
 
 #[test]
 fn layout_areas_order_stream_composer_status() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None, 0);
+    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None, false, 0);
     let areas = Model::<RealmTerminal>::layout_areas(
         ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
         metrics,
@@ -3834,7 +3835,7 @@ fn layout_areas_order_stream_composer_status() {
 
 #[test]
 fn layout_areas_insert_activity_row_while_streaming() {
-    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, true, None, 0);
+    let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, true, None, false, 0);
     let areas = Model::<RealmTerminal>::layout_areas(
         ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
         metrics,
@@ -4140,8 +4141,9 @@ fn theme_picker_renders_inline_list_rows() {
 
     model.view().unwrap();
 
+    // The Modal replaces the 3-row Composer with a 1-row title.
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 10);
+    assert_eq!(terminal.last_height, 8);
     let rendered = terminal
         .terminal
         .backend()
@@ -4150,6 +4152,8 @@ fn theme_picker_renders_inline_list_rows() {
         .iter()
         .map(|cell| cell.symbol())
         .collect::<String>();
+    assert!(rendered.contains("Themes"));
+    assert!(rendered.contains("Esc to close"));
     assert!(rendered.contains("default"));
     assert!(rendered.contains("catppuccin"));
 }
@@ -4176,11 +4180,11 @@ fn status_area_height_is_capped_and_clamped_by_terminal_space() {
     let picker = PickerState::new(PickerKind::Commands, items);
 
     assert_eq!(
-        Model::<RealmTerminal>::picker_status_height(24, Some(&picker)),
+        Model::<RealmTerminal>::picker_status_height(24, Some(&picker), false),
         10
     );
     assert_eq!(
-        Model::<RealmTerminal>::picker_status_height(5, Some(&picker)),
+        Model::<RealmTerminal>::picker_status_height(5, Some(&picker), false),
         1
     );
 }
@@ -5279,14 +5283,14 @@ fn cycle_mode_is_ignored_while_picker_is_open() {
 }
 
 #[test]
-fn command_picker_selection_edits_the_composer_and_the_submission_opens_the_picker() {
+fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
     use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
     use crate::agent::protocol::AcceptedSubmission;
     for (query, text, picker, marker) in [
-        ("mod", "/model ", BuiltinPicker::Models, "openai/gpt-5.5"),
+        ("mod", "/model", BuiltinPicker::Models, "openai/gpt-5.5"),
         (
             "theme",
-            "/theme ",
+            "/theme",
             BuiltinPicker::Themes,
             "Catppuccin Mocha theme",
         ),
@@ -5298,19 +5302,20 @@ fn command_picker_selection_edits_the_composer_and_the_submission_opens_the_pick
         }
         model.update(UiMsg::PickerSelect);
 
-        assert_eq!(model.composer_text(), text);
-        assert!(rx.try_recv().is_err(), "picking sends nothing");
-        assert!(!frame_text(&mut model).contains(marker), "{text}");
-
-        send_key(&mut model, tuirealm::event::Key::Enter);
         let Command::SubmitComposer {
             submission_id,
             text: sent,
-        } = rx.try_recv().unwrap()
+        } = rx
+            .try_recv()
+            .expect("a built-in is submitted by the picker")
         else {
             panic!("submission")
         };
         assert_eq!(sent, text);
+        assert!(rx.try_recv().is_err(), "exactly one command");
+        assert_eq!(model.composer_text(), "", "{text}: no draft was typed");
+        assert!(!frame_text(&mut model).contains(marker), "{text}");
+
         accept(
             &mut model,
             submission_id,
@@ -5357,18 +5362,21 @@ fn file_reference_search_worker_releases_liveness_after_panic() {
 }
 
 #[test]
-fn command_picker_selection_leads_to_read_only_help_picker_on_submission() {
+fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
     use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
     use crate::agent::protocol::AcceptedSubmission;
     let (mut model, mut rx) = sink_model();
 
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
     model.update(UiMsg::PickerSelect);
-    assert_eq!(model.composer_text(), "/help ");
-    send_key(&mut model, tuirealm::event::Key::Enter);
-    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+    let Command::SubmitComposer {
+        submission_id,
+        text,
+    } = rx.try_recv().unwrap()
+    else {
         panic!("submission")
     };
+    assert_eq!(text, "/help");
     accept(
         &mut model,
         submission_id,
@@ -5378,7 +5386,7 @@ fn command_picker_selection_leads_to_read_only_help_picker_on_submission() {
     let help = rendered_picker(&mut model);
     assert!(
         help.iter().any(|row| row.contains("? for help menu")),
-        "/help must open the read-only Help picker:\n{help:?}"
+        "/help must open the read-only Help Modal:\n{help:?}"
     );
 
     model.update(UiMsg::PickerMoveNext);
@@ -5387,14 +5395,104 @@ fn command_picker_selection_leads_to_read_only_help_picker_on_submission() {
     assert_eq!(
         rendered_picker(&mut model),
         help,
-        "the Help picker ignores navigation and query input"
+        "the Help Modal ignores navigation and query input"
     );
 
     model.update(UiMsg::PickerSelect);
     assert!(
         !frame_text(&mut model).contains("? for help menu"),
-        "PickerSelect must close the Help picker"
+        "PickerSelect must close the Help Modal"
     );
+}
+
+#[test]
+fn a_modal_hides_the_composer_and_returns_the_draft_untouched_on_close() {
+    for close in [
+        tuirealm::event::Key::Esc,
+        tuirealm::event::Key::Enter,
+        tuirealm::event::Key::Char('q'),
+        tuirealm::event::Key::Char('?'),
+    ] {
+        let (mut model, mut rx) = sink_model();
+        paste_text(&mut model, "fix this");
+        model.open_picker(PickerKind::Help);
+
+        let frame = frame_text(&mut model);
+        assert!(frame.contains("Help"), "{close:?}: titled\n{frame}");
+        assert!(frame.contains("Esc to close"), "{close:?}\n{frame}");
+        assert!(
+            !frame.contains("fix this"),
+            "{close:?}: the Composer is hidden\n{frame}"
+        );
+
+        type_text(&mut model, "x");
+        assert_eq!(
+            model.composer_text(),
+            "fix this",
+            "{close:?}: keys go to the Modal"
+        );
+
+        send_key(&mut model, close);
+        assert!(
+            !frame_text(&mut model).contains("Esc to close"),
+            "{close:?}"
+        );
+        assert_eq!(model.composer_text(), "fix this", "{close:?}");
+        assert!(frame_text(&mut model).contains("fix this"), "{close:?}");
+        assert!(rx.try_recv().is_err(), "{close:?}: closing sends nothing");
+    }
+}
+
+#[test]
+fn every_modal_is_titled_and_hides_the_composer() {
+    for (kind, title) in [
+        (PickerKind::Models, "Models"),
+        (PickerKind::Modes, "Modes"),
+        (PickerKind::Themes, "Themes"),
+    ] {
+        let (mut model, _rx) = sink_model();
+        paste_text(&mut model, "my draft");
+        model.open_picker(kind);
+
+        let frame = frame_text(&mut model);
+        assert!(frame.contains(title), "{title}\n{frame}");
+        assert!(frame.contains("Esc to close"), "{title}\n{frame}");
+        assert!(!frame.contains("my draft"), "{title}\n{frame}");
+
+        send_key(&mut model, tuirealm::event::Key::Esc);
+        assert!(frame_text(&mut model).contains("my draft"), "{title}");
+    }
+}
+
+#[test]
+fn backspace_on_an_empty_command_query_dismisses_the_picker() {
+    let (mut model, mut rx) = sink_model();
+    type_text(&mut model, "/");
+    assert!(frame_text(&mut model).contains("Show available commands"));
+
+    send_key(&mut model, tuirealm::event::Key::Backspace);
+
+    assert_eq!(model.composer_text(), "");
+    assert!(!frame_text(&mut model).contains("Show available commands"));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn backspace_only_dismisses_the_command_picker_once_the_query_is_empty() {
+    let (mut model, _rx) = sink_model();
+    paste_text(&mut model, "abc");
+    send_key(&mut model, tuirealm::event::Key::Home);
+    type_text(&mut model, "/he");
+
+    send_key(&mut model, tuirealm::event::Key::Backspace);
+    send_key(&mut model, tuirealm::event::Key::Backspace);
+    assert_eq!(model.composer_text(), "/ abc");
+    assert!(frame_text(&mut model).contains("Show available commands"));
+
+    send_key(&mut model, tuirealm::event::Key::Backspace);
+
+    assert_eq!(model.composer_text(), "abc", "the draft comes back");
+    assert!(!frame_text(&mut model).contains("Show available commands"));
 }
 
 #[test]
@@ -5480,29 +5578,62 @@ fn slash_picker_previews_the_highlighted_row_and_escape_restores_the_draft() {
 }
 
 #[test]
-fn slash_picker_edits_around_an_existing_draft_and_never_submits() {
+fn picker_builtin_runs_without_the_draft_and_the_draft_survives() {
+    use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
+    use crate::agent::protocol::AcceptedSubmission;
     let (mut model, mut rx) = sink_model();
-    paste_text(&mut model, "foo");
+    paste_text(&mut model, "fix the parser");
     send_key(&mut model, tuirealm::event::Key::Home);
 
     type_text(&mut model, "/he");
-    assert_eq!(model.composer_text(), "/he foo");
-
+    assert_eq!(model.composer_text(), "/he fix the parser");
     send_key(&mut model, tuirealm::event::Key::Enter);
-    assert_eq!(model.composer_text(), "/help foo");
-    assert!(rx.try_recv().is_err(), "picker Enter edits only");
 
-    // The cursor sits after the command, so typing continues there.
-    type_text(&mut model, "X");
-    assert_eq!(model.composer_text(), "/help Xfoo");
-
-    // A later Composer Enter is the one and only submission.
-    send_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(Command::SubmitComposer { text, .. }) if text == "/help Xfoo"
-    ));
+    let Command::SubmitComposer {
+        submission_id,
+        text,
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("submission")
+    };
+    assert_eq!(text, "/help", "only the built-in is sent");
     assert!(rx.try_recv().is_err());
+    assert_eq!(model.composer_text(), "fix the parser");
+
+    accept(
+        &mut model,
+        submission_id,
+        AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(BuiltinPicker::Help)),
+    );
+    assert_eq!(
+        model.composer_text(),
+        "fix the parser",
+        "acceptance must not clear a draft the picker never sent"
+    );
+    send_key(&mut model, tuirealm::event::Key::Char('q'));
+    assert_eq!(model.composer_text(), "fix the parser");
+    assert!(frame_text(&mut model).contains("fix the parser"));
+}
+
+#[test]
+fn a_failed_picker_builtin_keeps_the_draft_and_unlocks_the_composer() {
+    let (mut model, mut rx) = sink_model();
+    paste_text(&mut model, "keep me");
+    send_key(&mut model, tuirealm::event::Key::Home);
+    type_text(&mut model, "/he");
+    send_key(&mut model, tuirealm::event::Key::Enter);
+    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+        panic!("submission")
+    };
+
+    model.update(UiMsg::Agent(AgentEvent::SubmissionFailed {
+        submission_id,
+        error: crate::agent::protocol::AgentError::Other("nope".into()),
+    }));
+
+    assert_eq!(model.composer_text(), "keep me");
+    type_text(&mut model, "!");
+    assert_eq!(model.composer_text(), "!keep me");
 }
 
 #[test]

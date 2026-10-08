@@ -47,7 +47,7 @@ use crate::ui::realm::projection::{
 use crate::ui::realm::question_state::QuestionState;
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
-    render_picker_inline, theme_catalog,
+    render_modal, render_picker_inline, theme_catalog,
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
@@ -223,11 +223,20 @@ struct CommittedBoundary {
 /// matching result.
 struct AwaitingSubmission {
     id: uuid::Uuid,
-    /// The exact text sent; cleared on acceptance only while the Composer still holds it.
-    draft: String,
+    source: SubmissionSource,
     /// The status shown before the optimistic "streaming" mark, restored when
     /// the Agent only relays a built-in.
     previous_turn: TurnSummary,
+}
+
+/// Where a submission's text came from, which decides what acceptance clears.
+enum SubmissionSource {
+    /// Composer Enter. The exact text sent is cleared on acceptance, but only
+    /// while the Composer still holds it.
+    Composer { draft: String },
+    /// A built-in chosen in the Command Picker. The Composer holds the draft
+    /// the user had before opening the picker, which acceptance leaves alone.
+    Picker,
 }
 
 /// What the Composer shows while the slash picker is browsing: the literal
@@ -236,6 +245,13 @@ struct AwaitingSubmission {
 enum CommandPreview {
     Query,
     Selection,
+}
+
+/// What Enter does in the slash picker. Built-ins take no arguments, so they
+/// run at once; Skills and unmatched queries become editable Composer text.
+enum CommandChoice {
+    RunBuiltin(String),
+    Insert(String),
 }
 
 /// The slash picker together with the Composer draft it edits. The draft
@@ -255,6 +271,16 @@ impl CommandPicker {
         match self.state.selected_item() {
             Some(item) => format!("/{} ", item.value),
             None => format!("/{}", self.state.query()),
+        }
+    }
+
+    /// What committing the current selection does.
+    fn choice(&self) -> CommandChoice {
+        match self.state.selected_item() {
+            Some(item) if crate::agent::command::registry::lookup(&item.value).is_some() => {
+                CommandChoice::RunBuiltin(format!("/{}", item.value))
+            }
+            _ => CommandChoice::Insert(self.committed_token()),
         }
     }
 
@@ -280,24 +306,32 @@ impl CommandPicker {
     }
 }
 
+/// The open picker. A Composer Picker (`Commands`, `References`) edits the
+/// draft in place and leaves the Composer visible. A `Modal` takes input
+/// without touching the draft, so the Composer is hidden while it is open.
 enum ActivePicker {
     Commands(CommandPicker),
-    Other(PickerState),
+    References(PickerState),
+    Modal(PickerState),
 }
 
 impl ActivePicker {
     fn state(&self) -> &PickerState {
         match self {
             Self::Commands(command) => &command.state,
-            Self::Other(state) => state,
+            Self::References(state) | Self::Modal(state) => state,
         }
     }
 
     fn state_mut(&mut self) -> &mut PickerState {
         match self {
             Self::Commands(command) => &mut command.state,
-            Self::Other(state) => state,
+            Self::References(state) | Self::Modal(state) => state,
         }
+    }
+
+    fn is_modal(&self) -> bool {
+        matches!(self, Self::Modal(_))
     }
 }
 
@@ -1347,7 +1381,9 @@ impl<T: MisoTerminal> Model<T> {
         let Some(awaiting) = self.take_awaiting() else {
             return;
         };
-        if self.composer_text() == awaiting.draft {
+        if let SubmissionSource::Composer { draft } = &awaiting.source
+            && self.composer_text() == *draft
+        {
             self.clear_composer();
         }
         match accepted {
@@ -1427,6 +1463,15 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn submit_composer(&mut self, text: String) {
+        let source = SubmissionSource::Composer {
+            draft: text.clone(),
+        };
+        self.submit(text, source);
+    }
+
+    /// Sends `text` to the Agent unchanged and locks the Composer until the
+    /// matching result arrives.
+    fn submit(&mut self, text: String, source: SubmissionSource) {
         if self.awaiting.is_some() {
             return;
         }
@@ -1450,7 +1495,7 @@ impl<T: MisoTerminal> Model<T> {
         if self.command_sink.is_some()
             && !self.send_agent_command_or_error(Command::SubmitComposer {
                 submission_id,
-                text: text.clone(),
+                text,
             })
         {
             return;
@@ -1458,7 +1503,7 @@ impl<T: MisoTerminal> Model<T> {
         self.close_picker();
         self.awaiting = Some(AwaitingSubmission {
             id: submission_id,
-            draft: text,
+            source,
             previous_turn: std::mem::replace(&mut self.turn, TurnSummary::Streaming),
         });
         self.set_composer_locked(true);
@@ -1677,6 +1722,14 @@ impl<T: MisoTerminal> Model<T> {
         self.active_picker.as_ref().map(ActivePicker::state)
     }
 
+    /// A Modal hides the Composer, so nothing looks ready for typing while
+    /// the Modal owns the keys.
+    fn modal_open(&self) -> bool {
+        self.active_picker
+            .as_ref()
+            .is_some_and(ActivePicker::is_modal)
+    }
+
     fn picker_mut(&mut self) -> Option<&mut PickerState> {
         self.active_picker.as_mut().map(ActivePicker::state_mut)
     }
@@ -1709,10 +1762,22 @@ impl<T: MisoTerminal> Model<T> {
         let Some(ActivePicker::Commands(command)) = self.active_picker.take() else {
             return;
         };
-        let (text, cursor) = CommandPicker::compose(&command.committed_token(), &command.draft);
-        self.finish_close_picker();
-        self.set_composer_edit(&text, cursor);
-        self.composer_changed(self.composer_line_count);
+        match command.choice() {
+            CommandChoice::Insert(token) => {
+                let (text, cursor) = CommandPicker::compose(&token, &command.draft);
+                self.finish_close_picker();
+                self.set_composer_edit(&text, cursor);
+                self.composer_changed(self.composer_line_count);
+            }
+            CommandChoice::RunBuiltin(text) => {
+                // The user's own draft stays in the Composer; only the
+                // built-in goes to the Agent.
+                self.finish_close_picker();
+                self.set_composer_edit(&command.draft, 0);
+                self.composer_changed(self.composer_line_count);
+                self.submit(text, SubmissionSource::Picker);
+            }
+        }
     }
 
     fn open_picker(&mut self, kind: PickerKind) {
@@ -1754,14 +1819,18 @@ impl<T: MisoTerminal> Model<T> {
         };
 
         let state = PickerState::new(kind, items);
-        self.active_picker = Some(if kind == PickerKind::Commands {
-            ActivePicker::Commands(CommandPicker {
+        self.active_picker = Some(match kind {
+            PickerKind::Commands => ActivePicker::Commands(CommandPicker {
                 state,
                 draft: self.composer_text(),
                 preview: CommandPreview::Query,
-            })
-        } else {
-            ActivePicker::Other(state)
+            }),
+            PickerKind::Files => ActivePicker::References(state),
+            PickerKind::Help
+            | PickerKind::Agents
+            | PickerKind::Models
+            | PickerKind::Modes
+            | PickerKind::Themes => ActivePicker::Modal(state),
         });
         tracing::debug!(
             target: "miso::file_reference",
@@ -1950,7 +2019,7 @@ impl<T: MisoTerminal> Model<T> {
             visible_count = picker.visible_items().len(),
             "[DEBUG-file-ref] refresh file picker complete"
         );
-        self.active_picker = Some(ActivePicker::Other(picker));
+        self.active_picker = Some(ActivePicker::References(picker));
     }
 
     /// Dismisses the picker. A slash picker puts the original draft back.
@@ -1980,6 +2049,17 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_append(&mut self, ch: char) {
+        if self
+            .picker()
+            .is_some_and(|picker| picker.kind() == PickerKind::Help)
+        {
+            // Help has nothing to select or filter, so its keys only dismiss it.
+            if matches!(ch, 'q' | '?') {
+                self.close_picker();
+            }
+            self.redraw = true;
+            return;
+        }
         if ch == ' '
             && self
                 .picker()
@@ -2025,6 +2105,14 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_backspace(&mut self) {
+        if let Some(ActivePicker::Commands(command)) = &self.active_picker
+            && command.state.query().is_empty()
+        {
+            // Backspacing past the `/` cancels like Escape and restores the draft.
+            self.close_picker();
+            self.redraw = true;
+            return;
+        }
         if self
             .picker()
             .is_some_and(|picker| picker.kind() == PickerKind::Files)
@@ -2508,6 +2596,7 @@ impl<T: MisoTerminal> Model<T> {
         let question_active = self.question.is_active();
         let approval_active = self.approval_active() && !question_active;
         let picker = self.picker().cloned();
+        let modal = self.modal_open();
         let theme = self.theme.clone();
         let Some(terminal) = self.terminal.as_ref() else {
             return Ok(());
@@ -2547,17 +2636,23 @@ impl<T: MisoTerminal> Model<T> {
             app.view(&Id::Activity, frame, areas.activity);
             frame.render_widget(ratatui::widgets::Paragraph::new(todo_lines), areas.todos);
             frame.render_widget(ratatui::widgets::Paragraph::new(agent_lines), areas.agents);
-            app.view(
-                if question_active {
-                    &Id::Question
-                } else {
-                    &Id::Composer
-                },
-                frame,
-                areas.composer,
-            );
+            if !modal {
+                app.view(
+                    if question_active {
+                        &Id::Question
+                    } else {
+                        &Id::Composer
+                    },
+                    frame,
+                    areas.composer,
+                );
+            }
             if let Some(picker) = picker.as_ref() {
-                render_picker_inline(frame, areas.status, picker, &theme);
+                if modal {
+                    render_modal(frame, areas.status, picker, &theme);
+                } else {
+                    render_picker_inline(frame, areas.status, picker, &theme);
+                }
             } else {
                 app.view(&Id::Status, frame, areas.status);
             }
@@ -2596,6 +2691,7 @@ impl<T: MisoTerminal> Model<T> {
             height,
             self.activity_visible(),
             self.picker(),
+            self.modal_open(),
             self.todo_view.desired_height(todos, width),
         );
         let available = height.saturating_sub(
@@ -2613,6 +2709,7 @@ impl<T: MisoTerminal> Model<T> {
             height.saturating_sub(agents_height),
             self.activity_visible(),
             self.picker(),
+            self.modal_open(),
             self.todo_view.desired_height(todos, width),
         );
         metrics.agents_height = agents_height;
@@ -2657,20 +2754,34 @@ impl<T: MisoTerminal> Model<T> {
         preferred_height.min(max_height)
     }
 
-    fn picker_status_height(terminal_height: u16, picker: Option<&PickerState>) -> u16 {
+    /// Rows the picker takes in place of the status line. A Modal also pays
+    /// for its title row and, with the Composer hidden, keeps none of the
+    /// Composer's minimum height.
+    fn picker_status_height(
+        terminal_height: u16,
+        picker: Option<&PickerState>,
+        composer_hidden: bool,
+    ) -> u16 {
         let Some(picker) = picker else {
             return STATUS_HEIGHT;
         };
 
-        let desired_height = match picker.kind() {
-            PickerKind::Help => 4,
-            _ => u16::try_from(picker.visible_items().len().max(1))
-                .unwrap_or(u16::MAX)
-                .min(MAX_PICKER_STATUS_HEIGHT),
+        let title_height = u16::from(composer_hidden);
+        let body_height = match picker.kind() {
+            PickerKind::Help => 3,
+            _ => u16::try_from(picker.visible_items().len().max(1)).unwrap_or(u16::MAX),
+        };
+        let desired_height = body_height
+            .saturating_add(title_height)
+            .min(MAX_PICKER_STATUS_HEIGHT);
+        let composer_reserve = if composer_hidden {
+            0
+        } else {
+            MIN_COMPOSER_HEIGHT
         };
         let max_height = terminal_height
             .saturating_sub(MIN_STREAM_HEIGHT)
-            .saturating_sub(MIN_COMPOSER_HEIGHT)
+            .saturating_sub(composer_reserve)
             .max(STATUS_HEIGHT);
 
         desired_height.min(max_height)
@@ -2682,12 +2793,16 @@ impl<T: MisoTerminal> Model<T> {
         terminal_height: u16,
         activity_visible: bool,
         picker: Option<&PickerState>,
+        composer_hidden: bool,
         desired_todo_height: u16,
     ) -> LayoutMetrics {
         let activity_height = if activity_visible { ACTIVITY_HEIGHT } else { 0 };
-        let status_height = Self::picker_status_height(terminal_height, picker);
-        let composer_height =
-            Self::composer_height(line_count, terminal_height, activity_visible, status_height);
+        let status_height = Self::picker_status_height(terminal_height, picker, composer_hidden);
+        let composer_height = if composer_hidden {
+            0
+        } else {
+            Self::composer_height(line_count, terminal_height, activity_visible, status_height)
+        };
         let reserved_height =
             STREAM_COMPOSER_GAP_HEIGHT + activity_height + status_height + composer_height;
         // The Composer takes priority: long drafts may intentionally hide the checklist entirely.
