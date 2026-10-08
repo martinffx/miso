@@ -215,7 +215,7 @@ impl Composer {
             ComposerAction::MoveWordForward => {
                 previous_cursor.map(|cursor| move_cursor_by_word(previous_text, cursor, true))
             }
-            ComposerAction::Submit | ComposerAction::Interrupt | ComposerAction::CycleMode => {
+            ComposerAction::Submit | ComposerAction::Interrupt(_) | ComposerAction::CycleMode => {
                 self.cursor_index_hint
             }
         };
@@ -252,7 +252,7 @@ impl Composer {
             | ComposerAction::DelNextWord
             | ComposerAction::MoveWordBack
             | ComposerAction::MoveWordForward => self.cursor_index_hint,
-            ComposerAction::Submit | ComposerAction::Interrupt | ComposerAction::CycleMode => {
+            ComposerAction::Submit | ComposerAction::Interrupt(_) | ComposerAction::CycleMode => {
                 self.cursor_column_hint
             }
         };

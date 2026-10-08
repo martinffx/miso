@@ -2,7 +2,7 @@ use crate::agent::protocol::AgentEvent;
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
-use crate::ui::realm::types::UiMsg;
+use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
@@ -28,7 +28,7 @@ use tuirealm::state::{State, StateValue};
 #[derive(Debug, Clone, PartialEq)]
 enum ComposerAction {
     Submit,
-    Interrupt,
+    Interrupt(InterruptSource),
     Type(char),
     Move(Direction),
     GoTo(Position),
@@ -61,7 +61,7 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
         KeyEvent {
             code: Key::Char('c' | 'C'),
             ..
-        } if is_ctrl => Some(ComposerAction::Interrupt),
+        } if is_ctrl => Some(ComposerAction::Interrupt(InterruptSource::CtrlC)),
         KeyEvent {
             code: Key::Char('b' | 'B'),
             ..
@@ -118,7 +118,7 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
             code: Key::Char('d' | 'D'),
             ..
         } if is_alt => Some(ComposerAction::DelNextWord),
-        KeyEvent { code: Key::Esc, .. } => Some(ComposerAction::Interrupt),
+        KeyEvent { code: Key::Esc, .. } => Some(ComposerAction::Interrupt(InterruptSource::Esc)),
         KeyEvent {
             code: Key::Backspace,
             ..
@@ -624,9 +624,13 @@ impl Component for Composer {
 impl AppComponent<UiMsg, AgentEvent> for Composer {
     fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
         if self.locked {
-            return ev.as_keyboard().and_then(key_to_action).and_then(|action| {
-                matches!(action, ComposerAction::Interrupt).then_some(UiMsg::Interrupt)
-            });
+            return ev
+                .as_keyboard()
+                .and_then(key_to_action)
+                .and_then(|action| match action {
+                    ComposerAction::Interrupt(source) => Some(UiMsg::Interrupt(source)),
+                    _ => None,
+                });
         }
 
         if let Event::Paste(text) = ev {
@@ -782,7 +786,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
 
         let result = match action {
             ComposerAction::Submit => return self.submit(),
-            ComposerAction::Interrupt => return Some(UiMsg::Interrupt),
+            ComposerAction::Interrupt(source) => return Some(UiMsg::Interrupt(source)),
             ComposerAction::Type(ch) => self.perform(Cmd::Type(ch)),
             ComposerAction::Move(dir) => self.perform(Cmd::Move(dir)),
             ComposerAction::GoTo(pos) => self.perform(Cmd::GoTo(pos)),

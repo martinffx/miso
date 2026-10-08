@@ -89,12 +89,24 @@ Full View while the Composer keeps focus.
 _Avoid_: Checklist navigation focus.
 
 **Activity Row**:
-The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`.
+The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, and the exceptional state of the last Turn: `interrupted` or `error: …`. It hides again after the next submission.
 _Avoid_: Thought content, status metadata.
 
-**Status Row**:
-The plain one-line viewport footer used for metadata and exceptional state such as interruption or error.
-_Avoid_: Generic loading indicator, durable thought content.
+**Status Bar**:
+The one-line footer under the Composer that shows metadata only: the active model, the Git branch and the diff stat, for example `gpt-5  ⎇ main  (+3,-1)`. It carries no interruption or error state. A picker replaces it while open.
+_Avoid_: Footer status text, generic loading indicator, durable thought content.
+
+**Mode Line**:
+The bottom row of the Viewport. It shows the active Mode by id with the Shift+Tab hint, for example `plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it, but a full-screen approval overlay does. In a very short terminal it gives way first so the Composer keeps its text row.
+_Avoid_: Status Bar, mode label.
+
+**Git Snapshot**:
+The branch and diff stat read by one background probe, refreshed at startup and when a Turn ends. A failed or timed-out probe keeps the previous Git Snapshot on screen. No branch means detached HEAD or no repository and hides both Git segments; a branch without a diff stat is an unborn branch.
+_Avoid_: Git status, live git state.
+
+**Exit Confirmation**:
+The 1.5 second window after a first Ctrl-C on an idle turn with an empty Composer, during which the Mode Line reads `Press Ctrl-C again to exit` and a second Ctrl-C quits. Only Ctrl-C opens or confirms it, never Esc, and it does not open while an approval overlay hides the Mode Line. Editing the Composer or submitting closes it; Shift+Tab does not.
+_Avoid_: Double-press timer.
 
 **Stream Section**:
 The region of the Viewport that shows the visible tail of the Session Projection.
@@ -155,7 +167,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.
 - Pending submission and File Reference preparation count as active work for Ctrl-C. Show `Reading files...` during materialization, including preparation continuing after a Provider error.
 - Only Done User Blocks may enter Native Scrollback. An unaccepted User Block closes the stable prefix, so later lines cannot commit ahead of it. User-owned read Tool Items remain hidden.
-- The Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, and Status Row. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
+- The Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, Status Bar, and Mode Line. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
 - Checklist view and paging are local UI state. Resume, clearing, and approval
   start the Focus View. Replacements reset paging;
   unrelated snapshots preserve it. Neither view edits Todos or changes Composer

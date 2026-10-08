@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// An implementation and its model-facing definition stay together in the registry.
+// `async_trait` adds its own `#[must_use]` to the boxed future it returns, which newer
+// clippy reports as a double `must_use`. The attribute is generated, not ours.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn definition(&self) -> &ToolDefinition;
