@@ -4,6 +4,7 @@ mod approval_queue;
 mod components;
 mod file_reference;
 mod footer;
+mod git_command;
 mod git_probe;
 mod model;
 mod projection;

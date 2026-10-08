@@ -94,6 +94,11 @@ second press will quit.
   it; a Mode change while armed shows on the Mode Line once the window ends.
 - Given active work or a non-empty Composer, then Ctrl-C keeps its current
   behaviour (cancel the turn or clear the Composer) and does not arm the window.
+- Given an idle turn and an empty Composer, when Esc is pressed, then nothing
+  happens: Esc never arms or confirms the window. (Esc and Ctrl-C both send
+  `UiMsg::Interrupt`; the message carries an `InterruptSource` so only Ctrl-C
+  opens or confirms the Exit Confirmation. Esc still cancels active work and
+  clears a draft.)
 
 ### US-5: Exceptions appear in the Activity Row — must
 
@@ -184,9 +189,10 @@ Functional core and effectful edge, all under `src/ui/realm/`.
 
 - `DiffStat { insertions: u32, deletions: u32 }` and
   `parse_shortstat(&str) -> DiffStat`. Empty output is `DiffStat::default()`.
-- `GitSnapshot { branch: Option<String>, diff: Option<DiffStat> }`.
-  `branch: None` means detached HEAD or no repo and hides both git segments.
-  `diff: None` with a branch means an unborn branch.
+- `enum GitSnapshot { NoBranch, Branch { name: String, diff: Option<DiffStat> } }`.
+  `NoBranch` means detached HEAD or no repo and hides both git segments.
+  `diff: None` on a `Branch` means an unborn branch. The enum replaces the
+  planned pair of `Option`s, which could represent a diff without a branch.
 - `ExitConfirmation { Disarmed, Armed { until: Instant } }` with `arm(now)`,
   `is_armed(now)` and `expire(now) -> bool`, using
   `EXIT_CONFIRMATION_WINDOW = 1.5s`. It replaces `last_interrupt`.
@@ -201,15 +207,24 @@ Functional core and effectful edge, all under `src/ui/realm/`.
 `git symbolic-ref --short -q HEAD` and `git diff --shortstat HEAD`. A timed-out
 or unspawnable call returns `None`, and the Model keeps its previous snapshot.
 `symbolic-ref` exits 1 on a detached HEAD and 128 outside a repository; both
-give `branch: None`. An unborn branch still names its branch, and the failing
+give `NoBranch`. An unborn branch still names its branch, and the failing
 `git diff … HEAD` sets `diff` to `None`.
 
 *Implementation note:* the plan used `rev-parse --abbrev-ref HEAD`. On an
 unborn repository that command exits 128 and prints `HEAD`, which cannot be told
 apart from "not a repository", so `symbolic-ref` replaced it.
 
-Both calls go through `run_git_with_timeout`, extracted from
-`git_changed_paths` in `file_reference.rs` so there is one deadline loop.
+Both calls go through `run_git_with_timeout` in the shared `git_command.rs`,
+extracted from `git_changed_paths` in `file_reference.rs` so there is one
+deadline loop that both features depend on. It drains stdout on a reader thread
+while it waits, so output larger than the pipe buffer is returned instead of
+timing out, and it runs git with `LC_ALL=C`, `LANGUAGE=C` and
+`GIT_OPTIONAL_LOCKS=0` so parsing is locale independent and the background poll
+never takes the index lock.
+
+`ProbeSchedule { Idle, Running, RunningQueued }` is the pure rule that keeps at
+most one probe running with one rerun queued; `request()` and `finished()`
+return whether to start a probe now.
 
 ### `components/status.rs` (modify)
 
@@ -221,12 +236,13 @@ is unchanged.
 
 ### `model.rs` (wiring only)
 
-- New fields: `git: Option<GitSnapshot>`, `git_probe_state: GitProbeState`
-  (idle, running, or running with one queued), `git_probe: Option<GitProbeFn>`
-  (an injectable probe function; `None` in `new_test`, so tests never run git)
-  and `exit: ExitConfirmation`. `GitProbeState` lives only on the UI thread: the
-  worker posts `UiMsg::GitSnapshot`, and the handler either returns to idle or
-  starts the one queued rerun.
+- New fields: `git: Option<GitSnapshot>`, `git_schedule: ProbeSchedule`,
+  `git_probe: Option<GitProbeFn>` (an injectable probe function; `None` in
+  `new_test`, so tests never run git), `exit: ExitConfirmation` and
+  `clock: Clock` (an injectable time source, so tests move the Exit
+  Confirmation window instead of writing `exit`). The schedule lives only on the
+  UI thread: the worker posts `UiMsg::GitSnapshot`, and the handler either goes
+  idle or starts the one queued rerun.
 - Every `self.turn = …` goes through `set_turn()`, which requests a probe when
   the turn changes to Idle, Interrupted or Error.
 - `request_git_probe()` runs at startup and when `turn` moves to Idle,
@@ -245,7 +261,10 @@ is unchanged.
 - Layout: `MODE_LINE_HEIGHT = 1`. `LayoutMetrics` gains `mode_line_height` and
   `LayoutAreas` gains `mode_line`, placed after `status`. The new height joins
   the reserved-height sums in `composer_height`, `picker_status_height` and
-  `layout_metrics`.
+  `layout_metrics`. In a short terminal the footer rows give way so the Composer
+  keeps its text row: the Mode Line drops first (below 7 rows, 8 with the
+  Activity Row), then the Status Bar (below 6 rows, 7 with the Activity Row). An
+  open picker always keeps its row.
 - The probe's repo root is `selection_metadata.current_working_directory`. The
   planned `StartupSelectionMetadata.workspace_root` field was dropped: the
   working directory already reaches the UI and file reference search uses it the
@@ -292,6 +311,9 @@ or config migration.
   - The diff counts tracked changes against `HEAD` only; untracked files are not
     included.
   - Edits made outside Miso appear after the next turn ends.
+  - A probe also starts when Ctrl-C sets `Interrupted`, which can be before the
+    agent has actually stopped. Edits that land in between show after the next
+    turn ends.
   - A repo with no commits shows the branch but no diff.
   - An armed Exit Confirmation expires on Tick (250ms interval), so the Mode
     Line can return up to 250ms late.

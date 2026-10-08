@@ -19,6 +19,13 @@ pub enum Id {
     AgentInspector,
 }
 
+/// Which key asked to interrupt. Only Ctrl-C may open or confirm the Exit Confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterruptSource {
+    CtrlC,
+    Esc,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiMsg {
     ToggleTodos,
@@ -54,7 +61,7 @@ pub enum UiMsg {
     PickerClose,
     CycleMode,
     InspectKey(tuirealm::event::KeyEvent),
-    Interrupt,
+    Interrupt(InterruptSource),
     Agent(AgentEvent),
     Tick,
     GitSnapshot(Option<GitSnapshot>),

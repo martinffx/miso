@@ -12,6 +12,11 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::{State, StateValue};
 
+/// A one-row line of text.
+///
+/// `AttrValue::String` content is sanitized here. `AttrValue::Text` content is
+/// rendered as given, so its builder must already have sanitized it (the footer
+/// line builders in `footer.rs` do).
 pub struct StatusLine {
     text: Text<'static>,
     style: Style,

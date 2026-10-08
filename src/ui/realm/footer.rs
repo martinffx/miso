@@ -37,13 +37,15 @@ pub fn parse_shortstat(output: &str) -> DiffStat {
 }
 
 /// Branch and diff read by one probe.
-///
-/// `branch: None` means detached HEAD or no repository and hides both git
-/// segments. `diff: None` with a branch means an unborn branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitSnapshot {
-    pub branch: Option<String>,
-    pub diff: Option<DiffStat>,
+pub enum GitSnapshot {
+    /// Detached HEAD or no repository: both git segments are hidden.
+    NoBranch,
+    /// On a branch. `diff: None` is an unborn branch, which has no `HEAD` to diff.
+    Branch {
+        name: String,
+        diff: Option<DiffStat>,
+    },
 }
 
 /// The window after a first Ctrl-C on an idle, empty Composer in which a
@@ -88,13 +90,9 @@ impl ExitConfirmation {
 
 pub fn status_bar_line(model: &str, git: Option<&GitSnapshot>, theme: &UiTheme) -> Line<'static> {
     let mut spans = vec![Span::styled(safe(model), theme.secondary)];
-    if let Some(GitSnapshot {
-        branch: Some(branch),
-        diff,
-    }) = git
-    {
+    if let Some(GitSnapshot::Branch { name, diff }) = git {
         spans.push(Span::styled(
-            format!("  ⎇ {}", safe(branch)),
+            format!("  ⎇ {}", safe(name)),
             theme.git_accent,
         ));
         if let Some(diff) = diff {
@@ -140,9 +138,9 @@ mod tests {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
     }
 
-    fn snapshot(branch: Option<&str>, diff: Option<(u32, u32)>) -> GitSnapshot {
-        GitSnapshot {
-            branch: branch.map(str::to_string),
+    fn snapshot(name: &str, diff: Option<(u32, u32)>) -> GitSnapshot {
+        GitSnapshot::Branch {
+            name: name.to_string(),
             diff: diff.map(|(insertions, deletions)| DiffStat {
                 insertions,
                 deletions,
@@ -234,35 +232,35 @@ mod tests {
 
     #[test]
     fn status_bar_shows_branch_and_diff() {
-        let git = snapshot(Some("main"), Some((3, 1)));
+        let git = snapshot("main", Some((3, 1)));
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
         assert_eq!(text(&line), "gpt-5  ⎇ main  (+3,-1)");
     }
 
     #[test]
     fn status_bar_clean_tree_shows_zero_diff() {
-        let git = snapshot(Some("main"), Some((0, 0)));
+        let git = snapshot("main", Some((0, 0)));
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
         assert_eq!(text(&line), "gpt-5  ⎇ main  (+0,-0)");
     }
 
     #[test]
     fn status_bar_hides_git_segments_without_a_branch() {
-        let git = snapshot(None, Some((3, 1)));
+        let git = GitSnapshot::NoBranch;
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
         assert_eq!(text(&line), "gpt-5");
     }
 
     #[test]
     fn status_bar_unborn_branch_shows_branch_only() {
-        let git = snapshot(Some("main"), None);
+        let git = snapshot("main", None);
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
         assert_eq!(text(&line), "gpt-5  ⎇ main");
     }
 
     #[test]
     fn status_bar_sanitizes_untrusted_text() {
-        let git = snapshot(Some("ma\u{1b}[31min"), None);
+        let git = snapshot("ma\u{1b}[31min", None);
         let line = status_bar_line("gp\u{1b}[0mt", Some(&git), &UiTheme::default());
         assert_eq!(text(&line), "gpt  ⎇ main");
     }
@@ -270,7 +268,7 @@ mod tests {
     #[test]
     fn status_bar_styles_land_on_the_expected_spans() {
         let theme = UiTheme::default();
-        let git = snapshot(Some("main"), Some((3, 1)));
+        let git = snapshot("main", Some((3, 1)));
         let line = status_bar_line("gpt-5", Some(&git), &theme);
         let style_of = |needle: &str| {
             line.spans

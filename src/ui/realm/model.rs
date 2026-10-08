@@ -38,7 +38,7 @@ use crate::ui::realm::file_reference::{
     rank_file_references,
 };
 use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot, mode_line, status_bar_line};
-use crate::ui::realm::git_probe;
+use crate::ui::realm::git_probe::{self, ProbeSchedule};
 use crate::ui::realm::projection::{
     CommitBoundary, committed_prefix_line_count, plan_line_commit,
     render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
@@ -51,7 +51,7 @@ use crate::ui::realm::slash::{
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
 use crate::ui::realm::types::{
-    AgentCommandSink, Id, RealmApp, RenderProjection, TurnSummary, UiMsg,
+    AgentCommandSink, Id, InterruptSource, RealmApp, RenderProjection, TurnSummary, UiMsg,
 };
 use crate::ui::theme::UiTheme;
 use ratatui::layout::{Constraint, Direction, Layout};
@@ -101,12 +101,8 @@ struct LayoutAreas {
 /// Reads a Git Snapshot for a directory under a timeout. Injected so tests never run git.
 type GitProbeFn = Arc<dyn Fn(&Path, Duration) -> Option<GitSnapshot> + Send + Sync>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GitProbeState {
-    Idle,
-    Running,
-    RunningQueued,
-}
+/// Source of the current time. Injected so tests can move the Exit Confirmation window.
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 #[derive(Default)]
 struct FileReferenceSearchState {
@@ -254,7 +250,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     composer_line_count: usize,
     git: Option<GitSnapshot>,
     git_probe: Option<GitProbeFn>,
-    git_probe_state: GitProbeState,
+    git_schedule: ProbeSchedule,
+    clock: Clock,
     exit: ExitConfirmation,
     quit: bool,
     redraw: bool,
@@ -409,7 +406,8 @@ impl<T: MisoTerminal> Model<T> {
             composer_line_count: 1,
             git: None,
             git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
-            git_probe_state: GitProbeState::Idle,
+            git_schedule: ProbeSchedule::Idle,
+            clock: Arc::new(Instant::now),
             exit: ExitConfirmation::Disarmed,
             quit: false,
             redraw: true,
@@ -465,7 +463,8 @@ impl<T: MisoTerminal> Model<T> {
             composer_line_count: 1,
             git: None,
             git_probe: None,
-            git_probe_state: GitProbeState::Idle,
+            git_schedule: ProbeSchedule::Idle,
+            clock: Arc::new(Instant::now),
             exit: ExitConfirmation::Disarmed,
             quit: false,
             redraw: true,
@@ -559,6 +558,16 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
+    fn now(&self) -> Instant {
+        (self.clock)()
+    }
+
+    #[cfg(test)]
+    fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
     #[cfg(test)]
     fn with_git_probe(mut self, probe: GitProbeFn) -> Self {
         self.git_probe = Some(probe);
@@ -571,13 +580,9 @@ impl<T: MisoTerminal> Model<T> {
         let Some(probe) = self.git_probe.clone() else {
             return;
         };
-        self.git_probe_state = match self.git_probe_state {
-            GitProbeState::Idle => {
-                self.spawn_git_probe(probe);
-                GitProbeState::Running
-            }
-            GitProbeState::Running | GitProbeState::RunningQueued => GitProbeState::RunningQueued,
-        };
+        if self.git_schedule.request() {
+            self.spawn_git_probe(probe);
+        }
     }
 
     fn spawn_git_probe(&self, probe: GitProbeFn) {
@@ -600,13 +605,11 @@ impl<T: MisoTerminal> Model<T> {
             self.refresh_status();
             self.redraw = true;
         }
-        self.git_probe_state = match (self.git_probe_state, self.git_probe.clone()) {
-            (GitProbeState::RunningQueued, Some(probe)) => {
-                self.spawn_git_probe(probe);
-                GitProbeState::Running
-            }
-            _ => GitProbeState::Idle,
-        };
+        if self.git_schedule.finished()
+            && let Some(probe) = self.git_probe.clone()
+        {
+            self.spawn_git_probe(probe);
+        }
     }
 
     fn disarm_exit(&mut self) {
@@ -680,7 +683,7 @@ impl<T: MisoTerminal> Model<T> {
         let line = mode_line(
             &self.selection_metadata.current_mode,
             &self.exit,
-            Instant::now(),
+            self.now(),
             &self.theme,
         );
         let _ = self.app.attr(
@@ -1106,7 +1109,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::PickerClose => self.close_picker(),
             UiMsg::CycleMode => self.cycle_mode(),
             UiMsg::Redraw => self.redraw = true,
-            UiMsg::Interrupt => self.interrupt(),
+            UiMsg::Interrupt(source) => self.interrupt(source),
             UiMsg::Agent(AgentEvent::SessionEvent {
                 root_session_id,
                 session_id,
@@ -2265,7 +2268,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.refresh_activity();
         self.refresh_status();
-        if self.exit.expire(Instant::now()) {
+        if self.exit.expire(self.now()) {
             self.refresh_mode_line();
         }
         self.redraw = true;
@@ -2292,7 +2295,7 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
-    fn interrupt(&mut self) {
+    fn interrupt(&mut self, source: InterruptSource) {
         match self.approval.interrupt_action() {
             InterruptAction::Cancel(command) => {
                 self.send_agent_command_or_error(command);
@@ -2335,8 +2338,8 @@ impl<T: MisoTerminal> Model<T> {
         } else if !self.composer_text().is_empty() {
             self.clear_composer();
             self.disarm_exit();
-        } else {
-            let now = Instant::now();
+        } else if source == InterruptSource::CtrlC {
+            let now = self.now();
             if self.exit.is_armed(now) {
                 self.quit = true;
             } else {
@@ -2654,6 +2657,25 @@ impl<T: MisoTerminal> Model<T> {
                 && (self.is_materializing() || matches!(self.turn, TurnSummary::Streaming)))
     }
 
+    /// Rows that must stay free for the stream, its gap, the Composer and the Activity Row.
+    fn fixed_rows(activity_visible: bool) -> u16 {
+        MIN_STREAM_HEIGHT
+            + STREAM_COMPOSER_GAP_HEIGHT
+            + MIN_COMPOSER_HEIGHT
+            + if activity_visible { ACTIVITY_HEIGHT } else { 0 }
+    }
+
+    /// The Mode Line is the first row to give way when the terminal is too short for the
+    /// Composer to keep its text row.
+    fn mode_line_height(terminal_height: u16, activity_visible: bool) -> u16 {
+        if terminal_height >= Self::fixed_rows(activity_visible) + STATUS_HEIGHT + MODE_LINE_HEIGHT
+        {
+            MODE_LINE_HEIGHT
+        } else {
+            0
+        }
+    }
+
     fn composer_height(
         line_count: usize,
         terminal_height: u16,
@@ -2668,7 +2690,7 @@ impl<T: MisoTerminal> Model<T> {
             + STREAM_COMPOSER_GAP_HEIGHT
             + if activity_visible { ACTIVITY_HEIGHT } else { 0 }
             + status_height
-            + MODE_LINE_HEIGHT;
+            + Self::mode_line_height(terminal_height, activity_visible);
         let max_height = terminal_height
             .saturating_sub(reserved_height)
             .max(MIN_COMPOSER_HEIGHT);
@@ -2676,9 +2698,19 @@ impl<T: MisoTerminal> Model<T> {
         preferred_height.min(max_height)
     }
 
-    fn picker_status_height(terminal_height: u16, picker: Option<&PickerState>) -> u16 {
+    /// An open picker always keeps at least one row; the Status Bar is the second row to
+    /// give way, after the Mode Line.
+    fn picker_status_height(
+        terminal_height: u16,
+        activity_visible: bool,
+        picker: Option<&PickerState>,
+    ) -> u16 {
         let Some(picker) = picker else {
-            return STATUS_HEIGHT;
+            return if terminal_height >= Self::fixed_rows(activity_visible) + STATUS_HEIGHT {
+                STATUS_HEIGHT
+            } else {
+                0
+            };
         };
 
         let desired_height = match picker.kind() {
@@ -2690,7 +2722,7 @@ impl<T: MisoTerminal> Model<T> {
         let max_height = terminal_height
             .saturating_sub(MIN_STREAM_HEIGHT)
             .saturating_sub(MIN_COMPOSER_HEIGHT)
-            .saturating_sub(MODE_LINE_HEIGHT)
+            .saturating_sub(Self::mode_line_height(terminal_height, activity_visible))
             .max(STATUS_HEIGHT);
 
         desired_height.min(max_height)
@@ -2705,13 +2737,14 @@ impl<T: MisoTerminal> Model<T> {
         desired_todo_height: u16,
     ) -> LayoutMetrics {
         let activity_height = if activity_visible { ACTIVITY_HEIGHT } else { 0 };
-        let status_height = Self::picker_status_height(terminal_height, picker);
+        let status_height = Self::picker_status_height(terminal_height, activity_visible, picker);
+        let mode_line_height = Self::mode_line_height(terminal_height, activity_visible);
         let composer_height =
             Self::composer_height(line_count, terminal_height, activity_visible, status_height);
         let reserved_height = STREAM_COMPOSER_GAP_HEIGHT
             + activity_height
             + status_height
-            + MODE_LINE_HEIGHT
+            + mode_line_height
             + composer_height;
         // The Composer takes priority: long drafts may intentionally hide the checklist entirely.
         let todo_height = desired_todo_height
@@ -2724,7 +2757,7 @@ impl<T: MisoTerminal> Model<T> {
         let viewport_height = desired_height.min(terminal_height);
         let stream_height = viewport_height
             .saturating_sub(status_height)
-            .saturating_sub(MODE_LINE_HEIGHT)
+            .saturating_sub(mode_line_height)
             .saturating_sub(STREAM_COMPOSER_GAP_HEIGHT)
             .saturating_sub(activity_height)
             .saturating_sub(todo_height)
@@ -2740,7 +2773,7 @@ impl<T: MisoTerminal> Model<T> {
             agents_height: 0,
             composer_height,
             status_height,
-            mode_line_height: MODE_LINE_HEIGHT,
+            mode_line_height,
         }
     }
 

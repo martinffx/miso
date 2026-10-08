@@ -6,7 +6,7 @@ use crate::agent::types::{
     UserTurnStatus,
 };
 use crate::ui::realm::projection::render_session_lines_with_style;
-use crate::ui::realm::types::{Id, UiMsg};
+use crate::ui::realm::types::{Id, InterruptSource, UiMsg};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::text::Line;
@@ -589,7 +589,7 @@ fn root_approval_interrupt_sends_session_scoped_cancel() {
         }),
     );
 
-    harness.send(UiMsg::Interrupt);
+    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     // An interrupt on the root's own approval cancels the root session,
     // routed through `SessionCommand` like every other approval command,
@@ -1896,7 +1896,7 @@ fn attributed_approvals_queue_route_and_restore_focus() {
     // Esc/Ctrl-C on a queued child's approval denies its Awaiting calls rather
     // than cancelling the child outright; execution still requires the
     // explicit ApprovalConfirm step.
-    harness.send(UiMsg::Interrupt);
+    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {
@@ -1956,8 +1956,8 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
         "{displaying_child}"
     );
 
-    // Ctrl-C and Esc both dispatch UiMsg::Interrupt (approval.rs).
-    harness.send(UiMsg::Interrupt);
+    // Ctrl-C and Esc both dispatch UiMsg::Interrupt (approval.rs); the source is irrelevant here.
+    harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     let commands = harness.commands();
     assert_eq!(
@@ -2207,7 +2207,7 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
     assert_no_exception_in_status_bar(&model);
 
     model.turn = TurnSummary::Streaming;
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
     assert_eq!(activity_text(&model), "interrupted");
     assert!(model.activity_visible());
     assert_no_exception_in_status_bar(&model);
@@ -2352,7 +2352,7 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("!".into()));
     assert_eq!(model.composer_text(), "keep me!");
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
     assert_eq!(model.composer_text(), "");
 }
 
@@ -3517,7 +3517,7 @@ fn materializing_after_provider_error_still_cancels_and_preserves_draft() {
         .on(&tuirealm::event::Event::Paste("newer".into()));
     assert_eq!(model.activity_text(), "Reading files...");
     assert!(model.activity_visible());
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     assert_eq!(model.composer_text(), "newer");
 }
@@ -3666,7 +3666,7 @@ fn interrupt_sends_cancel_when_work_is_active() {
     .unwrap();
     model.turn = TurnSummary::Streaming;
 
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     assert_eq!(model.turn, TurnSummary::Interrupted);
@@ -3682,7 +3682,7 @@ fn interrupt_sends_cancel_when_waiting_for_tool_response() {
     .unwrap();
     model.turn = TurnSummary::AwaitingToolResponse;
 
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
     assert_eq!(model.turn, TurnSummary::Interrupted);
@@ -3697,7 +3697,7 @@ fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
     )
     .unwrap();
 
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert!(rx.try_recv().is_err());
     assert_eq!(model.turn, TurnSummary::Idle);
@@ -3705,7 +3705,7 @@ fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
     assert!(!model.quit);
     assert!(model.redraw);
 
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert!(model.quit);
 }
@@ -3723,7 +3723,7 @@ fn interrupt_idle_non_empty_composer_clears_text() {
         },
     ));
 
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert_eq!(model.composer_text(), "");
     assert!(!model.quit);
@@ -4210,11 +4210,11 @@ fn status_area_height_is_capped_and_clamped_by_terminal_space() {
     let picker = PickerState::new(PickerKind::Commands, items);
 
     assert_eq!(
-        Model::<RealmTerminal>::picker_status_height(24, Some(&picker)),
+        Model::<RealmTerminal>::picker_status_height(24, false, Some(&picker)),
         10
     );
     assert_eq!(
-        Model::<RealmTerminal>::picker_status_height(5, Some(&picker)),
+        Model::<RealmTerminal>::picker_status_height(5, false, Some(&picker)),
         1
     );
 }
@@ -4319,10 +4319,15 @@ fn picker_height_leaves_room_for_the_mode_line() {
         .collect::<Vec<_>>();
     let picker = PickerState::new(PickerKind::Commands, items);
 
-    // 1 stream + 3 composer + 1 mode line leaves 1 row of a 6-row terminal.
+    // Room for the Mode Line: 1 stream + 3 composer + 1 mode line leaves 3 rows of 8.
     assert_eq!(
-        Model::<RealmTerminal>::picker_status_height(6, Some(&picker)),
-        1
+        Model::<RealmTerminal>::picker_status_height(8, false, Some(&picker)),
+        3
+    );
+    // Too short for the Mode Line, which gives way: the picker takes its row.
+    assert_eq!(
+        Model::<RealmTerminal>::picker_status_height(6, false, Some(&picker)),
+        2
     );
 }
 
@@ -6297,8 +6302,8 @@ fn question_disconnect_preserves_drafts_without_success_or_quit() {
     assert!(!model.app.mounted(&Id::Question));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn, TurnSummary::Error(_)));
-    model.interrupt();
-    model.interrupt();
+    model.interrupt(InterruptSource::CtrlC);
+    model.interrupt(InterruptSource::CtrlC);
     assert!(model.quit);
 }
 
@@ -6993,14 +6998,19 @@ fn git_snapshot(
     branch: Option<&str>,
     diff: Option<(u32, u32)>,
 ) -> crate::ui::realm::footer::GitSnapshot {
-    crate::ui::realm::footer::GitSnapshot {
-        branch: branch.map(str::to_string),
-        diff: diff.map(
-            |(insertions, deletions)| crate::ui::realm::footer::DiffStat {
+    use crate::ui::realm::footer::{DiffStat, GitSnapshot};
+    match branch {
+        Some(name) => GitSnapshot::Branch {
+            name: name.to_string(),
+            diff: diff.map(|(insertions, deletions)| DiffStat {
                 insertions,
                 deletions,
-            },
-        ),
+            }),
+        },
+        None => {
+            assert!(diff.is_none(), "a snapshot without a branch has no diff");
+            GitSnapshot::NoBranch
+        }
     }
 }
 
@@ -7140,7 +7150,7 @@ fn startup_runs_one_probe() {
         calls.clone(),
         Some(git_snapshot(Some("main"), Some((0, 0)))),
     ));
-    model.quit = true;
+    model.update(UiMsg::Quit);
 
     model.run().unwrap();
     deliver_background_message(&mut model);
@@ -7150,24 +7160,30 @@ fn startup_runs_one_probe() {
 }
 
 #[test]
-fn requests_while_a_probe_runs_queue_exactly_one_rerun() {
+fn turn_endings_while_a_probe_runs_queue_exactly_one_rerun() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut model = idle_model().with_git_probe(counting_probe(
         calls.clone(),
         Some(git_snapshot(Some("main"), None)),
     ));
+    let error = |text: &str| {
+        UiMsg::Agent(AgentEvent::Error(
+            crate::agent::protocol::AgentError::Other(text.to_string()),
+        ))
+    };
 
-    model.request_git_probe();
-    model.request_git_probe();
-    model.request_git_probe();
+    // Three turn endings land before the first probe's result is processed.
+    model.update(error("a"));
+    model.update(error("b"));
+    model.update(error("c"));
     deliver_background_message(&mut model);
     deliver_background_message(&mut model);
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert!(model.background_rx.try_recv().is_err());
 
-    // Back to idle: the next request runs immediately.
-    model.request_git_probe();
+    // Back to idle: the next turn ending probes immediately.
+    model.update(error("d"));
     deliver_background_message(&mut model);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
@@ -7187,7 +7203,9 @@ fn the_probe_gets_the_working_directory_and_configured_timeout() {
         .unwrap()
         .with_git_probe(probe);
 
-    model.request_git_probe();
+    model.update(UiMsg::Agent(AgentEvent::Error(
+        crate::agent::protocol::AgentError::Other("boom".to_string()),
+    )));
     deliver_background_message(&mut model);
 
     assert_eq!(
@@ -7212,11 +7230,37 @@ fn mode_changed_updates_the_mode_line() {
     assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
 }
 
+/// A clock the test moves by hand, injected through `Model::with_clock`.
+#[derive(Clone)]
+struct FakeClock(Arc<Mutex<Instant>>);
+
+impl FakeClock {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+
+    fn advance(&self, by: Duration) {
+        *self.0.lock().unwrap() += by;
+    }
+
+    fn clock(&self) -> Clock {
+        let now = self.0.clone();
+        Arc::new(move || *now.lock().unwrap())
+    }
+}
+
+fn idle_model_with_clock() -> (Model<RealmTerminal>, FakeClock) {
+    let clock = FakeClock::new();
+    let model = idle_model().with_clock(clock.clock());
+    (model, clock)
+}
+
 #[test]
 fn ticks_inside_the_window_keep_the_exit_prompt() {
-    let mut model = idle_model();
-    model.update(UiMsg::Interrupt);
+    let (mut model, clock) = idle_model_with_clock();
+    model.update(ctrl_c());
 
+    clock.advance(Duration::from_millis(1499));
     model.update(UiMsg::Tick);
 
     assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
@@ -7224,12 +7268,10 @@ fn ticks_inside_the_window_keep_the_exit_prompt() {
 
 #[test]
 fn ticks_past_the_window_restore_the_mode_line() {
-    let mut model = idle_model();
-    model.update(UiMsg::Interrupt);
-    model.exit = ExitConfirmation::Armed {
-        until: Instant::now() - Duration::from_millis(1),
-    };
+    let (mut model, clock) = idle_model_with_clock();
+    model.update(ctrl_c());
 
+    clock.advance(Duration::from_millis(1500));
     model.update(UiMsg::Tick);
 
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
@@ -7237,14 +7279,23 @@ fn ticks_past_the_window_restore_the_mode_line() {
 }
 
 #[test]
-fn a_press_after_the_window_arms_again_instead_of_quitting() {
-    let mut model = idle_model();
-    model.update(UiMsg::Interrupt);
-    model.exit = ExitConfirmation::Armed {
-        until: Instant::now() - Duration::from_millis(1),
-    };
+fn a_second_press_inside_the_window_quits() {
+    let (mut model, clock) = idle_model_with_clock();
+    model.update(ctrl_c());
 
-    model.update(UiMsg::Interrupt);
+    clock.advance(Duration::from_millis(1499));
+    model.update(ctrl_c());
+
+    assert!(model.quit);
+}
+
+#[test]
+fn a_press_after_the_window_arms_again_instead_of_quitting() {
+    let (mut model, clock) = idle_model_with_clock();
+    model.update(ctrl_c());
+
+    clock.advance(Duration::from_millis(1500));
+    model.update(ctrl_c());
 
     assert!(!model.quit);
     assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
@@ -7253,19 +7304,19 @@ fn a_press_after_the_window_arms_again_instead_of_quitting() {
 #[test]
 fn editing_the_composer_disarms_the_exit_prompt() {
     let mut model = idle_model();
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     model.update(UiMsg::ComposerChanged(1));
 
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
     assert!(!model.quit, "the next press must arm again, not quit");
 }
 
 #[test]
 fn submitting_disarms_the_exit_prompt() {
     let mut model = idle_model();
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     model.update(UiMsg::SubmitComposer("hello".to_string()));
 
@@ -7274,15 +7325,13 @@ fn submitting_disarms_the_exit_prompt() {
 
 #[test]
 fn a_mode_change_while_armed_shows_once_the_window_ends() {
-    let mut model = idle_model();
-    model.update(UiMsg::Interrupt);
+    let (mut model, clock) = idle_model_with_clock();
+    model.update(ctrl_c());
 
     model.update(UiMsg::Agent(AgentEvent::ModeChanged("plan".to_string())));
     assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
 
-    model.exit = ExitConfirmation::Armed {
-        until: Instant::now() - Duration::from_millis(1),
-    };
+    clock.advance(Duration::from_millis(1500));
     model.update(UiMsg::Tick);
     assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
 }
@@ -7292,7 +7341,7 @@ fn interrupt_while_streaming_does_not_arm_the_exit_prompt() {
     let mut model = idle_model();
     model.turn = TurnSummary::Streaming;
 
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
 }
@@ -7306,11 +7355,11 @@ fn interrupt_with_a_non_empty_composer_does_not_arm_the_exit_prompt() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("draft".into()));
 
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
 
     assert_eq!(model.composer_text(), "");
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
-    model.update(UiMsg::Interrupt);
+    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
     assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
     assert!(!model.quit);
 }
@@ -7337,4 +7386,118 @@ fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
         format!("error: {}", crate::input_limits::INPUT_LIMIT_ERROR)
     );
     assert!(model.activity_visible());
+}
+
+fn esc() -> UiMsg {
+    UiMsg::Interrupt(InterruptSource::Esc)
+}
+
+fn ctrl_c() -> UiMsg {
+    UiMsg::Interrupt(InterruptSource::CtrlC)
+}
+
+#[test]
+fn esc_on_an_idle_empty_composer_neither_arms_nor_quits() {
+    let mut model = idle_model();
+
+    model.update(esc());
+    model.update(esc());
+
+    assert!(!model.quit);
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+}
+
+#[test]
+fn esc_inside_the_exit_window_does_not_confirm_the_exit() {
+    let mut model = idle_model();
+    model.update(ctrl_c());
+
+    model.update(esc());
+
+    assert!(!model.quit);
+    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    model.update(ctrl_c());
+    assert!(model.quit);
+}
+
+#[test]
+fn esc_still_cancels_active_work() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    model.turn = TurnSummary::Streaming;
+
+    model.update(esc());
+
+    assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
+    assert_eq!(model.turn, TurnSummary::Interrupted);
+}
+
+#[test]
+fn esc_still_clears_a_draft() {
+    let mut model = idle_model();
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("draft".into()));
+
+    model.update(esc());
+
+    assert_eq!(model.composer_text(), "");
+    assert!(!model.quit);
+}
+
+/// (status, mode line) heights chosen by `layout_metrics` for a Composer-heavy draft.
+fn footer_heights(height: u16, activity: bool) -> (u16, u16) {
+    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, height, activity, None, 0);
+    (metrics.status_height, metrics.mode_line_height)
+}
+
+#[test]
+fn short_terminals_give_up_the_mode_line_then_the_status_bar() {
+    // Fixed rows: stream 1 + gap 1 + Composer 3 = 5 (+1 with the Activity Row).
+    assert_eq!(footer_heights(5, false), (0, 0));
+    assert_eq!(footer_heights(6, false), (1, 0));
+    assert_eq!(footer_heights(7, false), (1, 1));
+    assert_eq!(footer_heights(6, true), (0, 0));
+    assert_eq!(footer_heights(7, true), (1, 0));
+    assert_eq!(footer_heights(8, true), (1, 1));
+}
+
+#[test]
+fn short_terminals_keep_a_composer_text_row() {
+    for activity in [false, true] {
+        let fixed = 5 + u16::from(activity);
+        for height in fixed..=10 {
+            let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, height, activity, None, 0);
+            let areas = Model::<RealmTerminal>::layout_areas(
+                ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
+                metrics,
+            );
+
+            assert!(
+                areas.composer.height >= MIN_COMPOSER_HEIGHT,
+                "height {height}, activity {activity}: composer {}",
+                areas.composer.height
+            );
+            assert!(metrics.viewport_height <= height);
+            assert_eq!(areas.mode_line.height, metrics.mode_line_height);
+        }
+    }
+}
+
+#[test]
+fn an_open_picker_keeps_its_row_in_a_short_terminal() {
+    let items = (0..3)
+        .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
+        .collect::<Vec<_>>();
+    let picker = PickerState::new(PickerKind::Commands, items);
+
+    let metrics = Model::<RealmTerminal>::layout_metrics(1, 0, 5, false, Some(&picker), 0);
+
+    assert_eq!(metrics.status_height, 1);
+    assert_eq!(metrics.mode_line_height, 0);
 }

@@ -1,56 +1,58 @@
 //! Effectful edge for the Status Bar: read the branch and diff stat with `git`,
-//! always under a deadline. Never call this from the UI thread.
+//! always under a deadline (see `git_command`). Never call this from the UI thread.
 
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::ui::realm::footer::{GitSnapshot, parse_shortstat};
+use crate::ui::realm::git_command::run_git_with_timeout;
 
-/// Run `git <args>` in `root`, killing it if it outlives `timeout`.
+/// Keeps at most one probe running, with at most one rerun queued behind it.
 ///
-/// Returns the output whatever the exit status; `None` means git could not be
-/// spawned or timed out.
-pub(super) fn run_git_with_timeout(
-    root: &Path,
-    args: &[&str],
-    timeout: Duration,
-) -> Option<Output> {
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        // git's output is parsed, so pin its language; and never take the index lock
-        // from a background poll, which could fail a git command the user runs.
-        .env("LC_ALL", "C")
-        .env("LANGUAGE", "C")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+/// Pure bookkeeping: the caller starts the probe thread when a method returns true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ProbeSchedule {
+    #[default]
+    Idle,
+    Running,
+    RunningQueued,
+}
 
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+impl ProbeSchedule {
+    /// A probe was requested. True means start one now.
+    pub(super) fn request(&mut self) -> bool {
+        match self {
+            Self::Idle => {
+                *self = Self::Running;
+                true
+            }
+            Self::Running | Self::RunningQueued => {
+                *self = Self::RunningQueued;
+                false
             }
         }
     }
 
-    child.wait_with_output().ok()
+    /// The running probe finished. True means start the one queued rerun now.
+    pub(super) fn finished(&mut self) -> bool {
+        match self {
+            Self::RunningQueued => {
+                *self = Self::Running;
+                true
+            }
+            Self::Running | Self::Idle => {
+                *self = Self::Idle;
+                false
+            }
+        }
+    }
 }
 
 /// Read one Git Snapshot.
 ///
 /// `None` means a call timed out or could not run, so the caller should keep
 /// its previous snapshot. Not being in a repository, or being on a detached
-/// HEAD, is a successful probe with `branch: None`.
+/// HEAD, is a successful probe that finds `NoBranch`.
 pub(super) fn probe(root: &Path, timeout: Duration) -> Option<GitSnapshot> {
     // `symbolic-ref` names an unborn branch too; `rev-parse` cannot tell an
     // unborn repository from a missing one. Exit 1 is detached, 128 no repo.
@@ -60,11 +62,8 @@ pub(super) fn probe(root: &Path, timeout: Duration) -> Option<GitSnapshot> {
         .success()
         .then(|| String::from_utf8_lossy(&head.stdout).trim().to_string())
         .filter(|branch| !branch.is_empty());
-    let Some(branch) = branch else {
-        return Some(GitSnapshot {
-            branch: None,
-            diff: None,
-        });
+    let Some(name) = branch else {
+        return Some(GitSnapshot::NoBranch);
     };
 
     let stat = run_git_with_timeout(root, &["diff", "--shortstat", "HEAD"], timeout)?;
@@ -72,16 +71,14 @@ pub(super) fn probe(root: &Path, timeout: Duration) -> Option<GitSnapshot> {
         .status
         .success()
         .then(|| parse_shortstat(&String::from_utf8_lossy(&stat.stdout)));
-    Some(GitSnapshot {
-        branch: Some(branch),
-        diff,
-    })
+    Some(GitSnapshot::Branch { name, diff })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::realm::footer::DiffStat;
+    use std::process::{Command, Stdio};
     use tempfile::TempDir;
 
     const TIMEOUT: Duration = Duration::from_secs(10);
@@ -113,75 +110,88 @@ mod tests {
         dir
     }
 
+    fn branch(name: &str, diff: Option<(u32, u32)>) -> GitSnapshot {
+        GitSnapshot::Branch {
+            name: name.to_string(),
+            diff: diff.map(|(insertions, deletions)| DiffStat {
+                insertions,
+                deletions,
+            }),
+        }
+    }
+
     #[test]
     fn clean_tree_then_an_edit() {
         let dir = committed_repo();
 
-        let snapshot = probe(dir.path(), TIMEOUT).expect("probe");
-        assert_eq!(snapshot.branch.as_deref(), Some("main"));
-        assert_eq!(snapshot.diff, Some(DiffStat::default()));
+        assert_eq!(
+            probe(dir.path(), TIMEOUT),
+            Some(branch("main", Some((0, 0))))
+        );
 
         std::fs::write(dir.path().join("a.txt"), "one\nthree\nfour\n").unwrap();
-        let snapshot = probe(dir.path(), TIMEOUT).expect("probe");
         assert_eq!(
-            snapshot.diff,
-            Some(DiffStat {
-                insertions: 2,
-                deletions: 1
-            })
+            probe(dir.path(), TIMEOUT),
+            Some(branch("main", Some((2, 1))))
         );
     }
 
     #[test]
     fn non_repo_has_no_branch() {
         let dir = TempDir::new().unwrap();
-        let snapshot = probe(dir.path(), TIMEOUT).expect("probe");
-        assert_eq!(snapshot.branch, None);
+        assert_eq!(probe(dir.path(), TIMEOUT), Some(GitSnapshot::NoBranch));
     }
 
     #[test]
     fn unborn_repo_has_the_branch_and_no_diff() {
         let dir = TempDir::new().unwrap();
         git(dir.path(), &["init", "-q"]);
-        let snapshot = probe(dir.path(), TIMEOUT).expect("probe");
-        assert_eq!(snapshot.branch.as_deref(), Some("main"));
-        assert_eq!(snapshot.diff, None);
+        assert_eq!(probe(dir.path(), TIMEOUT), Some(branch("main", None)));
     }
 
     #[test]
     fn detached_head_has_no_branch() {
         let dir = committed_repo();
         git(dir.path(), &["checkout", "-q", "--detach"]);
-        let snapshot = probe(dir.path(), TIMEOUT).expect("probe");
-        assert_eq!(snapshot.branch, None);
+        assert_eq!(probe(dir.path(), TIMEOUT), Some(GitSnapshot::NoBranch));
     }
 
     #[test]
-    fn git_runs_with_a_pinned_locale_and_optional_locks_off() {
-        let dir = TempDir::new().unwrap();
-        let output = run_git_with_timeout(
-            dir.path(),
-            &[
-                "-c",
-                "alias.env=!echo $LC_ALL $LANGUAGE $GIT_OPTIONAL_LOCKS",
-                "env",
-            ],
-            TIMEOUT,
-        )
-        .expect("git runs");
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "C C 0");
+    fn schedule_starts_a_probe_when_idle() {
+        let mut schedule = ProbeSchedule::default();
+        assert!(schedule.request());
+        assert_eq!(schedule, ProbeSchedule::Running);
     }
 
     #[test]
-    fn a_slow_git_call_times_out() {
-        let dir = TempDir::new().unwrap();
-        let started = Instant::now();
-        let output = run_git_with_timeout(
-            dir.path(),
-            &["-c", "alias.slow=!sleep 5", "slow"],
-            Duration::from_millis(100),
-        );
-        assert!(output.is_none());
-        assert!(started.elapsed() < Duration::from_secs(4));
+    fn requests_while_running_collapse_into_one_queued_rerun() {
+        let mut schedule = ProbeSchedule::default();
+        assert!(schedule.request());
+
+        assert!(!schedule.request());
+        assert!(!schedule.request());
+        assert_eq!(schedule, ProbeSchedule::RunningQueued);
+
+        assert!(schedule.finished(), "the queued rerun starts now");
+        assert_eq!(schedule, ProbeSchedule::Running);
+        assert!(!schedule.finished(), "only one rerun was queued");
+        assert_eq!(schedule, ProbeSchedule::Idle);
+    }
+
+    #[test]
+    fn finishing_with_nothing_queued_goes_idle() {
+        let mut schedule = ProbeSchedule::default();
+        schedule.request();
+
+        assert!(!schedule.finished());
+        assert_eq!(schedule, ProbeSchedule::Idle);
+        assert!(schedule.request(), "the next request starts immediately");
+    }
+
+    #[test]
+    fn a_stray_finish_while_idle_stays_idle() {
+        let mut schedule = ProbeSchedule::default();
+        assert!(!schedule.finished());
+        assert_eq!(schedule, ProbeSchedule::Idle);
     }
 }

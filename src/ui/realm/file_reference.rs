@@ -6,7 +6,7 @@ use ignore::{DirEntry, WalkBuilder};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher};
 
-use crate::ui::realm::git_probe::run_git_with_timeout;
+use crate::ui::realm::git_command::run_git_with_timeout;
 
 const MAX_RANKED_MATCHES: usize = 50;
 

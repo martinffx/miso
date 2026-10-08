@@ -143,7 +143,7 @@ fn locked_composer_preserves_text_and_only_allows_interrupt() {
             code: Key::Char('c'),
             modifiers: KeyModifiers::CONTROL
         })),
-        Some(UiMsg::Interrupt)
+        Some(UiMsg::Interrupt(InterruptSource::CtrlC))
     );
     composer.attr(
         Attribute::Custom(COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR),
@@ -164,7 +164,7 @@ fn key_to_action_maps_all_bindings() {
     );
     assert_eq!(
         key_to_action(&key_event(Key::Char('c'), KeyModifiers::CONTROL)),
-        Some(ComposerAction::Interrupt)
+        Some(ComposerAction::Interrupt(InterruptSource::CtrlC))
     );
     assert_eq!(
         key_to_action(&key_event(Key::Char('b'), KeyModifiers::CONTROL)),
@@ -212,7 +212,7 @@ fn key_to_action_maps_all_bindings() {
     );
     assert_eq!(
         key_to_action(&key_event(Key::Esc, KeyModifiers::NONE)),
-        Some(ComposerAction::Interrupt)
+        Some(ComposerAction::Interrupt(InterruptSource::Esc))
     );
     assert_eq!(
         key_to_action(&key_event(Key::Backspace, KeyModifiers::NONE)),
@@ -395,7 +395,10 @@ fn plain_enter_ignores_empty_text() {
 fn escape_uses_interrupt_semantics() {
     let mut composer = Composer::new();
 
-    assert_eq!(composer.on(&key(Key::Esc)), Some(UiMsg::Interrupt));
+    assert_eq!(
+        composer.on(&key(Key::Esc)),
+        Some(UiMsg::Interrupt(InterruptSource::Esc))
+    );
 }
 
 #[test]
@@ -407,7 +410,7 @@ fn control_c_requests_interrupt() {
             Key::Char('c'),
             KeyModifiers::CONTROL | KeyModifiers::SHIFT,
         )),
-        Some(UiMsg::Interrupt)
+        Some(UiMsg::Interrupt(InterruptSource::CtrlC))
     );
 }
 
