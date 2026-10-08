@@ -13,6 +13,7 @@ pub enum Id {
     Question,
     Stream,
     Status,
+    ModeLine,
     GlobalEvents,
     AgentInspector,
 }

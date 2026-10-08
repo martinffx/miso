@@ -66,6 +66,7 @@ const MIN_STREAM_HEIGHT: u16 = 1;
 const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
 const ACTIVITY_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
+const MODE_LINE_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
 const MAX_PICKER_STATUS_HEIGHT: u16 = 10;
@@ -81,6 +82,7 @@ struct LayoutMetrics {
     agents_height: u16,
     composer_height: u16,
     status_height: u16,
+    mode_line_height: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +93,7 @@ struct LayoutAreas {
     agents: ratatui::layout::Rect,
     composer: ratatui::layout::Rect,
     status: ratatui::layout::Rect,
+    mode_line: ratatui::layout::Rect,
 }
 
 #[derive(Default)]
@@ -486,6 +489,7 @@ impl<T: MisoTerminal> Model<T> {
         app.mount(Id::Stream, Box::new(StreamView::new()), Vec::new())?;
         app.mount(Id::Activity, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(Id::Status, Box::new(StatusLine::new("")), Vec::new())?;
+        app.mount(Id::ModeLine, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(
             Id::GlobalEvents,
             Box::new(GlobalEvents::new()),
@@ -521,7 +525,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn activity_text(&self) -> String {
         if self.agent_disconnected {
-            return String::new();
+            return self.exception_text();
         }
         if self.is_materializing() {
             return "Reading files...".into();
@@ -531,17 +535,18 @@ impl<T: MisoTerminal> Model<T> {
                 crate::ui::realm::thinking_indicator::live_activity_status(self.status_tick)
             }
             TurnSummary::AwaitingToolResponse => "awaiting tool response".to_string(),
-            TurnSummary::Idle | TurnSummary::Interrupted | TurnSummary::Error(_) => String::new(),
+            TurnSummary::Idle | TurnSummary::Interrupted | TurnSummary::Error(_) => {
+                self.exception_text()
+            }
         }
     }
 
-    fn status_text(&self) -> String {
+    fn exception_text(&self) -> String {
         match &self.turn {
-            TurnSummary::Idle | TurnSummary::Streaming => String::new(),
-            TurnSummary::AwaitingToolResponse => String::new(),
             TurnSummary::Interrupted => "interrupted".to_string(),
-            TurnSummary::Error(err) => {
-                format!("error: {}", SafeText::from_raw(err).as_str())
+            TurnSummary::Error(err) => format!("error: {}", SafeText::from_raw(err).as_str()),
+            TurnSummary::Idle | TurnSummary::Streaming | TurnSummary::AwaitingToolResponse => {
+                String::new()
             }
         }
     }
@@ -574,7 +579,7 @@ impl<T: MisoTerminal> Model<T> {
         let _ = self.app.attr(
             &Id::Status,
             Attribute::Content,
-            AttrValue::String(self.status_text()),
+            AttrValue::String(String::new()),
         );
     }
 
@@ -2092,6 +2097,11 @@ impl<T: MisoTerminal> Model<T> {
             AttrValue::Style(self.theme.secondary),
         );
         let _ = self.app.attr(
+            &Id::ModeLine,
+            Attribute::Style,
+            AttrValue::Style(self.theme.secondary),
+        );
+        let _ = self.app.attr(
             &Id::Stream,
             Attribute::Style,
             AttrValue::Style(self.theme.primary_bold),
@@ -2445,6 +2455,7 @@ impl<T: MisoTerminal> Model<T> {
             } else {
                 app.view(&Id::Status, frame, areas.status);
             }
+            app.view(&Id::ModeLine, frame, areas.mode_line);
         })?;
         self.redraw = false;
         Ok(())
@@ -2485,6 +2496,7 @@ impl<T: MisoTerminal> Model<T> {
         let available = height.saturating_sub(
             base.composer_height
                 + base.status_height
+                + base.mode_line_height
                 + base.stream_composer_gap_height
                 + base.activity_height
                 + base.todo_height,
@@ -2516,8 +2528,9 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn activity_visible(&self) -> bool {
-        !self.agent_disconnected
-            && (self.is_materializing() || matches!(self.turn, TurnSummary::Streaming))
+        matches!(self.turn, TurnSummary::Interrupted | TurnSummary::Error(_))
+            || (!self.agent_disconnected
+                && (self.is_materializing() || matches!(self.turn, TurnSummary::Streaming)))
     }
 
     fn composer_height(
@@ -2533,7 +2546,8 @@ impl<T: MisoTerminal> Model<T> {
         let reserved_height = MIN_STREAM_HEIGHT
             + STREAM_COMPOSER_GAP_HEIGHT
             + if activity_visible { ACTIVITY_HEIGHT } else { 0 }
-            + status_height;
+            + status_height
+            + MODE_LINE_HEIGHT;
         let max_height = terminal_height
             .saturating_sub(reserved_height)
             .max(MIN_COMPOSER_HEIGHT);
@@ -2555,6 +2569,7 @@ impl<T: MisoTerminal> Model<T> {
         let max_height = terminal_height
             .saturating_sub(MIN_STREAM_HEIGHT)
             .saturating_sub(MIN_COMPOSER_HEIGHT)
+            .saturating_sub(MODE_LINE_HEIGHT)
             .max(STATUS_HEIGHT);
 
         desired_height.min(max_height)
@@ -2572,8 +2587,11 @@ impl<T: MisoTerminal> Model<T> {
         let status_height = Self::picker_status_height(terminal_height, picker);
         let composer_height =
             Self::composer_height(line_count, terminal_height, activity_visible, status_height);
-        let reserved_height =
-            STREAM_COMPOSER_GAP_HEIGHT + activity_height + status_height + composer_height;
+        let reserved_height = STREAM_COMPOSER_GAP_HEIGHT
+            + activity_height
+            + status_height
+            + MODE_LINE_HEIGHT
+            + composer_height;
         // The Composer takes priority: long drafts may intentionally hide the checklist entirely.
         let todo_height = desired_todo_height
             .min(terminal_height.saturating_sub(reserved_height + MIN_STREAM_HEIGHT));
@@ -2585,6 +2603,7 @@ impl<T: MisoTerminal> Model<T> {
         let viewport_height = desired_height.min(terminal_height);
         let stream_height = viewport_height
             .saturating_sub(status_height)
+            .saturating_sub(MODE_LINE_HEIGHT)
             .saturating_sub(STREAM_COMPOSER_GAP_HEIGHT)
             .saturating_sub(activity_height)
             .saturating_sub(todo_height)
@@ -2600,6 +2619,7 @@ impl<T: MisoTerminal> Model<T> {
             agents_height: 0,
             composer_height,
             status_height,
+            mode_line_height: MODE_LINE_HEIGHT,
         }
     }
 
@@ -2614,6 +2634,7 @@ impl<T: MisoTerminal> Model<T> {
                 Constraint::Length(metrics.agents_height),
                 Constraint::Length(metrics.composer_height),
                 Constraint::Length(metrics.status_height),
+                Constraint::Length(metrics.mode_line_height),
             ])
             .split(area);
 
@@ -2624,6 +2645,7 @@ impl<T: MisoTerminal> Model<T> {
             agents: chunks[4],
             composer: chunks[5],
             status: chunks[6],
+            mode_line: chunks[7],
         }
     }
 }

@@ -207,7 +207,7 @@ fn skill_submission_retains_text_and_rejects_disabled_without_enqueue() {
     model.submit_composer("/hidden".into());
     assert!(rx.try_recv().is_err());
     assert!(model.pending_submission.is_none());
-    assert!(status_text(&model).contains("does not allow"));
+    assert!(activity_text(&model).contains("does not allow"));
     model.submit_composer("/skill:help @file arguments".into());
     let Command::Enqueue { message, .. } = rx.try_recv().unwrap() else {
         panic!("enqueue")
@@ -2199,13 +2199,45 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
 
     model.turn = TurnSummary::Streaming;
     model.update(UiMsg::Interrupt);
-    assert_eq!(activity_text(&model), "");
-    assert_eq!(status_text(&model), "interrupted");
+    assert_eq!(activity_text(&model), "interrupted");
+    assert!(model.activity_visible());
+    assert_eq!(status_text(&model), "");
 
     model.update(UiMsg::Agent(AgentEvent::Error(
         crate::agent::protocol::AgentError::Other("boom".to_string()),
     )));
-    assert_eq!(status_text(&model), "error: boom");
+    assert_eq!(activity_text(&model), "error: boom");
+    assert!(model.activity_visible());
+    assert_eq!(status_text(&model), "");
+}
+
+#[test]
+fn error_text_in_the_activity_row_is_sanitized() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+
+    model.update(UiMsg::Agent(AgentEvent::Error(
+        crate::agent::protocol::AgentError::Other("bo\u{1b}[31mom".to_string()),
+    )));
+
+    assert_eq!(activity_text(&model), "error: boom");
+}
+
+#[test]
+fn activity_row_hides_after_the_next_submit() {
+    let mut model =
+        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    model.update(UiMsg::Agent(AgentEvent::Error(
+        crate::agent::protocol::AgentError::Other("boom".to_string()),
+    )));
+    assert_eq!(activity_text(&model), "error: boom");
+
+    model.update(UiMsg::SubmitComposer("again".to_string()));
+
+    assert_eq!(activity_text(&model), "⠋ working...");
+    assert!(!activity_text(&model).contains("error"));
 }
 
 #[test]
@@ -2304,7 +2336,7 @@ fn disconnect_after_submission_failure_keeps_draft_available() {
     model.drain_agent_events();
     assert!(!model.quit);
     assert_eq!(model.composer_text(), "keep me");
-    assert_eq!(status_text(&model), "error: disk full");
+    assert_eq!(activity_text(&model), "error: disk full");
     model
         .app
         .get_component_mut(&Id::Composer)
@@ -3299,7 +3331,7 @@ fn interrupted_session_snapshot_sets_interrupted_status() {
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
 
     assert_eq!(model.turn, TurnSummary::Interrupted);
-    assert_eq!(status_text(&model), "interrupted");
+    assert_eq!(activity_text(&model), "interrupted");
 }
 
 #[test]
@@ -3564,7 +3596,7 @@ fn submit_composer_preserves_input_and_surfaces_error_when_agent_channel_is_clos
         TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string())
     );
     assert_eq!(
-        status_text(&model),
+        activity_text(&model),
         format!("error: {AGENT_COMMAND_CHANNEL_CLOSED_ERROR}")
     );
 }
@@ -3786,7 +3818,7 @@ fn composer_height_tracks_text_line_count() {
 fn composer_height_uses_available_layout_space() {
     assert_eq!(
         Model::<RealmTerminal>::composer_height(30, 24, false, 1),
-        21
+        20
     );
 }
 
@@ -3804,11 +3836,12 @@ fn layout_metrics_use_full_terminal_height_cap() {
     assert_eq!(metrics.stream_composer_gap_height, 1);
     assert_eq!(metrics.activity_height, 0);
     assert_eq!(metrics.status_height, 1);
-    assert_eq!(metrics.composer_height, 7);
+    assert_eq!(metrics.mode_line_height, 1);
+    assert_eq!(metrics.composer_height, 6);
 }
 
 #[test]
-fn layout_areas_order_stream_composer_status() {
+fn layout_areas_order_stream_composer_status_mode_line() {
     let metrics = Model::<RealmTerminal>::layout_metrics(2, 0, 10, false, None, 0);
     let areas = Model::<RealmTerminal>::layout_areas(
         ratatui::layout::Rect::new(0, 0, 80, metrics.viewport_height),
@@ -3819,7 +3852,9 @@ fn layout_areas_order_stream_composer_status() {
     assert_eq!(areas.activity.height, 0);
     assert_eq!(areas.composer.y, areas.stream.bottom() + 1);
     assert_eq!(areas.status.y, areas.composer.bottom());
-    assert_eq!(areas.status.bottom(), metrics.viewport_height);
+    assert_eq!(areas.mode_line.y, areas.status.bottom());
+    assert_eq!(areas.mode_line.height, 1);
+    assert_eq!(areas.mode_line.bottom(), metrics.viewport_height);
 }
 
 #[test]
@@ -3920,8 +3955,8 @@ fn view_calls_draw_with_height_for_exact_height() {
     model.view().unwrap();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // Height = 1 (stream) + 1 (gap) + 3 (composer minimum) + 1 (status) = 6
-    assert_eq!(terminal.last_height, 6);
+    // Height = 1 (stream) + 1 (gap) + 3 (composer minimum) + 1 (status) + 1 (mode line) = 7
+    assert_eq!(terminal.last_height, 7);
 }
 
 #[test]
@@ -3952,8 +3987,8 @@ fn view_height_grows_with_composer_lines() {
     model.view().unwrap();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // Height = 1 (stream) + 1 (gap) + 6 (composer: 4 lines + separators) + 1 (status) = 9
-    assert_eq!(terminal.last_height, 9);
+    // Height = 1 (stream) + 1 (gap) + 6 (composer: 4 lines + separators) + 1 (status) + 1 (mode line) = 10
+    assert_eq!(terminal.last_height, 10);
 }
 
 #[test]
@@ -4109,7 +4144,7 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
 
     assert_eq!(model.projection, before_projection);
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 12);
+    assert_eq!(terminal.last_height, 13);
     let buffer = &terminal.terminal.backend().buffer();
     let rendered = buffer
         .content()
@@ -4131,7 +4166,7 @@ fn theme_picker_renders_inline_list_rows() {
     model.view().unwrap();
 
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 10);
+    assert_eq!(terminal.last_height, 11);
     let rendered = terminal
         .terminal
         .backend()
@@ -4155,7 +4190,7 @@ fn picker_view_grows_status_area_height() {
     model.view().unwrap();
 
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 12);
+    assert_eq!(terminal.last_height, 13);
 }
 
 #[test]
@@ -4197,6 +4232,89 @@ fn active_picker_hides_status_text_rendering() {
         .collect::<String>();
     assert!(!rendered.contains("streaming"));
     assert!(rendered.contains("/help"));
+}
+
+/// Rows of the rendered buffer as strings, trailing blank rows dropped.
+fn rendered_rows(model: &Model<TestBackendTerminal>) -> Vec<String> {
+    let buffer = model.terminal.as_ref().unwrap().terminal.backend().buffer();
+    let mut rows = (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    while rows.last().is_some_and(|row| row.trim().is_empty()) {
+        rows.pop();
+    }
+    rows
+}
+
+fn mark_mode_line(model: &mut Model<TestBackendTerminal>) {
+    let _ = model.app.attr(
+        &Id::ModeLine,
+        Attribute::Content,
+        AttrValue::String("MODE-LINE-MARKER".to_string()),
+    );
+}
+
+#[test]
+fn mode_line_is_the_bottom_row() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    mark_mode_line(&mut model);
+
+    model.view().unwrap();
+
+    let rows = rendered_rows(&model);
+    assert!(rows.last().unwrap().contains("MODE-LINE-MARKER"));
+}
+
+#[test]
+fn mode_line_stays_visible_with_a_picker_open() {
+    let terminal = TestBackendTerminal::new(80, 24);
+    let mut model =
+        Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
+            .unwrap();
+    mark_mode_line(&mut model);
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+
+    model.view().unwrap();
+
+    let rows = rendered_rows(&model);
+    assert!(rows.last().unwrap().contains("MODE-LINE-MARKER"));
+    assert!(rows.iter().any(|row| row.contains("/help")));
+}
+
+#[test]
+fn composer_height_cap_reserves_the_mode_line() {
+    let metrics = Model::<RealmTerminal>::layout_metrics(30, 0, 10, false, None, 0);
+
+    assert_eq!(metrics.mode_line_height, 1);
+    assert_eq!(
+        metrics.stream_height
+            + metrics.stream_composer_gap_height
+            + metrics.composer_height
+            + metrics.status_height
+            + metrics.mode_line_height,
+        10
+    );
+}
+
+#[test]
+fn picker_height_leaves_room_for_the_mode_line() {
+    let items = (0..20)
+        .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
+        .collect::<Vec<_>>();
+    let picker = PickerState::new(PickerKind::Commands, items);
+
+    // 1 stream + 3 composer + 1 mode line leaves 1 row of a 6-row terminal.
+    assert_eq!(
+        Model::<RealmTerminal>::picker_status_height(6, Some(&picker)),
+        1
+    );
 }
 
 #[test]
