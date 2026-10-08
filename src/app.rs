@@ -16,7 +16,8 @@ use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::session_store::{SessionStore, SessionStoreError};
 use crate::ui::realm::{
-    AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, StartupSelectionMetadata,
+    AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, PermissionsOverview,
+    StartupSelectionMetadata,
 };
 use crate::ui::theme::UiTheme;
 
@@ -41,6 +42,7 @@ impl MisoApp {
             shell,
             catalog,
             auth_path,
+            config_path,
         } = inputs;
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
@@ -66,6 +68,11 @@ impl MisoApp {
                     modes: mode_entries,
                     current_mode: config.mode.clone(),
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
+                    permissions: PermissionsOverview {
+                        defaults: crate::agent::shell_permissions::default_rules(),
+                        config: config.permissions.shell.iter().cloned().collect(),
+                        config_path,
+                    },
                 },
             },
             agent: MisoAgent::new(
@@ -133,6 +140,8 @@ pub struct MisoAppInputs<'a> {
     pub shell: PathBuf,
     pub catalog: Arc<AgentCatalog>,
     pub auth_path: PathBuf,
+    /// The `miso.toml` the config was read from, shown beside the Config permission rules.
+    pub config_path: PathBuf,
 }
 
 pub struct MisoUi {
@@ -400,6 +409,7 @@ mod tests {
             catalog: Arc::new(AgentCatalog::default()),
             auth_path: PathBuf::from("/unused/auth.json"),
             skills: Default::default(),
+            config_path: PathBuf::from("/unused/miso.toml"),
         })
         .unwrap();
         let root_id = app.agent.initial_session.id();
@@ -530,6 +540,7 @@ mod tests {
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),
             auth_path: PathBuf::from("/unused/auth.json"),
+            config_path: PathBuf::from("/unused/miso.toml"),
         })
         .unwrap();
 
@@ -585,6 +596,7 @@ mod tests {
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),
             auth_path: PathBuf::from("/unused/auth.json"),
+            config_path: PathBuf::from("/unused/miso.toml"),
         })
         .unwrap();
 
@@ -640,6 +652,7 @@ mod tests {
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),
             auth_path: PathBuf::from("/unused/auth.json"),
+            config_path: PathBuf::from("/unused/miso.toml"),
         })
         .unwrap();
 

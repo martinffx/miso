@@ -24,14 +24,17 @@ use crate::ui::realm::approval_queue::{
     ApprovalOwner, ApprovalQueue, InterruptAction, NonEmptyBatch,
 };
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_TEXT_ATTR};
+use crate::ui::realm::components::permissions::{
+    PERMISSIONS_DATA_ATTR, PERMISSIONS_THEME_ATTR, PermissionsData, PermissionsPanel,
+};
 use crate::ui::realm::components::question::{
     QUESTION_ERROR_ATTR, QUESTION_THEME_ATTR, QuestionPanel,
 };
 use crate::ui::realm::components::{
-    APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalSurface, COMPOSER_CMD_CLEAR,
-    COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE, COMPOSER_CMD_PICKER_INACTIVE,
-    COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR, Composer, GlobalEvents,
-    StatusLine, StreamView,
+    APPROVAL_PROPOSALS_ATTR, APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalSurface,
+    COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
+    COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
+    Composer, GlobalEvents, StatusLine, StreamView,
 };
 use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
@@ -136,6 +139,26 @@ impl Drop for FileReferenceSearchWorker {
     }
 }
 
+/// The shell Permission Rules the panel shows read-only, and where the Config ones came from.
+/// The live Session rules are not here: they come from the root session snapshot, so the panel
+/// always reflects what the agent actually enforces.
+#[derive(Debug, Clone)]
+pub struct PermissionsOverview {
+    pub defaults: Vec<crate::agent::shell_permissions::PermissionRule>,
+    pub config: Vec<crate::agent::shell_permissions::PermissionRule>,
+    pub config_path: std::path::PathBuf,
+}
+
+impl Default for PermissionsOverview {
+    fn default() -> Self {
+        Self {
+            defaults: crate::agent::shell_permissions::default_rules(),
+            config: Vec::new(),
+            config_path: std::path::PathBuf::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StartupSelectionMetadata {
     pub skills: Arc<crate::skills::SkillCatalog>,
@@ -146,6 +169,7 @@ pub struct StartupSelectionMetadata {
     pub modes: Vec<ModeCatalogEntry>,
     pub current_mode: String,
     pub file_reference_git_timeout_ms: u64,
+    pub permissions: PermissionsOverview,
 }
 
 impl Default for StartupSelectionMetadata {
@@ -162,6 +186,7 @@ impl Default for StartupSelectionMetadata {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: PermissionsOverview::default(),
         }
     }
 }
@@ -255,6 +280,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
     question: QuestionState,
+    /// Whether the permissions panel is mounted and taking the frame.
+    permissions_open: bool,
     shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     shell_output_projection_dirty: bool,
 }
@@ -407,6 +434,7 @@ impl<T: MisoTerminal> Model<T> {
             spawn_file_reference_search: true,
             startup_banner_inserted: false,
             question: QuestionState::Idle,
+            permissions_open: false,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
         };
@@ -460,6 +488,7 @@ impl<T: MisoTerminal> Model<T> {
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
             question: QuestionState::Idle,
+            permissions_open: false,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
         };
@@ -711,6 +740,7 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.agents.record_delivered_results(&session);
         self.latest_session = Some(session.clone());
+        self.refresh_permissions_panel();
         self.refresh_agent_picker();
         self.shell_output.retain(|tool_item_id, _| {
             session.turns().iter().any(|turn| matches!(turn,
@@ -953,6 +983,14 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
             UiMsg::ApprovalDecide(index, approved) => self.decide_approval(index, approved),
             UiMsg::ApprovalConfirm => self.confirm_approvals(),
+            UiMsg::ApprovalRemember(index) => self.remember_approval(index),
+            UiMsg::PermissionsAdd(rule) => {
+                self.send_agent_command_or_error(Command::AddSessionShellRules(vec![rule]));
+            }
+            UiMsg::PermissionsRemove(rule) => {
+                self.send_agent_command_or_error(Command::RemoveSessionShellRule(rule));
+            }
+            UiMsg::PermissionsClose => self.close_permissions(),
             UiMsg::Tick => self.tick(),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
@@ -1134,6 +1172,8 @@ impl<T: MisoTerminal> Model<T> {
             Id::Question
         } else if self.approval_active() {
             Id::Approval
+        } else if self.permissions_open {
+            Id::Permissions
         } else {
             let previous = self.approval.take_return_focus();
             if self.agents.is_inspecting() {
@@ -1445,6 +1485,14 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn refresh_approval_surface(&mut self) {
+        let proposals = serde_json::to_string(self.approval.proposals()).ok();
+        if let Some(proposals) = proposals {
+            let _ = self.app.attr(
+                &Id::Approval,
+                Attribute::Custom(APPROVAL_PROPOSALS_ATTR),
+                AttrValue::String(proposals),
+            );
+        }
         let Some(batch) = self.approval.batch() else {
             self.approval.set_confirmed(false);
             let _ = self.app.attr(
@@ -1485,6 +1533,84 @@ impl<T: MisoTerminal> Model<T> {
             return;
         };
         self.send_agent_command_or_error(command);
+    }
+
+    /// What the permissions panel shows: the startup Default and Config rules, and the Session
+    /// rules of the root session as last reported by the agent.
+    fn permissions_data(&self) -> PermissionsData {
+        let overview = &self.selection_metadata.permissions;
+        PermissionsData {
+            defaults: overview.defaults.clone(),
+            config: overview.config.clone(),
+            config_path: overview.config_path.display().to_string(),
+            session: self
+                .latest_session
+                .as_ref()
+                .map(|session| session.shell_rules().iter().cloned().collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn refresh_permissions_panel(&mut self) {
+        if !self.permissions_open {
+            return;
+        }
+        if let Ok(data) = serde_json::to_string(&self.permissions_data()) {
+            let _ = self.app.attr(
+                &Id::Permissions,
+                Attribute::Custom(PERMISSIONS_DATA_ATTR),
+                AttrValue::String(data),
+            );
+        }
+        self.redraw = true;
+    }
+
+    fn open_permissions(&mut self) {
+        if self.permissions_open || self.pending_submission.is_some() {
+            return;
+        }
+        self.close_picker();
+        if let Err(error) = self.app.mount(
+            Id::Permissions,
+            Box::new(PermissionsPanel::new()),
+            Vec::new(),
+        ) {
+            self.turn = TurnSummary::Error(error.to_string());
+            self.refresh_status();
+            return;
+        }
+        self.permissions_open = true;
+        let _ = self.app.attr(
+            &Id::Permissions,
+            Attribute::Custom(PERMISSIONS_THEME_ATTR),
+            AttrValue::String(self.theme_name.clone()),
+        );
+        self.refresh_permissions_panel();
+        self.restore_input_focus();
+        self.redraw = true;
+    }
+
+    fn close_permissions(&mut self) {
+        if !self.permissions_open {
+            return;
+        }
+        self.permissions_open = false;
+        let _ = self.app.umount(&Id::Permissions);
+        self.restore_input_focus();
+        self.redraw = true;
+    }
+
+    /// Approves call `index` and remembers the rules it proposes: the rules go to the root
+    /// Session first, then the ordinary owner-scoped approval follows.
+    fn remember_approval(&mut self, index: usize) {
+        let Some(commands) = self.approval.remember_commands(index) else {
+            return;
+        };
+        for command in commands {
+            if !self.send_agent_command_or_error(command) {
+                return;
+            }
+        }
     }
 
     fn confirm_approvals(&mut self) {
@@ -2045,6 +2171,10 @@ impl<T: MisoTerminal> Model<T> {
                 true
             }
             SlashOutcome::NewSession => self.send_agent_command_or_error(Command::NewSession),
+            SlashOutcome::OpenPermissions => {
+                self.open_permissions();
+                true
+            }
             SlashOutcome::Quit => {
                 self.quit = true;
                 true
@@ -2079,6 +2209,11 @@ impl<T: MisoTerminal> Model<T> {
         let _ = self.app.attr(
             &Id::Approval,
             Attribute::Custom(APPROVAL_THEME_ATTR),
+            AttrValue::String(theme_name.clone()),
+        );
+        let _ = self.app.attr(
+            &Id::Permissions,
+            Attribute::Custom(PERMISSIONS_THEME_ATTR),
             AttrValue::String(theme_name.clone()),
         );
         let _ = self.app.attr(
@@ -2409,7 +2544,8 @@ impl<T: MisoTerminal> Model<T> {
         let todo_lines = self
             .todo_view
             .lines(todos, terminal_size.0, metrics.todo_height, &theme);
-        let viewport_height = if approval_active {
+        let permissions_open = self.permissions_open;
+        let viewport_height = if approval_active || permissions_open {
             terminal_height
         } else {
             metrics.viewport_height
@@ -2423,6 +2559,10 @@ impl<T: MisoTerminal> Model<T> {
         terminal.draw_with_height(viewport_height, |frame| {
             if approval_active {
                 app.view(&Id::Approval, frame, frame.area());
+                return;
+            }
+            if permissions_open {
+                app.view(&Id::Permissions, frame, frame.area());
                 return;
             }
             let areas = Self::layout_areas(frame.area(), metrics);

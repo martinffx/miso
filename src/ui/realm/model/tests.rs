@@ -2073,6 +2073,230 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
     assert_eq!(harness.model.approval_calls()[0].tool_item_id, root_item);
 }
 
+fn proposing_batch(item: uuid::Uuid, propose: serde_json::Value) -> ApprovalBatch {
+    ApprovalBatch {
+        calls: vec![ApprovalCall {
+            tool_item_id: item,
+            name: "shell".into(),
+            request: crate::tool::ToolApproval {
+                title: "Run shell command".into(),
+                details: serde_json::json!({
+                    "command": "cargo publish --dry-run",
+                    "timeout_ms": 1000,
+                    "workspace_root": "/workspace",
+                    "shell": "/bin/sh",
+                    "propose_rules": propose,
+                }),
+            },
+            decision: ApprovalDecision::Awaiting,
+        }],
+    }
+}
+
+#[test]
+fn remember_on_a_child_approval_adds_rules_to_the_root_and_approves_for_the_child() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let child = uuid::Uuid::new_v4();
+    let item = uuid::Uuid::new_v4();
+    harness.approval(
+        child,
+        Some(proposing_batch(
+            item,
+            serde_json::json!(["cargo publish *"]),
+        )),
+    );
+
+    let frame = harness.frame();
+    assert!(frame.contains("cargo publish *"), "{frame}");
+    assert!(frame.contains("don't ask again"), "{frame}");
+
+    // A real key press, routed to the focused approval surface.
+    harness.key(tuirealm::event::Key::Char('r'));
+    let rule =
+        crate::agent::shell_permissions::PermissionRule::try_from("cargo publish *".to_owned())
+            .unwrap();
+    assert_eq!(
+        harness.commands(),
+        vec![
+            // Unscoped: only the root Session stores rules, whichever agent was prompting.
+            Command::AddSessionShellRules(vec![rule]),
+            // Scoped: the approval still reaches the child through the existing routing.
+            Command::SessionCommand {
+                session_id: child,
+                command: Box::new(Command::ToolApproval {
+                    tool_item_id: item,
+                    approved: true,
+                }),
+            },
+        ]
+    );
+}
+
+#[test]
+fn rejected_command_approval_offers_no_remember() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let root = harness.root.unwrap();
+    harness.approval(
+        root,
+        Some(proposing_batch(uuid::Uuid::new_v4(), serde_json::json!([]))),
+    );
+
+    let frame = harness.frame();
+    assert!(!frame.contains("don't ask again"), "{frame}");
+    harness.key(tuirealm::event::Key::Char('r'));
+    harness.send(UiMsg::ApprovalRemember(0));
+    assert!(harness.commands().is_empty());
+
+    // Plain approval is unaffected.
+    harness.send(UiMsg::ApprovalDecide(0, true));
+    assert_eq!(harness.commands().len(), 1);
+}
+
+fn permission_rule(text: &str) -> crate::agent::shell_permissions::PermissionRule {
+    crate::agent::shell_permissions::PermissionRule::try_from(text.to_owned()).unwrap()
+}
+
+fn session_with_rules(rules: &[&str]) -> Session {
+    let mut session = Session::default();
+    let rules: Vec<_> = rules.iter().map(|text| permission_rule(text)).collect();
+    session.add_shell_rules(&rules).unwrap();
+    session
+}
+
+fn harness_with_startup_rules() -> UiHarness {
+    let mut harness = UiHarness::new();
+    harness.model.selection_metadata.permissions = PermissionsOverview {
+        defaults: vec![permission_rule("ls *"), permission_rule("pwd")],
+        config: vec![permission_rule("cargo test *")],
+        config_path: std::path::PathBuf::from("/home/u/.config/miso/miso.toml"),
+    };
+    harness
+}
+
+#[test]
+fn permissions_command_opens_the_panel_with_startup_sources() {
+    let mut harness = harness_with_startup_rules();
+    harness.root(session_with_rules(&["make *"]));
+
+    harness.send(UiMsg::SubmitComposer("/permissions".into()));
+
+    assert!(harness.model.permissions_open);
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+    let frame = harness.frame();
+    for shown in [
+        "Session rules (editable)",
+        "make *",
+        "Config rules (read-only, from /home/u/.config/miso/miso.toml)",
+        "cargo test *",
+        "Default rules (read-only)",
+        "ls *",
+        "pwd",
+    ] {
+        assert!(frame.contains(shown), "{shown} missing from\n{frame}");
+    }
+    assert!(
+        harness.commands().is_empty(),
+        "opening the panel sends nothing"
+    );
+}
+
+#[test]
+fn panel_refreshes_on_root_snapshot() {
+    let mut harness = harness_with_startup_rules();
+    let root = harness.root(session_with_rules(&["make *"]));
+    harness.send(UiMsg::SubmitComposer("/permissions".into()));
+    assert!(harness.frame().contains("make *"));
+
+    // The agent applies a change and reports the root Session again.
+    let mut changed = session_with_rules(&["just build"]);
+    changed.set_id_for_test(root);
+    harness.send(UiMsg::Agent(AgentEvent::SessionSnapshot(changed)));
+    let frame = harness.frame();
+    assert!(frame.contains("just build"), "{frame}");
+    assert!(!frame.contains("make *"), "{frame}");
+
+    // A child's snapshot is not the root's rules and must not touch the panel.
+    let child = harness.child(root, session_with_rules(&[]));
+    let _ = child;
+    let frame = harness.frame();
+    assert!(frame.contains("just build"), "{frame}");
+}
+
+#[test]
+fn panel_add_and_remove_send_unscoped_root_commands() {
+    let mut harness = harness_with_startup_rules();
+    harness.root(session_with_rules(&["make *", "just build"]));
+    harness.send(UiMsg::SubmitComposer("/permissions".into()));
+
+    // Remove the second Session rule with real key presses.
+    harness.key(tuirealm::event::Key::Down);
+    harness.key(tuirealm::event::Key::Char('d'));
+    assert_eq!(
+        harness.commands(),
+        vec![Command::RemoveSessionShellRule(permission_rule(
+            "just build"
+        ))]
+    );
+
+    // Add one: typed text is parsed in the panel, then sent unscoped to the root.
+    harness.key(tuirealm::event::Key::Char('a'));
+    for ch in "npm run *".chars() {
+        harness.key(tuirealm::event::Key::Char(ch));
+    }
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::AddSessionShellRules(vec![permission_rule(
+            "npm run *"
+        )])]
+    );
+}
+
+#[test]
+fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
+    let mut harness = harness_with_startup_rules();
+    harness.root(Session::default());
+    harness.send(UiMsg::SubmitComposer("/permissions".into()));
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+
+    harness.key(tuirealm::event::Key::Esc);
+
+    assert!(!harness.model.permissions_open);
+    assert!(!harness.model.app.mounted(&Id::Permissions));
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    let frame = harness.frame();
+    assert!(!frame.contains("Session rules (editable)"), "{frame}");
+}
+
+#[test]
+fn an_approval_takes_the_frame_from_the_permissions_panel_and_gives_it_back() {
+    let mut harness = harness_with_startup_rules();
+    let root = harness.root(Session::default());
+    harness.send(UiMsg::SubmitComposer("/permissions".into()));
+
+    harness.approval(
+        root,
+        Some(proposing_batch(uuid::Uuid::new_v4(), serde_json::json!([]))),
+    );
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert!(harness.frame().contains("Tool approval"));
+
+    harness.approval(root, None);
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+    assert!(harness.frame().contains("Session rules (editable)"));
+}
+
+#[test]
+fn permissions_panel_is_available_while_streaming() {
+    let mut harness = harness_with_startup_rules();
+    harness.root(Session::default());
+    harness.model.turn = TurnSummary::Streaming;
+    harness.send(UiMsg::SubmitComposer("/permissions".into()));
+    assert!(harness.model.permissions_open);
+}
+
 #[test]
 fn validation_app_mounts_initial_components() {
     let app = Model::<RealmTerminal>::validation_app().unwrap();
@@ -4109,7 +4333,8 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
 
     assert_eq!(model.projection, before_projection);
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 12);
+    // One row per builtin command (8 with /permissions) plus the picker chrome.
+    assert_eq!(terminal.last_height, 13);
     let buffer = &terminal.terminal.backend().buffer();
     let rendered = buffer
         .content()
@@ -4155,7 +4380,8 @@ fn picker_view_grows_status_area_height() {
     model.view().unwrap();
 
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 12);
+    // One row per builtin command (8 with /permissions) plus the picker chrome.
+    assert_eq!(terminal.last_height, 13);
 }
 
 #[test]
@@ -4218,6 +4444,7 @@ fn startup_selection_metadata_is_stored_in_ui_model_state() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -4254,6 +4481,7 @@ fn model_catalog_includes_the_current_configured_model() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -5365,6 +5593,7 @@ fn model_selection_sends_set_model() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -5510,6 +5739,7 @@ fn model_picker_select_preserves_current_selection_by_default() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -5558,6 +5788,7 @@ fn reopening_model_picker_before_snapshot_uses_pending_selection() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -5606,6 +5837,7 @@ fn failed_model_send_does_not_set_pending_selection() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
