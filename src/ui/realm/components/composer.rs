@@ -664,11 +664,10 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
 
         let key = ev.as_keyboard()?;
         if !self.picker.is_open()
-            && self.current_text().is_empty()
-            && key.code == Key::Down
-            && key.modifiers.is_empty()
+            && !self.plain_text
+            && let Some(intent) = self.history_intent(key)
         {
-            return Some(UiMsg::OpenPicker(PickerKind::Agents));
+            return Some(intent);
         }
         let added = match key_to_action(key) {
             Some(ComposerAction::Type(ch)) => self.command_added_chars(&Cmd::Type(ch)),

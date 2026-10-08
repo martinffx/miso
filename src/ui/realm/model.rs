@@ -1076,6 +1076,14 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::Tick => self.tick(),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
+            // History recall is applied in miso-47l.3. Until then keep the
+            // Agents shortcut the Composer used to return itself.
+            UiMsg::HistoryOlder => {}
+            UiMsg::HistoryNewer { agents_shortcut } => {
+                if agents_shortcut && self.composer_text().is_empty() {
+                    self.open_picker(PickerKind::Agents);
+                }
+            }
             UiMsg::PickerAppend(ch) => self.picker_append(ch),
             UiMsg::PickerBackspace => self.picker_backspace(),
             UiMsg::FilePickerAppend { ch, line_count } => {

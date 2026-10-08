@@ -9,8 +9,10 @@
 //! `composer` module.
 
 use super::{Composer, ComposerAction, input_fits};
+use crate::ui::realm::types::UiMsg;
 use tuirealm::command::{Cmd, Direction, Position};
 use tuirealm::component::Component;
+use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 pub(super) fn changed_text_cursor(previous: &str, current: &str) -> Option<usize> {
     let prefix = previous
@@ -116,6 +118,40 @@ impl Composer {
         self.cursor_column_hint = (!multiline).then_some(cursor);
         self.line_count = Self::line_count_from_state(self.state()).unwrap_or(1);
         self.limit_error = !input_fits(text);
+    }
+
+    /// Whether an Up (`direction` -1) or Down (+1) would leave the draft. A
+    /// single-line draft is on both edges; a multi-line draft needs a known
+    /// cursor, since the widget does not expose one.
+    fn is_at_vertical_edge(&self, direction: isize) -> bool {
+        let text = self.current_text();
+        if !text.contains('\n') {
+            return true;
+        }
+        self.cursor_index_hint
+            .is_some_and(|cursor| move_cursor_vertically(&text, cursor, direction).is_none())
+    }
+
+    /// The history intent for an Up or Down that would leave the draft.
+    /// Only plain Down carries the Agents shortcut; Ctrl+N does not.
+    pub(super) fn history_intent(&self, key: &KeyEvent) -> Option<UiMsg> {
+        let plain = key.modifiers.is_empty();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            Key::Up if plain => self.is_at_vertical_edge(-1).then_some(UiMsg::HistoryOlder),
+            Key::Char('p' | 'P') if ctrl => {
+                self.is_at_vertical_edge(-1).then_some(UiMsg::HistoryOlder)
+            }
+            Key::Down if plain => self.is_at_vertical_edge(1).then_some(UiMsg::HistoryNewer {
+                agents_shortcut: true,
+            }),
+            Key::Char('n' | 'N') if ctrl => {
+                self.is_at_vertical_edge(1).then_some(UiMsg::HistoryNewer {
+                    agents_shortcut: false,
+                })
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn is_at_start_position(&self) -> bool {
