@@ -733,3 +733,462 @@ async fn dropped_writer_does_not_busy_loop() {
     child.send(Command::Shutdown);
     child.finish().await.unwrap();
 }
+
+// --- T23: a batch mixing permitted and prompted shell calls, through the real shell tool -----------
+
+/// The status of the shell call whose command is `command`, from a snapshot.
+fn shell_status(session: &Session, command: &str) -> Option<ToolItemStatus> {
+    shell_item(session, command).map(crate::agent::types::ToolItem::status)
+}
+
+fn shell_item<'a>(
+    session: &'a Session,
+    command: &str,
+) -> Option<&'a crate::agent::types::ToolItem> {
+    session.turns().iter().find_map(|turn| match turn {
+        Turn::Assistant(turn) => turn.items().iter().find_map(|item| match item {
+            crate::agent::types::Item::Tool(tool)
+                if tool.name() == "shell"
+                    && tool
+                        .canonical_arguments()
+                        .is_some_and(|args| args["command"] == command) =>
+            {
+                Some(tool)
+            }
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+/// A root loop running the production shell tool against a scratch workspace, with the default
+/// rules, and a model that has just issued `commands` as one response.
+async fn real_shell_batch(commands: &[&str]) -> (LoopHarness, tempfile::TempDir, StreamHandle) {
+    let workspace = tempfile::tempdir().unwrap();
+    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let shell = crate::agent::tools::shell::ShellTool::with_permissions(
+        workspace.path().to_path_buf(),
+        "/bin/sh".into(),
+        &ToolLimits::default(),
+        permissions.clone(),
+    );
+    let (provider, mut streams) = inert();
+    let harness = LoopHarness::root_with_rules(
+        provider,
+        Arc::new(inert().0),
+        vec![Arc::new(shell) as Arc<dyn Tool>],
+        LoopRules::root(permissions, writer),
+    );
+    harness.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("go"),
+    });
+    let stream = tokio::time::timeout(std::time::Duration::from_secs(3), streams.recv())
+        .await
+        .expect("a provider call starts")
+        .expect("stream handle");
+    let calls: Vec<_> = commands.iter().map(|command| ("shell", *command)).collect();
+    call_events(&stream, &calls);
+    done(&stream);
+    (harness, workspace, stream)
+}
+
+#[tokio::test]
+async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
+    let (mut harness, workspace, _stream) =
+        real_shell_batch(&["echo permitted", "cargo publish"]).await;
+
+    // Every approval batch the user is shown, until the prompted call is waiting.
+    let mut shown = Vec::new();
+    let batch = loop {
+        let event = harness
+            .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
+            .await;
+        let AgentEvent::ApprovalBatch(Some(batch)) = event else {
+            unreachable!()
+        };
+        shown.push(batch.clone());
+        if batch
+            .calls
+            .iter()
+            .any(|call| call.decision == ApprovalDecision::Awaiting)
+        {
+            break batch;
+        }
+    };
+    assert!(
+        shown
+            .iter()
+            .flat_map(|batch| &batch.calls)
+            .all(|call| call.request.details["command"] != "echo permitted"),
+        "the permitted call must never be offered for approval"
+    );
+    assert_eq!(
+        batch.calls.len(),
+        1,
+        "only the prompted call is in the batch"
+    );
+    assert_eq!(batch.calls[0].request.details["command"], "cargo publish");
+    assert_eq!(
+        batch.calls[0].request.details["propose_rules"],
+        serde_json::json!(["cargo publish *"])
+    );
+
+    // The permitted call ran, and finished, while the prompted one is still undecided.
+    let event = harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if shell_status(session, "echo permitted") == Some(ToolItemStatus::Completed)
+                    && shell_status(session, "cargo publish") == Some(ToolItemStatus::AwaitingApproval))
+        })
+        .await;
+    let AgentEvent::SessionSnapshot(snapshot) = event else {
+        unreachable!()
+    };
+    let permitted = shell_item(&snapshot, "echo permitted").unwrap();
+    let permitted_output = permitted
+        .result()
+        .unwrap()
+        .output()
+        .unwrap()
+        .data
+        .clone()
+        .unwrap();
+    assert_eq!(permitted_output["stdout"], "permitted\n");
+
+    // Denying the prompted call leaves the permitted result intact, and nothing was published.
+    harness.send(Command::ToolApproval {
+        tool_item_id: batch.calls[0].tool_item_id,
+        approved: false,
+    });
+    harness.send(Command::ExecuteApprovedTools);
+    let event = harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if shell_status(session, "cargo publish") == Some(ToolItemStatus::Denied))
+        })
+        .await;
+    let AgentEvent::SessionSnapshot(after) = event else {
+        unreachable!()
+    };
+    assert_eq!(
+        shell_status(&after, "echo permitted"),
+        Some(ToolItemStatus::Completed)
+    );
+    assert_eq!(
+        shell_item(&after, "echo permitted")
+            .unwrap()
+            .result()
+            .unwrap()
+            .output()
+            .unwrap()
+            .data
+            .clone()
+            .unwrap()["stdout"],
+        "permitted\n"
+    );
+    assert!(
+        workspace.path().read_dir().unwrap().next().is_none(),
+        "nothing was run in the workspace"
+    );
+
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn one_unmatched_segment_prompts_whole_call() {
+    let (mut harness, workspace, _stream) = real_shell_batch(&["git status; rm -rf x"]).await;
+
+    let event = harness
+        .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
+        .await;
+    let AgentEvent::ApprovalBatch(Some(batch)) = event else {
+        unreachable!()
+    };
+    // `git status` alone is a Default rule, but the call as a whole is not covered.
+    assert_eq!(batch.calls.len(), 1);
+    assert_eq!(batch.calls[0].decision, ApprovalDecision::Awaiting);
+    assert_eq!(
+        batch.calls[0].request.details["command"],
+        "git status; rm -rf x"
+    );
+    // Only the unmatched segment is offered, never the matched one.
+    assert_eq!(
+        batch.calls[0].request.details["propose_rules"],
+        serde_json::json!(["rm -rf x"])
+    );
+
+    harness.send(Command::ToolApproval {
+        tool_item_id: batch.calls[0].tool_item_id,
+        approved: false,
+    });
+    harness.send(Command::ExecuteApprovedTools);
+    harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if shell_status(session, "git status; rm -rf x") == Some(ToolItemStatus::Denied))
+        })
+        .await;
+    assert!(workspace.path().read_dir().unwrap().next().is_none());
+
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
+}
+
+// --- T24: rules shared between a root and its children ----------------------------------------------
+
+fn real_shell(workspace: &std::path::Path, permissions: &ShellPermissions) -> Arc<dyn Tool> {
+    Arc::new(crate::agent::tools::shell::ShellTool::with_permissions(
+        workspace.to_path_buf(),
+        "/bin/sh".into(),
+        &ToolLimits::default(),
+        permissions.clone(),
+    ))
+}
+
+/// A child loop reading `permissions`, running the production shell tool in `workspace`, and the
+/// handle to drive its model response.
+async fn child_with_real_shell(
+    workspace: &std::path::Path,
+    permissions: &ShellPermissions,
+) -> (LoopHarness, StreamHandle) {
+    let (provider, mut streams) = inert();
+    let child = LoopHarness::child_with_rules(
+        "inspect",
+        provider,
+        vec![real_shell(workspace, permissions)],
+        ToolLimits::default(),
+        Some(permissions.clone()),
+    );
+    let stream = tokio::time::timeout(std::time::Duration::from_secs(3), streams.recv())
+        .await
+        .expect("the child's provider call starts")
+        .expect("stream handle");
+    (child, stream)
+}
+
+fn is_completed(session: &Session, command: &str) -> bool {
+    shell_status(session, command) == Some(ToolItemStatus::Completed)
+}
+
+#[tokio::test]
+async fn child_inherits_root_rules_live() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (mut child, stream) = child_with_real_shell(workspace.path(), &permissions).await;
+
+    // The rule is added after the child is already running, by the root.
+    writer.append(&[rule("touch *")]).unwrap();
+    call_events(&stream, &[("shell", "touch made_by_child")]);
+    done(&stream);
+
+    let mut prompted = false;
+    child
+        .events_until(|event| {
+            prompted |= matches!(event, AgentEvent::ApprovalBatch(Some(_)));
+            matches!(event, AgentEvent::SessionSnapshot(session) if is_completed(session, "touch made_by_child"))
+        })
+        .await;
+    assert!(!prompted, "a call covered by a root rule must not ask");
+    assert!(workspace.path().join("made_by_child").exists());
+    assert!(
+        child.record(child.id).shell_rules().is_empty(),
+        "the child record carries no rules"
+    );
+
+    // The assignment is complete, so the child ends on its own.
+    child.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn child_remember_scopes_to_root() {
+    let (mut harness, permissions, child) = root_with_running_child().await;
+
+    // "Don't ask again" on the child's approval: the unscoped add reaches the root.
+    harness.send(Command::AddSessionShellRules(vec![rule("touch *")]));
+    harness.events_until(snapshot_with_rules(1)).await;
+
+    // The rule is in the reloaded root record, not the child's, and the root's own next
+    // matching command is now permitted.
+    assert_eq!(
+        harness
+            .record(harness.id)
+            .shell_rules()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["touch *"]
+    );
+    let child_record = harness
+        .store
+        .read_child(harness.root, child)
+        .unwrap()
+        .session;
+    assert!(child_record.shell_rules().is_empty());
+    assert!(permits(&permissions, &["touch", "next"]));
+
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn rule_change_auto_approves_across_sessions() {
+    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+
+    // A root loop and a child loop, each with its own call waiting on `cargo test`.
+    let (root_tool, root_ran) = GatedTool::new("shell");
+    let (root_provider, mut root_streams) = inert();
+    let mut root = LoopHarness::root_with_rules(
+        root_provider,
+        Arc::new(inert().0),
+        vec![root_tool as Arc<dyn Tool>],
+        LoopRules::root(permissions.clone(), writer),
+    );
+    root.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("go"),
+    });
+    let root_stream = root_streams.recv().await.expect("root stream");
+    call_events(&root_stream, &[("shell", "cargo test")]);
+    done(&root_stream);
+
+    let (child_tool, child_ran) = GatedTool::new("shell");
+    let (child_provider, mut child_streams) = inert();
+    let mut child = LoopHarness::child_with_rules(
+        "inspect",
+        child_provider,
+        vec![child_tool as Arc<dyn Tool>],
+        ToolLimits::default(),
+        Some(permissions.clone()),
+    );
+    let child_stream = child_streams.recv().await.expect("child stream");
+    call_events(&child_stream, &[("shell", "cargo test")]);
+    done(&child_stream);
+
+    for harness in [&mut root, &mut child] {
+        harness
+            .events_until(|event| {
+                decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Awaiting)
+            })
+            .await;
+    }
+
+    // Remembering in the root flips the child's waiting call too, and nothing starts by itself.
+    root.send(Command::AddSessionShellRules(vec![rule("cargo test *")]));
+    for harness in [&mut root, &mut child] {
+        harness
+            .events_until(|event| {
+                decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Approved)
+            })
+            .await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(root_ran.lock().unwrap().is_empty() && child_ran.lock().unwrap().is_empty());
+
+    // Starting them stays an explicit decision, per session.
+    child.send(Command::ExecuteApprovedTools);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while child_ran.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the child's approved call starts on its own execute");
+    assert!(
+        root_ran.lock().unwrap().is_empty(),
+        "the root has not been told to execute"
+    );
+    assert!(child.record(child.id).shell_rules().is_empty());
+}
+
+#[tokio::test]
+async fn session_rule_removal_reaches_running_child() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (root_provider, _root_streams) = inert();
+    let mut root = LoopHarness::root_with_rules(
+        root_provider,
+        Arc::new(inert().0),
+        Vec::new(),
+        LoopRules::root(permissions.clone(), writer),
+    );
+    root.send(Command::AddSessionShellRules(vec![rule("touch *")]));
+    root.events_until(snapshot_with_rules(1)).await;
+    let (mut child, stream) = child_with_real_shell(workspace.path(), &permissions).await;
+
+    // The user removes the rule in /permissions while the child is already running.
+    root.send(Command::RemoveSessionShellRule(rule("touch *")));
+    root.events_until(snapshot_with_rules(0)).await;
+
+    // The child's very next call is no longer covered, so it asks.
+    call_events(&stream, &[("shell", "touch made_after_removal")]);
+    done(&stream);
+    let event = child
+        .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
+        .await;
+    let AgentEvent::ApprovalBatch(Some(batch)) = event else {
+        unreachable!()
+    };
+    assert_eq!(batch.calls[0].decision, ApprovalDecision::Awaiting);
+    assert!(!workspace.path().join("made_after_removal").exists());
+
+    child.send(Command::ToolApproval {
+        tool_item_id: batch.calls[0].tool_item_id,
+        approved: false,
+    });
+    child.send(Command::ExecuteApprovedTools);
+    child.send(Command::Shutdown);
+    child.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn new_session_isolates_rules() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (provider, mut streams) = inert();
+    let mut root = LoopHarness::root_with_rules(
+        provider,
+        Arc::new(inert().0),
+        vec![real_shell(workspace.path(), &permissions)],
+        LoopRules::root(permissions.clone(), writer),
+    );
+    root.send(Command::AddSessionShellRules(vec![rule("touch *")]));
+    root.events_until(snapshot_with_rules(1)).await;
+    let first = root.id;
+
+    root.send(Command::NewSession);
+    root.events_until(
+        |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.id() != first),
+    )
+    .await;
+
+    // A call in the new session is not covered by the old session's rule.
+    root.send(Command::Enqueue {
+        submission_id: uuid::Uuid::new_v4(),
+        message: UserMessage::new("go"),
+    });
+    let stream = tokio::time::timeout(std::time::Duration::from_secs(3), streams.recv())
+        .await
+        .expect("a provider call starts in the new session")
+        .expect("stream handle");
+    call_events(&stream, &[("shell", "touch made_in_new_session")]);
+    done(&stream);
+    let event = root
+        .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
+        .await;
+    let AgentEvent::ApprovalBatch(Some(batch)) = event else {
+        unreachable!()
+    };
+    assert_eq!(batch.calls[0].decision, ApprovalDecision::Awaiting);
+    assert!(!workspace.path().join("made_in_new_session").exists());
+    assert!(!permits(&permissions, &["touch", "anything"]));
+
+    root.send(Command::ToolApproval {
+        tool_item_id: batch.calls[0].tool_item_id,
+        approved: false,
+    });
+    root.send(Command::ExecuteApprovedTools);
+    root.send(Command::Shutdown);
+    root.finish().await.unwrap();
+}
