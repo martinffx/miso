@@ -121,27 +121,35 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-A UI control entered from the Composer with a leading `/` that triggers command-oriented behavior instead of a user turn.
-_Avoid_: Session history, prompt text.
+Composer text with a leading `/` that the Agent resolves when it is submitted: a built-in (`/help`, `/clear`, ...) or a Skill. A built-in creates no User Turn.
+_Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
 The shared catalog of slash-command names, aliases, and descriptions used by the UI command surfaces.
 _Avoid_: Divergent command picker and dispatcher definitions.
 
+**Composer Picker**:
+A transient list under the Composer that edits the draft in place, so the Composer stays visible. The Command Picker (`/`) and the reference picker (`@`) are Composer Pickers.
+_Avoid_: Modal.
+
+**Modal**:
+A transient surface that takes the Composer's place and owns the keys without editing the draft. The Composer is hidden while it is open, so nothing looks ready for typing. It shows a title with an `Esc to close` hint; Esc closes it and the draft returns untouched.
+_Avoid_: Overlay, picker (when nothing is inserted into the draft).
+
 **Command Picker**:
-The transient Status Area replacement that lists available Slash Commands for selection from the UI.
+The Composer Picker that lists available Slash Commands. Enter on a built-in submits it at once and leaves the draft alone; Enter on a Skill inserts `/name ` for arguments; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft.
 _Avoid_: Persistent menu, transcript view.
 
 **Help Menu**:
-The transient Status Area replacement that presents in-place shortcut and command help inside the UI. `?` and `/help` intentionally open the same informational help surface.
+The Modal that presents shortcut and command help. `?` and `/help` open the same surface. Esc, Enter, `q` and `?` close it.
 _Avoid_: External documentation, session output.
 
 **Model Picker**:
-The transient Status Area replacement that lets the user choose the active Model for the current Session.
+The Modal that lets the user choose the active Model for the current Session.
 _Avoid_: Config editor, provider discovery.
 
 **Theme Picker**:
-The transient Status Area replacement that lets the user choose the live UI Theme.
+The Modal that lets the user choose the live UI Theme.
 _Avoid_: Persistent settings screen, Agent control.
 
 ## Operational Rules
