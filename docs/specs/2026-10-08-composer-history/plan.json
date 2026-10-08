@@ -51,7 +51,7 @@
             "cursor.rs move_cursor_vertically: None means no row in that direction",
             "Ctrl+P and Ctrl+N map to Move(Up) and Move(Down) in key_to_action"
           ],
-          "description": "Add UiMsg::HistoryOlder and UiMsg::HistoryNewer { agents_shortcut: bool }. Remove the empty-Composer plain-Down branch that returns OpenPicker(Agents). For Up, Down, Ctrl+P and Ctrl+N, when the Composer is not plain_text, no picker is open and it is not locked, emit the intent if the cursor is at that edge; otherwise move the cursor as today. agents_shortcut is true only for plain Down, so Ctrl+N never opens Agents. Add an edge helper in cursor.rs: a draft without a newline is on both edges; a multi-line draft uses move_cursor_vertically(..).is_none() with cursor_index_hint; an unknown hint counts as not at the edge. Add a no-op arm for the two variants in the Model's update match so it stays exhaustive; T3 replaces it.",
+          "description": "Add UiMsg::HistoryOlder and UiMsg::HistoryNewer { agents_shortcut: bool }. Remove the empty-Composer plain-Down branch that returns OpenPicker(Agents). For Up, Down, Ctrl+P and Ctrl+N, when the Composer is not plain_text, no picker is open and it is not locked, emit the intent if the cursor is at that edge; otherwise move the cursor as today. agents_shortcut is true only for plain Down, so Ctrl+N never opens Agents. Add an edge helper in cursor.rs: a draft without a newline is on both edges; a multi-line draft uses move_cursor_vertically(..).is_none() with cursor_index_hint; an unknown hint counts as not at the edge. Add a placeholder arm for the two variants in the Model's update match that only keeps the Agents shortcut (plain Down on an empty Composer opens the Agents picker); T3 replaces it.",
           "files": {
             "create": [],
             "modify": [
@@ -75,7 +75,7 @@
             ],
             "acceptance": [
               "The Composer no longer returns OpenPicker(Agents) itself",
-              "cargo test passes with the Model arm still a no-op"
+              "cargo test passes with the placeholder Model arm, including the Down-opens-Agents test in model/tests.rs"
             ]
           }
         }
