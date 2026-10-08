@@ -159,7 +159,7 @@ _Avoid_: Persistent settings screen, Agent control.
 ## Operational Rules
 
 - Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
-- Child inspection reuses transcript rendering without a Composer. `/agents` or Down from an empty unlocked Composer opens the picker; Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
+- Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the picker (Ctrl+N never does); Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Approval overlays retain immutable Session ownership and restore the previous view. Queue simultaneous batches; decisions do not bypass explicit execution.
 

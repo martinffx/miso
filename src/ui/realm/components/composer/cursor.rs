@@ -8,7 +8,7 @@
 //! stable cursor offset. Picker state and key dispatch stay in the parent
 //! `composer` module.
 
-use super::{Composer, ComposerAction, input_fits};
+use super::{Composer, ComposerAction, input_fits, key_to_action};
 use crate::ui::realm::types::UiMsg;
 use tuirealm::command::{Cmd, Direction, Position};
 use tuirealm::component::Component;
@@ -135,19 +135,19 @@ impl Composer {
     /// The history intent for an Up or Down that would leave the draft.
     /// Only plain Down carries the Agents shortcut; Ctrl+N does not.
     pub(super) fn history_intent(&self, key: &KeyEvent) -> Option<UiMsg> {
-        let plain = key.modifiers.is_empty();
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            Key::Up if plain => self.is_at_vertical_edge(-1).then_some(UiMsg::HistoryOlder),
-            Key::Char('p' | 'P') if ctrl => {
+        let bare_arrow = matches!(key.code, Key::Up | Key::Down) && key.modifiers.is_empty();
+        let ctrl_letter =
+            matches!(key.code, Key::Char(_)) && key.modifiers == KeyModifiers::CONTROL;
+        if !bare_arrow && !ctrl_letter {
+            return None;
+        }
+        match key_to_action(key)? {
+            ComposerAction::Move(Direction::Up) => {
                 self.is_at_vertical_edge(-1).then_some(UiMsg::HistoryOlder)
             }
-            Key::Down if plain => self.is_at_vertical_edge(1).then_some(UiMsg::HistoryNewer {
-                agents_shortcut: true,
-            }),
-            Key::Char('n' | 'N') if ctrl => {
+            ComposerAction::Move(Direction::Down) => {
                 self.is_at_vertical_edge(1).then_some(UiMsg::HistoryNewer {
-                    agents_shortcut: false,
+                    agents_shortcut: key.code == Key::Down && key.modifiers.is_empty(),
                 })
             }
             _ => None,
@@ -264,7 +264,9 @@ impl Composer {
             ComposerAction::Move(Direction::Down) => previous_cursor.and_then(|cursor| {
                 move_cursor_vertically(previous_text, cursor, 1).or(Some(cursor))
             }),
-            ComposerAction::DelWord => changed_text_cursor(previous_text, &current_text),
+            ComposerAction::DelWord => {
+                changed_text_cursor(previous_text, &current_text).or(previous_cursor)
+            }
             ComposerAction::DelNextWord => previous_cursor.map(|cursor| cursor.min(current_len)),
             ComposerAction::MoveWordBack => {
                 previous_cursor.map(|cursor| move_cursor_by_word(previous_text, cursor, false))

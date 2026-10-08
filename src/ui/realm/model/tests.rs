@@ -7328,28 +7328,45 @@ fn editing_a_recalled_entry_makes_it_an_ordinary_draft() {
     );
 }
 
+/// The frame text the Agents picker draws, so a test can tell whether it is open.
+const AGENTS_PICKER_MARKER: &str = "Space toggle";
+
+/// A harness whose root has one child, so the Agents picker can open.
+fn harness_with_a_child() -> UiHarness {
+    let mut harness = UiHarness::new();
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    harness.child(root_id, viewport_child(&root, "Reviewer"));
+    harness
+}
+
 #[test]
 fn down_on_a_non_empty_draft_outside_history_does_nothing() {
-    let (mut model, _rx) = sink_model();
-    paste_text(&mut model, "abc");
+    let mut harness = harness_with_a_child();
+    paste_text(&mut harness.model, "abc");
 
-    send_key(&mut model, tuirealm::event::Key::Down);
+    harness.key(tuirealm::event::Key::Down);
 
-    assert_eq!(model.composer_text(), "abc");
-    assert!(model.active_picker.is_none());
+    assert_eq!(harness.model.composer_text(), "abc");
+    assert!(!harness.frame().contains(AGENTS_PICKER_MARKER));
 }
 
 #[test]
 fn ctrl_n_on_an_empty_composer_does_not_open_the_agents_picker() {
-    let (mut model, _rx) = sink_model();
+    let mut harness = harness_with_a_child();
 
-    send_key_with_modifiers(
-        &mut model,
+    harness.key_with_modifiers(
         tuirealm::event::Key::Char('n'),
         tuirealm::event::KeyModifiers::CONTROL,
     );
+    assert!(!harness.frame().contains(AGENTS_PICKER_MARKER));
 
-    assert!(model.active_picker.is_none());
+    harness.key(tuirealm::event::Key::Down);
+    let frame = harness.frame();
+    assert!(
+        frame.contains(AGENTS_PICKER_MARKER),
+        "plain Down still opens it, so the check above can fail:\n{frame}"
+    );
 }
 
 #[test]
@@ -7369,4 +7386,106 @@ fn history_survives_clear() {
     assert_eq!(model.composer_text(), "/clear");
     send_key(&mut model, tuirealm::event::Key::Up);
     assert_eq!(model.composer_text(), "keep");
+}
+
+fn ctrl_c(model: &mut Model<FakeTerminal>) {
+    send_key_with_modifiers(
+        model,
+        tuirealm::event::Key::Char('c'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
+}
+
+#[test]
+fn clearing_a_recalled_entry_starts_the_history_over() {
+    let (mut model, mut rx) = sink_model();
+    submit_and_accept(&mut model, &mut rx, "one");
+    submit_and_accept(&mut model, &mut rx, "two");
+    model.turn = TurnSummary::Idle;
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "two");
+
+    ctrl_c(&mut model);
+    assert_eq!(model.composer_text(), "");
+    send_key(&mut model, tuirealm::event::Key::Up);
+
+    assert_eq!(
+        model.composer_text(),
+        "two",
+        "the newest entry, not the one before it"
+    );
+}
+
+#[test]
+fn down_after_clearing_a_recalled_entry_does_not_restore_the_old_draft() {
+    let mut harness = harness_with_a_child();
+    submit_and_accept(&mut harness.model, &mut harness.commands_rx, "one");
+    harness.model.turn = TurnSummary::Idle;
+    paste_text(&mut harness.model, "half typed");
+    harness.key(tuirealm::event::Key::Up);
+    assert_eq!(harness.model.composer_text(), "one");
+
+    ctrl_c(&mut harness.model);
+    harness.key(tuirealm::event::Key::Down);
+
+    assert_eq!(harness.model.composer_text(), "");
+    assert!(
+        harness.frame().contains(AGENTS_PICKER_MARKER),
+        "Down on an empty Composer opens Agents again"
+    );
+}
+
+#[test]
+fn history_intents_are_ignored_while_the_composer_is_not_free() {
+    let ignored = |setup: &dyn Fn(
+        &mut Model<FakeTerminal>,
+        &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    )| {
+        let (mut model, mut rx) = sink_model();
+        submit_and_accept(&mut model, &mut rx, "earlier");
+        setup(&mut model, &mut rx);
+        let before = model.composer_text();
+
+        model.update(UiMsg::HistoryOlder);
+        model.update(UiMsg::HistoryNewer {
+            agents_shortcut: true,
+        });
+
+        assert_eq!(model.composer_text(), before);
+    };
+
+    ignored(&|model, rx| {
+        submit_pasted(model, rx, "pending");
+    });
+    ignored(&|model, _| {
+        present_question(model);
+    });
+    ignored(&|model, _| {
+        model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    });
+}
+
+#[test]
+fn history_intents_are_ignored_while_an_approval_is_active() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    submit_and_accept(&mut harness.model, &mut harness.commands_rx, "earlier");
+    harness.approval(
+        root,
+        Some(ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "call".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        }),
+    );
+
+    harness.send(UiMsg::HistoryOlder);
+
+    assert_eq!(harness.model.composer_text(), "");
 }

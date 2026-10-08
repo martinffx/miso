@@ -1113,7 +1113,13 @@ fn up_in_a_multi_line_draft_moves_before_asking_for_an_older_entry() {
     let mut composer = Composer::new();
     type_two_lines(&mut composer);
 
-    assert_ne!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::ComposerChanged(2)));
+    composer.on(&key(Key::Char('X')));
+    assert_eq!(
+        composer_text(&composer),
+        "topX\nword",
+        "Up moved to line one"
+    );
     assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
 }
 
@@ -1123,10 +1129,16 @@ fn down_in_a_multi_line_draft_moves_before_asking_for_a_newer_entry() {
     type_two_lines(&mut composer);
     composer.on(&key(Key::Up));
 
-    assert!(!matches!(
+    assert_eq!(
         composer.on(&key(Key::Down)),
-        Some(UiMsg::HistoryNewer { .. })
-    ));
+        Some(UiMsg::ComposerChanged(2))
+    );
+    composer.on(&key(Key::Char('X')));
+    assert_eq!(
+        composer_text(&composer),
+        "top\nworXd",
+        "Down moved to line two"
+    );
     assert_eq!(
         composer.on(&key(Key::Down)),
         Some(UiMsg::HistoryNewer {
@@ -1136,16 +1148,43 @@ fn down_in_a_multi_line_draft_moves_before_asking_for_a_newer_entry() {
 }
 
 #[test]
-fn history_stays_silent_when_a_multi_line_cursor_is_unknown() {
-    let mut composer = Composer::new();
-    type_two_lines(&mut composer);
-    composer.cursor_index_hint = None;
+fn history_still_works_after_a_delete_word_that_deleted_nothing() {
+    for delete_word in [
+        ctrl_key(Key::Char('w')),
+        key_with_modifiers(Key::Backspace, KeyModifiers::ALT),
+    ] {
+        let mut composer = Composer::new();
+        type_two_lines(&mut composer);
+        composer.on(&key(Key::Up));
+        composer.on(&ctrl_key(Key::Char('a')));
 
-    assert_ne!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
-    assert!(!matches!(
-        composer.on(&key(Key::Down)),
-        Some(UiMsg::HistoryNewer { .. })
-    ));
+        composer.on(&delete_word);
+
+        assert_eq!(composer_text(&composer), "top\nword", "nothing to delete");
+        assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+    }
+}
+
+#[test]
+fn modified_arrows_do_not_ask_for_history() {
+    let mut composer = Composer::new();
+
+    for modifiers in [
+        KeyModifiers::SHIFT,
+        KeyModifiers::ALT,
+        KeyModifiers::CONTROL,
+    ] {
+        for code in [Key::Up, Key::Down] {
+            assert_ne!(
+                composer.on(&key_with_modifiers(code, modifiers)),
+                Some(UiMsg::HistoryOlder)
+            );
+            assert!(!matches!(
+                composer.on(&key_with_modifiers(code, modifiers)),
+                Some(UiMsg::HistoryNewer { .. })
+            ));
+        }
+    }
 }
 
 #[test]

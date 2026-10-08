@@ -1483,8 +1483,7 @@ impl<T: MisoTerminal> Model<T> {
         if !self.history_keys_enabled() {
             return;
         }
-        let draft = self.composer_text();
-        if let Some(entry) = self.history.older(&draft).map(str::to_owned) {
+        if let Some(entry) = self.history.older(self.composer_text()) {
             self.show_history_text(&entry);
         }
     }
@@ -1493,10 +1492,12 @@ impl<T: MisoTerminal> Model<T> {
         if !self.history_keys_enabled() {
             return;
         }
-        let next = self.history.newer().map(|newer| match newer {
-            Newer::Entry(entry) => entry.to_owned(),
-            Newer::Draft(draft) => draft,
-        });
+        let next = self
+            .history
+            .newer(&self.composer_text())
+            .map(|newer| match newer {
+                Newer::Entry(text) | Newer::Draft(text) => text,
+            });
         match next {
             Some(text) => self.show_history_text(&text),
             None if agents_shortcut && self.composer_text().is_empty() => {

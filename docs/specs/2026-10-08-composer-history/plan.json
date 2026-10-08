@@ -15,7 +15,7 @@
             "design.md Architecture 1 (state) and 3-6 (behaviour)",
             "ADR-0003: the stashed draft lives only inside the Browsing variant"
           ],
-          "description": "Add a pure value type with no UI or Agent dependency. ComposerHistory holds entries (oldest to newest, capped at 100 by a constant) and a HistoryPosition of Draft or Browsing { index, draft }. Operations: record(text) skips a duplicate of the newest entry, drops the oldest past the cap and returns to Draft; older(current_text) stashes the draft on the first call and returns the next older entry, or None at the oldest or when empty; newer() returns the next newer entry or the restored draft, or None when not browsing; reconcile(current_text) returns to Draft and drops the stash when the text differs from the shown entry; is_browsing().",
+          "description": "Add a pure value type with no UI or Agent dependency. ComposerHistory holds entries (oldest to newest, capped at 100 by a constant) and a HistoryPosition of Draft or Browsing { index, draft }. Operations: record(text) skips a duplicate of the newest entry, drops the oldest past the cap and returns to Draft; older(current_text) stashes the draft on the first call and returns the next older entry, or None at the oldest or when empty; newer(current_text) returns the next newer entry or the restored draft, or None when not browsing; older and newer first detach when current_text differs from the shown entry, and reconcile(current_text) does the same eagerly (returns to Draft and drops the stash).",
           "files": {
             "create": ["src/ui/realm/composer_history.rs"],
             "modify": ["src/ui/realm/mod.rs"]

@@ -65,15 +65,15 @@ This spec adds in-memory recall of earlier Composer submissions. It is a follow-
 
 ## Architecture
 
-1. **State.** `ComposerHistory { entries: Vec<String>, position: HistoryPosition }` with
+1. **State.** `ComposerHistory { entries: VecDeque<String>, position: HistoryPosition }` with
    `enum HistoryPosition { Draft, Browsing { index: usize, draft: String } }`.
    `entries` is oldest to newest and capped at 100 (a constant); when full, the oldest entry is dropped. `Browsing` holds the draft stashed on the first Up, so a stashed draft cannot exist while not browsing.
 2. **Component.** In `Composer::on`, Up and Down with no modifiers (and Ctrl+P / Ctrl+N), when no picker is open and the Composer is not locked: if `move_cursor_vertically` reports no row in that direction, emit `UiMsg::HistoryOlder` (Up) or `UiMsg::HistoryNewer { agents_shortcut }` (Down) instead of moving, where `agents_shortcut` is true only for plain Down, so Ctrl+N never opens the Agents picker. Otherwise move the cursor as today. The question note editor (`plain_text`) sends neither. The Composer no longer returns `OpenPicker(Agents)` itself.
 3. **Model: `HistoryOlder`.** With no entries, do nothing. In `Draft`, stash the current text and show the newest entry. In `Browsing { index > 0 }`, show `entries[index - 1]`. At `index == 0`, do nothing. The cursor goes to the end of the shown text.
 4. **Model: `HistoryNewer`.** In `Browsing { index }`, show `entries[index + 1]`, or past the newest entry restore the stashed draft and return to `Draft`. In `Draft` with an empty Composer and `agents_shortcut` set, call `open_picker(Agents)` (the existing no-children guard applies). In `Draft` with text, do nothing.
-5. **Detach on edit.** In `composer_changed`, if the position is `Browsing { index, .. }` and the Composer text differs from `entries[index]`, return to `Draft` and drop the stash. Showing an entry through `set_composer_edit` therefore must not detach, and an edited entry is treated as a normal draft.
+5. **Detach on edit.** In `composer_changed`, if the position is `Browsing { index, .. }` and the Composer text differs from `entries[index]`, return to `Draft` and drop the stash. Showing an entry through `set_composer_edit` therefore must not detach, and an edited entry is treated as a normal draft. Not every Composer change goes through `composer_changed` (Ctrl-C and Esc clear, restored User Turns, the file picker), so `older(current)` and `newer(current)` also take the Composer text and detach first when it is not the shown entry.
 6. **Recording.** In `finish_accepted_submission`, for `SubmissionSource::Composer { draft }` push `draft` unless it equals the newest entry, and set the position to `Draft`. `Picker` and the failure path record nothing and leave the position as it is.
-7. **Disabled states.** The history intents are not emitted while a picker or Modal is open, the Composer is locked while a submission is awaited, or a question or approval is active; these already take the keys.
+7. **Disabled states.** The Composer does not emit the history intents while a picker or Modal is open, the Composer is locked while a submission is awaited, or a question or approval is active; these already take the keys. The Model also ignores the intents in those states.
 
 ## Trade-offs and Follow-up
 
