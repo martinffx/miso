@@ -1,6 +1,4 @@
 //! In-memory recall of accepted Composer submissions for one Miso run.
-// Wired into the Model in miso-47l.3; remove this allow there.
-#![allow(dead_code)]
 
 /// Entries kept; the oldest is dropped past this.
 const MAX_ENTRIES: usize = 100;
@@ -93,6 +91,7 @@ impl ComposerHistory {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn is_browsing(&self) -> bool {
         matches!(self.position, HistoryPosition::Browsing { .. })
     }

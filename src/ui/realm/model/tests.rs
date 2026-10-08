@@ -7180,3 +7180,193 @@ fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
     );
     assert_scrollback_matches_unresized_reference(&model, &[&old, &fresh]);
 }
+
+/// Submits `text` from the Composer and has the Agent accept it as a User Turn.
+fn submit_and_accept(
+    model: &mut Model<FakeTerminal>,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    text: &str,
+) {
+    let id = submit_pasted(model, rx, text);
+    accept(
+        model,
+        id,
+        crate::agent::protocol::AcceptedSubmission::UserTurn,
+    );
+    assert_eq!(model.composer_text(), "", "acceptance clears the Composer");
+}
+
+#[test]
+fn up_recalls_accepted_submissions_newest_first_and_stops_at_the_oldest() {
+    let (mut model, mut rx) = sink_model();
+    submit_and_accept(&mut model, &mut rx, "one");
+    submit_and_accept(&mut model, &mut rx, "two");
+
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "two");
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "one");
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "one");
+    assert!(
+        rx.try_recv().is_err(),
+        "recalling sends nothing to the Agent"
+    );
+}
+
+#[test]
+fn down_walks_back_and_returns_the_draft_the_user_had() {
+    for draft in ["half typed", ""] {
+        let (mut model, mut rx) = sink_model();
+        submit_and_accept(&mut model, &mut rx, "one");
+        submit_and_accept(&mut model, &mut rx, "two");
+        if !draft.is_empty() {
+            paste_text(&mut model, draft);
+        }
+
+        send_key(&mut model, tuirealm::event::Key::Up);
+        send_key(&mut model, tuirealm::event::Key::Up);
+        assert_eq!(model.composer_text(), "one");
+        send_key(&mut model, tuirealm::event::Key::Down);
+        assert_eq!(model.composer_text(), "two");
+        send_key(&mut model, tuirealm::event::Key::Down);
+        assert_eq!(model.composer_text(), draft);
+    }
+}
+
+#[test]
+fn a_failed_submission_is_not_recorded() {
+    let (mut model, mut rx) = sink_model();
+    let id = submit_pasted(&mut model, &mut rx, "rejected");
+    model.update(UiMsg::Agent(AgentEvent::SubmissionFailed {
+        submission_id: id,
+        error: crate::agent::protocol::AgentError::Other("nope".into()),
+    }));
+    assert_eq!(model.composer_text(), "rejected");
+    for _ in 0.."rejected".len() {
+        send_key(&mut model, tuirealm::event::Key::Backspace);
+    }
+
+    send_key(&mut model, tuirealm::event::Key::Up);
+
+    assert_eq!(model.composer_text(), "", "nothing was recorded");
+}
+
+#[test]
+fn a_built_in_run_from_the_command_picker_is_not_recorded() {
+    use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
+    use crate::agent::protocol::AcceptedSubmission;
+    let (mut model, mut rx) = sink_model();
+    model.update(UiMsg::OpenPicker(PickerKind::Commands));
+    model.update(UiMsg::PickerSelect);
+    let Command::SubmitComposer {
+        submission_id,
+        text,
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("submission")
+    };
+    assert_eq!(text, "/help");
+    accept(
+        &mut model,
+        submission_id,
+        AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(BuiltinPicker::Help)),
+    );
+    send_key(&mut model, tuirealm::event::Key::Esc);
+
+    send_key(&mut model, tuirealm::event::Key::Up);
+
+    assert_eq!(model.composer_text(), "");
+}
+
+#[test]
+fn a_typed_built_in_that_the_agent_accepts_is_recorded() {
+    use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
+    use crate::agent::protocol::AcceptedSubmission;
+    let (mut model, mut rx) = sink_model();
+    let id = submit_pasted(&mut model, &mut rx, "/help");
+    accept(
+        &mut model,
+        id,
+        AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(BuiltinPicker::Help)),
+    );
+    send_key(&mut model, tuirealm::event::Key::Char('q'));
+
+    send_key(&mut model, tuirealm::event::Key::Up);
+
+    assert_eq!(model.composer_text(), "/help");
+}
+
+#[test]
+fn the_same_text_submitted_twice_in_a_row_is_stored_once() {
+    let (mut model, mut rx) = sink_model();
+    submit_and_accept(&mut model, &mut rx, "first");
+    submit_and_accept(&mut model, &mut rx, "same");
+    submit_and_accept(&mut model, &mut rx, "same");
+
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "same");
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "first");
+}
+
+#[test]
+fn editing_a_recalled_entry_makes_it_an_ordinary_draft() {
+    let (mut model, mut rx) = sink_model();
+    submit_and_accept(&mut model, &mut rx, "one");
+    paste_text(&mut model, "original draft");
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "one");
+
+    type_text(&mut model, "X");
+    send_key(&mut model, tuirealm::event::Key::Down);
+
+    assert_eq!(
+        model.composer_text(),
+        "oneX",
+        "the stashed draft is gone once the entry is edited"
+    );
+}
+
+#[test]
+fn down_on_a_non_empty_draft_outside_history_does_nothing() {
+    let (mut model, _rx) = sink_model();
+    paste_text(&mut model, "abc");
+
+    send_key(&mut model, tuirealm::event::Key::Down);
+
+    assert_eq!(model.composer_text(), "abc");
+    assert!(model.active_picker.is_none());
+}
+
+#[test]
+fn ctrl_n_on_an_empty_composer_does_not_open_the_agents_picker() {
+    let (mut model, _rx) = sink_model();
+
+    send_key_with_modifiers(
+        &mut model,
+        tuirealm::event::Key::Char('n'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
+
+    assert!(model.active_picker.is_none());
+}
+
+#[test]
+fn history_survives_clear() {
+    use crate::agent::command::submission::BuiltinCommand;
+    use crate::agent::protocol::AcceptedSubmission;
+    let (mut model, mut rx) = sink_model();
+    submit_and_accept(&mut model, &mut rx, "keep");
+    let id = submit_pasted(&mut model, &mut rx, "/clear");
+    accept(
+        &mut model,
+        id,
+        AcceptedSubmission::Builtin(BuiltinCommand::NewSession),
+    );
+
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "/clear");
+    send_key(&mut model, tuirealm::event::Key::Up);
+    assert_eq!(model.composer_text(), "keep");
+}

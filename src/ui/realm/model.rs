@@ -36,6 +36,7 @@ use crate::ui::realm::components::{
     COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR, Composer, GlobalEvents,
     StatusLine, StreamView,
 };
+use crate::ui::realm::composer_history::{ComposerHistory, Newer};
 use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
     rank_file_references,
@@ -345,6 +346,8 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     approval: ApprovalQueue,
     todo_view: crate::ui::realm::components::todos::TodoView,
     awaiting: Option<AwaitingSubmission>,
+    /// Accepted Composer submissions for this Miso run, across Sessions.
+    history: ComposerHistory,
     agent_disconnected: bool,
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
     inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
@@ -497,6 +500,7 @@ impl<T: MisoTerminal> Model<T> {
             approval: Default::default(),
             todo_view: Default::default(),
             awaiting: None,
+            history: ComposerHistory::new(),
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
@@ -550,6 +554,7 @@ impl<T: MisoTerminal> Model<T> {
             approval: Default::default(),
             todo_view: Default::default(),
             awaiting: None,
+            history: ComposerHistory::new(),
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
@@ -1076,14 +1081,8 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::Tick => self.tick(),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
-            // History recall is applied in miso-47l.3. Until then keep the
-            // Agents shortcut the Composer used to return itself.
-            UiMsg::HistoryOlder => {}
-            UiMsg::HistoryNewer { agents_shortcut } => {
-                if agents_shortcut && self.composer_text().is_empty() {
-                    self.open_picker(PickerKind::Agents);
-                }
-            }
+            UiMsg::HistoryOlder => self.history_older(),
+            UiMsg::HistoryNewer { agents_shortcut } => self.history_newer(agents_shortcut),
             UiMsg::PickerAppend(ch) => self.picker_append(ch),
             UiMsg::PickerBackspace => self.picker_backspace(),
             UiMsg::FilePickerAppend { ch, line_count } => {
@@ -1389,10 +1388,11 @@ impl<T: MisoTerminal> Model<T> {
         let Some(awaiting) = self.take_awaiting() else {
             return;
         };
-        if let SubmissionSource::Composer { draft } = &awaiting.source
-            && self.composer_text() == *draft
-        {
-            self.clear_composer();
+        if let SubmissionSource::Composer { draft } = &awaiting.source {
+            self.history.record(draft);
+            if self.composer_text() == *draft {
+                self.clear_composer();
+            }
         }
         match accepted {
             AcceptedSubmission::UserTurn => {}
@@ -1468,6 +1468,48 @@ impl<T: MisoTerminal> Model<T> {
 
     fn is_materializing(&self) -> bool {
         self.latest_session.as_ref().is_some_and(|session| session.turns().iter().any(|turn| matches!(turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)))
+    }
+
+    /// History keys only apply to a free Composer: not while a submission is
+    /// awaited, an approval or question owns the keys, or a picker is open.
+    fn history_keys_enabled(&self) -> bool {
+        self.awaiting.is_none()
+            && !self.approval_active()
+            && !self.question.is_active()
+            && self.active_picker.is_none()
+    }
+
+    fn history_older(&mut self) {
+        if !self.history_keys_enabled() {
+            return;
+        }
+        let draft = self.composer_text();
+        if let Some(entry) = self.history.older(&draft).map(str::to_owned) {
+            self.show_history_text(&entry);
+        }
+    }
+
+    fn history_newer(&mut self, agents_shortcut: bool) {
+        if !self.history_keys_enabled() {
+            return;
+        }
+        let next = self.history.newer().map(|newer| match newer {
+            Newer::Entry(entry) => entry.to_owned(),
+            Newer::Draft(draft) => draft,
+        });
+        match next {
+            Some(text) => self.show_history_text(&text),
+            None if agents_shortcut && self.composer_text().is_empty() => {
+                self.open_picker(PickerKind::Agents);
+            }
+            None => {}
+        }
+    }
+
+    /// Puts a recalled entry or the restored draft in the Composer, cursor at the end.
+    fn show_history_text(&mut self, text: &str) {
+        self.set_composer_edit(text, text.chars().count());
+        self.composer_changed(self.composer_line_count);
     }
 
     fn submit_composer(&mut self, text: String) {
@@ -2365,6 +2407,7 @@ impl<T: MisoTerminal> Model<T> {
             Attribute::Custom(crate::ui::realm::components::composer::COMPOSER_ARGUMENT_HINT_ATTR),
             AttrValue::String(hint),
         );
+        self.history.reconcile(&self.composer_text());
         self.last_interrupt = None;
         self.composer_line_count = line_count.max(1);
         self.replan_latest_session();
