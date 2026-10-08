@@ -127,6 +127,11 @@ pub enum Command {
     SetModel(String),
     /// Update the active prompt Mode for future provider calls.
     SetMode(String),
+    /// Add shell Permission Rules to the root Session ("don't ask again"). Unscoped: only the
+    /// root Session stores rules, whichever agent's approval prompted the request.
+    AddSessionShellRules(Vec<crate::agent::shell_permissions::PermissionRule>),
+    /// Remove exactly one shell Permission Rule from the root Session.
+    RemoveSessionShellRule(crate::agent::shell_permissions::PermissionRule),
     // Approve(ApprovalId, Decision) is stubbed for v2
 }
 
@@ -210,6 +215,10 @@ mod tests {
         let _ = Command::NewSession;
         let _ = Command::SetModel("gpt-test".to_string());
         let _ = Command::SetMode("plan".to_string());
+        let rule =
+            crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
+        let _ = Command::AddSessionShellRules(vec![rule.clone()]);
+        let _ = Command::RemoveSessionShellRule(rule);
     }
 
     #[test]

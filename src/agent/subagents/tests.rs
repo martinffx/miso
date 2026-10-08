@@ -354,6 +354,21 @@ async fn only_owned_child_approval_commands_are_routed() {
         .unwrap()
         .child_session_id;
     assert!(owner.command(id, Command::NewSession).await.is_err());
+    // Rule commands belong to the root Session, so a child is never a valid target.
+    let rule =
+        crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
+    assert!(
+        owner
+            .command(id, Command::AddSessionShellRules(vec![rule.clone()]))
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .command(id, Command::RemoveSessionShellRule(rule))
+            .await
+            .is_err()
+    );
     assert!(
         owner
             .command(Uuid::new_v4(), Command::ExecuteApprovedTools)

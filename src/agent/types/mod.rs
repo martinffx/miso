@@ -527,10 +527,6 @@ impl Session {
 
     /// Adds shell rules, skipping ones already present. Refused on a Delegated Session, and when
     /// the result would exceed the bound; the stored rules are then untouched.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called from the agent loop in miso-q7g.15")
-    )]
     pub(crate) fn add_shell_rules(
         &mut self,
         rules: &[PermissionRule],
@@ -545,10 +541,6 @@ impl Session {
     }
 
     /// Removes exactly `rule`, returning whether it was stored. Refused on a Delegated Session.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called from the agent loop in miso-q7g.15")
-    )]
     pub(crate) fn remove_shell_rule(
         &mut self,
         rule: &PermissionRule,

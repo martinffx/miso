@@ -54,6 +54,34 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
+            LoopRules::none(),
+        )
+    }
+
+    /// A fresh root loop that reads and writes shell Permission Rules through `rules`.
+    pub(super) fn root_with_rules<P, C>(
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+        rules: LoopRules,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (runtime, session) =
+            SessionRuntime::start(store.clone(), StartupSessionMode::New).unwrap();
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            session,
+            provider,
+            child_provider,
+            tools,
+            rules,
         )
     }
 
@@ -77,6 +105,30 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
+        Self::root_resumed_with_rules(
+            dir,
+            store,
+            session_id,
+            provider,
+            child_provider,
+            tools,
+            LoopRules::none(),
+        )
+    }
+
+    pub(super) fn root_resumed_with_rules<P, C>(
+        dir: tempfile::TempDir,
+        store: SessionStore,
+        session_id: uuid::Uuid,
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+        rules: LoopRules,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
         let (runtime, session) =
             SessionRuntime::start(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
         Self::spawn_root(
@@ -87,9 +139,14 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
+            rules,
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test harness setup is explicit and a parameter struct adds no clarity"
+    )]
     fn spawn_root<P, C>(
         dir: tempfile::TempDir,
         store: SessionStore,
@@ -98,12 +155,14 @@ impl LoopHarness {
         provider: P,
         child_provider: Arc<C>,
         tools: Vec<Arc<dyn Tool>>,
+        rules: LoopRules,
     ) -> Self
     where
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
         let root = session.id();
+        let child_shell_rules = rules.reader().cloned();
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
         let factory_catalog = catalog.clone();
@@ -120,7 +179,7 @@ impl LoopHarness {
                         limits: ToolLimits::default(),
                         admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
                         max_concurrent: 4,
-                        shell_rules: None,
+                        shell_rules: child_shell_rules.clone(),
                     },
                     move |_| {
                         let provider = child_provider.clone();
@@ -152,7 +211,7 @@ impl LoopHarness {
             Some(catalog),
             Some(children),
             None,
-            crate::agent::shell_permissions::LoopRules::none(),
+            rules,
         ));
         Self {
             _dir: dir,
@@ -171,6 +230,17 @@ impl LoopHarness {
         provider: P,
         tools: Vec<Arc<dyn Tool>>,
         limits: ToolLimits,
+    ) -> Self {
+        Self::child_with_rules(assignment, provider, tools, limits, None)
+    }
+
+    /// A child whose loop can read the root's shell Permission Rules (never write them).
+    pub(super) fn child_with_rules<P: Provider + Send + Sync + 'static>(
+        assignment: &str,
+        provider: P,
+        tools: Vec<Arc<dyn Tool>>,
+        limits: ToolLimits,
+        shell_rules: Option<ShellPermissions>,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
@@ -213,7 +283,7 @@ impl LoopHarness {
             settings,
             limits,
             SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
-            None,
+            shell_rules,
         ));
         Self {
             _dir: dir,

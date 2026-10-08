@@ -1478,6 +1478,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let tool_limits = ToolLimits::default();
     let prompt_modes = PromptModeRegistry::built_in();
     let instruction_set = InstructionSet::default();
+    let rules = crate::agent::shell_permissions::LoopRules::none();
     enqueue_user_message(
         LoopEnv {
             catalog: None,
@@ -1486,6 +1487,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             instruction_set: &instruction_set,
             registry: &registry,
             tool_limits: &tool_limits,
+            rules: &rules,
         },
         &mut session,
         &mut runtime,

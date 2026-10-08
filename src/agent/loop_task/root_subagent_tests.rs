@@ -11,7 +11,7 @@ use crate::session_store::SessionStore;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct RootProvider(AtomicUsize, bool);
+pub(super) struct RootProvider(pub(super) AtomicUsize, pub(super) bool);
 impl Provider for RootProvider {
     async fn stream(
         &self,
@@ -50,7 +50,9 @@ impl Provider for RootProvider {
         Box::pin(futures::stream::iter(events))
     }
 }
-struct ChildProvider(mpsc::UnboundedSender<(uuid::Uuid, CallSettings, PromptProjection)>);
+pub(super) struct ChildProvider(
+    pub(super) mpsc::UnboundedSender<(uuid::Uuid, CallSettings, PromptProjection)>,
+);
 impl Provider for ChildProvider {
     async fn stream(
         &self,

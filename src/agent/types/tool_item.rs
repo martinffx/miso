@@ -354,9 +354,12 @@ impl ToolItemLifecycle {
         }
     }
 
+    /// Approving an already-approved call is a no-op, so a permission rule that approved it
+    /// automatically cannot turn the user's own approval into an error.
     pub(super) fn approved(&self) -> Result<Self, ToolItemUpdateError> {
         match self {
             Self::AwaitingApproval(gate) => Ok(Self::Approved(gate.clone())),
+            Self::Approved(_) => Ok(self.clone()),
             _ => Err(ToolItemUpdateError::InvalidToolStatus),
         }
     }
