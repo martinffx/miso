@@ -8,6 +8,8 @@ use crate::agent::shell::{
 };
 #[cfg(test)]
 use crate::agent::shell::{parse_shell_input, shell_tool_definition};
+use crate::agent::shell_permissions::ShellPermissions;
+use crate::agent::shell_segments::{self, ParseOutcome};
 use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
@@ -29,15 +31,32 @@ pub struct ShellTool {
     workspace_root: PathBuf,
     shell: PathBuf,
     limits: ToolLimits,
+    permissions: ShellPermissions,
 }
 
 impl ShellTool {
+    /// A tool that prompts for every command, as before permission rules existed.
     #[cfg(test)]
     pub fn new(workspace_root: PathBuf, shell: PathBuf) -> Self {
         Self::with_limits(workspace_root, shell, &ToolLimits::default())
     }
 
+    #[cfg(test)]
     pub fn with_limits(workspace_root: PathBuf, shell: PathBuf, limits: &ToolLimits) -> Self {
+        Self::with_permissions(
+            workspace_root,
+            shell,
+            limits,
+            ShellPermissions::prompt_always(),
+        )
+    }
+
+    pub(crate) fn with_permissions(
+        workspace_root: PathBuf,
+        shell: PathBuf,
+        limits: &ToolLimits,
+        permissions: ShellPermissions,
+    ) -> Self {
         let definition = shell_tool_definition_with_limits(&authority_path_display(&shell), limits);
         Self {
             definition: ToolDefinition {
@@ -50,7 +69,29 @@ impl ShellTool {
             workspace_root,
             shell,
             limits: limits.clone(),
+            permissions,
         }
+    }
+
+    /// The approval to request for `input`, or `None` when every segment of the command is
+    /// permitted by a rule. A command the segment lexer cannot fully understand always prompts,
+    /// with no rules to offer.
+    fn approval_for(&self, input: &ShellInput) -> Option<ToolApproval> {
+        let proposed = match shell_segments::parse(&input.command) {
+            ParseOutcome::Segments(segments) if self.permissions.permits(&segments) => return None,
+            ParseOutcome::Segments(segments) => self.permissions.propose_rules(&segments),
+            ParseOutcome::Rejected => Vec::new(),
+        };
+        Some(ToolApproval {
+            title: "Run shell command".into(),
+            details: json!({
+                "command": input.command,
+                "timeout_ms": input.timeout_ms,
+                "workspace_root": authority_path_display(&self.workspace_root),
+                "shell": authority_path_display(&self.shell),
+                "propose_rules": proposed.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            }),
+        })
     }
 }
 
@@ -69,15 +110,7 @@ impl Tool for ShellTool {
             |ShellParseError { code, message }| ToolError::failure(code.to_string(), message),
         )?;
         let mut gate = GateRequest::new(json!(input));
-        gate.approval = Some(ToolApproval {
-            title: "Run shell command".into(),
-            details: json!({
-                "command": input.command,
-                "timeout_ms": input.timeout_ms,
-                "workspace_root": authority_path_display(&self.workspace_root),
-                "shell": authority_path_display(&self.shell),
-            }),
-        });
+        gate.approval = self.approval_for(&input);
         context.permission(gate).await?;
         let notify = Arc::new(Notify::new());
         let (output, monitor) = shell_output_state_with_limits(Arc::clone(&notify), &self.limits);

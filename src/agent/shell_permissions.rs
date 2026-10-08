@@ -394,6 +394,47 @@ impl SessionRuleWriter {
     }
 }
 
+/// What a loop may do with shell Permission Rules. Every loop can read them; only the root loop
+/// is given the writer, so "children never write" is a fact about the value passed in.
+pub(crate) struct LoopRules {
+    reader: Option<ShellPermissions>,
+    writer: Option<SessionRuleWriter>,
+}
+
+impl LoopRules {
+    /// No rules: the loop prompts for every shell command (legacy entry points and tests).
+    pub(crate) fn none() -> Self {
+        Self {
+            reader: None,
+            writer: None,
+        }
+    }
+
+    /// The root loop: reads the rules and is the only one that writes the Session Rules.
+    pub(crate) fn root(reader: ShellPermissions, writer: SessionRuleWriter) -> Self {
+        Self {
+            reader: Some(reader),
+            writer: Some(writer),
+        }
+    }
+
+    /// A child loop: reads the rules its Delegating Session holds, never writes them.
+    pub(crate) fn child(reader: Option<ShellPermissions>) -> Self {
+        Self {
+            reader,
+            writer: None,
+        }
+    }
+
+    pub(crate) fn reader(&self) -> Option<&ShellPermissions> {
+        self.reader.as_ref()
+    }
+
+    pub(crate) fn writer(&self) -> Option<&SessionRuleWriter> {
+        self.writer.as_ref()
+    }
+}
+
 fn read(lock: &RwLock<ShellRules>) -> RwLockReadGuard<'_, ShellRules> {
     lock.read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

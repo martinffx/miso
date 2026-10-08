@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::shell_permissions::{PermissionRule, ShellPermissions, ShellRules};
 use crate::tool::{Tool, ToolContext, ToolError, ToolResult, ToolStatus};
 use serde_json::json;
 use std::path::PathBuf;
@@ -154,4 +155,140 @@ fn interrupted_result_retains_structured_partial_output() {
     };
     assert!(output.text.is_empty());
     assert_eq!(output.data.as_deref(), Some(&expected));
+}
+
+fn rules(texts: &[&str]) -> ShellRules {
+    ShellRules::try_from(
+        texts
+            .iter()
+            .map(|text| PermissionRule::try_from((*text).to_owned()).unwrap())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
+}
+
+fn tool_with(root: &std::path::Path, config: &[&str], session: &[&str]) -> ShellTool {
+    let (permissions, _writer) = ShellPermissions::new(rules(config), rules(session));
+    ShellTool::with_permissions(
+        root.to_path_buf(),
+        PathBuf::from("/bin/sh"),
+        &crate::config::ToolLimits::default(),
+        permissions,
+    )
+}
+
+/// Runs `command` through the tool and returns the gate request the runtime would see, plus
+/// the still-running task so the caller can decide it.
+async fn gate_for(
+    tool: ShellTool,
+    command: &str,
+) -> (
+    crate::tool::context::GateMessage,
+    tokio::task::JoinHandle<Result<crate::tool::ToolOutput, ToolError>>,
+    crate::tool::context::ToolRuntime,
+) {
+    let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+    let command = command.to_owned();
+    let task = tokio::spawn(async move {
+        tool.execute(json!({"command": command, "timeout_ms": 1000}), context)
+            .await
+    });
+    let gate = runtime.requests.recv().await.unwrap();
+    (gate, task, runtime)
+}
+
+#[tokio::test]
+async fn permitted_command_sends_gate_without_approval() {
+    let root = tempfile::tempdir().unwrap();
+    // `pwd` is a Default Permission.
+    let (gate, task, _runtime) = gate_for(tool_with(root.path(), &[], &[]), "pwd").await;
+    assert!(gate.request.approval.is_none());
+    gate.decision.send(Ok(())).unwrap();
+    let output = task.await.unwrap().unwrap();
+    assert_eq!(output.data.unwrap()["exit_code"], 0);
+}
+
+#[tokio::test]
+async fn config_and_session_rules_permit_commands_without_approval() {
+    let root = tempfile::tempdir().unwrap();
+    let (gate, task, _runtime) = gate_for(
+        tool_with(root.path(), &["touch *"], &[]),
+        "touch from_config",
+    )
+    .await;
+    assert!(gate.request.approval.is_none());
+    gate.decision.send(Ok(())).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(root.path().join("from_config").exists());
+
+    let (gate, task, _runtime) = gate_for(
+        tool_with(root.path(), &[], &["touch *"]),
+        "touch from_session",
+    )
+    .await;
+    assert!(gate.request.approval.is_none());
+    gate.decision.send(Ok(())).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(root.path().join("from_session").exists());
+}
+
+#[tokio::test]
+async fn unmatched_command_attaches_proposed_rules() {
+    let root = tempfile::tempdir().unwrap();
+    let (gate, task, _runtime) = gate_for(tool_with(root.path(), &[], &[]), "touch made").await;
+    let approval = gate.request.approval.as_ref().expect("prompts");
+    assert_eq!(approval.title, "Run shell command");
+    assert_eq!(approval.details["command"], "touch made");
+    assert_eq!(approval.details["propose_rules"], json!(["touch *"]));
+    assert_eq!(
+        approval.details["workspace_root"],
+        root.path().to_str().unwrap()
+    );
+    gate.decision.send(Err(ToolError::denied("no"))).unwrap();
+    assert!(matches!(task.await.unwrap(), Err(ToolError::Denied { .. })));
+    assert!(!root.path().join("made").exists());
+}
+
+#[tokio::test]
+async fn rejected_parse_attaches_empty_proposals() {
+    let root = tempfile::tempdir().unwrap();
+    for command in [
+        "echo $(date)",
+        "pwd; (ls)",
+        "ls > out.txt",
+        "if true; then ls; fi",
+    ] {
+        let (gate, task, _runtime) = gate_for(tool_with(root.path(), &[], &[]), command).await;
+        let approval = gate
+            .request
+            .approval
+            .as_ref()
+            .unwrap_or_else(|| panic!("{command}"));
+        assert_eq!(approval.details["propose_rules"], json!([]), "{command}");
+        gate.decision.send(Err(ToolError::denied("no"))).unwrap();
+        let _ = task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn partially_permitted_sequence_still_prompts() {
+    let root = tempfile::tempdir().unwrap();
+    let (gate, task, _runtime) =
+        gate_for(tool_with(root.path(), &[], &[]), "pwd && touch made").await;
+    let approval = gate.request.approval.as_ref().expect("prompts");
+    // Only the unmatched segment is proposed.
+    assert_eq!(approval.details["propose_rules"], json!(["touch *"]));
+    gate.decision.send(Err(ToolError::denied("no"))).unwrap();
+    let _ = task.await.unwrap();
+    assert!(!root.path().join("made").exists());
+}
+
+#[tokio::test]
+async fn prompt_always_prompts_even_for_default_permitted_commands() {
+    let root = tempfile::tempdir().unwrap();
+    let tool = ShellTool::new(root.path().to_path_buf(), PathBuf::from("/bin/sh"));
+    let (gate, task, _runtime) = gate_for(tool, "pwd").await;
+    assert!(gate.request.approval.is_some());
+    gate.decision.send(Err(ToolError::denied("no"))).unwrap();
+    let _ = task.await.unwrap();
 }

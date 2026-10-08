@@ -8,6 +8,7 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::loop_task::agent_task_with_subagents_and_questions;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
+use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, Session};
 use crate::config::{Config, ToolLimits};
 use crate::instructions::InstructionSet;
@@ -78,6 +79,7 @@ impl MisoApp {
                 workspace_root,
                 shell,
                 config.tools.limits.clone(),
+                config.permissions.shell.clone(),
                 catalog,
                 config.provider.to_string(),
                 auth_path,
@@ -171,6 +173,10 @@ pub struct MisoAgent {
     workspace_root: PathBuf,
     shell: PathBuf,
     tool_limits: ToolLimits,
+    /// Read handle on Default, Config and Session shell rules; cloned into the shell tool.
+    shell_permissions: ShellPermissions,
+    /// The only write access to the Session rules; held by the root loop.
+    rule_writer: SessionRuleWriter,
     catalog: Arc<AgentCatalog>,
     provider_identity: String,
     auth_path: PathBuf,
@@ -193,6 +199,7 @@ impl MisoAgent {
         workspace_root: PathBuf,
         shell: PathBuf,
         tool_limits: ToolLimits,
+        config_shell_rules: ShellRules,
         catalog: Arc<AgentCatalog>,
         provider_identity: String,
         auth_path: PathBuf,
@@ -202,6 +209,8 @@ impl MisoAgent {
             SessionRuntime::start(session_store, startup_mode)
                 .map_err(map_session_runtime_error)?;
         initial_session.replace_settings(initial_settings.clone());
+        let (shell_permissions, rule_writer) =
+            ShellPermissions::new(config_shell_rules, initial_session.shell_rules().clone());
         Ok(Self {
             provider,
             initial_settings,
@@ -214,6 +223,8 @@ impl MisoAgent {
             workspace_root,
             shell,
             tool_limits,
+            shell_permissions,
+            rule_writer,
             catalog,
             provider_identity,
             auth_path,
@@ -237,6 +248,7 @@ impl MisoAgent {
                 self.shell,
                 &self.tool_limits,
                 self.skills,
+                self.shell_permissions.clone(),
             )?;
             let provider = Arc::new(self.provider);
             let providers =
@@ -257,6 +269,8 @@ impl MisoAgent {
                 self.tool_limits,
                 self.catalog,
                 self.max_children,
+                self.shell_permissions,
+                self.rule_writer,
                 Some(question_requests),
             )
             .await
@@ -667,6 +681,7 @@ mod tests {
             PathBuf::from("/tmp/projects/miso"),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            ShellRules::default(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
@@ -702,6 +717,7 @@ mod tests {
             PathBuf::from("/tmp/projects/miso"),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            ShellRules::default(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
@@ -735,6 +751,7 @@ mod tests {
             PathBuf::from("/tmp/projects/miso"),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            ShellRules::default(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
@@ -763,6 +780,7 @@ mod tests {
             workspace_root.clone(),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            ShellRules::default(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),

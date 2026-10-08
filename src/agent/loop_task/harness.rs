@@ -120,6 +120,7 @@ impl LoopHarness {
                         limits: ToolLimits::default(),
                         admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
                         max_concurrent: 4,
+                        shell_rules: None,
                     },
                     move |_| {
                         let provider = child_provider.clone();
@@ -151,6 +152,7 @@ impl LoopHarness {
             Some(catalog),
             Some(children),
             None,
+            crate::agent::shell_permissions::LoopRules::none(),
         ));
         Self {
             _dir: dir,
@@ -211,6 +213,7 @@ impl LoopHarness {
             settings,
             limits,
             SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
+            None,
         ));
         Self {
             _dir: dir,

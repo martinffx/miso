@@ -232,7 +232,7 @@ pub fn shell_tool_definition_with_limits(resolved_shell: &str, limits: &ToolLimi
         "type": "function",
         "name": "shell",
         "description": format!(
-            "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. Every command requires user approval."
+            "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. Commands not covered by a permission rule require user approval."
         ),
         "parameters": {
             "type": "object",

@@ -507,10 +507,6 @@ impl Session {
     }
 
     /// The shell Permission Rules stored on this Session. Always empty for a Delegated Session.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the agent loop in miso-q7g.14")
-    )]
     pub(crate) fn shell_rules(&self) -> &ShellRules {
         &self.permissions.shell
     }

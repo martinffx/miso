@@ -233,6 +233,13 @@ fn tool_definition_names_the_resolved_shell_and_workspace_behavior() {
             .get("maxLength")
             .is_none()
     );
+    // Some commands run without a prompt, so the description must not claim all of them need one.
+    let description = definition["description"].as_str().unwrap();
+    assert!(
+        !description.contains("Every command requires"),
+        "{description}"
+    );
+    assert!(description.contains("approval"), "{description}");
 }
 
 #[tokio::test]

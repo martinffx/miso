@@ -10,6 +10,7 @@ mod root_subagents;
 mod scheduler_reducer;
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::shell::resolved_shell;
+use crate::agent::shell_permissions::{LoopRules, SessionRuleWriter, ShellPermissions};
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
@@ -128,7 +129,13 @@ pub async fn agent_task_with_skills<P: Provider>(
     tool_limits: ToolLimits,
     skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<(), AgentError> {
-    let (registry, question_requests) = runtime_tools(workspace_root, shell, &tool_limits, skills)?;
+    let (registry, question_requests) = runtime_tools(
+        workspace_root,
+        shell,
+        &tool_limits,
+        skills,
+        ShellPermissions::prompt_always(),
+    )?;
     agent_task_with_modes_and_question_tools(
         command_rx,
         event_tx,
@@ -151,6 +158,7 @@ pub(crate) fn runtime_tools(
     shell: PathBuf,
     tool_limits: &ToolLimits,
     skills: Arc<crate::skills::SkillCatalog>,
+    shell_permissions: ShellPermissions,
 ) -> Result<(ToolRegistry, mpsc::Receiver<QuestionMessage>), AgentError> {
     let mut registry = ToolRegistry::default();
     registry
@@ -168,10 +176,11 @@ pub(crate) fn runtime_tools(
         .map_err(|e| AgentError::Config(e.to_string()))?;
     registry
         .register(Arc::new(
-            crate::agent::tools::shell::ShellTool::with_limits(
+            crate::agent::tools::shell::ShellTool::with_permissions(
                 workspace_root.clone(),
                 shell.clone(),
                 tool_limits,
+                shell_permissions,
             ),
         ))
         .map_err(|e| AgentError::Config(e.to_string()))?;
@@ -220,6 +229,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         None,
         None,
         None,
+        crate::agent::shell_permissions::LoopRules::none(),
     )
     .await
     .map(|_| ())
@@ -256,6 +266,7 @@ pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
         None,
         None,
         question_requests,
+        crate::agent::shell_permissions::LoopRules::none(),
     )
     .await
     .map(|_| ())
@@ -263,7 +274,7 @@ pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
 
 /// Production root runtime; legacy entry points retain their unscoped event contract.
 #[allow(clippy::too_many_arguments)]
-pub async fn agent_task_with_subagents_and_questions<P: Provider>(
+pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
@@ -279,9 +290,12 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
     tool_limits: ToolLimits,
     catalog: Arc<AgentCatalog>,
     max_children: usize,
+    shell_permissions: ShellPermissions,
+    rule_writer: SessionRuleWriter,
     question_requests: Option<mpsc::Receiver<QuestionMessage>>,
 ) -> Result<(), AgentError> {
     let admission = crate::tool::SharedAdmission::new(tool_limits.concurrent_tools);
+    let child_shell_rules = shell_permissions.clone();
     let store = session_runtime.store().clone();
     let child_catalog = catalog.clone();
     let child_limits = tool_limits.clone();
@@ -295,6 +309,7 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
                 limits: child_limits.clone(),
                 admission: child_admission.clone(),
                 max_concurrent: max_children,
+                shell_rules: Some(child_shell_rules.clone()),
             },
             providers.clone(),
         )
@@ -325,6 +340,7 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
         Some(catalog),
         Some(subagents),
         question_requests,
+        LoopRules::root(shell_permissions, rule_writer),
     );
     let (result, ()) = tokio::join!(run, forward_root_events(root_rx, event_tx));
     result.map(|_| ())
@@ -373,6 +389,7 @@ pub(crate) async fn child_task<P: Provider>(
     settings: crate::agent::definitions::ChildSettings,
     limits: ToolLimits,
     admission: crate::tool::SharedAdmission,
+    shell_rules: Option<ShellPermissions>,
 ) -> Result<Session, AgentError> {
     if session
         .delegation()
@@ -400,6 +417,7 @@ pub(crate) async fn child_task<P: Provider>(
         None,
         None,
         None,
+        LoopRules::child(shell_rules),
     )
     .await
 }
@@ -685,6 +703,8 @@ async fn run_agent_loop<P: Provider>(
     agent_catalog: Option<Arc<AgentCatalog>>,
     subagents: Option<RootSubagents>,
     question_requests: Option<mpsc::Receiver<QuestionMessage>>,
+    // Read access for every loop, write access for the root only. Consumed from miso-q7g.14.
+    _rules: LoopRules,
 ) -> Result<Session, AgentError> {
     let catalog = agent_catalog.as_deref();
     let mut owned_session = initial_session;

@@ -121,6 +121,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
                 settings,
                 ToolLimits::default(),
                 crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
+                None,
             ),
         )
         .await
@@ -242,6 +243,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
         child_settings(registry),
         ToolLimits::default(),
         crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
+        None,
     ));
     let mut approved = false;
     while let Some(event) = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
@@ -355,6 +357,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
         child_settings(registry),
         ToolLimits::default(),
         crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
+        None,
     ));
     tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
         .await
@@ -448,6 +451,7 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
             child_settings(ToolRegistry::default()),
             ToolLimits::default(),
             crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+            None,
         ));
         tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
             .await
@@ -498,7 +502,8 @@ async fn recovered_child_cannot_restart() {
             runtime,
             child_settings(ToolRegistry::default()),
             ToolLimits::default(),
-            crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap())
+            crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+            None,
         )
         .await
         .is_err()
@@ -547,6 +552,7 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
                 ..ToolLimits::default()
             },
             crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+            None,
         ),
     )
     .await
@@ -677,4 +683,27 @@ async fn loop_error_takes_precedence_over_provider_failure_in_settlement() {
     );
     assert_ne!(error, TOOL_CALL_LIMIT_ERROR);
     assert_eq!(error, &loop_error.to_string());
+}
+
+#[test]
+fn child_task_receives_reader_but_no_writer() {
+    use crate::agent::shell_permissions::{
+        LoopRules, PermissionRule, ShellPermissions, ShellRules,
+    };
+
+    let rule = PermissionRule::try_from("make *".to_owned()).unwrap();
+    let (reader, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    writer.append(&[rule]).unwrap();
+
+    // The shape `child_task` builds from the coordinator's read handle.
+    let child = LoopRules::child(Some(reader.clone()));
+    let seen = child.reader().expect("a child reads the rules");
+    assert_eq!(seen.effective().session.len(), 1);
+    assert!(child.writer().is_none());
+
+    // The root is the only loop given both, and a legacy loop gets neither.
+    let root = LoopRules::root(reader, writer);
+    assert!(root.reader().is_some() && root.writer().is_some());
+    let none = LoopRules::none();
+    assert!(none.reader().is_none() && none.writer().is_none());
 }

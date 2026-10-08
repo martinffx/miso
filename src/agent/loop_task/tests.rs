@@ -1801,3 +1801,60 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
         assert!(!recovered.has_ready_user_turn());
     }
 }
+
+#[tokio::test]
+async fn configured_shell_rules_reach_runtime_tools() {
+    use crate::agent::shell_permissions::{PermissionRule, ShellPermissions, ShellRules};
+    use crate::tool::ToolContext;
+
+    let root = tempfile::tempdir().unwrap();
+    let rules = ShellRules::try_from(vec![
+        PermissionRule::try_from("touch *".to_owned()).unwrap(),
+    ])
+    .unwrap();
+    let (permissions, _writer) = ShellPermissions::new(rules, ShellRules::default());
+    let (registry, _questions) = runtime_tools(
+        root.path().to_path_buf(),
+        "/bin/sh".into(),
+        &ToolLimits::default(),
+        Arc::default(),
+        permissions,
+    )
+    .unwrap();
+    let shell = registry
+        .get_for_test("shell")
+        .expect("shell tool is registered");
+
+    // The configured rule skips the prompt and the command runs.
+    let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+    let permitted = Arc::clone(&shell);
+    let task = tokio::spawn(async move {
+        permitted
+            .execute(serde_json::json!({"command": "touch made"}), context)
+            .await
+    });
+    let gate = runtime.requests.recv().await.unwrap();
+    assert!(gate.request.approval.is_none());
+    gate.decision.send(Ok(())).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(root.path().join("made").exists());
+
+    // A command no rule covers still prompts, offering a rule.
+    let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+    let task = tokio::spawn(async move {
+        shell
+            .execute(serde_json::json!({"command": "rm made"}), context)
+            .await
+    });
+    let gate = runtime.requests.recv().await.unwrap();
+    let approval = gate.request.approval.as_ref().expect("prompts");
+    assert_eq!(
+        approval.details["propose_rules"],
+        serde_json::json!(["rm *"])
+    );
+    gate.decision
+        .send(Err(crate::tool::ToolError::denied("no")))
+        .unwrap();
+    let _ = task.await.unwrap();
+    assert!(root.path().join("made").exists());
+}

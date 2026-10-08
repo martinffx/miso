@@ -239,6 +239,7 @@ mod tests {
                 limits: ToolLimits::default(),
                 admission: admission.clone(),
                 max_concurrent: 1,
+                shell_rules: None,
             },
             move |_| {
                 let provider = provider.clone();
