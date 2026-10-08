@@ -8,8 +8,9 @@
 //! stable cursor offset. Picker state and key dispatch stay in the parent
 //! `composer` module.
 
-use super::{Composer, ComposerAction};
-use tuirealm::command::{Direction, Position};
+use super::{Composer, ComposerAction, input_fits};
+use tuirealm::command::{Cmd, Direction, Position};
+use tuirealm::component::Component;
 
 pub(super) fn changed_text_cursor(previous: &str, current: &str) -> Option<usize> {
     let prefix = previous
@@ -97,6 +98,26 @@ fn word_kind(ch: char) -> WordKind {
 }
 
 impl Composer {
+    /// Replaces the text and places the cursor at char offset `cursor`, for edits
+    /// the model makes on the user's behalf (slash-command preview and restore).
+    pub(super) fn set_text_with_cursor(&mut self, text: &str, cursor: usize) {
+        let end = text.chars().count();
+        let cursor = cursor.min(end);
+        let multiline = text.contains('\n');
+        self.clear();
+        self.component.paste(text);
+        if !multiline {
+            self.component.perform(Cmd::GoTo(Position::Begin));
+            for _ in 0..cursor {
+                self.component.perform(Cmd::Move(Direction::Right));
+            }
+        }
+        self.cursor_index_hint = Some(if multiline { end } else { cursor });
+        self.cursor_column_hint = (!multiline).then_some(cursor);
+        self.line_count = Self::line_count_from_state(self.state()).unwrap_or(1);
+        self.limit_error = !input_fits(text);
+    }
+
     pub(super) fn is_at_start_position(&self) -> bool {
         matches!(self.cursor_column_hint, Some(0)) && !self.current_text().contains('\n')
     }

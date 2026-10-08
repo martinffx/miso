@@ -7,6 +7,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use crate::agent::command::submission::BuiltinCommand;
+use crate::agent::protocol::AcceptedSubmission;
 #[cfg(test)]
 use crate::agent::protocol::ApprovalCall;
 use crate::agent::protocol::{
@@ -22,7 +24,9 @@ use crate::ui::realm::agents::{ChildChange, InspectAction};
 use crate::ui::realm::approval_queue::{
     ApprovalOwner, ApprovalQueue, InterruptAction, NonEmptyBatch,
 };
-use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_TEXT_ATTR};
+use crate::ui::realm::components::composer::{
+    COMPOSER_LOCKED_ATTR, COMPOSER_SLASH_EDIT_ATTR, COMPOSER_TEXT_ATTR,
+};
 use crate::ui::realm::components::question::{
     QUESTION_ERROR_ATTR, QUESTION_THEME_ATTR, QuestionPanel,
 };
@@ -42,8 +46,8 @@ use crate::ui::realm::projection::{
 };
 use crate::ui::realm::question_state::QuestionState;
 use crate::ui::realm::slash::{
-    ModeCatalogEntry, PickerItem, PickerKind, PickerState, SlashOutcome, dispatch, mode_catalog,
-    model_catalog, render_picker_inline, theme_catalog,
+    ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
+    render_picker_inline, theme_catalog,
 };
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::text::SafeText;
@@ -58,7 +62,7 @@ use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
 use tuirealm::application::{Application, ApplicationResult, PollStrategy};
 use tuirealm::command::Cmd;
 use tuirealm::listener::EventListenerCfg;
-use tuirealm::props::{AttrValue, Attribute};
+use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
 
 const MIN_STREAM_HEIGHT: u16 = 1;
@@ -214,6 +218,89 @@ struct CommittedBoundary {
     width: u16,
 }
 
+/// A Composer submission sent to the Agent and not yet answered. One value
+/// carries what the UI needs to keep the Composer locked and to react to the
+/// matching result.
+struct AwaitingSubmission {
+    id: uuid::Uuid,
+    /// The exact text sent; cleared on acceptance only while the Composer still holds it.
+    draft: String,
+    /// The status shown before the optimistic "streaming" mark, restored when
+    /// the Agent only relays a built-in.
+    previous_turn: TurnSummary,
+}
+
+/// What the Composer shows while the slash picker is browsing: the literal
+/// query being typed, or the row last moved to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandPreview {
+    Query,
+    Selection,
+}
+
+/// The slash picker together with the Composer draft it edits. The draft
+/// exists only while the picker does, so it can always be restored. The
+/// Composer opens this picker only at the start of a single-line draft, so
+/// the command is inserted at index 0.
+struct CommandPicker {
+    state: PickerState,
+    draft: String,
+    preview: CommandPreview,
+}
+
+impl CommandPicker {
+    /// The command text a selection commits: the highlighted row, or the
+    /// literal query when nothing matches.
+    fn committed_token(&self) -> String {
+        match self.state.selected_item() {
+            Some(item) => format!("/{} ", item.value),
+            None => format!("/{}", self.state.query()),
+        }
+    }
+
+    /// The Composer text and cursor offset for the current browsing state.
+    fn preview_text(&self) -> (String, usize) {
+        let token = match self.preview {
+            CommandPreview::Query => format!("/{}", self.state.query()),
+            CommandPreview::Selection => self.committed_token(),
+        };
+        Self::compose(&token, &self.draft)
+    }
+
+    /// The command followed by the draft, separated by a space when needed,
+    /// with the cursor right after the command.
+    fn compose(token: &str, draft: &str) -> (String, usize) {
+        let separator = if draft.is_empty() || token.ends_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        let cursor = token.chars().count() + separator.len();
+        (format!("{token}{separator}{draft}"), cursor)
+    }
+}
+
+enum ActivePicker {
+    Commands(CommandPicker),
+    Other(PickerState),
+}
+
+impl ActivePicker {
+    fn state(&self) -> &PickerState {
+        match self {
+            Self::Commands(command) => &command.state,
+            Self::Other(state) => state,
+        }
+    }
+
+    fn state_mut(&mut self) -> &mut PickerState {
+        match self {
+            Self::Commands(command) => &mut command.state,
+            Self::Other(state) => state,
+        }
+    }
+}
+
 pub struct Model<T: MisoTerminal = RealmTerminal> {
     app: RealmApp,
     terminal: Option<T>,
@@ -223,7 +310,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     agents: super::agents::AgentViews,
     approval: ApprovalQueue,
     todo_view: crate::ui::realm::components::todos::TodoView,
-    pending_submission: Option<uuid::Uuid>,
+    awaiting: Option<AwaitingSubmission>,
     agent_disconnected: bool,
     buffered_restorations: Vec<(uuid::Uuid, Vec<RestoredUserTurn>)>,
     inserted_restorations: HashSet<(uuid::Uuid, uuid::Uuid)>,
@@ -243,7 +330,7 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     theme_name: String,
     selection_metadata: StartupSelectionMetadata,
     pending_model: Option<String>,
-    picker: Option<PickerState>,
+    active_picker: Option<ActivePicker>,
     file_references: Vec<FileReference>,
     agent_catalog: Option<Arc<crate::agent::definitions::AgentCatalog>>,
     file_reference_search_generation: u64,
@@ -375,7 +462,7 @@ impl<T: MisoTerminal> Model<T> {
             agents: Default::default(),
             approval: Default::default(),
             todo_view: Default::default(),
-            pending_submission: None,
+            awaiting: None,
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
@@ -395,7 +482,7 @@ impl<T: MisoTerminal> Model<T> {
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
-            picker: None,
+            active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
             file_reference_search_generation: 0,
@@ -428,7 +515,7 @@ impl<T: MisoTerminal> Model<T> {
             agents: Default::default(),
             approval: Default::default(),
             todo_view: Default::default(),
-            pending_submission: None,
+            awaiting: None,
             agent_disconnected: false,
             buffered_restorations: Vec::new(),
             inserted_restorations: HashSet::new(),
@@ -448,7 +535,7 @@ impl<T: MisoTerminal> Model<T> {
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
-            picker: None,
+            active_picker: None,
             file_references: Vec::new(),
             agent_catalog: None,
             file_reference_search_generation: 0,
@@ -643,7 +730,7 @@ impl<T: MisoTerminal> Model<T> {
         if drain.disconnected {
             self.agent_events = None;
             self.agent_disconnected = true;
-            self.finish_submission(false);
+            self.finish_failed_submission();
             if self.question.is_active() {
                 self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
             }
@@ -919,7 +1006,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::ToggleTodos => {
                 if !self.question.is_active()
                     && !self.approval_active()
-                    && self.picker.is_none()
+                    && self.active_picker.is_none()
                     && self
                         .latest_session
                         .as_ref()
@@ -933,7 +1020,7 @@ impl<T: MisoTerminal> Model<T> {
                 if self.todo_view.is_full()
                     && !self.question.is_active()
                     && !self.approval_active()
-                    && self.picker.is_none()
+                    && self.active_picker.is_none()
                 {
                     let (width, height) = self
                         .terminal
@@ -1057,17 +1144,20 @@ impl<T: MisoTerminal> Model<T> {
                 self.selection_metadata.current_mode = mode_id;
                 self.redraw = true;
             }
-            UiMsg::Agent(AgentEvent::SubmissionAccepted { submission_id, .. }) => {
-                if self.pending_submission == Some(submission_id) {
-                    self.finish_submission(true);
+            UiMsg::Agent(AgentEvent::SubmissionAccepted {
+                submission_id,
+                accepted,
+            }) => {
+                if self.is_awaiting(submission_id) {
+                    self.finish_accepted_submission(accepted);
                 }
             }
             UiMsg::Agent(AgentEvent::SubmissionFailed {
                 submission_id,
                 error,
             }) => {
-                if self.pending_submission == Some(submission_id) {
-                    self.finish_submission(false);
+                if self.is_awaiting(submission_id) {
+                    self.finish_failed_submission();
                     self.update(UiMsg::Agent(AgentEvent::Error(error)));
                 }
             }
@@ -1234,19 +1324,58 @@ impl<T: MisoTerminal> Model<T> {
         );
     }
 
-    fn finish_submission(&mut self, accepted: bool) {
-        if self.pending_submission.take().is_some() {
-            self.set_composer_locked(false);
-            if accepted {
-                self.clear_composer();
+    fn is_awaiting(&self, submission_id: uuid::Uuid) -> bool {
+        self.awaiting
+            .as_ref()
+            .is_some_and(|awaiting| awaiting.id == submission_id)
+    }
+
+    /// Ends the wait and unlocks the Composer.
+    fn take_awaiting(&mut self) -> Option<AwaitingSubmission> {
+        let awaiting = self.awaiting.take()?;
+        self.set_composer_locked(false);
+        Some(awaiting)
+    }
+
+    fn finish_failed_submission(&mut self) {
+        self.take_awaiting();
+        self.flush_restorations();
+        self.redraw = true;
+    }
+
+    fn finish_accepted_submission(&mut self, accepted: AcceptedSubmission) {
+        let Some(awaiting) = self.take_awaiting() else {
+            return;
+        };
+        if self.composer_text() == awaiting.draft {
+            self.clear_composer();
+        }
+        match accepted {
+            AcceptedSubmission::UserTurn => {}
+            AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(picker)) => {
+                self.restore_status_after_builtin(awaiting.previous_turn);
+                self.open_picker(picker.into());
             }
+            // The fresh Session's snapshot already reset the status.
+            AcceptedSubmission::Builtin(BuiltinCommand::NewSession) => {}
+            AcceptedSubmission::Builtin(BuiltinCommand::Exit) => self.quit = true,
         }
         self.flush_restorations();
         self.redraw = true;
     }
 
+    /// A relayed built-in starts no work, so undo the optimistic "streaming"
+    /// mark unless a snapshot has already replaced it.
+    fn restore_status_after_builtin(&mut self, previous: TurnSummary) {
+        if self.turn == TurnSummary::Streaming {
+            self.turn = previous;
+            self.refresh_activity();
+            self.refresh_status();
+        }
+    }
+
     fn flush_restorations(&mut self) {
-        if self.pending_submission.is_some() {
+        if self.awaiting.is_some() {
             return;
         }
         let batches = std::mem::take(&mut self.buffered_restorations);
@@ -1298,7 +1427,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn submit_composer(&mut self, text: String) {
-        if self.pending_submission.is_some() {
+        if self.awaiting.is_some() {
             return;
         }
 
@@ -1311,45 +1440,28 @@ impl<T: MisoTerminal> Model<T> {
             self.redraw = true;
             return;
         }
-        if let Some(outcome) = dispatch(&text) {
-            let preserve_draft = outcome == SlashOutcome::OpenPicker(PickerKind::Agents)
-                && self.composer_text().trim() != text.trim();
-            if self.apply_slash_outcome(outcome) && !preserve_draft {
-                self.clear_composer();
-            }
-            self.redraw = true;
-            return;
-        }
-
         if text.trim().is_empty() {
-            self.redraw = true;
-            return;
-        }
-        // Early feedback only: the Agent owns resolution of the submitted text.
-        if let Err(error) = crate::agent::command::registry::skill_request_for(
-            &text,
-            &self.selection_metadata.skills,
-        ) {
-            self.turn = TurnSummary::Error(error.to_string());
-            self.refresh_activity();
-            self.refresh_status();
             self.redraw = true;
             return;
         }
         self.last_interrupt = None;
         let submission_id = uuid::Uuid::new_v4();
+        // The Agent owns what the text means; the UI sends it unchanged.
         if self.command_sink.is_some()
             && !self.send_agent_command_or_error(Command::SubmitComposer {
                 submission_id,
-                text,
+                text: text.clone(),
             })
         {
             return;
         }
         self.close_picker();
-        self.pending_submission = Some(submission_id);
+        self.awaiting = Some(AwaitingSubmission {
+            id: submission_id,
+            draft: text,
+            previous_turn: std::mem::replace(&mut self.turn, TurnSummary::Streaming),
+        });
         self.set_composer_locked(true);
-        self.turn = TurnSummary::Streaming;
         self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
@@ -1550,24 +1662,61 @@ impl<T: MisoTerminal> Model<T> {
 
     fn refresh_agent_picker(&mut self) {
         if !self
-            .picker
-            .as_ref()
+            .picker()
             .is_some_and(|p| p.kind() == PickerKind::Agents)
         {
             return;
         }
         let items = self.agents.picker_items();
-        if let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|p| p.kind() == PickerKind::Agents)
-        {
+        if let Some(picker) = self.picker_mut().filter(|p| p.kind() == PickerKind::Agents) {
             picker.replace_items(items);
         }
     }
 
+    fn picker(&self) -> Option<&PickerState> {
+        self.active_picker.as_ref().map(ActivePicker::state)
+    }
+
+    fn picker_mut(&mut self) -> Option<&mut PickerState> {
+        self.active_picker.as_mut().map(ActivePicker::state_mut)
+    }
+
+    /// Replaces the Composer text and cursor on the user's behalf.
+    fn set_composer_edit(&mut self, text: &str, cursor: usize) {
+        let _ = self.app.attr(
+            &Id::Composer,
+            Attribute::Custom(COMPOSER_SLASH_EDIT_ATTR),
+            AttrValue::Payload(PropPayload::Pair((
+                PropValue::Str(text.to_string()),
+                PropValue::Usize(cursor),
+            ))),
+        );
+        self.composer_line_count = text.split('\n').count().max(1);
+        self.redraw = true;
+    }
+
+    /// Shows the slash picker's current browsing state in the Composer.
+    fn show_command_preview(&mut self, preview: CommandPreview) {
+        let Some(ActivePicker::Commands(command)) = self.active_picker.as_mut() else {
+            return;
+        };
+        command.preview = preview;
+        let (text, cursor) = command.preview_text();
+        self.set_composer_edit(&text, cursor);
+    }
+
+    fn commit_command_picker(&mut self) {
+        let Some(ActivePicker::Commands(command)) = self.active_picker.take() else {
+            return;
+        };
+        let (text, cursor) = CommandPicker::compose(&command.committed_token(), &command.draft);
+        self.finish_close_picker();
+        self.set_composer_edit(&text, cursor);
+        self.composer_changed(self.composer_line_count);
+    }
+
     fn open_picker(&mut self, kind: PickerKind) {
-        if self.pending_submission.is_some() {
+        if self.awaiting.is_some() {
             return;
         }
         // An empty Agents picker is never useful, whether reached via the composer's
@@ -1604,18 +1753,26 @@ impl<T: MisoTerminal> Model<T> {
             PickerKind::Themes => theme_catalog(self.current_theme_name()),
         };
 
-        self.picker = Some(PickerState::new(kind, items));
+        let state = PickerState::new(kind, items);
+        self.active_picker = Some(if kind == PickerKind::Commands {
+            ActivePicker::Commands(CommandPicker {
+                state,
+                draft: self.composer_text(),
+                preview: CommandPreview::Query,
+            })
+        } else {
+            ActivePicker::Other(state)
+        });
         tracing::debug!(
             target: "miso::file_reference",
             kind = ?kind,
-            visible_count = self
-                .picker
-                .as_ref()
+            visible_count = self.picker()
                 .map(|picker| picker.visible_items().len())
                 .unwrap_or_default(),
             "[DEBUG-file-ref] picker opened"
         );
         self.set_composer_picker_active(kind);
+        self.show_command_preview(CommandPreview::Query);
         self.redraw = true;
     }
 
@@ -1744,7 +1901,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn finish_file_reference_search(&mut self, generation: u64, files: Vec<FileReference>) {
         let current_generation = self.file_reference_search_generation;
-        let picker_kind = self.picker.as_ref().map(PickerState::kind);
+        let picker_kind = self.picker().map(PickerState::kind);
         tracing::debug!(
             target: "miso::file_reference",
             generation,
@@ -1755,15 +1912,14 @@ impl<T: MisoTerminal> Model<T> {
         );
         if generation != self.file_reference_search_generation
             || !self
-                .picker
-                .as_ref()
+                .picker()
                 .is_some_and(|picker| picker.kind() == PickerKind::Files)
         {
             tracing::debug!(
                 target: "miso::file_reference",
                 generation,
                 current_generation = self.file_reference_search_generation,
-                picker_kind = ?self.picker.as_ref().map(PickerState::kind),
+                picker_kind = ?self.picker().map(PickerState::kind),
                 "[DEBUG-file-ref] search completion ignored"
             );
             return;
@@ -1771,8 +1927,7 @@ impl<T: MisoTerminal> Model<T> {
 
         self.file_references = files;
         let query = self
-            .picker
-            .as_ref()
+            .picker()
             .map(|picker| picker.query().to_string())
             .unwrap_or_default();
         self.refresh_file_picker(query);
@@ -1795,19 +1950,27 @@ impl<T: MisoTerminal> Model<T> {
             visible_count = picker.visible_items().len(),
             "[DEBUG-file-ref] refresh file picker complete"
         );
-        self.picker = Some(picker);
+        self.active_picker = Some(ActivePicker::Other(picker));
     }
 
+    /// Dismisses the picker. A slash picker puts the original draft back.
     fn close_picker(&mut self) {
+        if let Some(ActivePicker::Commands(command)) = &self.active_picker {
+            let draft = command.draft.clone();
+            self.set_composer_edit(&draft, 0);
+        }
+        self.finish_close_picker();
+    }
+
+    fn finish_close_picker(&mut self) {
         if self
-            .picker
-            .as_ref()
+            .picker()
             .is_some_and(|picker| picker.kind() == PickerKind::Files)
         {
             self.active_file_reference_search_generation
                 .store(0, Ordering::Release);
         }
-        self.picker = None;
+        self.active_picker = None;
         self.set_composer_picker_inactive();
         self.restore_input_focus();
         self.cursor_visible = true;
@@ -1819,13 +1982,11 @@ impl<T: MisoTerminal> Model<T> {
     fn picker_append(&mut self, ch: char) {
         if ch == ' '
             && self
-                .picker
-                .as_ref()
+                .picker()
                 .is_some_and(|p| p.kind() == PickerKind::Agents)
         {
             let id = self
-                .picker
-                .as_ref()
+                .picker()
                 .and_then(|p| p.selected_item())
                 .and_then(|item| item.value.parse::<uuid::Uuid>().ok());
             if let Some(id) = id
@@ -1837,13 +1998,11 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         if self
-            .picker
-            .as_ref()
+            .picker()
             .is_some_and(|picker| picker.kind() == PickerKind::Files)
         {
             let mut query = self
-                .picker
-                .as_ref()
+                .picker()
                 .map(|picker| picker.query().to_string())
                 .unwrap_or_default();
             query.push(ch);
@@ -1856,23 +2015,22 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        if let Some(picker) = self.picker.as_mut()
+        if let Some(picker) = self.picker_mut()
             && picker.kind() != PickerKind::Help
         {
             picker.append_query(ch);
         }
+        self.show_command_preview(CommandPreview::Query);
         self.redraw = true;
     }
 
     fn picker_backspace(&mut self) {
         if self
-            .picker
-            .as_ref()
+            .picker()
             .is_some_and(|picker| picker.kind() == PickerKind::Files)
         {
             let mut query = self
-                .picker
-                .as_ref()
+                .picker()
                 .map(|picker| picker.query().to_string())
                 .unwrap_or_default();
             query.pop();
@@ -1885,18 +2043,18 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        if let Some(picker) = self.picker.as_mut()
+        if let Some(picker) = self.picker_mut()
             && picker.kind() != PickerKind::Help
         {
             picker.pop_query();
         }
+        self.show_command_preview(CommandPreview::Query);
         self.redraw = true;
     }
 
     fn file_picker_paste(&mut self, text: String) {
         let Some(picker) = self
-            .picker
-            .as_ref()
+            .picker()
             .filter(|picker| picker.kind() == PickerKind::Files)
         else {
             return;
@@ -1908,31 +2066,32 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn picker_move_next(&mut self) {
-        if let Some(picker) = self.picker.as_mut()
+        if let Some(picker) = self.picker_mut()
             && picker.kind() != PickerKind::Help
         {
             picker.select_next();
         }
+        self.show_command_preview(CommandPreview::Selection);
         self.redraw = true;
     }
 
     fn picker_move_previous(&mut self) {
-        if let Some(picker) = self.picker.as_mut()
+        if let Some(picker) = self.picker_mut()
             && picker.kind() != PickerKind::Help
         {
             picker.select_previous();
         }
+        self.show_command_preview(CommandPreview::Selection);
         self.redraw = true;
     }
 
     fn picker_select(&mut self) {
-        if self.pending_submission.is_some() {
+        if self.awaiting.is_some() {
             return;
         }
-        let kind = self.picker.as_ref().map(PickerState::kind);
+        let kind = self.picker().map(PickerState::kind);
         let selected = self
-            .picker
-            .as_ref()
+            .picker()
             .and_then(|picker| picker.selected_item())
             .cloned();
 
@@ -1944,30 +2103,7 @@ impl<T: MisoTerminal> Model<T> {
                     let _ = self.app.active(&Id::AgentInspector);
                 }
             }
-            (Some(PickerKind::Commands), Some(item)) => {
-                self.close_picker();
-                if let Some(outcome) = dispatch(&format!("/{}", item.value)) {
-                    self.apply_slash_outcome(outcome);
-                } else {
-                    let _ = self.app.attr(
-                        &Id::Composer,
-                        Attribute::Custom(COMPOSER_TEXT_ATTR),
-                        AttrValue::String(format!("/{} ", item.value)),
-                    );
-                    self.composer_changed(1);
-                }
-            }
-            (Some(PickerKind::Commands), None) => {
-                let query = self
-                    .picker
-                    .as_ref()
-                    .map(|picker| picker.query().to_string())
-                    .unwrap_or_default();
-                self.close_picker();
-                if !query.is_empty() {
-                    self.submit_composer(format!("/{query}"));
-                }
-            }
+            (Some(PickerKind::Commands), _) => self.commit_command_picker(),
             (Some(PickerKind::Models), Some(item)) => {
                 let model = item.value;
                 if self.send_agent_command_or_error(Command::SetModel(model.clone())) {
@@ -2015,7 +2151,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn cycle_mode(&mut self) {
-        if self.picker.is_some() || self.selection_metadata.modes.is_empty() {
+        if self.active_picker.is_some() || self.selection_metadata.modes.is_empty() {
             return;
         }
 
@@ -2030,20 +2166,6 @@ impl<T: MisoTerminal> Model<T> {
 
         self.send_agent_command_or_error(Command::SetMode(next_mode));
         self.redraw = true;
-    }
-
-    fn apply_slash_outcome(&mut self, outcome: SlashOutcome) -> bool {
-        match outcome {
-            SlashOutcome::OpenPicker(kind) => {
-                self.open_picker(kind);
-                true
-            }
-            SlashOutcome::NewSession => self.send_agent_command_or_error(Command::NewSession),
-            SlashOutcome::Quit => {
-                self.quit = true;
-                true
-            }
-        }
     }
 
     fn set_composer_picker_active(&mut self, kind: PickerKind) {
@@ -2175,7 +2297,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             InterruptAction::None => {}
         }
-        let has_active_work = self.pending_submission.is_some()
+        let has_active_work = self.awaiting.is_some()
             || self.latest_session.as_ref().is_some_and(|session| {
                 matches!(
                     Self::turn_from_session(session),
@@ -2385,7 +2507,7 @@ impl<T: MisoTerminal> Model<T> {
         self.replan_latest_session();
         let question_active = self.question.is_active();
         let approval_active = self.approval_active() && !question_active;
-        let picker = self.picker.clone();
+        let picker = self.picker().cloned();
         let theme = self.theme.clone();
         let Some(terminal) = self.terminal.as_ref() else {
             return Ok(());
@@ -2473,7 +2595,7 @@ impl<T: MisoTerminal> Model<T> {
             stream_line_count,
             height,
             self.activity_visible(),
-            self.picker.as_ref(),
+            self.picker(),
             self.todo_view.desired_height(todos, width),
         );
         let available = height.saturating_sub(
@@ -2490,7 +2612,7 @@ impl<T: MisoTerminal> Model<T> {
             stream_line_count,
             height.saturating_sub(agents_height),
             self.activity_visible(),
-            self.picker.as_ref(),
+            self.picker(),
             self.todo_view.desired_height(todos, width),
         );
         metrics.agents_height = agents_height;

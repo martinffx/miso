@@ -12,7 +12,9 @@ use tui_realm_textarea::{
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
-use tuirealm::props::{AttrValue, Attribute, BorderSides, Borders, QueryResult};
+use tuirealm::props::{
+    AttrValue, Attribute, BorderSides, Borders, PropPayload, PropValue, QueryResult,
+};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::ratatui::style::Style;
@@ -192,6 +194,8 @@ pub struct Composer {
 pub const COMPOSER_ARGUMENT_HINT_ATTR: &str = "miso.composer.argument_hint";
 pub const COMPOSER_LOCKED_ATTR: &str = "miso.composer.locked";
 pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
+/// Replaces the text and sets the cursor: a `(text, char offset)` pair payload.
+pub const COMPOSER_SLASH_EDIT_ATTR: &str = "miso.composer.slash_edit";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
 pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
@@ -547,6 +551,16 @@ impl Component for Composer {
         if attr == Attribute::Custom(COMPOSER_LOCKED_ATTR) {
             if let AttrValue::Flag(locked) = value {
                 self.locked = locked;
+            }
+            return;
+        }
+        if attr == Attribute::Custom(COMPOSER_SLASH_EDIT_ATTR) {
+            if let AttrValue::Payload(PropPayload::Pair((
+                PropValue::Str(text),
+                PropValue::Usize(cursor),
+            ))) = value
+            {
+                self.set_text_with_cursor(&text, cursor);
             }
             return;
         }
