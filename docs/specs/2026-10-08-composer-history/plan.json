@@ -154,7 +154,7 @@
               "Smoke: submit two inputs, then Up, Up, Down, Down returns the typed draft",
               "Smoke: Up on a multi-line draft moves between lines before it recalls",
               "Smoke: Ctrl+N on an empty Composer does not open Agents",
-              "rg 'HistoryOlder|HistoryNewer' src shows emission only in composer.rs and handling only in model.rs"
+              "rg 'HistoryOlder|HistoryNewer' src shows emission only in composer/cursor.rs and handling only in model.rs (plus the UiMsg definition and tests)"
             ]
           }
         }

@@ -68,6 +68,10 @@ _Avoid_: Event card, tool output.
 The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
+**Composer History**:
+The accepted Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Record, and it holds only text the Agent accepted: not failed submissions or built-ins run from the Command Picker. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
+_Avoid_: Session history, transcript, command log.
+
 **Question Draft**:
 The user's local choices and per-choice notes in a Questionnaire. Recording an answer with Enter retains it as a draft until the whole batch is submitted. Dismissal discards every draft in the batch.
 _Avoid_: Tool Answer, User Item, durable history.
