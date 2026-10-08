@@ -2,7 +2,7 @@
 
 ## Problem
 
-Miso's footer is one plain-text Status Row that is blank unless a turn was
+Miso's footer is one plain-text status line that is blank unless a turn was
 interrupted or failed. The user cannot see the active model, the git branch, how
 much has changed in the working tree, or which Mode is active without opening a
 picker. The Mode can be cycled with Shift+Tab, but nothing on screen confirms
@@ -24,7 +24,7 @@ leaves a place for that segment to be added.
 - A Mode Line as the bottom row showing the active Mode and the Shift+Tab hint.
 - Exit Confirmation: the Mode Line shows `Press Ctrl-C again to exit` for 1.5s
   after the first Ctrl-C on an idle, empty Composer.
-- Moving `interrupted` and `error: …` from the Status Row to the Activity Row.
+- Moving `interrupted` and `error: …` from the old status line to the Activity Row.
 - Refreshing git data at startup and when a turn ends, off the UI thread.
 
 **Out of scope:**
@@ -198,24 +198,37 @@ Functional core and effectful edge, all under `src/ui/realm/`.
 ### `git_probe.rs` (edge, new)
 
 `probe(root, timeout) -> Option<GitSnapshot>` runs
-`git rev-parse --abbrev-ref HEAD` and `git diff --shortstat HEAD`. A failed or
-timed-out call returns `None`, and the Model keeps its previous snapshot. A
-`HEAD` result is detached, so the branch is `None`. A missing `HEAD` ref is an
-unborn branch and sets `diff` to `None`.
+`git symbolic-ref --short -q HEAD` and `git diff --shortstat HEAD`. A timed-out
+or unspawnable call returns `None`, and the Model keeps its previous snapshot.
+`symbolic-ref` exits 1 on a detached HEAD and 128 outside a repository; both
+give `branch: None`. An unborn branch still names its branch, and the failing
+`git diff … HEAD` sets `diff` to `None`.
+
+*Implementation note:* the plan used `rev-parse --abbrev-ref HEAD`. On an
+unborn repository that command exits 128 and prints `HEAD`, which cannot be told
+apart from "not a repository", so `symbolic-ref` replaced it.
 
 Both calls go through `run_git_with_timeout`, extracted from
 `git_changed_paths` in `file_reference.rs` so there is one deadline loop.
 
 ### `components/status.rs` (modify)
 
-`StatusLine` accepts a styled `Line` payload. The same component type is
-mounted as `Id::Activity`, `Id::Status` and the new `Id::ModeLine`. Plain
-`Content` text keeps working, so the Activity Row is unchanged.
+`StatusLine` accepts a styled `Text` (one `Line`) as `AttrValue::Text` on
+`Attribute::Content`, the same way `StreamView` does. The same component type
+is mounted as `Id::Activity`, `Id::Status` and the new `Id::ModeLine`. Plain
+`AttrValue::String` content keeps working and is sanitized, so the Activity Row
+is unchanged.
 
 ### `model.rs` (wiring only)
 
-- New fields: `git: Option<GitSnapshot>`, `git_probe: GitProbeState` (idle,
-  running, or running with one queued) and `exit: ExitConfirmation`.
+- New fields: `git: Option<GitSnapshot>`, `git_probe_state: GitProbeState`
+  (idle, running, or running with one queued), `git_probe: Option<GitProbeFn>`
+  (an injectable probe function; `None` in `new_test`, so tests never run git)
+  and `exit: ExitConfirmation`. `GitProbeState` lives only on the UI thread: the
+  worker posts `UiMsg::GitSnapshot`, and the handler either returns to idle or
+  starts the one queued rerun.
+- Every `self.turn = …` goes through `set_turn()`, which requests a probe when
+  the turn changes to Idle, Interrupted or Error.
 - `request_git_probe()` runs at startup and when `turn` moves to Idle,
   Interrupted or Error. It spawns a thread that posts
   `UiMsg::GitSnapshot(Option<GitSnapshot>)` on `background_tx`. A request while
@@ -224,23 +237,26 @@ mounted as `Id::Activity`, `Id::Status` and the new `Id::ModeLine`. Plain
   `refresh_mode_line()` runs on `ModeChanged`, `cycle_mode`, arming, expiry
   (`Tick`), and theme changes. Model switches call `refresh_status()`.
 - `interrupt()`'s idle branch uses `ExitConfirmation`. Submit and composer
-  change disarm it, where `last_interrupt` is cleared today.
+  change disarm it, where `last_interrupt` was cleared.
 - `activity_text()` also returns `interrupted` and `error: …`, and
   `activity_visible()` is true for Interrupted and Error. `status_text()` is
-  deleted.
+  deleted. Live work (`Reading files...`, streaming) outranks a stale exception,
+  and when the agent has disconnected only the exception is shown.
 - Layout: `MODE_LINE_HEIGHT = 1`. `LayoutMetrics` gains `mode_line_height` and
   `LayoutAreas` gains `mode_line`, placed after `status`. The new height joins
   the reserved-height sums in `composer_height`, `picker_status_height` and
   `layout_metrics`.
-- The probe's repo root is `Project::workspace_root(...)`, carried to the UI as
-  `StartupSelectionMetadata.workspace_root: PathBuf`.
+- The probe's repo root is `selection_metadata.current_working_directory`. The
+  planned `StartupSelectionMetadata.workspace_root` field was dropped: the
+  working directory already reaches the UI and file reference search uses it the
+  same way.
 
 ### Terminology
 
 Recorded here; `CONTEXT.md` is updated at implementation time.
 
 - **Status Bar**: the metadata row under the Composer (model, branch, diff).
-  Replaces the **Status Row**, which no longer carries interruption or error
+  Replaces the old status line, which no longer carries interruption or error
   state.
 - **Mode Line**: the bottom row showing the active Mode, or the Exit
   Confirmation prompt.
@@ -252,8 +268,7 @@ Recorded here; `CONTEXT.md` is updated at implementation time.
 
 None. There are no endpoints, no `Command` or `AgentEvent` changes, and no new
 config keys. The only new in-process contracts are
-`UiMsg::GitSnapshot(Option<GitSnapshot>)` and
-`StartupSelectionMetadata.workspace_root`.
+`UiMsg::GitSnapshot(Option<GitSnapshot>)` and the injectable `GitProbeFn`.
 
 ## Data Model
 

@@ -110,6 +110,15 @@ fn status_text<T: MisoTerminal>(model: &Model<T>) -> String {
         .unwrap_string()
 }
 
+/// Interrupt and error text lives in the Activity Row, never in the Status Bar.
+fn assert_no_exception_in_status_bar<T: MisoTerminal>(model: &Model<T>) {
+    let text = status_text(model);
+    assert!(
+        !text.contains("interrupted") && !text.contains("error:"),
+        "status bar carries exception text: {text}"
+    );
+}
+
 fn activity_text<T: MisoTerminal>(model: &Model<T>) -> String {
     model
         .app
@@ -2188,27 +2197,27 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
 
     model.update(UiMsg::SubmitComposer("hello".to_string()));
     assert_eq!(activity_text(&model), "⠋ working...");
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
 
     let mut session = Session::default();
     session
         .turns_mut_for_test()
         .push(assistant_turn("done", TurnStatus::Finalized));
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
 
     model.turn = TurnSummary::Streaming;
     model.update(UiMsg::Interrupt);
     assert_eq!(activity_text(&model), "interrupted");
     assert!(model.activity_visible());
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
 
     model.update(UiMsg::Agent(AgentEvent::Error(
         crate::agent::protocol::AgentError::Other("boom".to_string()),
     )));
     assert_eq!(activity_text(&model), "error: boom");
     assert!(model.activity_visible());
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
 }
 
 #[test]
@@ -2253,7 +2262,7 @@ fn activity_text_spins_while_streaming() {
 
     assert_eq!(first, "⠋ working...");
     assert_eq!(second, "⠙ working...");
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
 }
 
 #[test]
@@ -2302,7 +2311,7 @@ fn drain_agent_events_updates_model_from_session_snapshot() {
     assert_eq!(model.projection.live_text.as_str(), "");
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
     assert!(model.redraw);
 }
 
@@ -3349,7 +3358,7 @@ fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
 
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
 }
 
 #[test]
@@ -3369,7 +3378,7 @@ fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
 
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
 }
 
 #[test]
@@ -3387,7 +3396,7 @@ fn awaiting_tool_response_snapshot_sets_active_waiting_status() {
 
     assert_eq!(model.turn, TurnSummary::AwaitingToolResponse);
     assert_eq!(activity_text(&model), "awaiting tool response");
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
 }
 
 #[test]
@@ -3567,7 +3576,7 @@ fn submit_composer_sends_enqueue_command() {
     ));
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
-    assert_eq!(status_text(&model), "");
+    assert_no_exception_in_status_bar(&model);
     assert!(model.redraw);
 }
 
@@ -3681,7 +3690,7 @@ fn interrupt_sends_cancel_when_waiting_for_tool_response() {
 }
 
 #[test]
-fn interrupt_idle_empty_sets_timestamp_then_quits_on_second_press() {
+fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::<RealmTerminal>::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
@@ -3692,7 +3701,7 @@ fn interrupt_idle_empty_sets_timestamp_then_quits_on_second_press() {
 
     assert!(rx.try_recv().is_err());
     assert_eq!(model.turn, TurnSummary::Idle);
-    assert!(model.last_interrupt.is_some());
+    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
     assert!(!model.quit);
     assert!(model.redraw);
 
@@ -3761,7 +3770,7 @@ fn process_realm_messages_updates_model_without_old_msg_channel() {
 }
 
 #[test]
-fn idle_status_is_blank() {
+fn idle_activity_is_blank_and_status_bar_shows_the_model() {
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
@@ -3770,7 +3779,7 @@ fn idle_status_is_blank() {
     model.refresh_status();
 
     assert_eq!(activity_text(&model), "");
-    assert_eq!(status_text(&model), "");
+    assert_eq!(status_text(&model), "openai/gpt-5.5");
 }
 
 #[test]
@@ -5495,10 +5504,13 @@ fn model_selection_sends_set_model() {
         rx.try_recv().unwrap(),
         Command::SetModel("openai/gpt-5.5".to_string())
     );
+    // The picker listed the old model; the Status Bar now shows the pending one.
+    let frame = frame_text(&mut model);
     assert!(
-        !frame_text(&mut model).contains("openai/gpt-5.5"),
+        !frame.contains("custom/model"),
         "PickerSelect must close the model picker"
     );
+    assert!(frame.contains("openai/gpt-5.5"));
 }
 
 #[test]
@@ -6964,4 +6976,358 @@ fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
         &["old q1", "old a1", "new q1", "new a1", "new a2"],
     );
     assert_scrollback_matches_unresized_reference(&model, &[&old, &fresh]);
+}
+
+// --- Status Bar, git refresh, Mode Line and Exit Confirmation -------------------------------
+
+fn status_bar_text<T: MisoTerminal>(model: &Model<T>) -> String {
+    status_text(model)
+}
+
+fn mode_line_text<T: MisoTerminal>(model: &Model<T>) -> String {
+    model
+        .app
+        .state(&Id::ModeLine)
+        .unwrap()
+        .unwrap_single()
+        .unwrap_string()
+}
+
+fn git_snapshot(
+    branch: Option<&str>,
+    diff: Option<(u32, u32)>,
+) -> crate::ui::realm::footer::GitSnapshot {
+    crate::ui::realm::footer::GitSnapshot {
+        branch: branch.map(str::to_string),
+        diff: diff.map(
+            |(insertions, deletions)| crate::ui::realm::footer::DiffStat {
+                insertions,
+                deletions,
+            },
+        ),
+    }
+}
+
+/// Wait for one background message (a finished probe) and feed it to the model.
+fn deliver_background_message<T: MisoTerminal>(model: &mut Model<T>) {
+    let msg = model.background_rx.blocking_recv().expect("probe message");
+    model.update(msg);
+}
+
+fn counting_probe(
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    snapshot: Option<crate::ui::realm::footer::GitSnapshot>,
+) -> GitProbeFn {
+    Arc::new(move |_root, _timeout| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        snapshot.clone()
+    })
+}
+
+fn idle_model() -> Model<RealmTerminal> {
+    Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme())).unwrap()
+}
+
+#[test]
+fn status_bar_starts_with_the_model_only() {
+    let model = idle_model();
+
+    assert_eq!(status_bar_text(&model), "openai/gpt-5.5");
+}
+
+#[test]
+fn git_snapshot_message_shows_branch_and_diff_in_the_status_bar() {
+    let mut model = idle_model();
+
+    model.update(UiMsg::GitSnapshot(Some(git_snapshot(
+        Some("main"),
+        Some((3, 1)),
+    ))));
+
+    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main  (+3,-1)");
+    assert!(model.redraw);
+}
+
+#[test]
+fn a_later_failed_probe_keeps_the_previous_snapshot() {
+    let mut model = idle_model();
+    model.update(UiMsg::GitSnapshot(Some(git_snapshot(
+        Some("main"),
+        Some((3, 1)),
+    ))));
+
+    model.update(UiMsg::GitSnapshot(None));
+
+    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main  (+3,-1)");
+}
+
+#[test]
+fn a_newer_snapshot_replaces_the_previous_one() {
+    let mut model = idle_model();
+    model.update(UiMsg::GitSnapshot(Some(git_snapshot(
+        Some("main"),
+        Some((3, 1)),
+    ))));
+
+    model.update(UiMsg::GitSnapshot(Some(git_snapshot(None, None))));
+
+    assert_eq!(status_bar_text(&model), "openai/gpt-5.5");
+}
+
+#[test]
+fn model_switch_updates_the_status_bar() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut opts = ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx);
+    opts.selection_metadata.provider_profile = crate::config::OPENAI_OAUTH_PROVIDER.to_string();
+    opts.selection_metadata.current_model = "custom/model".to_string();
+    let mut model = Model::<RealmTerminal>::new_test(opts).unwrap();
+    model.update(UiMsg::GitSnapshot(Some(git_snapshot(Some("main"), None))));
+    assert_eq!(status_bar_text(&model), "custom/model  ⎇ main");
+
+    model.update(UiMsg::OpenPicker(PickerKind::Models));
+    model.update(UiMsg::PickerMovePrevious);
+    model.update(UiMsg::PickerSelect);
+
+    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main");
+}
+
+#[test]
+fn theme_change_keeps_the_status_bar_text() {
+    let mut model = idle_model();
+    model.update(UiMsg::GitSnapshot(Some(git_snapshot(
+        Some("main"),
+        Some((0, 0)),
+    ))));
+
+    model.apply_theme("catppuccin");
+
+    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main  (+0,-0)");
+}
+
+#[test]
+fn turn_ending_requests_a_probe_and_shows_its_snapshot() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut model = idle_model().with_git_probe(counting_probe(
+        calls.clone(),
+        Some(git_snapshot(Some("feature"), Some((2, 0)))),
+    ));
+
+    model.update(UiMsg::Agent(AgentEvent::Error(
+        crate::agent::protocol::AgentError::Other("boom".to_string()),
+    )));
+    deliver_background_message(&mut model);
+
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        status_bar_text(&model),
+        "openai/gpt-5.5  ⎇ feature  (+2,-0)"
+    );
+}
+
+#[test]
+fn a_snapshot_that_leaves_the_turn_idle_does_not_probe() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut model = idle_model().with_git_probe(counting_probe(calls.clone(), None));
+
+    model.update(UiMsg::Agent(
+        AgentEvent::SessionSnapshot(Session::default()),
+    ));
+    model.update(UiMsg::Agent(
+        AgentEvent::SessionSnapshot(Session::default()),
+    ));
+    std::thread::sleep(Duration::from_millis(50));
+
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn startup_runs_one_probe() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut model = idle_model().with_git_probe(counting_probe(
+        calls.clone(),
+        Some(git_snapshot(Some("main"), Some((0, 0)))),
+    ));
+    model.quit = true;
+
+    model.run().unwrap();
+    deliver_background_message(&mut model);
+
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main  (+0,-0)");
+}
+
+#[test]
+fn requests_while_a_probe_runs_queue_exactly_one_rerun() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut model = idle_model().with_git_probe(counting_probe(
+        calls.clone(),
+        Some(git_snapshot(Some("main"), None)),
+    ));
+
+    model.request_git_probe();
+    model.request_git_probe();
+    model.request_git_probe();
+    deliver_background_message(&mut model);
+    deliver_background_message(&mut model);
+    std::thread::sleep(Duration::from_millis(50));
+
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(model.background_rx.try_recv().is_err());
+
+    // Back to idle: the next request runs immediately.
+    model.request_git_probe();
+    deliver_background_message(&mut model);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[test]
+fn the_probe_gets_the_working_directory_and_configured_timeout() {
+    let seen = Arc::new(Mutex::new(None));
+    let probe_seen = seen.clone();
+    let probe: GitProbeFn = Arc::new(move |root, timeout| {
+        *probe_seen.lock().unwrap() = Some((root.to_path_buf(), timeout));
+        None
+    });
+    let mut opts = ModelOpts::test(crate::ui::theme::default_theme());
+    opts.selection_metadata.current_working_directory = "/work/tree".to_string();
+    opts.selection_metadata.file_reference_git_timeout_ms = 250;
+    let mut model = Model::<RealmTerminal>::new_test(opts)
+        .unwrap()
+        .with_git_probe(probe);
+
+    model.request_git_probe();
+    deliver_background_message(&mut model);
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some((PathBuf::from("/work/tree"), Duration::from_millis(250)))
+    );
+}
+
+#[test]
+fn mode_line_starts_with_the_current_mode() {
+    let model = idle_model();
+
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+}
+
+#[test]
+fn mode_changed_updates_the_mode_line() {
+    let mut model = idle_model();
+
+    model.update(UiMsg::Agent(AgentEvent::ModeChanged("plan".to_string())));
+
+    assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
+}
+
+#[test]
+fn ticks_inside_the_window_keep_the_exit_prompt() {
+    let mut model = idle_model();
+    model.update(UiMsg::Interrupt);
+
+    model.update(UiMsg::Tick);
+
+    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+}
+
+#[test]
+fn ticks_past_the_window_restore_the_mode_line() {
+    let mut model = idle_model();
+    model.update(UiMsg::Interrupt);
+    model.exit = ExitConfirmation::Armed {
+        until: Instant::now() - Duration::from_millis(1),
+    };
+
+    model.update(UiMsg::Tick);
+
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    assert!(model.redraw);
+}
+
+#[test]
+fn a_press_after_the_window_arms_again_instead_of_quitting() {
+    let mut model = idle_model();
+    model.update(UiMsg::Interrupt);
+    model.exit = ExitConfirmation::Armed {
+        until: Instant::now() - Duration::from_millis(1),
+    };
+
+    model.update(UiMsg::Interrupt);
+
+    assert!(!model.quit);
+    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+}
+
+#[test]
+fn editing_the_composer_disarms_the_exit_prompt() {
+    let mut model = idle_model();
+    model.update(UiMsg::Interrupt);
+
+    model.update(UiMsg::ComposerChanged(1));
+
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    model.update(UiMsg::Interrupt);
+    assert!(!model.quit, "the next press must arm again, not quit");
+}
+
+#[test]
+fn submitting_disarms_the_exit_prompt() {
+    let mut model = idle_model();
+    model.update(UiMsg::Interrupt);
+
+    model.update(UiMsg::SubmitComposer("hello".to_string()));
+
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+}
+
+#[test]
+fn a_mode_change_while_armed_shows_once_the_window_ends() {
+    let mut model = idle_model();
+    model.update(UiMsg::Interrupt);
+
+    model.update(UiMsg::Agent(AgentEvent::ModeChanged("plan".to_string())));
+    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+
+    model.exit = ExitConfirmation::Armed {
+        until: Instant::now() - Duration::from_millis(1),
+    };
+    model.update(UiMsg::Tick);
+    assert_eq!(mode_line_text(&model), "plan mode (shift+tab to cycle)");
+}
+
+#[test]
+fn interrupt_while_streaming_does_not_arm_the_exit_prompt() {
+    let mut model = idle_model();
+    model.turn = TurnSummary::Streaming;
+
+    model.update(UiMsg::Interrupt);
+
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+}
+
+#[test]
+fn interrupt_with_a_non_empty_composer_does_not_arm_the_exit_prompt() {
+    let mut model = idle_model();
+    model
+        .app
+        .get_component_mut(&Id::Composer)
+        .unwrap()
+        .on(&tuirealm::event::Event::Paste("draft".into()));
+
+    model.update(UiMsg::Interrupt);
+
+    assert_eq!(model.composer_text(), "");
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+    model.update(UiMsg::Interrupt);
+    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    assert!(!model.quit);
+}
+
+#[test]
+fn theme_change_keeps_the_mode_line_text() {
+    let mut model = idle_model();
+
+    model.apply_theme("catppuccin");
+
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
 }

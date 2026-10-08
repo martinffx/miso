@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -37,6 +37,8 @@ use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
     rank_file_references,
 };
+use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot, mode_line, status_bar_line};
+use crate::ui::realm::git_probe;
 use crate::ui::realm::projection::{
     CommitBoundary, committed_prefix_line_count, plan_line_commit,
     render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
@@ -94,6 +96,16 @@ struct LayoutAreas {
     composer: ratatui::layout::Rect,
     status: ratatui::layout::Rect,
     mode_line: ratatui::layout::Rect,
+}
+
+/// Reads a Git Snapshot for a directory under a timeout. Injected so tests never run git.
+type GitProbeFn = Arc<dyn Fn(&Path, Duration) -> Option<GitSnapshot> + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GitProbeState {
+    Idle,
+    Running,
+    RunningQueued,
 }
 
 #[derive(Default)]
@@ -240,7 +252,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     cursor_tick: usize,
     cursor_visible: bool,
     composer_line_count: usize,
-    last_interrupt: Option<Instant>,
+    git: Option<GitSnapshot>,
+    git_probe: Option<GitProbeFn>,
+    git_probe_state: GitProbeState,
+    exit: ExitConfirmation,
     quit: bool,
     redraw: bool,
     theme: UiTheme,
@@ -392,7 +407,10 @@ impl<T: MisoTerminal> Model<T> {
             cursor_tick: 0,
             cursor_visible: true,
             composer_line_count: 1,
-            last_interrupt: None,
+            git: None,
+            git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
+            git_probe_state: GitProbeState::Idle,
+            exit: ExitConfirmation::Disarmed,
             quit: false,
             redraw: true,
             theme: opts.theme,
@@ -445,7 +463,10 @@ impl<T: MisoTerminal> Model<T> {
             cursor_tick: 0,
             cursor_visible: true,
             composer_line_count: 1,
-            last_interrupt: None,
+            git: None,
+            git_probe: None,
+            git_probe_state: GitProbeState::Idle,
+            exit: ExitConfirmation::Disarmed,
             quit: false,
             redraw: true,
             theme: opts.theme,
@@ -523,6 +544,74 @@ impl<T: MisoTerminal> Model<T> {
         PollStrategy::Once(Duration::from_millis(16))
     }
 
+    fn set_turn(&mut self, turn: TurnSummary) {
+        let settled = matches!(
+            turn,
+            TurnSummary::Idle | TurnSummary::Interrupted | TurnSummary::Error(_)
+        );
+        let changed = self.turn != turn;
+        self.turn = turn;
+        if settled && changed {
+            self.request_git_probe();
+        }
+    }
+
+    #[cfg(test)]
+    fn with_git_probe(mut self, probe: GitProbeFn) -> Self {
+        self.git_probe = Some(probe);
+        self
+    }
+
+    /// Ask for a fresh Git Snapshot. At most one probe runs; requests made while
+    /// it runs collapse into a single rerun.
+    fn request_git_probe(&mut self) {
+        let Some(probe) = self.git_probe.clone() else {
+            return;
+        };
+        self.git_probe_state = match self.git_probe_state {
+            GitProbeState::Idle => {
+                self.spawn_git_probe(probe);
+                GitProbeState::Running
+            }
+            GitProbeState::Running | GitProbeState::RunningQueued => GitProbeState::RunningQueued,
+        };
+    }
+
+    fn spawn_git_probe(&self, probe: GitProbeFn) {
+        let root = PathBuf::from(&self.selection_metadata.current_working_directory);
+        let timeout = Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms);
+        let tx = self.background_tx.clone();
+        std::thread::spawn(move || {
+            // A panicking probe must still report back, or the state would stay Running.
+            let snapshot =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| probe(&root, timeout)))
+                    .unwrap_or(None);
+            let _ = tx.send(UiMsg::GitSnapshot(snapshot));
+        });
+    }
+
+    fn git_probe_finished(&mut self, snapshot: Option<GitSnapshot>) {
+        // A failed or timed-out probe keeps the last snapshot on screen.
+        if let Some(snapshot) = snapshot {
+            self.git = Some(snapshot);
+            self.refresh_status();
+            self.redraw = true;
+        }
+        self.git_probe_state = match (self.git_probe_state, self.git_probe.clone()) {
+            (GitProbeState::RunningQueued, Some(probe)) => {
+                self.spawn_git_probe(probe);
+                GitProbeState::Running
+            }
+            _ => GitProbeState::Idle,
+        };
+    }
+
+    fn disarm_exit(&mut self) {
+        if self.exit.disarm() {
+            self.refresh_mode_line();
+        }
+    }
+
     fn activity_text(&self) -> String {
         if self.agent_disconnected {
             return self.exception_text();
@@ -576,10 +665,25 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn refresh_status(&mut self) {
+        let line = status_bar_line(self.current_model_name(), self.git.as_ref(), &self.theme);
         let _ = self.app.attr(
             &Id::Status,
             Attribute::Content,
-            AttrValue::String(String::new()),
+            AttrValue::Text(Text::from(line)),
+        );
+    }
+
+    fn refresh_mode_line(&mut self) {
+        let line = mode_line(
+            &self.selection_metadata.current_mode,
+            &self.exit,
+            Instant::now(),
+            &self.theme,
+        );
+        let _ = self.app.attr(
+            &Id::ModeLine,
+            Attribute::Content,
+            AttrValue::Text(Text::from(line)),
         );
     }
 
@@ -624,7 +728,9 @@ impl<T: MisoTerminal> Model<T> {
     fn send_agent_command_or_error(&mut self, command: Command) -> bool {
         let sent = self.send_agent_command(command);
         if !sent && self.command_sink.is_some() {
-            self.turn = TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
+            self.set_turn(TurnSummary::Error(
+                AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string(),
+            ));
             self.refresh_activity();
             self.refresh_status();
             self.redraw = true;
@@ -657,7 +763,9 @@ impl<T: MisoTerminal> Model<T> {
                 self.quit = true;
             } else {
                 if !matches!(self.turn, TurnSummary::Error(_)) {
-                    self.turn = TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into());
+                    self.set_turn(TurnSummary::Error(
+                        AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
+                    ));
                 }
                 self.refresh_activity();
                 self.refresh_status();
@@ -959,6 +1067,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::ApprovalDecide(index, approved) => self.decide_approval(index, approved),
             UiMsg::ApprovalConfirm => self.confirm_approvals(),
             UiMsg::Tick => self.tick(),
+            UiMsg::GitSnapshot(snapshot) => self.git_probe_finished(snapshot),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
             UiMsg::PickerAppend(ch) => self.picker_append(ch),
@@ -1003,7 +1112,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.apply_owned_event(root_session_id, session_id, *event);
             }
             UiMsg::Agent(AgentEvent::SessionSnapshot(session)) => {
-                self.turn = Self::turn_from_session(&session);
+                self.set_turn(Self::turn_from_session(&session));
                 self.apply_session_snapshot(session);
                 self.refresh_activity();
                 self.refresh_status();
@@ -1061,6 +1170,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::Agent(AgentEvent::ModeChanged(mode_id)) => {
                 self.selection_metadata.current_mode = mode_id;
+                self.refresh_mode_line();
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::SubmissionAccepted { submission_id }) => {
@@ -1085,7 +1195,7 @@ impl<T: MisoTerminal> Model<T> {
                 self.buffered_restorations.push((session_id, turns));
                 self.flush_restorations();
                 if !failures.is_empty() {
-                    self.turn = TurnSummary::Error(
+                    self.set_turn(TurnSummary::Error(
                         failures
                             .iter()
                             .map(|failure| {
@@ -1117,13 +1227,13 @@ impl<T: MisoTerminal> Model<T> {
                             })
                             .collect::<Vec<_>>()
                             .join("; "),
-                    );
+                    ));
                     self.refresh_status();
                 }
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Error(err)) => {
-                self.turn = TurnSummary::Error(err.to_string());
+                self.set_turn(TurnSummary::Error(err.to_string()));
                 self.refresh_activity();
                 self.refresh_status();
                 self.redraw = true;
@@ -1187,7 +1297,7 @@ impl<T: MisoTerminal> Model<T> {
                     Box::new(QuestionPanel::new(id, request, self.theme.clone())),
                     Vec::new(),
                 ) {
-                    self.turn = TurnSummary::Error(error.to_string());
+                    self.set_turn(TurnSummary::Error(error.to_string()));
                     self.refresh_status();
                     return;
                 }
@@ -1225,7 +1335,9 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
             if declined {
-                self.turn = TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into());
+                self.set_turn(TurnSummary::Error(
+                    AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
+                ));
                 self.clear_question();
                 self.refresh_status();
             }
@@ -1312,7 +1424,9 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
         if !crate::input_limits::input_fits(&text) {
-            self.turn = TurnSummary::Error(crate::input_limits::INPUT_LIMIT_ERROR.into());
+            self.set_turn(TurnSummary::Error(
+                crate::input_limits::INPUT_LIMIT_ERROR.into(),
+            ));
             self.refresh_status();
             self.redraw = true;
             return;
@@ -1337,14 +1451,14 @@ impl<T: MisoTerminal> Model<T> {
         ) {
             Ok(request) => request,
             Err(error) => {
-                self.turn = TurnSummary::Error(error);
+                self.set_turn(TurnSummary::Error(error));
                 self.refresh_activity();
                 self.refresh_status();
                 self.redraw = true;
                 return;
             }
         };
-        self.last_interrupt = None;
+        self.disarm_exit();
         let submission_id = uuid::Uuid::new_v4();
         if self.command_sink.is_some()
             && !self.send_agent_command_or_error(Command::Enqueue {
@@ -1360,7 +1474,7 @@ impl<T: MisoTerminal> Model<T> {
         self.close_picker();
         self.pending_submission = Some(submission_id);
         self.set_composer_locked(true);
-        self.turn = TurnSummary::Streaming;
+        self.set_turn(TurnSummary::Streaming);
         self.refresh_activity();
         self.refresh_status();
         self.redraw = true;
@@ -1983,6 +2097,7 @@ impl<T: MisoTerminal> Model<T> {
                 let model = item.value;
                 if self.send_agent_command_or_error(Command::SetModel(model.clone())) {
                     self.pending_model = Some(model);
+                    self.refresh_status();
                     self.close_picker();
                 }
             }
@@ -2107,6 +2222,8 @@ impl<T: MisoTerminal> Model<T> {
             AttrValue::Style(self.theme.primary_bold),
         );
         self.refresh_cursor_style();
+        self.refresh_status();
+        self.refresh_mode_line();
     }
 
     fn apply_theme(&mut self, theme_name: &str) {
@@ -2145,6 +2262,9 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.refresh_activity();
         self.refresh_status();
+        if self.exit.expire(Instant::now()) {
+            self.refresh_mode_line();
+        }
         self.redraw = true;
     }
 
@@ -2163,7 +2283,7 @@ impl<T: MisoTerminal> Model<T> {
             Attribute::Custom(crate::ui::realm::components::composer::COMPOSER_ARGUMENT_HINT_ATTR),
             AttrValue::String(hint),
         );
-        self.last_interrupt = None;
+        self.disarm_exit();
         self.composer_line_count = line_count.max(1);
         self.replan_latest_session();
         self.redraw = true;
@@ -2207,21 +2327,18 @@ impl<T: MisoTerminal> Model<T> {
                 self.redraw = true;
                 return;
             }
-            self.turn = TurnSummary::Interrupted;
-            self.last_interrupt = None;
+            self.set_turn(TurnSummary::Interrupted);
+            self.disarm_exit();
         } else if !self.composer_text().is_empty() {
             self.clear_composer();
-            self.last_interrupt = None;
+            self.disarm_exit();
         } else {
             let now = Instant::now();
-            let should_quit = self
-                .last_interrupt
-                .map(|last| now.duration_since(last) < Duration::from_millis(500))
-                .unwrap_or(false);
-            if should_quit {
+            if self.exit.is_armed(now) {
                 self.quit = true;
             } else {
-                self.last_interrupt = Some(now);
+                self.exit.arm(now);
+                self.refresh_mode_line();
             }
         }
         self.refresh_activity();
@@ -2261,6 +2378,7 @@ impl<T: MisoTerminal> Model<T> {
 
     fn run_loop(&mut self) -> io::Result<()> {
         self.insert_startup_banner_once();
+        self.request_git_probe();
         self.view()?;
 
         while !self.quit {

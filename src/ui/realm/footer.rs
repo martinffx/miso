@@ -64,8 +64,9 @@ impl ExitConfirmation {
         };
     }
 
-    pub fn disarm(&mut self) {
-        *self = Self::Disarmed;
+    /// Close the window. Returns true if it was open.
+    pub fn disarm(&mut self) -> bool {
+        std::mem::replace(self, Self::Disarmed) != Self::Disarmed
     }
 
     pub fn is_armed(&self, now: Instant) -> bool {

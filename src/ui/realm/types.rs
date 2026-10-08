@@ -1,5 +1,6 @@
 use crate::agent::protocol::{AgentEvent, Command};
 use crate::ui::realm::file_reference::FileReference;
+use crate::ui::realm::footer::GitSnapshot;
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::SafeText;
 use tokio::sync::mpsc;
@@ -56,6 +57,7 @@ pub enum UiMsg {
     Interrupt,
     Agent(AgentEvent),
     Tick,
+    GitSnapshot(Option<GitSnapshot>),
     Redraw,
     #[cfg(test)]
     Quit,
