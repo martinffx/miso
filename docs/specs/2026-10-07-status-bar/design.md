@@ -234,7 +234,7 @@ is unchanged.
   `UiMsg::GitSnapshot(Option<GitSnapshot>)` on `background_tx`. A request while
   running marks the state "queued" and runs once more afterwards.
 - `refresh_status()` renders `status_bar_line(current_model_name(), …)`. A new
-  `refresh_mode_line()` runs on `ModeChanged`, `cycle_mode`, arming, expiry
+  `refresh_mode_line()` runs on `ModeChanged`, arming, disarming, expiry
   (`Tick`), and theme changes. Model switches call `refresh_status()`.
 - `interrupt()`'s idle branch uses `ExitConfirmation`. Submit and composer
   change disarm it, where `last_interrupt` was cleared.

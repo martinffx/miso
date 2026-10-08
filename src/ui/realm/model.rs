@@ -551,6 +551,9 @@ impl<T: MisoTerminal> Model<T> {
         );
         let changed = self.turn != turn;
         self.turn = turn;
+        // The Activity Row carries turn state (including interrupted and error), so
+        // it must follow every turn change instead of waiting for the next Tick.
+        self.refresh_activity();
         if settled && changed {
             self.request_git_probe();
         }

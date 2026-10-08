@@ -19,6 +19,11 @@ pub(super) fn run_git_with_timeout(
     let mut child = Command::new("git")
         .args(args)
         .current_dir(root)
+        // git's output is parsed, so pin its language; and never take the index lock
+        // from a background poll, which could fail a git command the user runs.
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -149,6 +154,22 @@ mod tests {
         git(dir.path(), &["checkout", "-q", "--detach"]);
         let snapshot = probe(dir.path(), TIMEOUT).expect("probe");
         assert_eq!(snapshot.branch, None);
+    }
+
+    #[test]
+    fn git_runs_with_a_pinned_locale_and_optional_locks_off() {
+        let dir = TempDir::new().unwrap();
+        let output = run_git_with_timeout(
+            dir.path(),
+            &[
+                "-c",
+                "alias.env=!echo $LC_ALL $LANGUAGE $GIT_OPTIONAL_LOCKS",
+                "env",
+            ],
+            TIMEOUT,
+        )
+        .expect("git runs");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "C C 0");
     }
 
     #[test]

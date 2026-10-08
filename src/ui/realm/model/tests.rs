@@ -6980,10 +6980,6 @@ fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
 
 // --- Status Bar, git refresh, Mode Line and Exit Confirmation -------------------------------
 
-fn status_bar_text<T: MisoTerminal>(model: &Model<T>) -> String {
-    status_text(model)
-}
-
 fn mode_line_text<T: MisoTerminal>(model: &Model<T>) -> String {
     model
         .app
@@ -7032,7 +7028,7 @@ fn idle_model() -> Model<RealmTerminal> {
 fn status_bar_starts_with_the_model_only() {
     let model = idle_model();
 
-    assert_eq!(status_bar_text(&model), "openai/gpt-5.5");
+    assert_eq!(status_text(&model), "openai/gpt-5.5");
 }
 
 #[test]
@@ -7044,7 +7040,7 @@ fn git_snapshot_message_shows_branch_and_diff_in_the_status_bar() {
         Some((3, 1)),
     ))));
 
-    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main  (+3,-1)");
+    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main  (+3,-1)");
     assert!(model.redraw);
 }
 
@@ -7058,7 +7054,7 @@ fn a_later_failed_probe_keeps_the_previous_snapshot() {
 
     model.update(UiMsg::GitSnapshot(None));
 
-    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main  (+3,-1)");
+    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main  (+3,-1)");
 }
 
 #[test]
@@ -7071,7 +7067,7 @@ fn a_newer_snapshot_replaces_the_previous_one() {
 
     model.update(UiMsg::GitSnapshot(Some(git_snapshot(None, None))));
 
-    assert_eq!(status_bar_text(&model), "openai/gpt-5.5");
+    assert_eq!(status_text(&model), "openai/gpt-5.5");
 }
 
 #[test]
@@ -7082,17 +7078,17 @@ fn model_switch_updates_the_status_bar() {
     opts.selection_metadata.current_model = "custom/model".to_string();
     let mut model = Model::<RealmTerminal>::new_test(opts).unwrap();
     model.update(UiMsg::GitSnapshot(Some(git_snapshot(Some("main"), None))));
-    assert_eq!(status_bar_text(&model), "custom/model  ⎇ main");
+    assert_eq!(status_text(&model), "custom/model  ⎇ main");
 
     model.update(UiMsg::OpenPicker(PickerKind::Models));
     model.update(UiMsg::PickerMovePrevious);
     model.update(UiMsg::PickerSelect);
 
-    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main");
+    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main");
 }
 
 #[test]
-fn theme_change_keeps_the_status_bar_text() {
+fn theme_change_keeps_the_status_text() {
     let mut model = idle_model();
     model.update(UiMsg::GitSnapshot(Some(git_snapshot(
         Some("main"),
@@ -7101,7 +7097,7 @@ fn theme_change_keeps_the_status_bar_text() {
 
     model.apply_theme("catppuccin");
 
-    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main  (+0,-0)");
+    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main  (+0,-0)");
 }
 
 #[test]
@@ -7118,10 +7114,7 @@ fn turn_ending_requests_a_probe_and_shows_its_snapshot() {
     deliver_background_message(&mut model);
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(
-        status_bar_text(&model),
-        "openai/gpt-5.5  ⎇ feature  (+2,-0)"
-    );
+    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ feature  (+2,-0)");
 }
 
 #[test]
@@ -7153,7 +7146,7 @@ fn startup_runs_one_probe() {
     deliver_background_message(&mut model);
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(status_bar_text(&model), "openai/gpt-5.5  ⎇ main  (+0,-0)");
+    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main  (+0,-0)");
 }
 
 #[test]
@@ -7169,7 +7162,6 @@ fn requests_while_a_probe_runs_queue_exactly_one_rerun() {
     model.request_git_probe();
     deliver_background_message(&mut model);
     deliver_background_message(&mut model);
-    std::thread::sleep(Duration::from_millis(50));
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert!(model.background_rx.try_recv().is_err());
@@ -7330,4 +7322,19 @@ fn theme_change_keeps_the_mode_line_text() {
     model.apply_theme("catppuccin");
 
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+}
+
+#[test]
+fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
+    let mut model = idle_model();
+
+    model.update(UiMsg::SubmitComposer(
+        "x".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1),
+    ));
+
+    assert_eq!(
+        activity_text(&model),
+        format!("error: {}", crate::input_limits::INPUT_LIMIT_ERROR)
+    );
+    assert!(model.activity_visible());
 }
