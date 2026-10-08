@@ -1,3 +1,4 @@
+use crate::agent::shell_permissions::ShellRules;
 use crate::agent::types::Effort;
 use crate::prompt::{CODE_MODE_ID, PromptMode, PromptModeRegistry, label_from_prompt_body};
 use serde::Deserialize;
@@ -154,6 +155,15 @@ pub struct ToolsConfig {
     pub limits: ToolLimits,
 }
 
+/// User-configured Permission Rules. Rules are parsed into valid types while the file loads, so a
+/// malformed or oversized rule is a `ConfigError::ParseError` pointing at its line.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PermissionsConfig {
+    /// Shell globs that may skip the approval prompt, e.g. `"cargo test *"`.
+    pub shell: ShellRules,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AgentsConfig {
@@ -193,6 +203,8 @@ pub struct Config {
     pub tools: ToolsConfig,
     #[serde(default)]
     pub agents: AgentsConfig,
+    #[serde(default)]
+    pub permissions: PermissionsConfig,
 }
 
 impl Default for Config {
@@ -207,6 +219,7 @@ impl Default for Config {
             file_reference_git_timeout_ms: default_file_reference_git_timeout_ms(),
             tools: ToolsConfig::default(),
             agents: AgentsConfig::default(),
+            permissions: PermissionsConfig::default(),
         }
     }
 }

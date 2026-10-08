@@ -5,6 +5,8 @@ use std::time::SystemTime;
 use thiserror::Error;
 use uuid::Uuid;
 
+use super::shell_permissions::{PermissionRule, ShellRules};
+
 mod assistant_turn;
 mod delegation;
 mod tool_item;
@@ -38,6 +40,21 @@ pub type TurnId = Uuid;
 /// Unique identifier for a durable assistant item.
 pub type ItemId = Uuid;
 
+/// Permission state a Session carries. Only a root Session may hold rules: a Delegated Session
+/// reads its Delegating Session's rules live instead, so a child file with rules is refused at
+/// load.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SessionPermissions {
+    #[serde(default)]
+    shell: ShellRules,
+}
+
+impl SessionPermissions {
+    fn is_empty(&self) -> bool {
+        self.shell.is_empty()
+    }
+}
+
 /// The input struct for a stored `Session`: mirrors its persisted shape
 /// exactly (same field names, order and defaults; `settings`/`accumulation`
 /// are runtime-only and never on disk). `Session` itself is not
@@ -50,6 +67,8 @@ pub(crate) struct RawSession {
     id: Uuid,
     #[serde(default)]
     todos: Vec<super::todo::TodoItem>,
+    #[serde(default)]
+    permissions: SessionPermissions,
     turns: Vec<Turn>,
     #[serde(default)]
     pending_restorations: Vec<RestoredUserTurn>,
@@ -63,6 +82,7 @@ impl TryFrom<RawSession> for Session {
             kind,
             id,
             todos,
+            permissions,
             turns,
             pending_restorations,
         } = raw;
@@ -70,6 +90,7 @@ impl TryFrom<RawSession> for Session {
             kind,
             id,
             todos,
+            permissions,
             turns,
             pending_restorations,
             settings: CallSettings::default(),
@@ -85,6 +106,8 @@ pub struct Session {
     kind: SessionKind,
     id: Uuid,
     todos: Vec<super::todo::TodoItem>,
+    #[serde(skip_serializing_if = "SessionPermissions::is_empty")]
+    permissions: SessionPermissions,
     turns: Vec<Turn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pending_restorations: Vec<RestoredUserTurn>,
@@ -202,6 +225,7 @@ impl Default for Session {
             id: Uuid::new_v4(),
             turns: Vec::new(),
             todos: Vec::new(),
+            permissions: SessionPermissions::default(),
             settings: CallSettings::default(),
             accumulation: Accumulation::Closed,
             pending_restorations: Vec::new(),
@@ -480,6 +504,72 @@ impl Session {
         super::todo::validate_todos(&todos).map_err(SessionValidationError::InvalidTodos)?;
         self.todos = todos;
         Ok(())
+    }
+
+    /// The shell Permission Rules stored on this Session. Always empty for a Delegated Session.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the agent loop in miso-q7g.14")
+    )]
+    pub(crate) fn shell_rules(&self) -> &ShellRules {
+        &self.permissions.shell
+    }
+
+    /// Replaces the stored shell rules wholesale. Refused on a Delegated Session.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called from the agent loop in miso-q7g.15")
+    )]
+    pub(crate) fn replace_shell_rules(
+        &mut self,
+        rules: ShellRules,
+    ) -> Result<(), SessionValidationError> {
+        self.ensure_root_for_shell_rules()?;
+        self.permissions.shell = rules;
+        Ok(())
+    }
+
+    /// Adds shell rules, skipping ones already present. Refused on a Delegated Session, and when
+    /// the result would exceed the bound; the stored rules are then untouched.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called from the agent loop in miso-q7g.15")
+    )]
+    pub(crate) fn add_shell_rules(
+        &mut self,
+        rules: &[PermissionRule],
+    ) -> Result<(), SessionValidationError> {
+        self.ensure_root_for_shell_rules()?;
+        self.permissions.shell = self
+            .permissions
+            .shell
+            .with_added(rules)
+            .map_err(|error| SessionValidationError::InvalidShellRules(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Removes exactly `rule`, returning whether it was stored. Refused on a Delegated Session.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called from the agent loop in miso-q7g.15")
+    )]
+    pub(crate) fn remove_shell_rule(
+        &mut self,
+        rule: &PermissionRule,
+    ) -> Result<bool, SessionValidationError> {
+        self.ensure_root_for_shell_rules()?;
+        let Some(remaining) = self.permissions.shell.without(rule) else {
+            return Ok(false);
+        };
+        self.permissions.shell = remaining;
+        Ok(true)
+    }
+
+    fn ensure_root_for_shell_rules(&self) -> Result<(), SessionValidationError> {
+        match self.kind {
+            SessionKind::Root => Ok(()),
+            SessionKind::Delegated(_) => Err(SessionValidationError::DelegatedSessionHasShellRules),
+        }
     }
 
     pub fn pending_restorations(&self) -> &[RestoredUserTurn] {
@@ -1448,6 +1538,9 @@ impl Session {
     /// The cross-turn rules a `Session` must satisfy. Private: the only
     /// caller is `TryFrom<RawSession>` (and `debug_assert_valid`).
     fn validate(&self) -> Result<(), SessionValidationError> {
+        if !self.permissions.is_empty() {
+            self.ensure_root_for_shell_rules()?;
+        }
         super::todo::validate_todos(&self.todos).map_err(SessionValidationError::InvalidTodos)?;
         let mut pending_user_turns = 0;
         let mut active_assistant_turns = 0;
@@ -1605,6 +1698,10 @@ pub enum SessionValidationError {
     InvalidToolLifecycle,
     #[error("user-owned tool items must be completed read or skill results with a call ID")]
     InvalidUserToolItem,
+    #[error("a delegated session cannot carry shell permission rules")]
+    DelegatedSessionHasShellRules,
+    #[error("invalid shell permission rules: {0}")]
+    InvalidShellRules(String),
 }
 
 #[cfg(test)]

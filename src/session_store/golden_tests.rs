@@ -21,6 +21,8 @@ use crate::agent::types::{
 const MINIMAL_ROOT_SESSION: &str = include_str!("fixtures/minimal_root_session.json");
 const ROOT_SESSION_WITH_TURNS: &str = include_str!("fixtures/root_session_with_turns.json");
 const DELEGATED_CHILD_SESSION: &str = include_str!("fixtures/delegated_child_session.json");
+const ROOT_SESSION_WITH_SHELL_RULES: &str =
+    include_str!("fixtures/root_session_with_shell_rules.json");
 
 /// Loads a fixture, deserializes it into `SessionRecord`, and asserts that
 /// re-serializing produces the exact same JSON structure (proving a lossless
@@ -252,4 +254,35 @@ fn delegated_child_session_round_trips() {
     ));
 
     assert_eq!(record.session.turns().len(), 2);
+}
+
+/// Adding `permissions` to `Session` is additive: a record that never had rules omits the field
+/// entirely, so every fixture written before it round-trips unchanged and loads with no rules.
+#[test]
+fn existing_golden_fixtures_still_round_trip() {
+    for fixture in [
+        MINIMAL_ROOT_SESSION,
+        ROOT_SESSION_WITH_TURNS,
+        DELEGATED_CHILD_SESSION,
+    ] {
+        let record = assert_round_trips(fixture);
+        assert!(record.session.shell_rules().is_empty());
+        let json = serde_json::to_value(&record).expect("serializes");
+        assert!(json["session"].get("permissions").is_none());
+        assert_eq!(json["format"], "miso-session-v2");
+    }
+}
+
+#[test]
+fn root_session_with_shell_rules_round_trips() {
+    let record = assert_round_trips(ROOT_SESSION_WITH_SHELL_RULES);
+
+    assert!(matches!(record.session.kind(), SessionKind::Root));
+    let rules: Vec<String> = record
+        .session
+        .shell_rules()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(rules, ["cargo test *", "npm run *", "make"]);
 }

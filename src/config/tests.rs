@@ -359,6 +359,7 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
         file_reference_git_timeout_ms: DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
         tools: ToolsConfig::default(),
         agents: AgentsConfig::default(),
+        permissions: PermissionsConfig::default(),
     };
 
     config
@@ -618,4 +619,68 @@ fn removed_projection_tool_input_chars_key_still_loads() {
         toml::from_str("[tools.limits]\nprojection_tool_input_chars = 8000").unwrap();
     config.validate().unwrap();
     assert_eq!(config.tools.limits, ToolLimits::default());
+}
+
+#[test]
+fn permissions_shell_parses_from_toml() {
+    let config: Config =
+        toml::from_str("[permissions]\nshell = [\"cargo test *\", \"npm  run *\", \"make\"]")
+            .unwrap();
+    let rules: Vec<String> = config
+        .permissions
+        .shell
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(rules, ["cargo test *", "npm run *", "make"]);
+    config.validate().unwrap();
+}
+
+#[test]
+fn absent_permissions_section_defaults_empty() {
+    let config: Config = toml::from_str("model = \"openai/gpt-5.5\"").unwrap();
+    assert!(config.permissions.shell.is_empty());
+    assert_eq!(config.permissions, PermissionsConfig::default());
+    assert!(Config::default().permissions.shell.is_empty());
+
+    let empty_section: Config = toml::from_str("[permissions]").unwrap();
+    assert!(empty_section.permissions.shell.is_empty());
+}
+
+#[test]
+fn malformed_or_oversized_permissions_config_is_rejected_with_span() {
+    // Rule and bound errors are raised while deserializing, so the TOML span snippet names the
+    // offending line, as with the nonzero tool limits.
+    for bad in [
+        "shell = [\"cargo * test\"]",
+        "shell = [\"\"]",
+        "shell = [\"   \"]",
+        "shell = [\"* test\"]",
+        "shell = \"cargo test *\"",
+        "shell = [1]",
+    ] {
+        let err = toml::from_str::<Config>(&format!("[permissions]\n{bad}")).unwrap_err();
+        assert!(err.to_string().contains(bad), "{bad}: {err}");
+    }
+
+    let too_many = (0..=crate::agent::shell_permissions::MAX_SESSION_PERMISSION_RULES)
+        .map(|n| format!("\"cmd{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let err =
+        toml::from_str::<Config>(&format!("[permissions]\nshell = [{too_many}]")).unwrap_err();
+    assert!(err.to_string().contains("permission rules"), "{err}");
+
+    let oversized = "a".repeat(crate::agent::shell_permissions::MAX_PERMISSION_RULE_BYTES + 1);
+    let err =
+        toml::from_str::<Config>(&format!("[permissions]\nshell = [\"{oversized}\"]")).unwrap_err();
+    assert!(err.to_string().contains("byte limit"), "{err}");
+}
+
+#[test]
+fn default_config_scaffold_omits_permissions() {
+    let contents = default_config_toml();
+    assert!(!contents.contains("permissions"), "{contents}");
+    let config: Config = toml::from_str(contents).unwrap();
+    assert!(config.permissions.shell.is_empty());
 }

@@ -243,6 +243,7 @@ fn session_serde_omits_runtime_settings() {
     let session = Session {
         kind: SessionKind::Root,
         todos: Vec::new(),
+        permissions: SessionPermissions::default(),
         id: Uuid::new_v4(),
         turns: vec![
             Turn::User(UserTurn {
@@ -1807,4 +1808,162 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
         );
     }
     session.assert_round_trips_for_test();
+}
+
+fn shell_rule(text: &str) -> PermissionRule {
+    PermissionRule::try_from(text.to_owned()).expect("valid rule")
+}
+
+fn shell_rules(texts: &[&str]) -> ShellRules {
+    ShellRules::try_from(
+        texts
+            .iter()
+            .map(|text| shell_rule(text))
+            .collect::<Vec<_>>(),
+    )
+    .expect("within bounds")
+}
+
+fn rule_texts(session: &Session) -> Vec<String> {
+    session
+        .shell_rules()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn delegated_session() -> Session {
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            Uuid::new_v4(),
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect the code".into(),
+            },
+            "Inspection".into(),
+        ),
+    )
+}
+
+#[test]
+fn legacy_session_without_permissions_deserializes_empty() {
+    let json = serde_json::to_string(&Session::default()).unwrap();
+    assert!(
+        !json.contains("permissions"),
+        "an empty rule set is omitted from the record: {json}"
+    );
+    let session = Session::from_json_for_test(&json).unwrap();
+    assert!(session.shell_rules().is_empty());
+}
+
+#[test]
+fn root_session_shell_rules_serialize_and_load() {
+    let mut session = Session::default();
+    session
+        .add_shell_rules(&[shell_rule("cargo test *"), shell_rule("make")])
+        .unwrap();
+
+    let json = serde_json::to_value(&session).unwrap();
+    assert_eq!(
+        json["permissions"],
+        serde_json::json!({ "shell": ["cargo test *", "make"] })
+    );
+    let loaded = Session::from_value_for_test(json).unwrap();
+    assert_eq!(loaded, session);
+    assert_eq!(rule_texts(&loaded), ["cargo test *", "make"]);
+}
+
+#[test]
+fn root_transitions_replace_add_and_remove_rules() {
+    let mut session = Session::default();
+    session
+        .add_shell_rules(&[shell_rule("ls *"), shell_rule("ls  *")])
+        .unwrap();
+    session.add_shell_rules(&[shell_rule("make")]).unwrap();
+    assert_eq!(rule_texts(&session), ["ls *", "make"]);
+
+    // Removal is exact: `make *` is not `make`.
+    assert!(!session.remove_shell_rule(&shell_rule("make *")).unwrap());
+    assert!(session.remove_shell_rule(&shell_rule("make")).unwrap());
+    assert_eq!(rule_texts(&session), ["ls *"]);
+
+    session
+        .replace_shell_rules(shell_rules(&["npm run *"]))
+        .unwrap();
+    assert_eq!(rule_texts(&session), ["npm run *"]);
+    session.replace_shell_rules(ShellRules::default()).unwrap();
+    assert!(session.shell_rules().is_empty());
+}
+
+#[test]
+fn add_shell_rules_over_the_bound_is_refused_and_changes_nothing() {
+    use crate::agent::shell_permissions::MAX_SESSION_PERMISSION_RULES;
+
+    let mut session = Session::default();
+    let full: Vec<_> = (0..MAX_SESSION_PERMISSION_RULES)
+        .map(|n| shell_rule(&format!("cmd{n}")))
+        .collect();
+    session.add_shell_rules(&full).unwrap();
+
+    let result = session.add_shell_rules(&[shell_rule("one-too-many")]);
+    assert!(matches!(
+        result,
+        Err(SessionValidationError::InvalidShellRules(_))
+    ));
+    assert_eq!(session.shell_rules().len(), MAX_SESSION_PERMISSION_RULES);
+    // A rule that is already present still fits.
+    session.add_shell_rules(&[shell_rule("cmd0")]).unwrap();
+}
+
+#[test]
+fn delegated_session_with_shell_rules_json_is_rejected() {
+    let mut value = serde_json::to_value(delegated_session()).unwrap();
+    assert!(Session::from_value_for_test(value.clone()).is_ok());
+    value["permissions"] = serde_json::json!({ "shell": ["cargo test *"] });
+
+    let error = Session::from_value_for_test(value).unwrap_err();
+    assert!(
+        error.contains("delegated session cannot carry shell permission rules"),
+        "{error}"
+    );
+}
+
+#[test]
+fn delegated_session_transitions_refuse_shell_rules() {
+    let mut child = delegated_session();
+    assert!(matches!(
+        child.replace_shell_rules(shell_rules(&["ls *"])),
+        Err(SessionValidationError::DelegatedSessionHasShellRules)
+    ));
+    assert!(matches!(
+        child.add_shell_rules(&[shell_rule("ls *")]),
+        Err(SessionValidationError::DelegatedSessionHasShellRules)
+    ));
+    assert!(matches!(
+        child.remove_shell_rule(&shell_rule("ls *")),
+        Err(SessionValidationError::DelegatedSessionHasShellRules)
+    ));
+    assert!(child.shell_rules().is_empty());
+    child.assert_round_trips_for_test();
+}
+
+#[test]
+fn oversized_shell_rules_json_is_rejected() {
+    use crate::agent::shell_permissions::MAX_SESSION_PERMISSION_RULES;
+
+    let mut value = serde_json::to_value(Session::default()).unwrap();
+    let too_many: Vec<String> = (0..=MAX_SESSION_PERMISSION_RULES)
+        .map(|n| format!("cmd{n}"))
+        .collect();
+    value["permissions"] = serde_json::json!({ "shell": too_many });
+    assert!(Session::from_value_for_test(value).is_err());
+
+    // A malformed rule is refused at load too, not silently dropped.
+    let mut value = serde_json::to_value(Session::default()).unwrap();
+    value["permissions"] = serde_json::json!({ "shell": ["cargo * test"] });
+    assert!(Session::from_value_for_test(value).is_err());
 }
