@@ -97,7 +97,7 @@ The one-line footer under the Composer that shows metadata only: the active mode
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The bottom row of the Viewport. It shows the active Mode by id with the Shift+Tab hint, for example `plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it.
+The bottom row of the Viewport. It shows the active Mode by id with the Shift+Tab hint, for example `plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it, but a full-screen approval overlay does. In a very short terminal it gives way first so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
@@ -105,7 +105,7 @@ The branch and diff stat read by one background probe, refreshed at startup and 
 _Avoid_: Git status, live git state.
 
 **Exit Confirmation**:
-The 1.5 second window after a first Ctrl-C on an idle turn with an empty Composer, during which the Mode Line reads `Press Ctrl-C again to exit` and a second Ctrl-C quits. Editing the Composer or submitting closes it; Shift+Tab does not.
+The 1.5 second window after a first Ctrl-C on an idle turn with an empty Composer, during which the Mode Line reads `Press Ctrl-C again to exit` and a second Ctrl-C quits. Only Ctrl-C opens or confirms it, never Esc, and it does not open while an approval overlay hides the Mode Line. Editing the Composer or submitting closes it; Shift+Tab does not.
 _Avoid_: Double-press timer.
 
 **Stream Section**:

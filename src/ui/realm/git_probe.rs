@@ -1,11 +1,18 @@
-//! Effectful edge for the Status Bar: read the branch and diff stat with `git`,
-//! always under a deadline (see `git_command`). Never call this from the UI thread.
+//! Effectful edge for the Status Bar: read the branch and diff stat with `git`, always under
+//! a deadline (see `git_command`), schedule those probes, and run them off the UI thread.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::ui::realm::footer::{GitSnapshot, parse_shortstat};
 use crate::ui::realm::git_command::run_git_with_timeout;
+use crate::ui::realm::types::UiMsg;
+
+/// Reads a Git Snapshot for a directory under a timeout. Injected so tests never run git.
+pub(super) type GitProbeFn = Arc<dyn Fn(&Path, Duration) -> Option<GitSnapshot> + Send + Sync>;
 
 /// Keeps at most one probe running, with at most one rerun queued behind it.
 ///
@@ -20,6 +27,7 @@ pub(super) enum ProbeSchedule {
 
 impl ProbeSchedule {
     /// A probe was requested. True means start one now.
+    #[must_use = "true means start a probe now"]
     pub(super) fn request(&mut self) -> bool {
         match self {
             Self::Idle => {
@@ -34,6 +42,7 @@ impl ProbeSchedule {
     }
 
     /// The running probe finished. True means start the one queued rerun now.
+    #[must_use = "true means start the queued rerun now"]
     pub(super) fn finished(&mut self) -> bool {
         match self {
             Self::RunningQueued => {
@@ -46,6 +55,24 @@ impl ProbeSchedule {
             }
         }
     }
+}
+
+/// Run `probe` on a background thread and post its outcome as `UiMsg::GitProbeFinished`.
+///
+/// A panicking probe is reported as a failed one: without a report the caller's
+/// `ProbeSchedule` would stay `Running` and probing would stop for good.
+pub(super) fn spawn(
+    probe: GitProbeFn,
+    root: PathBuf,
+    timeout: Duration,
+    tx: UnboundedSender<UiMsg>,
+) {
+    std::thread::spawn(move || {
+        let snapshot =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| probe(&root, timeout)))
+                .unwrap_or(None);
+        let _ = tx.send(UiMsg::GitProbeFinished(snapshot));
+    });
 }
 
 /// Read one Git Snapshot.
@@ -77,7 +104,6 @@ pub(super) fn probe(root: &Path, timeout: Duration) -> Option<GitSnapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::realm::footer::DiffStat;
     use std::process::{Command, Stdio};
     use tempfile::TempDir;
 
@@ -110,35 +136,33 @@ mod tests {
         dir
     }
 
-    fn branch(name: &str, diff: Option<(u32, u32)>) -> GitSnapshot {
-        GitSnapshot::Branch {
-            name: name.to_string(),
-            diff: diff.map(|(insertions, deletions)| DiffStat {
-                insertions,
-                deletions,
-            }),
-        }
-    }
-
     #[test]
     fn clean_tree_then_an_edit() {
         let dir = committed_repo();
 
         assert_eq!(
             probe(dir.path(), TIMEOUT),
-            Some(branch("main", Some((0, 0))))
+            Some(GitSnapshot::branch("main", Some((0, 0))))
         );
 
         std::fs::write(dir.path().join("a.txt"), "one\nthree\nfour\n").unwrap();
         assert_eq!(
             probe(dir.path(), TIMEOUT),
-            Some(branch("main", Some((2, 1))))
+            Some(GitSnapshot::branch("main", Some((2, 1))))
         );
     }
 
     #[test]
     fn non_repo_has_no_branch() {
         let dir = TempDir::new().unwrap();
+        // git walks up, so this only holds when the temp dir is not inside a checkout.
+        let inside_work_tree =
+            run_git_with_timeout(dir.path(), &["rev-parse", "--is-inside-work-tree"], TIMEOUT)
+                .is_some_and(|output| output.status.success());
+        if inside_work_tree {
+            eprintln!("skipped: TMPDIR is inside a git work tree");
+            return;
+        }
         assert_eq!(probe(dir.path(), TIMEOUT), Some(GitSnapshot::NoBranch));
     }
 
@@ -146,7 +170,10 @@ mod tests {
     fn unborn_repo_has_the_branch_and_no_diff() {
         let dir = TempDir::new().unwrap();
         git(dir.path(), &["init", "-q"]);
-        assert_eq!(probe(dir.path(), TIMEOUT), Some(branch("main", None)));
+        assert_eq!(
+            probe(dir.path(), TIMEOUT),
+            Some(GitSnapshot::branch("main", None))
+        );
     }
 
     #[test]
@@ -181,7 +208,7 @@ mod tests {
     #[test]
     fn finishing_with_nothing_queued_goes_idle() {
         let mut schedule = ProbeSchedule::default();
-        schedule.request();
+        let _ = schedule.request();
 
         assert!(!schedule.finished());
         assert_eq!(schedule, ProbeSchedule::Idle);
@@ -193,5 +220,53 @@ mod tests {
         let mut schedule = ProbeSchedule::default();
         assert!(!schedule.finished());
         assert_eq!(schedule, ProbeSchedule::Idle);
+    }
+
+    #[test]
+    fn spawn_posts_the_probe_result_as_a_finished_message() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let probe: GitProbeFn = Arc::new(|_, _| Some(GitSnapshot::NoBranch));
+
+        spawn(probe, PathBuf::from("."), TIMEOUT, tx);
+
+        assert_eq!(
+            rx.blocking_recv(),
+            Some(UiMsg::GitProbeFinished(Some(GitSnapshot::NoBranch)))
+        );
+    }
+
+    #[test]
+    fn spawn_hands_the_probe_its_root_and_timeout() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let probe_seen = seen.clone();
+        let probe: GitProbeFn = Arc::new(move |root, timeout| {
+            *probe_seen.lock().unwrap() = Some((root.to_path_buf(), timeout));
+            None
+        });
+
+        spawn(
+            probe,
+            PathBuf::from("/work/tree"),
+            Duration::from_millis(250),
+            tx,
+        );
+        rx.blocking_recv().expect("finished message");
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some((PathBuf::from("/work/tree"), Duration::from_millis(250)))
+        );
+    }
+
+    #[test]
+    fn a_panicking_probe_still_reports_back_as_failed() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let probe: GitProbeFn = Arc::new(|_, _| panic!("probe bug"));
+
+        spawn(probe, PathBuf::from("."), TIMEOUT, tx);
+
+        // Without a report the schedule would stay Running and probing would stop for good.
+        assert_eq!(rx.blocking_recv(), Some(UiMsg::GitProbeFinished(None)));
     }
 }

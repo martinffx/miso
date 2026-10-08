@@ -61,7 +61,9 @@ As a user, I want branch and diff to update after the assistant works, without
 the UI freezing.
 
 - Given startup, then one probe runs in the background.
-- Given a turn ending as Idle, Interrupted or Error, then one probe runs.
+- Given active work (a streaming turn or a pending tool response) ending as
+  Idle, Interrupted or Error, then one probe runs. A turn that never started any
+  work, such as a local validation error, does not probe.
 - Given a probe already running, when another is requested, then at most one
   more runs after it finishes.
 - Given a probe that times out or fails, then the last Git Snapshot stays on
@@ -88,6 +90,9 @@ second press will quit.
 - Given an idle turn and an empty Composer, when Ctrl-C is pressed, then the
   Mode Line is replaced by `Press Ctrl-C again to exit` for 1.5s.
 - Given the exit window is open, when Ctrl-C is pressed again, then Miso quits.
+- Given an approval overlay is showing, which hides the Mode Line, then Ctrl-C
+  does not open the window or quit; an exit prompt nobody can see would let a
+  second press quit silently.
 - Given the window expires, then the Mode Line returns on the next Tick.
 - Given the Composer is edited or a message is submitted while the window is
   open, then the window closes. Other keys, including Shift+Tab, do not close
@@ -177,7 +182,7 @@ As a user, I want pickers to behave as they do today.
 | Model name | `current_model_name()` | reuse | Status Bar (US-1) |
 | Git with deadline | `git_changed_paths` loop | modify | Extract `run_git_with_timeout` (US-2) |
 | Git branch/diff | `Project::branch()` at startup | new | `git_probe.rs` (US-1, US-2) |
-| Background result | `background_tx` + `UiMsg` | reuse | `UiMsg::GitSnapshot` (US-2) |
+| Background result | `background_tx` + `UiMsg` | reuse | `UiMsg::GitProbeFinished` (US-2) |
 | Exit window | `last_interrupt: Option<Instant>` | modify | `ExitConfirmation` enum (US-4) |
 | Segment styles | `UiTheme` | reuse | Colours (US-1, US-3) |
 
@@ -194,7 +199,8 @@ Functional core and effectful edge, all under `src/ui/realm/`.
   `diff: None` on a `Branch` means an unborn branch. The enum replaces the
   planned pair of `Option`s, which could represent a diff without a branch.
 - `ExitConfirmation { Disarmed, Armed { until: Instant } }` with `arm(now)`,
-  `is_armed(now)` and `expire(now) -> bool`, using
+  `is_armed(now)`, `disarm() -> bool` and `expire(now) -> bool` (the two `bool`
+  results say whether the Mode Line needs a refresh), using
   `EXIT_CONFIRMATION_WINDOW = 1.5s`. It replaces `last_interrupt`.
 - `status_bar_line(model, Option<&GitSnapshot>, &UiTheme) -> Line<'static>`.
 - `mode_line(mode_id, &ExitConfirmation, now, &UiTheme) -> Line<'static>`.
@@ -218,13 +224,20 @@ Both calls go through `run_git_with_timeout` in the shared `git_command.rs`,
 extracted from `git_changed_paths` in `file_reference.rs` so there is one
 deadline loop that both features depend on. It drains stdout on a reader thread
 while it waits, so output larger than the pipe buffer is returned instead of
-timing out, and it runs git with `LC_ALL=C`, `LANGUAGE=C` and
+timing out. The timeout bounds the whole call, including collecting the output:
+a process git started that keeps stdout open after git exits yields `None`
+rather than a hang. It also it runs git with `LC_ALL=C`, `LANGUAGE=C` and
 `GIT_OPTIONAL_LOCKS=0` so parsing is locale independent and the background poll
 never takes the index lock.
 
 `ProbeSchedule { Idle, Running, RunningQueued }` is the pure rule that keeps at
 most one probe running with one rerun queued; `request()` and `finished()`
 return whether to start a probe now.
+
+`spawn(probe, root, timeout, tx)` runs a probe on a background thread and posts
+the outcome as `UiMsg::GitProbeFinished`. A probe that panics is reported as a
+failed probe (`None`); otherwise the schedule would stay `Running` and probing
+would stop for good. `GitProbeFn` is the injectable probe type.
 
 ### `components/status.rs` (modify)
 
@@ -241,17 +254,22 @@ is unchanged.
   `new_test`, so tests never run git), `exit: ExitConfirmation` and
   `clock: Clock` (an injectable time source, so tests move the Exit
   Confirmation window instead of writing `exit`). The schedule lives only on the
-  UI thread: the worker posts `UiMsg::GitSnapshot`, and the handler either goes
+  UI thread: the worker posts `UiMsg::GitProbeFinished`, and the handler either goes
   idle or starts the one queued rerun.
-- Every `self.turn = …` goes through `set_turn()`, which requests a probe when
-  the turn changes to Idle, Interrupted or Error.
-- `request_git_probe()` runs at startup and when `turn` moves to Idle,
-  Interrupted or Error. It spawns a thread that posts
-  `UiMsg::GitSnapshot(Option<GitSnapshot>)` on `background_tx`. A request while
-  running marks the state "queued" and runs once more afterwards.
+- Every `self.turn = …` goes through `set_turn()`. Its contract: commit the
+  turn, refresh the Activity Row (the only view that renders turn state), and
+  request a Git probe when active work ended (`TurnSummary::is_active()` to not
+  active). Callers do not repeat those refreshes. The Status Bar no longer
+  depends on the turn, so turn changes do not refresh it.
+- `request_git_probe()` runs at startup and from `set_turn`. It asks the
+  `ProbeSchedule`, and `git_probe::spawn` posts
+  `UiMsg::GitProbeFinished(Option<GitSnapshot>)` on `background_tx`. A request
+  while one is running queues exactly one rerun.
 - `refresh_status()` renders `status_bar_line(current_model_name(), …)`. A new
   `refresh_mode_line()` runs on `ModeChanged`, arming, disarming, expiry
-  (`Tick`), and theme changes. Model switches call `refresh_status()`.
+  (`Tick`), and theme changes. `refresh_status()` runs on model switches,
+  session snapshots (which can confirm a pending model), probe results and
+  theme changes.
 - `interrupt()`'s idle branch uses `ExitConfirmation`. Submit and composer
   change disarm it, where `last_interrupt` was cleared.
 - `activity_text()` also returns `interrupted` and `error: …`, and
@@ -260,11 +278,15 @@ is unchanged.
   and when the agent has disconnected only the exception is shown.
 - Layout: `MODE_LINE_HEIGHT = 1`. `LayoutMetrics` gains `mode_line_height` and
   `LayoutAreas` gains `mode_line`, placed after `status`. The new height joins
-  the reserved-height sums in `composer_height`, `picker_status_height` and
-  `layout_metrics`. In a short terminal the footer rows give way so the Composer
-  keeps its text row: the Mode Line drops first (below 7 rows, 8 with the
-  Activity Row), then the Status Bar (below 6 rows, 7 with the Activity Row). An
-  open picker always keeps its row.
+  the reserved-height sums in `composer_height`, `layout_metrics` and
+  `todo_layout_metrics`. One pure `footer_rows(terminal_height, activity_visible,
+  picker) -> FooterRows { status, mode_line }`, built on `fixed_rows` (stream,
+  gap, Composer text row and the Activity Row when shown), holds both give-way
+  thresholds and the picker rule, so the Composer keeps its text row in a short
+  terminal: the Mode Line drops first (below 7 rows, 8 with the Activity Row),
+  then the Status Bar (below 6 rows, 7 with the Activity Row). An open picker
+  replaces the Status Bar, always keeps at least one row, and is capped by the
+  rows left after `fixed_rows` and the Mode Line.
 - The probe's repo root is `selection_metadata.current_working_directory`. The
   planned `StartupSelectionMetadata.workspace_root` field was dropped: the
   working directory already reaches the UI and file reference search uses it the
@@ -286,8 +308,10 @@ Recorded here; `CONTEXT.md` is updated at implementation time.
 ## API Design
 
 None. There are no endpoints, no `Command` or `AgentEvent` changes, and no new
-config keys. The only new in-process contracts are
-`UiMsg::GitSnapshot(Option<GitSnapshot>)` and the injectable `GitProbeFn`.
+config keys. The new in-process contracts are
+`UiMsg::GitProbeFinished(Option<GitSnapshot>)` (`None` means the probe failed and
+the previous snapshot stays), `UiMsg::Interrupt(InterruptSource)` (Ctrl-C versus
+Esc), `Id::ModeLine`, and the injectable `GitProbeFn` and `Clock`.
 
 ## Data Model
 

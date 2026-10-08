@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -38,7 +38,7 @@ use crate::ui::realm::file_reference::{
     rank_file_references,
 };
 use crate::ui::realm::footer::{ExitConfirmation, GitSnapshot, mode_line, status_bar_line};
-use crate::ui::realm::git_probe::{self, ProbeSchedule};
+use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
 use crate::ui::realm::projection::{
     CommitBoundary, committed_prefix_line_count, plan_line_commit,
     render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
@@ -87,6 +87,13 @@ struct LayoutMetrics {
     mode_line_height: u16,
 }
 
+/// Heights of the two footer rows under the Composer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FooterRows {
+    status: u16,
+    mode_line: u16,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LayoutAreas {
     stream: ratatui::layout::Rect,
@@ -97,9 +104,6 @@ struct LayoutAreas {
     status: ratatui::layout::Rect,
     mode_line: ratatui::layout::Rect,
 }
-
-/// Reads a Git Snapshot for a directory under a timeout. Injected so tests never run git.
-type GitProbeFn = Arc<dyn Fn(&Path, Duration) -> Option<GitSnapshot> + Send + Sync>;
 
 /// Source of the current time. Injected so tests can move the Exit Confirmation window.
 type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -543,17 +547,13 @@ impl<T: MisoTerminal> Model<T> {
         PollStrategy::Once(Duration::from_millis(16))
     }
 
+    /// Commit a turn change: refresh the Activity Row, which carries turn state (including
+    /// interrupted and error), and ask for a fresh Git Snapshot when active work ended.
     fn set_turn(&mut self, turn: TurnSummary) {
-        let settled = matches!(
-            turn,
-            TurnSummary::Idle | TurnSummary::Interrupted | TurnSummary::Error(_)
-        );
-        let changed = self.turn != turn;
+        let work_ended = self.turn.ends_work_when_replaced_by(&turn);
         self.turn = turn;
-        // The Activity Row carries turn state (including interrupted and error), so
-        // it must follow every turn change instead of waiting for the next Tick.
         self.refresh_activity();
-        if settled && changed {
+        if work_ended {
             self.request_git_probe();
         }
     }
@@ -588,14 +588,7 @@ impl<T: MisoTerminal> Model<T> {
     fn spawn_git_probe(&self, probe: GitProbeFn) {
         let root = PathBuf::from(&self.selection_metadata.current_working_directory);
         let timeout = Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms);
-        let tx = self.background_tx.clone();
-        std::thread::spawn(move || {
-            // A panicking probe must still report back, or the state would stay Running.
-            let snapshot =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| probe(&root, timeout)))
-                    .unwrap_or(None);
-            let _ = tx.send(UiMsg::GitSnapshot(snapshot));
-        });
+        git_probe::spawn(probe, root, timeout, self.background_tx.clone());
     }
 
     fn git_probe_finished(&mut self, snapshot: Option<GitSnapshot>) {
@@ -737,8 +730,6 @@ impl<T: MisoTerminal> Model<T> {
             self.set_turn(TurnSummary::Error(
                 AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string(),
             ));
-            self.refresh_activity();
-            self.refresh_status();
             self.redraw = true;
         }
         sent
@@ -773,8 +764,8 @@ impl<T: MisoTerminal> Model<T> {
                         AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
                     ));
                 }
+                // `agent_disconnected` changed even when the turn was already an error.
                 self.refresh_activity();
-                self.refresh_status();
             }
         }
 
@@ -1073,7 +1064,7 @@ impl<T: MisoTerminal> Model<T> {
             UiMsg::ApprovalDecide(index, approved) => self.decide_approval(index, approved),
             UiMsg::ApprovalConfirm => self.confirm_approvals(),
             UiMsg::Tick => self.tick(),
-            UiMsg::GitSnapshot(snapshot) => self.git_probe_finished(snapshot),
+            UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
             UiMsg::ComposerChanged(line_count) => self.composer_changed(line_count),
             UiMsg::OpenPicker(kind) => self.open_picker(kind),
             UiMsg::PickerAppend(ch) => self.picker_append(ch),
@@ -1234,14 +1225,11 @@ impl<T: MisoTerminal> Model<T> {
                             .collect::<Vec<_>>()
                             .join("; "),
                     ));
-                    self.refresh_status();
                 }
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Error(err)) => {
                 self.set_turn(TurnSummary::Error(err.to_string()));
-                self.refresh_activity();
-                self.refresh_status();
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Question(event)) => self.question_event(event),
@@ -1304,7 +1292,6 @@ impl<T: MisoTerminal> Model<T> {
                     Vec::new(),
                 ) {
                     self.set_turn(TurnSummary::Error(error.to_string()));
-                    self.refresh_status();
                     return;
                 }
                 self.question.present(id);
@@ -1345,7 +1332,6 @@ impl<T: MisoTerminal> Model<T> {
                     AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
                 ));
                 self.clear_question();
-                self.refresh_status();
             }
         }
     }
@@ -1433,7 +1419,6 @@ impl<T: MisoTerminal> Model<T> {
             self.set_turn(TurnSummary::Error(
                 crate::input_limits::INPUT_LIMIT_ERROR.into(),
             ));
-            self.refresh_status();
             self.redraw = true;
             return;
         }
@@ -1458,8 +1443,6 @@ impl<T: MisoTerminal> Model<T> {
             Ok(request) => request,
             Err(error) => {
                 self.set_turn(TurnSummary::Error(error));
-                self.refresh_activity();
-                self.refresh_status();
                 self.redraw = true;
                 return;
             }
@@ -1481,8 +1464,6 @@ impl<T: MisoTerminal> Model<T> {
         self.pending_submission = Some(submission_id);
         self.set_composer_locked(true);
         self.set_turn(TurnSummary::Streaming);
-        self.refresh_activity();
-        self.refresh_status();
         self.redraw = true;
     }
 
@@ -2267,7 +2248,6 @@ impl<T: MisoTerminal> Model<T> {
             self.replan_latest_session();
         }
         self.refresh_activity();
-        self.refresh_status();
         if self.exit.expire(self.now()) {
             self.refresh_mode_line();
         }
@@ -2338,7 +2318,9 @@ impl<T: MisoTerminal> Model<T> {
         } else if !self.composer_text().is_empty() {
             self.clear_composer();
             self.disarm_exit();
-        } else if source == InterruptSource::CtrlC {
+        } else if source == InterruptSource::CtrlC && !self.approval_active() {
+            // The Mode Line is hidden behind an approval overlay, so an exit prompt
+            // armed here would be invisible and a second press would quit silently.
             let now = self.now();
             if self.exit.is_armed(now) {
                 self.quit = true;
@@ -2347,8 +2329,6 @@ impl<T: MisoTerminal> Model<T> {
                 self.refresh_mode_line();
             }
         }
-        self.refresh_activity();
-        self.refresh_status();
         self.redraw = true;
     }
 
@@ -2665,67 +2645,58 @@ impl<T: MisoTerminal> Model<T> {
             + if activity_visible { ACTIVITY_HEIGHT } else { 0 }
     }
 
-    /// The Mode Line is the first row to give way when the terminal is too short for the
-    /// Composer to keep its text row.
-    fn mode_line_height(terminal_height: u16, activity_visible: bool) -> u16 {
-        if terminal_height >= Self::fixed_rows(activity_visible) + STATUS_HEIGHT + MODE_LINE_HEIGHT
-        {
+    /// Heights of the Status Bar and Mode Line rows. In a short terminal they give way so the
+    /// Composer keeps its text row: the Mode Line first, then the Status Bar. An open picker
+    /// takes the Status Bar's place and always keeps at least one row.
+    fn footer_rows(
+        terminal_height: u16,
+        activity_visible: bool,
+        picker: Option<&PickerState>,
+    ) -> FooterRows {
+        let fixed = Self::fixed_rows(activity_visible);
+        let mode_line = if terminal_height >= fixed + STATUS_HEIGHT + MODE_LINE_HEIGHT {
             MODE_LINE_HEIGHT
         } else {
             0
-        }
+        };
+        let status = match picker {
+            None if terminal_height >= fixed + STATUS_HEIGHT => STATUS_HEIGHT,
+            None => 0,
+            Some(picker) => {
+                let desired_height = match picker.kind() {
+                    PickerKind::Help => 4,
+                    _ => u16::try_from(picker.visible_items().len().max(1))
+                        .unwrap_or(u16::MAX)
+                        .min(MAX_PICKER_STATUS_HEIGHT),
+                };
+                let max_height = terminal_height
+                    .saturating_sub(fixed)
+                    .saturating_sub(mode_line)
+                    .max(STATUS_HEIGHT);
+                desired_height.min(max_height)
+            }
+        };
+        FooterRows { status, mode_line }
     }
 
     fn composer_height(
         line_count: usize,
         terminal_height: u16,
         activity_visible: bool,
-        status_height: u16,
+        footer: FooterRows,
     ) -> u16 {
         let preferred_height = u16::try_from(line_count)
             .unwrap_or(u16::MAX)
             .saturating_add(COMPOSER_BORDER_HEIGHT)
             .max(MIN_COMPOSER_HEIGHT);
-        let reserved_height = MIN_STREAM_HEIGHT
-            + STREAM_COMPOSER_GAP_HEIGHT
-            + if activity_visible { ACTIVITY_HEIGHT } else { 0 }
-            + status_height
-            + Self::mode_line_height(terminal_height, activity_visible);
+        let reserved_height = Self::fixed_rows(activity_visible) - MIN_COMPOSER_HEIGHT
+            + footer.status
+            + footer.mode_line;
         let max_height = terminal_height
             .saturating_sub(reserved_height)
             .max(MIN_COMPOSER_HEIGHT);
 
         preferred_height.min(max_height)
-    }
-
-    /// An open picker always keeps at least one row; the Status Bar is the second row to
-    /// give way, after the Mode Line.
-    fn picker_status_height(
-        terminal_height: u16,
-        activity_visible: bool,
-        picker: Option<&PickerState>,
-    ) -> u16 {
-        let Some(picker) = picker else {
-            return if terminal_height >= Self::fixed_rows(activity_visible) + STATUS_HEIGHT {
-                STATUS_HEIGHT
-            } else {
-                0
-            };
-        };
-
-        let desired_height = match picker.kind() {
-            PickerKind::Help => 4,
-            _ => u16::try_from(picker.visible_items().len().max(1))
-                .unwrap_or(u16::MAX)
-                .min(MAX_PICKER_STATUS_HEIGHT),
-        };
-        let max_height = terminal_height
-            .saturating_sub(MIN_STREAM_HEIGHT)
-            .saturating_sub(MIN_COMPOSER_HEIGHT)
-            .saturating_sub(Self::mode_line_height(terminal_height, activity_visible))
-            .max(STATUS_HEIGHT);
-
-        desired_height.min(max_height)
     }
 
     fn layout_metrics(
@@ -2737,10 +2708,10 @@ impl<T: MisoTerminal> Model<T> {
         desired_todo_height: u16,
     ) -> LayoutMetrics {
         let activity_height = if activity_visible { ACTIVITY_HEIGHT } else { 0 };
-        let status_height = Self::picker_status_height(terminal_height, activity_visible, picker);
-        let mode_line_height = Self::mode_line_height(terminal_height, activity_visible);
+        let footer = Self::footer_rows(terminal_height, activity_visible, picker);
+        let (status_height, mode_line_height) = (footer.status, footer.mode_line);
         let composer_height =
-            Self::composer_height(line_count, terminal_height, activity_visible, status_height);
+            Self::composer_height(line_count, terminal_height, activity_visible, footer);
         let reserved_height = STREAM_COMPOSER_GAP_HEIGHT
             + activity_height
             + status_height

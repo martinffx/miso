@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Run `git <args>` in `root`, killing it if it outlives `timeout`.
@@ -31,10 +32,11 @@ pub(super) fn run_git_with_timeout(
     // Drain stdout while waiting: git blocks once the pipe buffer fills, so reading
     // only after exit would turn large output into a timeout.
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (bytes_tx, bytes_rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = stdout.read_to_end(&mut bytes);
-        bytes
+        let _ = bytes_tx.send(bytes);
     });
 
     let deadline = Instant::now() + timeout;
@@ -52,9 +54,14 @@ pub(super) fn run_git_with_timeout(
         }
     };
 
+    // git has exited, but a process it started may still hold the pipe open. The
+    // deadline bounds the whole call, so wait for the output only until then.
+    let stdout = bytes_rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()?;
     Some(Output {
         status,
-        stdout: reader.join().ok()?,
+        stdout,
         stderr: Vec::new(),
     })
 }
@@ -106,6 +113,20 @@ mod tests {
         .expect("git must not block on a full stdout pipe");
         assert!(output.status.success());
         assert_eq!(output.stdout.len(), 200_000);
+    }
+
+    #[test]
+    fn a_background_process_holding_stdout_cannot_outlive_the_deadline() {
+        let dir = TempDir::new().unwrap();
+        let started = Instant::now();
+        // git exits at once, but the backgrounded sleep keeps the stdout pipe open.
+        let output = run_git_with_timeout(
+            dir.path(),
+            &["-c", "alias.bg=!sleep 5 & echo hi", "bg"],
+            Duration::from_millis(300),
+        );
+        assert!(output.is_none());
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

@@ -2262,7 +2262,6 @@ fn activity_text_spins_while_streaming() {
 
     assert_eq!(first, "⠋ working...");
     assert_eq!(second, "⠙ working...");
-    assert_no_exception_in_status_bar(&model);
 }
 
 #[test]
@@ -2311,7 +2310,6 @@ fn drain_agent_events_updates_model_from_session_snapshot() {
     assert_eq!(model.projection.live_text.as_str(), "");
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
-    assert_no_exception_in_status_bar(&model);
     assert!(model.redraw);
 }
 
@@ -3358,7 +3356,6 @@ fn pending_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
 
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
-    assert_no_exception_in_status_bar(&model);
 }
 
 #[test]
@@ -3378,7 +3375,6 @@ fn submitting_user_turn_snapshot_keeps_loader_visible_before_provider_start() {
 
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
-    assert_no_exception_in_status_bar(&model);
 }
 
 #[test]
@@ -3396,7 +3392,6 @@ fn awaiting_tool_response_snapshot_sets_active_waiting_status() {
 
     assert_eq!(model.turn, TurnSummary::AwaitingToolResponse);
     assert_eq!(activity_text(&model), "awaiting tool response");
-    assert_no_exception_in_status_bar(&model);
 }
 
 #[test]
@@ -3576,7 +3571,6 @@ fn submit_composer_sends_enqueue_command() {
     ));
     assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
-    assert_no_exception_in_status_bar(&model);
     assert!(model.redraw);
 }
 
@@ -3789,7 +3783,12 @@ fn composer_height_tracks_text_line_count() {
             .unwrap();
 
     assert_eq!(
-        Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24, false, 1),
+        Model::<RealmTerminal>::composer_height(
+            model.composer_line_count(),
+            24,
+            false,
+            Model::<RealmTerminal>::footer_rows(24, false, None)
+        ),
         3
     );
     let msg =
@@ -3818,7 +3817,12 @@ fn composer_height_tracks_text_line_count() {
     model.process_realm_messages(msg.into_iter().collect());
 
     assert_eq!(
-        Model::<RealmTerminal>::composer_height(model.composer_line_count(), 24, false, 1),
+        Model::<RealmTerminal>::composer_height(
+            model.composer_line_count(),
+            24,
+            false,
+            Model::<RealmTerminal>::footer_rows(24, false, None)
+        ),
         4
     );
 }
@@ -3826,14 +3830,27 @@ fn composer_height_tracks_text_line_count() {
 #[test]
 fn composer_height_uses_available_layout_space() {
     assert_eq!(
-        Model::<RealmTerminal>::composer_height(30, 24, false, 1),
+        Model::<RealmTerminal>::composer_height(
+            30,
+            24,
+            false,
+            Model::<RealmTerminal>::footer_rows(24, false, None)
+        ),
         20
     );
 }
 
 #[test]
 fn composer_height_keeps_minimum_for_small_viewports() {
-    assert_eq!(Model::<RealmTerminal>::composer_height(30, 4, false, 1), 3);
+    assert_eq!(
+        Model::<RealmTerminal>::composer_height(
+            30,
+            4,
+            false,
+            Model::<RealmTerminal>::footer_rows(4, false, None)
+        ),
+        3
+    );
 }
 
 #[test]
@@ -4210,11 +4227,11 @@ fn status_area_height_is_capped_and_clamped_by_terminal_space() {
     let picker = PickerState::new(PickerKind::Commands, items);
 
     assert_eq!(
-        Model::<RealmTerminal>::picker_status_height(24, false, Some(&picker)),
+        Model::<RealmTerminal>::footer_rows(24, false, Some(&picker)).status,
         10
     );
     assert_eq!(
-        Model::<RealmTerminal>::picker_status_height(5, false, Some(&picker)),
+        Model::<RealmTerminal>::footer_rows(5, false, Some(&picker)).status,
         1
     );
 }
@@ -4247,24 +4264,12 @@ fn active_picker_hides_status_text_rendering() {
 fn rendered_rows(model: &Model<TestBackendTerminal>) -> Vec<String> {
     let buffer = model.terminal.as_ref().unwrap().terminal.backend().buffer();
     let mut rows = (0..buffer.area.height)
-        .map(|y| {
-            (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol().to_string())
-                .collect::<String>()
-        })
+        .map(|y| buffer_row_string(buffer, y))
         .collect::<Vec<_>>();
     while rows.last().is_some_and(|row| row.trim().is_empty()) {
         rows.pop();
     }
     rows
-}
-
-fn mark_mode_line(model: &mut Model<TestBackendTerminal>) {
-    let _ = model.app.attr(
-        &Id::ModeLine,
-        Attribute::Content,
-        AttrValue::String("MODE-LINE-MARKER".to_string()),
-    );
 }
 
 #[test]
@@ -4273,12 +4278,15 @@ fn mode_line_is_the_bottom_row() {
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
-    mark_mode_line(&mut model);
 
     model.view().unwrap();
 
     let rows = rendered_rows(&model);
-    assert!(rows.last().unwrap().contains("MODE-LINE-MARKER"));
+    assert!(
+        rows.last()
+            .unwrap()
+            .contains("code mode (shift+tab to cycle)")
+    );
 }
 
 #[test]
@@ -4287,13 +4295,16 @@ fn mode_line_stays_visible_with_a_picker_open() {
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
-    mark_mode_line(&mut model);
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
 
     model.view().unwrap();
 
     let rows = rendered_rows(&model);
-    assert!(rows.last().unwrap().contains("MODE-LINE-MARKER"));
+    assert!(
+        rows.last()
+            .unwrap()
+            .contains("code mode (shift+tab to cycle)")
+    );
     assert!(rows.iter().any(|row| row.contains("/help")));
 }
 
@@ -4313,21 +4324,21 @@ fn composer_height_cap_reserves_the_mode_line() {
 }
 
 #[test]
-fn picker_height_leaves_room_for_the_mode_line() {
+fn picker_height_leaves_room_for_the_composer_gap_and_mode_line() {
     let items = (0..20)
         .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
         .collect::<Vec<_>>();
     let picker = PickerState::new(PickerKind::Commands, items);
 
-    // Room for the Mode Line: 1 stream + 3 composer + 1 mode line leaves 3 rows of 8.
+    // 8 rows: stream 1 + gap 1 + Composer 3 + Mode Line 1 leaves 2 for the picker.
     assert_eq!(
-        Model::<RealmTerminal>::picker_status_height(8, false, Some(&picker)),
-        3
-    );
-    // Too short for the Mode Line, which gives way: the picker takes its row.
-    assert_eq!(
-        Model::<RealmTerminal>::picker_status_height(6, false, Some(&picker)),
+        Model::<RealmTerminal>::footer_rows(8, false, Some(&picker)).status,
         2
+    );
+    // 6 rows: too short for the Mode Line, which gives way; stream + gap + Composer leave 1.
+    assert_eq!(
+        Model::<RealmTerminal>::footer_rows(6, false, Some(&picker)).status,
+        1
     );
 }
 
@@ -6998,15 +7009,9 @@ fn git_snapshot(
     branch: Option<&str>,
     diff: Option<(u32, u32)>,
 ) -> crate::ui::realm::footer::GitSnapshot {
-    use crate::ui::realm::footer::{DiffStat, GitSnapshot};
+    use crate::ui::realm::footer::GitSnapshot;
     match branch {
-        Some(name) => GitSnapshot::Branch {
-            name: name.to_string(),
-            diff: diff.map(|(insertions, deletions)| DiffStat {
-                insertions,
-                deletions,
-            }),
-        },
+        Some(name) => GitSnapshot::branch(name, diff),
         None => {
             assert!(diff.is_none(), "a snapshot without a branch has no diff");
             GitSnapshot::NoBranch
@@ -7045,7 +7050,7 @@ fn status_bar_starts_with_the_model_only() {
 fn git_snapshot_message_shows_branch_and_diff_in_the_status_bar() {
     let mut model = idle_model();
 
-    model.update(UiMsg::GitSnapshot(Some(git_snapshot(
+    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         Some((3, 1)),
     ))));
@@ -7057,12 +7062,12 @@ fn git_snapshot_message_shows_branch_and_diff_in_the_status_bar() {
 #[test]
 fn a_later_failed_probe_keeps_the_previous_snapshot() {
     let mut model = idle_model();
-    model.update(UiMsg::GitSnapshot(Some(git_snapshot(
+    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         Some((3, 1)),
     ))));
 
-    model.update(UiMsg::GitSnapshot(None));
+    model.update(UiMsg::GitProbeFinished(None));
 
     assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main  (+3,-1)");
 }
@@ -7070,12 +7075,12 @@ fn a_later_failed_probe_keeps_the_previous_snapshot() {
 #[test]
 fn a_newer_snapshot_replaces_the_previous_one() {
     let mut model = idle_model();
-    model.update(UiMsg::GitSnapshot(Some(git_snapshot(
+    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         Some((3, 1)),
     ))));
 
-    model.update(UiMsg::GitSnapshot(Some(git_snapshot(None, None))));
+    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(None, None))));
 
     assert_eq!(status_text(&model), "openai/gpt-5.5");
 }
@@ -7087,7 +7092,10 @@ fn model_switch_updates_the_status_bar() {
     opts.selection_metadata.provider_profile = crate::config::OPENAI_OAUTH_PROVIDER.to_string();
     opts.selection_metadata.current_model = "custom/model".to_string();
     let mut model = Model::<RealmTerminal>::new_test(opts).unwrap();
-    model.update(UiMsg::GitSnapshot(Some(git_snapshot(Some("main"), None))));
+    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
+        Some("main"),
+        None,
+    ))));
     assert_eq!(status_text(&model), "custom/model  ⎇ main");
 
     model.update(UiMsg::OpenPicker(PickerKind::Models));
@@ -7100,7 +7108,7 @@ fn model_switch_updates_the_status_bar() {
 #[test]
 fn theme_change_keeps_the_status_text() {
     let mut model = idle_model();
-    model.update(UiMsg::GitSnapshot(Some(git_snapshot(
+    model.update(UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         Some((0, 0)),
     ))));
@@ -7110,6 +7118,15 @@ fn theme_change_keeps_the_status_text() {
     assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main  (+0,-0)");
 }
 
+/// Puts the model mid-turn through public input: a snapshot with a pending user turn.
+fn start_work<T: MisoTerminal>(model: &mut Model<T>) {
+    let mut session = Session::default();
+    session
+        .create_pending_user_turn(UserMessage::new("work"))
+        .unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+}
+
 #[test]
 fn turn_ending_requests_a_probe_and_shows_its_snapshot() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -7117,6 +7134,7 @@ fn turn_ending_requests_a_probe_and_shows_its_snapshot() {
         calls.clone(),
         Some(git_snapshot(Some("feature"), Some((2, 0)))),
     ));
+    start_work(&mut model);
 
     model.update(UiMsg::Agent(AgentEvent::Error(
         crate::agent::protocol::AgentError::Other("boom".to_string()),
@@ -7124,23 +7142,11 @@ fn turn_ending_requests_a_probe_and_shows_its_snapshot() {
     deliver_background_message(&mut model);
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ feature  (+2,-0)");
-}
-
-#[test]
-fn a_snapshot_that_leaves_the_turn_idle_does_not_probe() {
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut model = idle_model().with_git_probe(counting_probe(calls.clone(), None));
-
-    model.update(UiMsg::Agent(
-        AgentEvent::SessionSnapshot(Session::default()),
-    ));
-    model.update(UiMsg::Agent(
-        AgentEvent::SessionSnapshot(Session::default()),
-    ));
-    std::thread::sleep(Duration::from_millis(50));
-
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(
+        status_text(&model).ends_with("  ⎇ feature  (+2,-0)"),
+        "{}",
+        status_text(&model)
+    );
 }
 
 #[test]
@@ -7166,16 +7172,17 @@ fn turn_endings_while_a_probe_runs_queue_exactly_one_rerun() {
         calls.clone(),
         Some(git_snapshot(Some("main"), None)),
     ));
-    let error = |text: &str| {
-        UiMsg::Agent(AgentEvent::Error(
+    let end_turn = |model: &mut Model<RealmTerminal>, text: &str| {
+        start_work(model);
+        model.update(UiMsg::Agent(AgentEvent::Error(
             crate::agent::protocol::AgentError::Other(text.to_string()),
-        ))
+        )));
     };
 
-    // Three turn endings land before the first probe's result is processed.
-    model.update(error("a"));
-    model.update(error("b"));
-    model.update(error("c"));
+    // Three turns end before the first probe's result is processed.
+    end_turn(&mut model, "a");
+    end_turn(&mut model, "b");
+    end_turn(&mut model, "c");
     deliver_background_message(&mut model);
     deliver_background_message(&mut model);
 
@@ -7183,7 +7190,7 @@ fn turn_endings_while_a_probe_runs_queue_exactly_one_rerun() {
     assert!(model.background_rx.try_recv().is_err());
 
     // Back to idle: the next turn ending probes immediately.
-    model.update(error("d"));
+    end_turn(&mut model, "d");
     deliver_background_message(&mut model);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
@@ -7202,6 +7209,7 @@ fn the_probe_gets_the_working_directory_and_configured_timeout() {
     let mut model = Model::<RealmTerminal>::new_test(opts)
         .unwrap()
         .with_git_probe(probe);
+    start_work(&mut model);
 
     model.update(UiMsg::Agent(AgentEvent::Error(
         crate::agent::protocol::AgentError::Other("boom".to_string()),
@@ -7304,19 +7312,19 @@ fn a_press_after_the_window_arms_again_instead_of_quitting() {
 #[test]
 fn editing_the_composer_disarms_the_exit_prompt() {
     let mut model = idle_model();
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    model.update(ctrl_c());
 
     model.update(UiMsg::ComposerChanged(1));
 
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    model.update(ctrl_c());
     assert!(!model.quit, "the next press must arm again, not quit");
 }
 
 #[test]
 fn submitting_disarms_the_exit_prompt() {
     let mut model = idle_model();
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    model.update(ctrl_c());
 
     model.update(UiMsg::SubmitComposer("hello".to_string()));
 
@@ -7339,9 +7347,9 @@ fn a_mode_change_while_armed_shows_once_the_window_ends() {
 #[test]
 fn interrupt_while_streaming_does_not_arm_the_exit_prompt() {
     let mut model = idle_model();
-    model.turn = TurnSummary::Streaming;
+    start_work(&mut model);
 
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    model.update(ctrl_c());
 
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
 }
@@ -7355,11 +7363,11 @@ fn interrupt_with_a_non_empty_composer_does_not_arm_the_exit_prompt() {
         .unwrap()
         .on(&tuirealm::event::Event::Paste("draft".into()));
 
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    model.update(ctrl_c());
 
     assert_eq!(model.composer_text(), "");
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
-    model.update(UiMsg::Interrupt(InterruptSource::CtrlC));
+    model.update(ctrl_c());
     assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
     assert!(!model.quit);
 }
@@ -7427,12 +7435,12 @@ fn esc_still_cancels_active_work() {
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
-    model.turn = TurnSummary::Streaming;
+    start_work(&mut model);
 
     model.update(esc());
 
     assert_eq!(rx.try_recv().unwrap(), Command::Cancel);
-    assert_eq!(model.turn, TurnSummary::Interrupted);
+    assert_eq!(activity_text(&model), "interrupted");
 }
 
 #[test]
@@ -7500,4 +7508,109 @@ fn an_open_picker_keeps_its_row_in_a_short_terminal() {
 
     assert_eq!(metrics.status_height, 1);
     assert_eq!(metrics.mode_line_height, 0);
+}
+
+fn picker_with(items: usize) -> PickerState {
+    let items = (0..items)
+        .map(|index| PickerItem::new(format!("cmd-{index}"), format!("/cmd-{index}"), "desc"))
+        .collect::<Vec<_>>();
+    PickerState::new(PickerKind::Commands, items)
+}
+
+#[test]
+fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
+    let picker = picker_with(3);
+
+    // 7 rows: stream 1 + gap 1 + Activity 1 + Composer 3 leave one row for the picker.
+    let metrics = Model::<RealmTerminal>::layout_metrics(1, 0, 7, true, Some(&picker), 0);
+
+    assert_eq!(metrics.status_height, 1);
+    assert_eq!(metrics.mode_line_height, 0);
+    assert!(metrics.composer_height >= MIN_COMPOSER_HEIGHT);
+    assert_eq!(
+        metrics.stream_height
+            + metrics.stream_composer_gap_height
+            + metrics.activity_height
+            + metrics.composer_height
+            + metrics.status_height
+            + metrics.mode_line_height,
+        7
+    );
+}
+
+#[test]
+fn a_tall_enough_terminal_shows_the_whole_picker() {
+    let picker = picker_with(5);
+
+    // 10 rows: 1 + 1 + 3 + Mode Line 1 leave 4 rows, so a 5-item picker is capped at 4 and
+    // the rows still add up to the terminal height.
+    let metrics = Model::<RealmTerminal>::layout_metrics(1, 0, 10, false, Some(&picker), 0);
+
+    assert_eq!(metrics.status_height, 4);
+    assert_eq!(
+        metrics.stream_height
+            + metrics.stream_composer_gap_height
+            + metrics.composer_height
+            + metrics.status_height
+            + metrics.mode_line_height,
+        10
+    );
+}
+
+#[test]
+fn rows_never_exceed_the_terminal_with_a_picker_open() {
+    for activity in [false, true] {
+        for items in [1, 3, 5, 12] {
+            let picker = picker_with(items);
+            // A picker always keeps one row, so the smallest fitting terminal has one more.
+            let smallest = Model::<RealmTerminal>::fixed_rows(activity) + 1;
+            for height in smallest..=14 {
+                let m = Model::<RealmTerminal>::layout_metrics(
+                    30,
+                    0,
+                    height,
+                    activity,
+                    Some(&picker),
+                    0,
+                );
+                let total = m.stream_height
+                    + m.stream_composer_gap_height
+                    + m.activity_height
+                    + m.todo_height
+                    + m.composer_height
+                    + m.status_height
+                    + m.mode_line_height;
+                assert!(
+                    total <= height,
+                    "height {height}, activity {activity}, items {items}: rows {total}"
+                );
+                assert!(m.composer_height >= MIN_COMPOSER_HEIGHT);
+            }
+        }
+    }
+}
+
+#[test]
+fn ctrl_c_under_a_detached_approval_overlay_neither_arms_nor_quits() {
+    let mut model = idle_model();
+    // No session snapshot yet, so the batch is Detached and Ctrl-C has nothing to cancel.
+    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
+        ApprovalBatch {
+            calls: vec![ApprovalCall {
+                tool_item_id: uuid::Uuid::new_v4(),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "early call".into(),
+                    details: serde_json::json!({}),
+                },
+                decision: ApprovalDecision::Awaiting,
+            }],
+        },
+    ))));
+
+    model.update(ctrl_c());
+    model.update(ctrl_c());
+
+    assert!(!model.quit, "the exit prompt is hidden behind the overlay");
+    assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
 }

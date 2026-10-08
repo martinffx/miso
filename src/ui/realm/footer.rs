@@ -48,6 +48,20 @@ pub enum GitSnapshot {
     },
 }
 
+#[cfg(test)]
+impl GitSnapshot {
+    /// A `Branch` snapshot from plain numbers, for tests.
+    pub(super) fn branch(name: &str, diff: Option<(u32, u32)>) -> Self {
+        Self::Branch {
+            name: name.to_string(),
+            diff: diff.map(|(insertions, deletions)| DiffStat {
+                insertions,
+                deletions,
+            }),
+        }
+    }
+}
+
 /// The window after a first Ctrl-C on an idle, empty Composer in which a
 /// second Ctrl-C quits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,6 +81,7 @@ impl ExitConfirmation {
     }
 
     /// Close the window. Returns true if it was open.
+    #[must_use = "true means the Mode Line needs a refresh"]
     pub fn disarm(&mut self) -> bool {
         std::mem::replace(self, Self::Disarmed) != Self::Disarmed
     }
@@ -77,6 +92,7 @@ impl ExitConfirmation {
 
     /// Disarm if the window has passed. Returns true only on the
     /// armed-to-disarmed transition.
+    #[must_use = "true means the Mode Line needs a refresh"]
     pub fn expire(&mut self, now: Instant) -> bool {
         match self {
             Self::Armed { until } if now >= *until => {
@@ -136,16 +152,6 @@ mod tests {
 
     fn text(line: &Line<'_>) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
-    }
-
-    fn snapshot(name: &str, diff: Option<(u32, u32)>) -> GitSnapshot {
-        GitSnapshot::Branch {
-            name: name.to_string(),
-            diff: diff.map(|(insertions, deletions)| DiffStat {
-                insertions,
-                deletions,
-            }),
-        }
     }
 
     #[test]
@@ -220,7 +226,7 @@ mod tests {
         let now = Instant::now();
         let mut exit = ExitConfirmation::default();
         exit.arm(now);
-        exit.disarm();
+        let _ = exit.disarm();
         assert!(!exit.is_armed(now));
     }
 
@@ -232,14 +238,14 @@ mod tests {
 
     #[test]
     fn status_bar_shows_branch_and_diff() {
-        let git = snapshot("main", Some((3, 1)));
+        let git = GitSnapshot::branch("main", Some((3, 1)));
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
         assert_eq!(text(&line), "gpt-5  ⎇ main  (+3,-1)");
     }
 
     #[test]
     fn status_bar_clean_tree_shows_zero_diff() {
-        let git = snapshot("main", Some((0, 0)));
+        let git = GitSnapshot::branch("main", Some((0, 0)));
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
         assert_eq!(text(&line), "gpt-5  ⎇ main  (+0,-0)");
     }
@@ -253,14 +259,14 @@ mod tests {
 
     #[test]
     fn status_bar_unborn_branch_shows_branch_only() {
-        let git = snapshot("main", None);
+        let git = GitSnapshot::branch("main", None);
         let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
         assert_eq!(text(&line), "gpt-5  ⎇ main");
     }
 
     #[test]
     fn status_bar_sanitizes_untrusted_text() {
-        let git = snapshot("ma\u{1b}[31min", None);
+        let git = GitSnapshot::branch("ma\u{1b}[31min", None);
         let line = status_bar_line("gp\u{1b}[0mt", Some(&git), &UiTheme::default());
         assert_eq!(text(&line), "gpt  ⎇ main");
     }
@@ -268,7 +274,7 @@ mod tests {
     #[test]
     fn status_bar_styles_land_on_the_expected_spans() {
         let theme = UiTheme::default();
-        let git = snapshot("main", Some((3, 1)));
+        let git = GitSnapshot::branch("main", Some((3, 1)));
         let line = status_bar_line("gpt-5", Some(&git), &theme);
         let style_of = |needle: &str| {
             line.spans
