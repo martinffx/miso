@@ -420,6 +420,26 @@ Session showing a cancelled tool even though the file changed. A write cancelled
 before commit does not create or replace its target, but parent directories created
 while preparing the write may remain.
 
+## Shell Permission Rules
+
+A shell command skips the approval prompt when every command in it (split on `|`, `&&`, `||`, `;`)
+matches a rule. Rules come from three sources: built-in Defaults (`ls`, `pwd`, `cat`, `head`,
+`tail`, `wc`, `grep`, `which`, `echo`, `git status`, `git branch`), `[permissions] shell` in
+`miso.toml`, and Session rules added with "approve and don't ask again" (`R`) or `/permissions`.
+
+```toml
+[permissions]
+shell = ["cargo test *", "npm run *"]
+# Extra directories the agent may read, never write (absolute or "~/...").
+read_roots = ["~/code/other-repo"]
+```
+
+A rule is whitespace-separated words with an optional trailing `*` (any further arguments).
+A command that cannot be read fully, or that names a path outside the workspace, always prompts
+whatever rules exist. Read-only workspaces are reachable without a prompt only by the file-reading
+Defaults. This is a convenience filter that prevents mistakes, not a sandbox; see
+`docs/adr/0004-shell-permission-rules.md` and `docs/adr/0005-workspace-boundary-guard.md`.
+
 ## Session Checklist
 
 The Agent uses `todo` to replace or clear a Session's checklist without approval,
