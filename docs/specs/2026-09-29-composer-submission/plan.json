@@ -261,7 +261,7 @@
             "AcceptedSubmission from T4",
             "skill_request_for from T2"
           ],
-          "description": "submit_composer keeps early returns (pending, approval, question) and the local size check, treats blank as a no-op, and sends SubmitComposer { id, text } unchanged, with no dispatch and no resolve_skill. Replace pending_submission: Option<Uuid> with Option<AwaitingSubmission { id, draft }> controlling the lock. Matching acceptance unlocks, clears the composer, then applies the effect (OpenPicker opens the mapped picker; NewSession nothing extra; Exit sets quit). Matching failure unlocks, keeps text, shows the error; non-matching IDs change nothing; a disconnect counts as failure. Delete dispatch.rs, SlashOutcome, apply_slash_outcome and the preserve_draft special case. Use skill_request_for for the argument hint only.",
+          "description": "submit_composer keeps early returns (pending, approval, question) and no local validation (the Agent owns blank and size checks; a Blank failure is silent), and sends SubmitComposer { id, text } unchanged, with no dispatch and no resolve_skill. Replace pending_submission: Option<Uuid> with Option<AwaitingSubmission { id, draft }> controlling the lock. Matching acceptance unlocks, clears the composer, then applies the effect (OpenPicker opens the mapped picker; NewSession nothing extra; Exit sets quit). Matching failure unlocks, keeps text, shows the error; non-matching IDs change nothing; a disconnect counts as failure. Delete dispatch.rs, SlashOutcome, apply_slash_outcome and the preserve_draft special case. Use skill_request_for for the argument hint only.",
           "files": {
             "create": [],
             "modify": [

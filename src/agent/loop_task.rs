@@ -1,11 +1,11 @@
-use crate::agent::command::submission::{BuiltinCommand, ResolvedSubmission, resolve_submission};
+use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
     AcceptedSubmission, AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision,
-    Command, SubmissionId,
+    Command, CompletedBuiltin, SubmissionId,
 };
 use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
 mod root_subagents;
@@ -1380,7 +1380,7 @@ enum SubmissionStep {
     /// The UI event channel closed; the phase should shut down.
     Closed,
     /// The submission resolved to a built-in the phase must execute.
-    Builtin(BuiltinCommand),
+    Builtin(CompletedBuiltin),
 }
 
 /// Resolves one raw Composer submission exactly once. Failures never mutate the
@@ -1423,21 +1423,11 @@ async fn handle_submission(
     }
 }
 
-/// Who asked for a new Session, and so who is owed an acknowledgement once the
-/// fresh Session's snapshot has been sent.
-#[derive(Clone, Copy)]
-enum Requester {
-    /// The `NewSession` command: nothing to acknowledge.
-    Command,
-    /// A `/clear` submission awaiting `Accepted(Builtin(NewSession))`.
-    Submission(SubmissionId),
-}
-
 /// Sends a built-in's acceptance. Returns false when the UI event channel is closed.
 async fn send_builtin_accepted(
     event_tx: &mpsc::Sender<AgentEvent>,
     submission_id: SubmissionId,
-    command: BuiltinCommand,
+    command: CompletedBuiltin,
 ) -> bool {
     event_tx
         .send(AgentEvent::SubmissionAccepted {
@@ -1451,14 +1441,9 @@ async fn send_builtin_accepted(
 /// Acknowledges a `/clear` after the new Session's snapshot. False if the channel closed.
 async fn acknowledge_new_session(
     event_tx: &mpsc::Sender<AgentEvent>,
-    requester: Requester,
+    submission_id: SubmissionId,
 ) -> bool {
-    match requester {
-        Requester::Command => true,
-        Requester::Submission(id) => {
-            send_builtin_accepted(event_tx, id, BuiltinCommand::NewSession).await
-        }
-    }
+    send_builtin_accepted(event_tx, submission_id, CompletedBuiltin::NewSession).await
 }
 
 /// Reports the outcome of shutdown work for a `/quit` submission: accepted once
@@ -1470,7 +1455,7 @@ async fn acknowledge_exit(
 ) -> Result<(), AgentError> {
     match shutdown {
         Ok(()) => {
-            let _ = send_builtin_accepted(event_tx, submission_id, BuiltinCommand::Exit).await;
+            let _ = send_builtin_accepted(event_tx, submission_id, CompletedBuiltin::Exit).await;
             Ok(())
         }
         Err(error) => {
@@ -1499,18 +1484,18 @@ enum BuiltinStep {
 async fn run_builtin(
     event_tx: &mpsc::Sender<AgentEvent>,
     submission_id: SubmissionId,
-    command: BuiltinCommand,
+    command: CompletedBuiltin,
 ) -> BuiltinStep {
     match command {
-        BuiltinCommand::OpenPicker(_) => {
+        CompletedBuiltin::OpenPicker(_) => {
             if send_builtin_accepted(event_tx, submission_id, command).await {
                 BuiltinStep::Done
             } else {
                 BuiltinStep::Closed
             }
         }
-        BuiltinCommand::NewSession => BuiltinStep::NewSession,
-        BuiltinCommand::Exit => BuiltinStep::Exit,
+        CompletedBuiltin::NewSession => BuiltinStep::NewSession,
+        CompletedBuiltin::Exit => BuiltinStep::Exit,
     }
 }
 
@@ -1903,7 +1888,7 @@ async fn wait_for_stream_start<P: Provider>(
                                         drop(startup);
                                         return startup_new_session(
                                             role, session, session_runtime, event_tx, work, mode,
-                                            continuation_start, Requester::Submission(submission_id),
+                                            continuation_start, submission_id,
                                         ).await;
                                     }
                                     BuiltinStep::Exit => {
@@ -1961,13 +1946,6 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Aborted);
                     }
                     Some(Command::Shutdown) => return Ok(StartupAction::Shutdown),
-                    Some(Command::NewSession) => {
-                        drop(startup);
-                        return startup_new_session(
-                            role, session, session_runtime, event_tx, work, mode,
-                            continuation_start, Requester::Command,
-                        ).await;
-                    }
                     Some(Command::SetModel(model)) => {
                         mode.settings.model = model.clone();
                         session.set_model(model);
@@ -2032,7 +2010,7 @@ async fn startup_new_session(
     work: &mut WorkState,
     mode: &ModeState,
     continuation_start: bool,
-    requester: Requester,
+    requester: SubmissionId,
 ) -> Result<StartupAction, AgentError> {
     session.revert_child_results();
     signal_child_cancellation(role.root_subagents_mut())?;
@@ -2123,7 +2101,7 @@ async fn process_idle_command(
                                 event_tx,
                                 work,
                                 mode,
-                                Requester::Submission(submission_id),
+                                submission_id,
                             )
                             .await;
                         }
@@ -2262,18 +2240,6 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::Shutdown => Ok(IdleAction::Shutdown),
-        Command::NewSession => {
-            idle_new_session(
-                role,
-                session,
-                session_runtime,
-                event_tx,
-                work,
-                mode,
-                Requester::Command,
-            )
-            .await
-        }
         Command::SetModel(model) => {
             mode.settings.model = model.clone();
             session.set_model(model);
@@ -2310,7 +2276,7 @@ async fn idle_new_session(
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
     mode: &ModeState,
-    requester: Requester,
+    requester: SubmissionId,
 ) -> Result<IdleAction, AgentError> {
     session.revert_child_results();
     signal_child_cancellation(role.root_subagents_mut())?;
@@ -2412,7 +2378,7 @@ async fn process_stream_command(
                                 event_tx,
                                 work,
                                 mode,
-                                Requester::Submission(submission_id),
+                                submission_id,
                             )
                             .await;
                         }
@@ -2470,18 +2436,6 @@ async fn process_stream_command(
         Some(Command::Shutdown) => Ok(StreamCommandAction::Shutdown {
             emit_snapshot: true,
         }),
-        Some(Command::NewSession) => {
-            stream_new_session(
-                role,
-                session,
-                session_runtime,
-                event_tx,
-                work,
-                mode,
-                Requester::Command,
-            )
-            .await
-        }
         Some(Command::SetModel(model)) => {
             mode.settings.model = model.clone();
             session.set_model(model);
@@ -2529,7 +2483,7 @@ async fn stream_new_session(
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
     mode: &ModeState,
-    requester: Requester,
+    requester: SubmissionId,
 ) -> Result<StreamCommandAction, AgentError> {
     session.revert_child_results();
     signal_child_cancellation(role.root_subagents_mut())?;

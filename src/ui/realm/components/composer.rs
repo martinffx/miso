@@ -195,7 +195,7 @@ pub const COMPOSER_ARGUMENT_HINT_ATTR: &str = "miso.composer.argument_hint";
 pub const COMPOSER_LOCKED_ATTR: &str = "miso.composer.locked";
 pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
 /// Replaces the text and sets the cursor: a `(text, char offset)` pair payload.
-pub const COMPOSER_SLASH_EDIT_ATTR: &str = "miso.composer.slash_edit";
+pub const COMPOSER_SET_TEXT_CURSOR_ATTR: &str = "miso.composer.set_text_cursor";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
 pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
@@ -554,7 +554,7 @@ impl Component for Composer {
             }
             return;
         }
-        if attr == Attribute::Custom(COMPOSER_SLASH_EDIT_ATTR) {
+        if attr == Attribute::Custom(COMPOSER_SET_TEXT_CURSOR_ATTR) {
             if let AttrValue::Payload(PropPayload::Pair((
                 PropValue::Str(text),
                 PropValue::Usize(cursor),

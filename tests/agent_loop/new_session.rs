@@ -52,7 +52,12 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     let old_id = streaming.id();
     let old_settings = streaming.settings().clone();
 
-    cmd_tx.send(Command::NewSession).unwrap();
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
 
     let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().is_empty() && session.pending_user_turn_id().is_none()
@@ -143,7 +148,12 @@ async fn new_session_drains_old_tools_before_subsequent_tool_work() {
         })
     })
     .await;
-    cmd_tx.send(Command::NewSession).unwrap();
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
     let fresh = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.id() != old.id() && session.turns().is_empty()
     })

@@ -13,14 +13,6 @@ enum HistoryPosition {
     Browsing { index: usize, draft: String },
 }
 
-/// What Down shows next.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Newer {
-    Entry(String),
-    /// Past the newest entry: the draft the user had before browsing.
-    Draft(String),
-}
-
 /// Accepted Composer submissions, oldest to newest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ComposerHistory {
@@ -70,20 +62,21 @@ impl ComposerHistory {
         self.entries.get(index).cloned()
     }
 
-    /// The next newer entry, or the stashed draft past the newest one. When
+    /// What Down shows next: the next newer entry, or the draft the user had
+    /// before browsing once past the newest one. When
     /// `current` is not the entry being shown the position is detached first,
     /// so there is nothing newer.
-    pub(super) fn newer(&mut self, current: &str) -> Option<Newer> {
+    pub(super) fn newer(&mut self, current: &str) -> Option<String> {
         self.reconcile(current);
         let HistoryPosition::Browsing { index, .. } = &mut self.position else {
             return None;
         };
         if *index + 1 < self.entries.len() {
             *index += 1;
-            return self.entries.get(*index).cloned().map(Newer::Entry);
+            return self.entries.get(*index).cloned();
         }
         match std::mem::replace(&mut self.position, HistoryPosition::Draft) {
-            HistoryPosition::Browsing { draft, .. } => Some(Newer::Draft(draft)),
+            HistoryPosition::Browsing { draft, .. } => Some(draft),
             HistoryPosition::Draft => None,
         }
     }
@@ -131,7 +124,7 @@ mod tests {
         assert_eq!(history.older("one".into()), None);
         assert_eq!(
             history.newer("one"),
-            Some(Newer::Entry("two".into())),
+            Some("two".into()),
             "stopping at the oldest keeps browsing"
         );
     }
@@ -151,8 +144,8 @@ mod tests {
             assert_eq!(history.older(draft.into()), Some("two".into()));
             assert_eq!(history.older("two".into()), Some("one".into()));
 
-            assert_eq!(history.newer("one"), Some(Newer::Entry("two".into())));
-            assert_eq!(history.newer("two"), Some(Newer::Draft(draft.into())));
+            assert_eq!(history.newer("one"), Some("two".into()));
+            assert_eq!(history.newer("two"), Some(draft.into()));
             assert_eq!(history.newer(draft), None, "not browsing, nothing newer");
         }
     }
@@ -193,7 +186,7 @@ mod tests {
         history.reconcile("two");
         assert_eq!(
             history.newer("two"),
-            Some(Newer::Draft("draft".into())),
+            Some("draft".into()),
             "unchanged text stays attached"
         );
 
@@ -233,6 +226,6 @@ mod tests {
         assert_eq!(history.older("two".into()), Some("one".into()));
 
         assert_eq!(history.older("fresh".into()), Some("two".into()));
-        assert_eq!(history.newer("two"), Some(Newer::Draft("fresh".into())));
+        assert_eq!(history.newer("two"), Some("fresh".into()));
     }
 }

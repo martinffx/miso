@@ -231,7 +231,12 @@ async fn child_tools_require_approval_then_continue_assignment() {
     commands
         .send(Command::SetModel("injected-model".into()))
         .unwrap();
-    commands.send(Command::NewSession).unwrap();
+    commands
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
     let (tx, mut events) = mpsc::channel(64);
     let task = tokio::spawn(child_task(
         rx,

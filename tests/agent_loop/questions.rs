@@ -523,7 +523,13 @@ async fn question_new_session_withdraws_and_rejects_late_replies() {
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
         panic!("expected question")
     };
-    agent.commands.send(Command::NewSession).unwrap();
+    agent
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
     assert_eq!(
         next_question_event(&mut agent.events).await,
         QuestionEvent::Withdrawn { id }

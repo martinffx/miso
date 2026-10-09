@@ -257,10 +257,10 @@ async fn persistence_failure_fails_the_submission_and_never_acknowledges_it() {
 
 // ---- Built-ins executed by the Agent -------------------------------------
 
-use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
+use crate::agent::protocol::{CompletedBuiltin, UiPicker};
 use crate::provider::types::StopReason;
 
-fn builtin_accepted(command: BuiltinCommand) -> impl Fn(&AgentEvent) -> bool {
+fn builtin_accepted(command: CompletedBuiltin) -> impl Fn(&AgentEvent) -> bool {
     move |event| {
         matches!(
             event,
@@ -274,17 +274,17 @@ fn builtin_accepted(command: BuiltinCommand) -> impl Fn(&AgentEvent) -> bool {
 async fn picker_builtins_open_pickers_without_turns_or_store_writes() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     for (text, picker) in [
-        ("/", BuiltinPicker::Commands),
-        ("/help", BuiltinPicker::Help),
-        ("/model", BuiltinPicker::Models),
-        ("/theme", BuiltinPicker::Themes),
-        ("/mode", BuiltinPicker::Modes),
-        ("/agents", BuiltinPicker::Agents),
+        ("/", UiPicker::Commands),
+        ("/help", UiPicker::Help),
+        ("/model", UiPicker::Models),
+        ("/theme", UiPicker::Themes),
+        ("/mode", UiPicker::Modes),
+        ("/agents", UiPicker::Agents),
     ] {
         let id = submit(&harness, text);
         let event = answer(&mut harness, id).await;
         assert!(
-            builtin_accepted(BuiltinCommand::OpenPicker(picker))(&event),
+            builtin_accepted(CompletedBuiltin::OpenPicker(picker))(&event),
             "{text}: {event:?}"
         );
         assert!(harness.store.read(harness.id).is_err(), "{text} wrote");
@@ -310,8 +310,8 @@ async fn picker_builtin_while_streaming_does_not_interrupt_the_stream() {
 
     let id = submit(&harness, "/help");
     let event = answer(&mut harness, id).await;
-    assert!(builtin_accepted(BuiltinCommand::OpenPicker(
-        BuiltinPicker::Help
+    assert!(builtin_accepted(CompletedBuiltin::OpenPicker(
+        UiPicker::Help
     ))(&event));
 
     stream
@@ -444,7 +444,7 @@ async fn assert_clear_acknowledged_under_new_root(forwarded: &mut Forwarded, old
         unreachable!()
     };
     assert_eq!((root_session_id, session_id), (fresh.id(), fresh.id()));
-    assert!(builtin_accepted(BuiltinCommand::NewSession)(&event));
+    assert!(builtin_accepted(CompletedBuiltin::NewSession)(&event));
 }
 
 #[tokio::test]
@@ -508,6 +508,62 @@ async fn clear_while_streaming_interrupts_persists_and_is_acknowledged_by_the_ne
 }
 
 #[tokio::test]
+async fn clear_during_the_startup_gap_replaces_the_session_without_an_orphaned_submitting_turn() {
+    let (streams_tx, _streams) = mpsc::unbounded_channel();
+    let mut forwarded = forwarded_root(ChannelProvider(streams_tx));
+    let old = forwarded.root;
+    let hello = uuid::Uuid::new_v4();
+    forwarded
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: hello,
+            text: "hello".into(),
+        })
+        .unwrap();
+    // The provider call has been requested but its stream has not started yet.
+    assert_clear_acknowledged_under_new_root(&mut forwarded, old).await;
+
+    let persisted = forwarded.store.read(old).unwrap();
+    assert!(
+        !persisted.session.turns().iter().any(|turn| matches!(
+            turn,
+            Turn::User(user) if user.status() == crate::agent::types::UserTurnStatus::Submitting
+        )),
+        "{:?}",
+        persisted.session.turns()
+    );
+}
+
+#[tokio::test]
+async fn quit_during_the_startup_gap_persists_the_recovered_user_turn_as_ready() {
+    let (streams_tx, _streams) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(streams_tx),
+        Arc::new(inert_provider()),
+        Vec::new(),
+    );
+    submit(&harness, "hello");
+    let id = submit(&harness, "/quit");
+    let event = answer(&mut harness, id).await;
+    assert!(
+        builtin_accepted(CompletedBuiltin::Exit)(&event),
+        "{event:?}"
+    );
+    harness.finish().await.expect("loop exits cleanly");
+    let session = harness.record(harness.id);
+    assert!(
+        matches!(
+            session.turns().first(),
+            Some(Turn::User(user))
+                if user.text() == "hello"
+                    && user.status() == crate::agent::types::UserTurnStatus::Ready
+        ),
+        "{:?}",
+        session.turns()
+    );
+}
+
+#[tokio::test]
 async fn quit_and_exit_acknowledge_then_end_the_loop() {
     for text in ["/quit", "/exit"] {
         let mut harness =
@@ -515,7 +571,7 @@ async fn quit_and_exit_acknowledge_then_end_the_loop() {
         let id = submit(&harness, text);
         let event = answer(&mut harness, id).await;
         assert!(
-            builtin_accepted(BuiltinCommand::Exit)(&event),
+            builtin_accepted(CompletedBuiltin::Exit)(&event),
             "{text}: {event:?}"
         );
         harness.finish().await.expect("loop exits cleanly");
@@ -566,7 +622,10 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
 
     let id = submit(&harness, "/quit");
     let event = answer(&mut harness, id).await;
-    assert!(builtin_accepted(BuiltinCommand::Exit)(&event), "{event:?}");
+    assert!(
+        builtin_accepted(CompletedBuiltin::Exit)(&event),
+        "{event:?}"
+    );
     harness.finish().await.expect("loop exits cleanly");
     assert!(matches!(
         harness.record(harness.id).turns().get(1),

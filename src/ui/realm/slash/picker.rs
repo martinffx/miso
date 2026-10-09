@@ -9,16 +9,16 @@ pub enum PickerKind {
     Themes,
 }
 
-impl From<crate::agent::command::submission::BuiltinPicker> for PickerKind {
-    fn from(picker: crate::agent::command::submission::BuiltinPicker) -> Self {
-        use crate::agent::command::submission::BuiltinPicker;
+impl From<crate::agent::protocol::UiPicker> for PickerKind {
+    fn from(picker: crate::agent::protocol::UiPicker) -> Self {
+        use crate::agent::protocol::UiPicker;
         match picker {
-            BuiltinPicker::Commands => PickerKind::Commands,
-            BuiltinPicker::Help => PickerKind::Help,
-            BuiltinPicker::Models => PickerKind::Models,
-            BuiltinPicker::Themes => PickerKind::Themes,
-            BuiltinPicker::Modes => PickerKind::Modes,
-            BuiltinPicker::Agents => PickerKind::Agents,
+            UiPicker::Commands => PickerKind::Commands,
+            UiPicker::Help => PickerKind::Help,
+            UiPicker::Models => PickerKind::Models,
+            UiPicker::Themes => PickerKind::Themes,
+            UiPicker::Modes => PickerKind::Modes,
+            UiPicker::Agents => PickerKind::Agents,
         }
     }
 }

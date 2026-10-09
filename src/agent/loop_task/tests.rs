@@ -765,7 +765,17 @@ fn scoped_commands_cannot_retarget_root_or_nest_envelopes() {
         root_scoped_command(root, uuid::Uuid::new_v4(), Command::Cancel),
         None
     );
-    assert_eq!(root_scoped_command(root, root, Command::NewSession), None);
+    assert_eq!(
+        root_scoped_command(
+            root,
+            root,
+            Command::SubmitComposer {
+                submission_id: uuid::Uuid::new_v4(),
+                text: "/clear".into()
+            }
+        ),
+        None
+    );
     assert_eq!(
         root_scoped_command(
             root,
@@ -1769,7 +1779,10 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
 
         harness.send(match action {
             "cancel" => Command::Cancel,
-            _ => Command::NewSession,
+            _ => Command::SubmitComposer {
+                submission_id: uuid::Uuid::new_v4(),
+                text: "/clear".into(),
+            },
         });
         // Cancelling the held read blocks in `HoldTool` until released.
         tokio::time::timeout(std::time::Duration::from_secs(2), read.signalled.notified())

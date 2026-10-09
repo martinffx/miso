@@ -216,11 +216,18 @@ fn skill_submissions_are_sent_raw_for_the_agent_to_resolve() {
     // Even a disabled Skill is sent: only the Agent decides, and rejects it there.
     for text in ["/hidden", "/skill:help @file arguments"] {
         model.submit_composer(text.into());
-        let Command::SubmitComposer { text: sent, .. } = rx.try_recv().unwrap() else {
+        let Command::SubmitComposer {
+            submission_id,
+            text: sent,
+        } = rx.try_recv().unwrap()
+        else {
             panic!("submission")
         };
         assert_eq!(sent, text);
-        model.awaiting = None;
+        model.update(UiMsg::Agent(AgentEvent::SubmissionFailed {
+            submission_id,
+            error: crate::agent::protocol::SubmissionError::Blank.into(),
+        }));
     }
 }
 
@@ -812,8 +819,8 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     harness.send(UiMsg::Agent(AgentEvent::SubmissionAccepted {
         submission_id: id,
         accepted: crate::agent::protocol::AcceptedSubmission::Builtin(
-            crate::agent::command::submission::BuiltinCommand::OpenPicker(
-                crate::agent::command::submission::BuiltinPicker::Agents,
+            crate::agent::protocol::CompletedBuiltin::OpenPicker(
+                crate::agent::protocol::UiPicker::Agents,
             ),
         ),
     }));
@@ -2315,7 +2322,6 @@ fn drain_agent_events_updates_model_from_session_snapshot() {
 
     assert_eq!(drained, 1);
     assert_eq!(model.projection.live_text.as_str(), "");
-    assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
     assert!(model.redraw);
 }
@@ -3579,7 +3585,6 @@ fn submit_composer_sends_enqueue_command() {
         rx.try_recv().unwrap(),
         Command::SubmitComposer { text, .. } if text == "hello"
     ));
-    assert_eq!(model.turn, TurnSummary::Streaming);
     assert_eq!(activity_text(&model), "⠋ working...");
     assert!(model.redraw);
 }
@@ -3615,7 +3620,7 @@ fn submit_composer_preserves_input_and_surfaces_error_when_agent_channel_is_clos
 }
 
 #[test]
-fn submit_composer_ignores_empty_text() {
+fn blank_submission_goes_to_the_agent_and_its_rejection_is_silent() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::<RealmTerminal>::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
@@ -3623,9 +3628,17 @@ fn submit_composer_ignores_empty_text() {
     .unwrap();
 
     model.update(UiMsg::SubmitComposer("   \n".to_string()));
+    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+        panic!("the Agent decides what a blank submission means");
+    };
+    model.update(UiMsg::Agent(AgentEvent::SubmissionFailed {
+        submission_id,
+        error: crate::agent::protocol::SubmissionError::Blank.into(),
+    }));
 
-    assert!(rx.try_recv().is_err());
     assert_eq!(model.turn, TurnSummary::Idle);
+    assert_eq!(activity_text(&model), "");
+    assert!(model.awaiting.is_none());
 }
 
 #[test]
@@ -5173,13 +5186,13 @@ fn accept(
 
 #[test]
 fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
-    use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
     use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::{CompletedBuiltin, UiPicker};
     for (text, picker, marker) in [
-        ("/help", BuiltinPicker::Help, "? for help menu"),
-        ("/model", BuiltinPicker::Models, "openai/gpt-5.5"),
-        ("/theme", BuiltinPicker::Themes, "Catppuccin Mocha theme"),
-        ("/mode", BuiltinPicker::Modes, "prompt mode"),
+        ("/help", UiPicker::Help, "? for help menu"),
+        ("/model", UiPicker::Models, "openai/gpt-5.5"),
+        ("/theme", UiPicker::Themes, "Catppuccin Mocha theme"),
+        ("/mode", UiPicker::Modes, "prompt mode"),
     ] {
         let (mut model, mut rx) = sink_model();
         // The Status Bar already shows some of these markers (the model name), so
@@ -5200,7 +5213,7 @@ fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
         accept(
             &mut model,
             id,
-            AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(picker)),
+            AcceptedSubmission::Builtin(CompletedBuiltin::OpenPicker(picker)),
         );
 
         assert!(frame_text(&mut model).contains(marker), "{text}");
@@ -5225,8 +5238,8 @@ fn builtin_submissions_open_pickers_only_after_the_agent_accepts() {
 
 #[test]
 fn clear_acceptance_clears_the_draft_without_a_new_session_command() {
-    use crate::agent::command::submission::BuiltinCommand;
     use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::CompletedBuiltin;
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/clear");
 
@@ -5236,7 +5249,7 @@ fn clear_acceptance_clears_the_draft_without_a_new_session_command() {
     accept(
         &mut model,
         id,
-        AcceptedSubmission::Builtin(BuiltinCommand::NewSession),
+        AcceptedSubmission::Builtin(CompletedBuiltin::NewSession),
     );
 
     assert_eq!(model.composer_text(), "");
@@ -5249,8 +5262,8 @@ fn clear_acceptance_clears_the_draft_without_a_new_session_command() {
 
 #[test]
 fn quit_and_exit_end_the_ui_only_after_exit_is_accepted() {
-    use crate::agent::command::submission::BuiltinCommand;
     use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::CompletedBuiltin;
     for text in ["/quit", "/exit"] {
         let (mut model, mut rx) = sink_model();
         let id = submit_pasted(&mut model, &mut rx, text);
@@ -5258,7 +5271,7 @@ fn quit_and_exit_end_the_ui_only_after_exit_is_accepted() {
         accept(
             &mut model,
             id,
-            AcceptedSubmission::Builtin(BuiltinCommand::Exit),
+            AcceptedSubmission::Builtin(CompletedBuiltin::Exit),
         );
         assert!(model.quit, "{text}");
     }
@@ -5437,14 +5450,14 @@ fn cycle_mode_is_ignored_while_picker_is_open() {
 
 #[test]
 fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
-    use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
     use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::{CompletedBuiltin, UiPicker};
     for (query, text, picker, marker) in [
-        ("mod", "/model", BuiltinPicker::Models, "openai/gpt-5.5"),
+        ("mod", "/model", UiPicker::Models, "openai/gpt-5.5"),
         (
             "theme",
             "/theme",
-            BuiltinPicker::Themes,
+            UiPicker::Themes,
             "Catppuccin Mocha theme",
         ),
     ] {
@@ -5477,7 +5490,7 @@ fn command_picker_runs_a_builtin_at_once_and_the_agent_opens_its_modal() {
         accept(
             &mut model,
             submission_id,
-            AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(picker)),
+            AcceptedSubmission::Builtin(CompletedBuiltin::OpenPicker(picker)),
         );
         let rows = rendered_picker(&mut model);
         assert_ne!(rows, closed, "{text}: a picker opened");
@@ -5522,8 +5535,8 @@ fn file_reference_search_worker_releases_liveness_after_panic() {
 
 #[test]
 fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
-    use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
     use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::{CompletedBuiltin, UiPicker};
     let (mut model, mut rx) = sink_model();
 
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
@@ -5539,7 +5552,7 @@ fn command_picker_help_opens_a_read_only_modal_that_hides_the_composer() {
     accept(
         &mut model,
         submission_id,
-        AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(BuiltinPicker::Help)),
+        AcceptedSubmission::Builtin(CompletedBuiltin::OpenPicker(UiPicker::Help)),
     );
 
     let help = rendered_picker(&mut model);
@@ -5738,8 +5751,8 @@ fn slash_picker_previews_the_highlighted_row_and_escape_restores_the_draft() {
 
 #[test]
 fn picker_builtin_runs_without_the_draft_and_the_draft_survives() {
-    use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
     use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::{CompletedBuiltin, UiPicker};
     let (mut model, mut rx) = sink_model();
     paste_text(&mut model, "fix the parser");
     send_key(&mut model, tuirealm::event::Key::Home);
@@ -5762,7 +5775,7 @@ fn picker_builtin_runs_without_the_draft_and_the_draft_survives() {
     accept(
         &mut model,
         submission_id,
-        AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(BuiltinPicker::Help)),
+        AcceptedSubmission::Builtin(CompletedBuiltin::OpenPicker(UiPicker::Help)),
     );
     assert_eq!(
         model.composer_text(),
@@ -7416,8 +7429,8 @@ fn a_failed_submission_is_not_recorded() {
 
 #[test]
 fn a_built_in_run_from_the_command_picker_is_not_recorded() {
-    use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
     use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::{CompletedBuiltin, UiPicker};
     let (mut model, mut rx) = sink_model();
     model.update(UiMsg::OpenPicker(PickerKind::Commands));
     model.update(UiMsg::PickerSelect);
@@ -7432,7 +7445,7 @@ fn a_built_in_run_from_the_command_picker_is_not_recorded() {
     accept(
         &mut model,
         submission_id,
-        AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(BuiltinPicker::Help)),
+        AcceptedSubmission::Builtin(CompletedBuiltin::OpenPicker(UiPicker::Help)),
     );
     send_key(&mut model, tuirealm::event::Key::Esc);
 
@@ -7443,14 +7456,14 @@ fn a_built_in_run_from_the_command_picker_is_not_recorded() {
 
 #[test]
 fn a_typed_built_in_that_the_agent_accepts_is_recorded() {
-    use crate::agent::command::submission::{BuiltinCommand, BuiltinPicker};
     use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::{CompletedBuiltin, UiPicker};
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/help");
     accept(
         &mut model,
         id,
-        AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(BuiltinPicker::Help)),
+        AcceptedSubmission::Builtin(CompletedBuiltin::OpenPicker(UiPicker::Help)),
     );
     send_key(&mut model, tuirealm::event::Key::Char('q'));
 
@@ -7533,15 +7546,15 @@ fn ctrl_n_on_an_empty_composer_does_not_open_the_agents_picker() {
 
 #[test]
 fn history_survives_clear() {
-    use crate::agent::command::submission::BuiltinCommand;
     use crate::agent::protocol::AcceptedSubmission;
+    use crate::agent::protocol::CompletedBuiltin;
     let (mut model, mut rx) = sink_model();
     submit_and_accept(&mut model, &mut rx, "keep");
     let id = submit_pasted(&mut model, &mut rx, "/clear");
     accept(
         &mut model,
         id,
-        AcceptedSubmission::Builtin(BuiltinCommand::NewSession),
+        AcceptedSubmission::Builtin(CompletedBuiltin::NewSession),
     );
 
     send_key(&mut model, tuirealm::event::Key::Up);
@@ -7563,7 +7576,6 @@ fn clearing_a_recalled_entry_starts_the_history_over() {
     let (mut model, mut rx) = sink_model();
     submit_and_accept(&mut model, &mut rx, "one");
     submit_and_accept(&mut model, &mut rx, "two");
-    model.turn = TurnSummary::Idle;
     send_key(&mut model, tuirealm::event::Key::Up);
     assert_eq!(model.composer_text(), "two");
 
@@ -7582,7 +7594,6 @@ fn clearing_a_recalled_entry_starts_the_history_over() {
 fn down_after_clearing_a_recalled_entry_does_not_restore_the_old_draft() {
     let mut harness = harness_with_a_child();
     submit_and_accept(&mut harness.model, &mut harness.commands_rx, "one");
-    harness.model.turn = TurnSummary::Idle;
     paste_text(&mut harness.model, "half typed");
     harness.key(tuirealm::event::Key::Up);
     assert_eq!(harness.model.composer_text(), "one");
@@ -8041,11 +8052,22 @@ fn theme_change_keeps_the_mode_line_text() {
 
 #[test]
 fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
-    let mut model = idle_model();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
 
     model.update(UiMsg::SubmitComposer(
         "x".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1),
     ));
+    let Command::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
+        panic!("submission");
+    };
+    model.update(UiMsg::Agent(AgentEvent::SubmissionFailed {
+        submission_id,
+        error: crate::agent::protocol::SubmissionError::TooLarge.into(),
+    }));
 
     assert_eq!(
         activity_text(&model),
@@ -8222,7 +8244,8 @@ fn rows_never_exceed_the_terminal_with_a_picker_open() {
         for items in [1, 3, 5, 12] {
             let picker = picker_with(items);
             // A picker always keeps one row, so the smallest fitting terminal has one more.
-            let smallest = Model::<RealmTerminal>::fixed_rows(activity) + 1;
+            let smallest =
+                Model::<RealmTerminal>::rows_above_composer(activity) + MIN_COMPOSER_HEIGHT + 1;
             for height in smallest..=14 {
                 let m = Model::<RealmTerminal>::layout_metrics(
                     30,
@@ -8273,4 +8296,35 @@ fn ctrl_c_under_a_detached_approval_overlay_neither_arms_nor_quits() {
 
     assert!(!model.quit, "the exit prompt is hidden behind the overlay");
     assert_eq!(mode_line_text(&model), "code mode (shift+tab to cycle)");
+}
+
+#[test]
+fn an_accepted_picker_builtin_does_not_open_over_a_question_that_arrived_meanwhile() {
+    use crate::agent::protocol::{AcceptedSubmission, CompletedBuiltin, UiPicker};
+    let (mut model, mut rx) = sink_model();
+    let id = submit_pasted(&mut model, &mut rx, "/help");
+    present_question(&mut model);
+
+    accept(
+        &mut model,
+        id,
+        AcceptedSubmission::Builtin(CompletedBuiltin::OpenPicker(UiPicker::Help)),
+    );
+
+    assert!(model.active_picker.is_none());
+    assert!(frame_text(&mut model).contains("Choose language"));
+}
+
+#[test]
+fn quit_works_locally_once_the_agent_has_disconnected() {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    drop(rx);
+
+    model.update(UiMsg::SubmitComposer("/quit".to_string()));
+
+    assert!(model.quit);
 }

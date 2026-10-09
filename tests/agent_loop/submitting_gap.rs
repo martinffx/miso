@@ -181,7 +181,12 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
 
-    cmd_tx.send(Command::NewSession).unwrap();
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
 
     let cleared = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().is_empty()).await;
 

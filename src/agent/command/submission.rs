@@ -3,55 +3,18 @@
 //! Text is parsed once here; callers receive a typed outcome and never
 //! re-inspect the string or command names.
 
-use crate::agent::protocol::AgentError;
+use crate::agent::protocol::{CompletedBuiltin, SubmissionError, UiPicker};
 use crate::agent::types::UserMessage;
 use crate::skills::SkillCatalog;
 
 use super::registry::{RecognizedSlash, SlashCommandId, recognize, skill_request_for};
-
-/// The UI picker a built-in asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BuiltinPicker {
-    Commands,
-    Help,
-    Models,
-    Themes,
-    Modes,
-    Agents,
-}
-
-/// A built-in the Agent executes or relays instead of creating a User Turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BuiltinCommand {
-    OpenPicker(BuiltinPicker),
-    NewSession,
-    Exit,
-}
 
 /// What a submission means, decided once at the Agent boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedSubmission {
     /// Ordinary text or an explicit Skill request; `content` is the raw text.
     UserInput(UserMessage),
-    Builtin(BuiltinCommand),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum SubmissionError {
-    #[error("Message is empty")]
-    Blank,
-    #[error("{}", crate::input_limits::INPUT_LIMIT_ERROR)]
-    TooLarge,
-    #[error("Skill {0} has an invalid startup package")]
-    SkillBlocked(String),
-    #[error("Skill {0} does not allow user invocation")]
-    SkillNotUserInvocable(String),
-}
-
-impl From<SubmissionError> for AgentError {
-    fn from(error: SubmissionError) -> Self {
-        AgentError::Other(error.to_string())
-    }
+    Builtin(CompletedBuiltin),
 }
 
 pub fn resolve_submission(
@@ -65,9 +28,12 @@ pub fn resolve_submission(
         return Err(SubmissionError::Blank);
     }
     match recognize(text) {
-        RecognizedSlash::Empty => Ok(ResolvedSubmission::Builtin(BuiltinCommand::OpenPicker(
-            BuiltinPicker::Commands,
+        RecognizedSlash::Empty => Ok(ResolvedSubmission::Builtin(CompletedBuiltin::OpenPicker(
+            UiPicker::Commands,
         ))),
+        RecognizedSlash::Command(resolved) if !resolved.args.trim().is_empty() => Err(
+            SubmissionError::BuiltinTakesNoArguments(resolved.command.name.into()),
+        ),
         RecognizedSlash::Command(resolved) => Ok(ResolvedSubmission::Builtin(builtin_for(
             resolved.command.id,
         ))),
@@ -80,21 +46,22 @@ pub fn resolve_submission(
     }
 }
 
-fn builtin_for(id: SlashCommandId) -> BuiltinCommand {
+fn builtin_for(id: SlashCommandId) -> CompletedBuiltin {
     match id {
-        SlashCommandId::Help => BuiltinCommand::OpenPicker(BuiltinPicker::Help),
-        SlashCommandId::Model => BuiltinCommand::OpenPicker(BuiltinPicker::Models),
-        SlashCommandId::Theme => BuiltinCommand::OpenPicker(BuiltinPicker::Themes),
-        SlashCommandId::Mode => BuiltinCommand::OpenPicker(BuiltinPicker::Modes),
-        SlashCommandId::Agents => BuiltinCommand::OpenPicker(BuiltinPicker::Agents),
-        SlashCommandId::Clear => BuiltinCommand::NewSession,
-        SlashCommandId::Quit => BuiltinCommand::Exit,
+        SlashCommandId::Help => CompletedBuiltin::OpenPicker(UiPicker::Help),
+        SlashCommandId::Model => CompletedBuiltin::OpenPicker(UiPicker::Models),
+        SlashCommandId::Theme => CompletedBuiltin::OpenPicker(UiPicker::Themes),
+        SlashCommandId::Mode => CompletedBuiltin::OpenPicker(UiPicker::Modes),
+        SlashCommandId::Agents => CompletedBuiltin::OpenPicker(UiPicker::Agents),
+        SlashCommandId::Clear => CompletedBuiltin::NewSession,
+        SlashCommandId::Quit => CompletedBuiltin::Exit,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::protocol::AgentError;
     use crate::agent::types::SkillRequest;
 
     fn catalog() -> (tempfile::TempDir, SkillCatalog) {
@@ -128,7 +95,7 @@ mod tests {
         resolve_submission(text, &catalog)
     }
 
-    fn builtin(text: &str) -> BuiltinCommand {
+    fn builtin(text: &str) -> CompletedBuiltin {
         match resolve(text) {
             Ok(ResolvedSubmission::Builtin(command)) => command,
             other => panic!("{text:?} should resolve to a built-in, got {other:?}"),
@@ -137,8 +104,8 @@ mod tests {
 
     #[test]
     fn every_builtin_and_alias_maps_to_its_command() {
-        use BuiltinCommand::*;
-        use BuiltinPicker::*;
+        use CompletedBuiltin::*;
+        use UiPicker::*;
         for (text, expected) in [
             ("/help", OpenPicker(Help)),
             ("/model", OpenPicker(Models)),
@@ -148,9 +115,21 @@ mod tests {
             ("/clear", NewSession),
             ("/quit", Exit),
             ("/exit", Exit),
-            ("/help extra words", OpenPicker(Help)),
         ] {
             assert_eq!(builtin(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn builtins_reject_trailing_arguments() {
+        for text in ["/help extra words", "/clear the cache", "/exit code 1"] {
+            assert!(
+                matches!(
+                    resolve(text),
+                    Err(SubmissionError::BuiltinTakesNoArguments(_))
+                ),
+                "{text}"
+            );
         }
     }
 
@@ -158,7 +137,7 @@ mod tests {
     fn bare_slash_opens_the_command_picker() {
         assert_eq!(
             builtin("/"),
-            BuiltinCommand::OpenPicker(BuiltinPicker::Commands)
+            CompletedBuiltin::OpenPicker(UiPicker::Commands)
         );
     }
 
@@ -166,7 +145,7 @@ mod tests {
     fn builtin_wins_over_same_name_skill_and_skill_prefix_selects_the_skill() {
         assert_eq!(
             builtin("/help"),
-            BuiltinCommand::OpenPicker(BuiltinPicker::Help)
+            CompletedBuiltin::OpenPicker(UiPicker::Help)
         );
         let Ok(ResolvedSubmission::UserInput(message)) = resolve("/skill:help") else {
             panic!("/skill:help should resolve to the skill");
@@ -241,7 +220,7 @@ mod tests {
         );
         assert!(matches!(
             AgentError::from(SubmissionError::Blank),
-            AgentError::Other(_)
+            AgentError::Submission(SubmissionError::Blank)
         ));
     }
 }

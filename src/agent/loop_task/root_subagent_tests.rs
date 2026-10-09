@@ -250,7 +250,12 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             commands.send(Command::Cancel).unwrap();
         }
         if scenario == "switch" {
-            commands.send(Command::NewSession).unwrap();
+            commands
+                .send(Command::SubmitComposer {
+                    submission_id: uuid::Uuid::new_v4(),
+                    text: "/clear".into(),
+                })
+                .unwrap();
         }
         child_tx
             .send(ChildEvent::Finished {
@@ -794,7 +799,10 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         );
         let command = match action {
             "cancel" => Command::Cancel,
-            "new" => Command::NewSession,
+            "new" => Command::SubmitComposer {
+                submission_id: uuid::Uuid::new_v4(),
+                text: "/clear".into(),
+            },
             "shutdown" => Command::Shutdown,
             _ => Command::SessionCommand {
                 session_id: child,
@@ -1425,7 +1433,10 @@ async fn new_session_signals_drains_persists_then_drains_children() {
             _ => unreachable!(),
         }
 
-        harness.send(Command::NewSession);
+        harness.send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        });
 
         // Signal reaches the child regardless of whether the root's own
         // scheduler drain has completed: for `idle`, `root_hold` is only

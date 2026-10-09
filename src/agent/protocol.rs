@@ -1,4 +1,3 @@
-use crate::agent::command::submission::BuiltinCommand;
 use crate::agent::types::{ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
@@ -122,13 +121,45 @@ pub enum Command {
     Cancel,
     /// Persist state and shut the agent down gracefully.
     Shutdown,
-    /// Replace the current session with a fresh empty one.
-    NewSession,
     /// Update the active session model for future provider calls.
     SetModel(String),
     /// Update the active prompt Mode for future provider calls.
     SetMode(String),
     // Approve(ApprovalId, Decision) is stubbed for v2
+}
+
+/// The UI picker a built-in asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiPicker {
+    Commands,
+    Help,
+    Models,
+    Themes,
+    Modes,
+    Agents,
+}
+
+/// A built-in the Agent executes or relays instead of creating a User Turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletedBuiltin {
+    OpenPicker(UiPicker),
+    NewSession,
+    Exit,
+}
+
+/// Why a Composer submission could not be resolved into input the Agent acts on.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SubmissionError {
+    #[error("Message is empty")]
+    Blank,
+    #[error("{}", crate::input_limits::INPUT_LIMIT_ERROR)]
+    TooLarge,
+    #[error("Skill {0} has an invalid startup package")]
+    SkillBlocked(String),
+    #[error("Skill {0} does not allow user invocation")]
+    SkillNotUserInvocable(String),
+    #[error("/{0} takes no arguments")]
+    BuiltinTakesNoArguments(String),
 }
 
 /// How the Agent accepted a submission.
@@ -137,7 +168,7 @@ pub enum AcceptedSubmission {
     /// Ordinary input or a Skill request, durably stored as a User Turn.
     UserTurn,
     /// A built-in completed without creating a User Turn.
-    Builtin(BuiltinCommand),
+    Builtin(CompletedBuiltin),
 }
 
 /// Events sent from the agent to the UI.
@@ -191,6 +222,9 @@ pub enum AgentError {
     /// An error related to configuration.
     #[error("Config error: {0}")]
     Config(String),
+    /// A Composer submission the Agent rejected.
+    #[error(transparent)]
+    Submission(#[from] SubmissionError),
     /// A catch-all for unexpected errors.
     #[error("{0}")]
     Other(String),
@@ -205,7 +239,7 @@ mod tests {
     fn submission_accepted_carries_both_outcomes() {
         for accepted in [
             AcceptedSubmission::UserTurn,
-            AcceptedSubmission::Builtin(BuiltinCommand::NewSession),
+            AcceptedSubmission::Builtin(CompletedBuiltin::NewSession),
         ] {
             let event = AgentEvent::SubmissionAccepted {
                 submission_id: Uuid::nil(),
@@ -235,7 +269,6 @@ mod tests {
         let _ = Command::ExecuteApprovedTools;
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
-        let _ = Command::NewSession;
         let _ = Command::SetModel("gpt-test".to_string());
         let _ = Command::SetMode("plan".to_string());
     }

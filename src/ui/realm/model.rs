@@ -7,10 +7,10 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::agent::command::submission::BuiltinCommand;
 use crate::agent::protocol::AcceptedSubmission;
 #[cfg(test)]
 use crate::agent::protocol::ApprovalCall;
+use crate::agent::protocol::{AgentError, CompletedBuiltin, SubmissionError};
 use crate::agent::protocol::{
     AgentEvent, ApprovalBatch, ApprovalDecision, Command, FileReferenceFailureReason,
 };
@@ -25,7 +25,7 @@ use crate::ui::realm::approval_queue::{
     ApprovalOwner, ApprovalQueue, InterruptAction, NonEmptyBatch,
 };
 use crate::ui::realm::components::composer::{
-    COMPOSER_LOCKED_ATTR, COMPOSER_SLASH_EDIT_ATTR, COMPOSER_TEXT_ATTR,
+    COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR, COMPOSER_TEXT_ATTR,
 };
 use crate::ui::realm::components::question::{
     QUESTION_ERROR_ATTR, QUESTION_THEME_ATTR, QuestionPanel,
@@ -36,7 +36,7 @@ use crate::ui::realm::components::{
     COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR, Composer, GlobalEvents,
     StatusLine, StreamView,
 };
-use crate::ui::realm::composer_history::{ComposerHistory, Newer};
+use crate::ui::realm::composer_history::ComposerHistory;
 use crate::ui::realm::file_reference::{
     FileReference, FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
     rank_file_references,
@@ -185,6 +185,16 @@ impl Default for StartupSelectionMetadata {
     }
 }
 
+/// Whether `text` is exactly the `/quit` (or `/exit`) built-in.
+fn is_quit_text(text: &str) -> bool {
+    use crate::agent::command::registry::{RecognizedSlash, SlashCommandId, recognize};
+    matches!(
+        recognize(text),
+        RecognizedSlash::Command(resolved)
+            if resolved.command.id == SlashCommandId::Quit && resolved.args.trim().is_empty()
+    )
+}
+
 fn canonical_theme_name(theme_name: &str) -> &'static str {
     match theme_name {
         "catppuccin" => "catppuccin",
@@ -240,9 +250,6 @@ struct CommittedBoundary {
 struct AwaitingSubmission {
     id: uuid::Uuid,
     source: SubmissionSource,
-    /// The status shown before the optimistic "streaming" mark, restored when
-    /// the Agent only relays a built-in.
-    previous_turn: TurnSummary,
 }
 
 /// Where a submission's text came from, which decides what acceptance clears.
@@ -743,6 +750,11 @@ impl<T: MisoTerminal> Model<T> {
         if self.is_materializing() {
             return "Reading files...".into();
         }
+        if self.awaiting.is_some()
+            && !matches!(self.turn, TurnSummary::Interrupted | TurnSummary::Error(_))
+        {
+            return crate::ui::realm::thinking_indicator::live_activity_status(self.status_tick);
+        }
         match &self.turn {
             TurnSummary::Streaming => {
                 crate::ui::realm::thinking_indicator::live_activity_status(self.status_tick)
@@ -881,7 +893,9 @@ impl<T: MisoTerminal> Model<T> {
             if self.question.is_active() {
                 self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
             }
-            if self.composer_text().is_empty() && !self.question.is_active() {
+            if (self.composer_text().is_empty() || is_quit_text(&self.composer_text()))
+                && !self.question.is_active()
+            {
                 self.quit = true;
             } else {
                 if !matches!(self.turn, TurnSummary::Error(_)) {
@@ -1311,7 +1325,10 @@ impl<T: MisoTerminal> Model<T> {
             }) => {
                 if self.is_awaiting(submission_id) {
                     self.finish_failed_submission();
-                    self.update(UiMsg::Agent(AgentEvent::Error(error)));
+                    // Enter on an empty Composer is a no-op, not an error.
+                    if !matches!(error, AgentError::Submission(SubmissionError::Blank)) {
+                        self.update(UiMsg::Agent(AgentEvent::Error(error)));
+                    }
                 }
             }
             UiMsg::Agent(AgentEvent::UserTurnsRestored {
@@ -1484,6 +1501,7 @@ impl<T: MisoTerminal> Model<T> {
     fn take_awaiting(&mut self) -> Option<AwaitingSubmission> {
         let awaiting = self.awaiting.take()?;
         self.set_composer_locked(false);
+        self.refresh_activity();
         Some(awaiting)
     }
 
@@ -1505,25 +1523,19 @@ impl<T: MisoTerminal> Model<T> {
         }
         match accepted {
             AcceptedSubmission::UserTurn => {}
-            AcceptedSubmission::Builtin(BuiltinCommand::OpenPicker(picker)) => {
-                self.restore_status_after_builtin(awaiting.previous_turn);
-                self.open_picker(picker.into());
+            AcceptedSubmission::Builtin(CompletedBuiltin::OpenPicker(picker)) => {
+                // A Question or Approval that arrived while the built-in was in
+                // flight owns the keys; a picker opened now would hide it.
+                if !self.approval_active() && !self.question.is_active() {
+                    self.open_picker(picker.into());
+                }
             }
             // The fresh Session's snapshot already reset the status.
-            AcceptedSubmission::Builtin(BuiltinCommand::NewSession) => {}
-            AcceptedSubmission::Builtin(BuiltinCommand::Exit) => self.quit = true,
+            AcceptedSubmission::Builtin(CompletedBuiltin::NewSession) => {}
+            AcceptedSubmission::Builtin(CompletedBuiltin::Exit) => self.quit = true,
         }
         self.flush_restorations();
         self.redraw = true;
-    }
-
-    /// A relayed built-in starts no work, so undo the optimistic "streaming"
-    /// mark unless a snapshot has already replaced it.
-    fn restore_status_after_builtin(&mut self, previous: TurnSummary) {
-        if self.turn == TurnSummary::Streaming {
-            self.set_turn(previous);
-            self.refresh_status();
-        }
     }
 
     fn flush_restorations(&mut self) {
@@ -1600,13 +1612,7 @@ impl<T: MisoTerminal> Model<T> {
         if !self.history_keys_enabled() {
             return;
         }
-        let next = self
-            .history
-            .newer(&self.composer_text())
-            .map(|newer| match newer {
-                Newer::Entry(text) | Newer::Draft(text) => text,
-            });
-        match next {
+        match self.history.newer(&self.composer_text()) {
             Some(text) => self.show_history_text(&text),
             None if agents_shortcut && self.composer_text().is_empty() => {
                 self.open_picker(PickerKind::Agents);
@@ -1638,33 +1644,34 @@ impl<T: MisoTerminal> Model<T> {
         if self.approval_active() || self.question.is_active() {
             return;
         }
-        if !crate::input_limits::input_fits(&text) {
-            self.set_turn(TurnSummary::Error(
-                crate::input_limits::INPUT_LIMIT_ERROR.into(),
-            ));
-            self.redraw = true;
-            return;
-        }
-        if text.trim().is_empty() {
-            self.redraw = true;
-            return;
-        }
         self.disarm_exit();
+        // A new submission supersedes an earlier interruption or error.
+        if matches!(self.turn, TurnSummary::Interrupted | TurnSummary::Error(_)) {
+            self.turn = TurnSummary::Idle;
+        }
+        // Without an Agent to answer, `/quit` is the one built-in the UI can honour.
+        if self.agent_disconnected && is_quit_text(&text) {
+            self.quit = true;
+            return;
+        }
         let submission_id = uuid::Uuid::new_v4();
-        // The Agent owns what the text means; the UI sends it unchanged.
+        // The Agent owns what the text means and whether it is acceptable
+        // (blank, oversized, blocked Skill); the UI sends it unchanged.
         if self.command_sink.is_some()
             && !self.send_agent_command_or_error(Command::SubmitComposer {
                 submission_id,
-                text,
+                text: text.clone(),
             })
         {
+            if is_quit_text(&text) {
+                self.quit = true;
+            }
             return;
         }
         self.close_picker();
         self.awaiting = Some(AwaitingSubmission {
             id: submission_id,
             source,
-            previous_turn: std::mem::replace(&mut self.turn, TurnSummary::Streaming),
         });
         self.set_composer_locked(true);
         self.refresh_activity();
@@ -1898,7 +1905,7 @@ impl<T: MisoTerminal> Model<T> {
     fn set_composer_edit(&mut self, text: &str, cursor: usize) {
         let _ = self.app.attr(
             &Id::Composer,
-            Attribute::Custom(COMPOSER_SLASH_EDIT_ATTR),
+            Attribute::Custom(COMPOSER_SET_TEXT_CURSOR_ATTR),
             AttrValue::Payload(PropPayload::Pair((
                 PropValue::Str(text.to_string()),
                 PropValue::Usize(cursor),
@@ -2187,6 +2194,7 @@ impl<T: MisoTerminal> Model<T> {
         if let Some(ActivePicker::Commands(command)) = &self.active_picker {
             let draft = command.draft.clone();
             self.set_composer_edit(&draft, 0);
+            self.composer_changed(self.composer_line_count);
         }
         self.finish_close_picker();
     }
@@ -2499,7 +2507,7 @@ impl<T: MisoTerminal> Model<T> {
             self.refresh_cursor_style();
         }
         self.status_tick = self.status_tick.wrapping_add(1);
-        if matches!(self.turn, TurnSummary::Streaming)
+        if (self.awaiting.is_some() || matches!(self.turn, TurnSummary::Streaming))
             && self.status_tick.is_multiple_of(2)
             && self.latest_session_needs_tick_reprojection()
         {
@@ -2902,14 +2910,16 @@ impl<T: MisoTerminal> Model<T> {
     fn activity_visible(&self) -> bool {
         matches!(self.turn, TurnSummary::Interrupted | TurnSummary::Error(_))
             || (!self.agent_disconnected
-                && (self.is_materializing() || matches!(self.turn, TurnSummary::Streaming)))
+                && (self.is_materializing()
+                    || self.awaiting.is_some()
+                    || matches!(self.turn, TurnSummary::Streaming)))
     }
 
-    /// Rows that must stay free for the stream, its gap, the Composer and the Activity Row.
-    fn fixed_rows(activity_visible: bool) -> u16 {
+    /// Rows that must stay free for the stream, its gap and the Activity Row; the
+    /// Composer's own minimum is reserved on top unless the Composer is hidden.
+    fn rows_above_composer(activity_visible: bool) -> u16 {
         MIN_STREAM_HEIGHT
             + STREAM_COMPOSER_GAP_HEIGHT
-            + MIN_COMPOSER_HEIGHT
             + if activity_visible { ACTIVITY_HEIGHT } else { 0 }
     }
 
@@ -2928,7 +2938,7 @@ impl<T: MisoTerminal> Model<T> {
         } else {
             MIN_COMPOSER_HEIGHT
         };
-        let fixed = Self::fixed_rows(activity_visible) - MIN_COMPOSER_HEIGHT + composer_reserve;
+        let fixed = Self::rows_above_composer(activity_visible) + composer_reserve;
         let mode_line = if terminal_height >= fixed + STATUS_HEIGHT + MODE_LINE_HEIGHT {
             MODE_LINE_HEIGHT
         } else {
@@ -2966,9 +2976,8 @@ impl<T: MisoTerminal> Model<T> {
             .unwrap_or(u16::MAX)
             .saturating_add(COMPOSER_BORDER_HEIGHT)
             .max(MIN_COMPOSER_HEIGHT);
-        let reserved_height = Self::fixed_rows(activity_visible) - MIN_COMPOSER_HEIGHT
-            + footer.status
-            + footer.mode_line;
+        let reserved_height =
+            Self::rows_above_composer(activity_visible) + footer.status + footer.mode_line;
         let max_height = terminal_height
             .saturating_sub(reserved_height)
             .max(MIN_COMPOSER_HEIGHT);

@@ -101,7 +101,8 @@ fn word_kind(ch: char) -> WordKind {
 
 impl Composer {
     /// Replaces the text and places the cursor at char offset `cursor`, for edits
-    /// the model makes on the user's behalf (slash-command preview and restore).
+    /// the model makes on the user's behalf (slash-command preview and restore, and
+    /// history recall).
     pub(super) fn set_text_with_cursor(&mut self, text: &str, cursor: usize) {
         let end = text.chars().count();
         let cursor = cursor.min(end);
@@ -109,9 +110,17 @@ impl Composer {
         self.clear();
         self.component.paste(text);
         if !multiline {
-            self.component.perform(Cmd::GoTo(Position::Begin));
-            for _ in 0..cursor {
-                self.component.perform(Cmd::Move(Direction::Right));
+            // Each step recounts the line, so walk from the nearer edge.
+            if cursor <= end / 2 {
+                self.component.perform(Cmd::GoTo(Position::Begin));
+                for _ in 0..cursor {
+                    self.component.perform(Cmd::Move(Direction::Right));
+                }
+            } else {
+                self.component.perform(Cmd::GoTo(Position::End));
+                for _ in cursor..end {
+                    self.component.perform(Cmd::Move(Direction::Left));
+                }
             }
         }
         self.cursor_index_hint = Some(if multiline { end } else { cursor });

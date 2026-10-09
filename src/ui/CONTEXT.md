@@ -112,6 +112,8 @@ _Avoid_: Git status, live git state.
 The 1.5 second window after a first Ctrl-C on an idle turn with an empty Composer, during which the Mode Line reads `Press Ctrl-C again to exit` and a second Ctrl-C quits. Only Ctrl-C opens or confirms it, never Esc, and it does not open while an approval overlay hides the Mode Line. Editing the Composer or submitting closes it; Shift+Tab does not.
 _Avoid_: Double-press timer.
 
+Once the Agent has disconnected nothing can answer a submission, so `/quit` and `/exit` exit locally instead of waiting for an acceptance.
+
 **Stream Section**:
 The region of the Viewport that shows the visible tail of the Session Projection.
 _Avoid_: Transcript, history pane.

@@ -129,7 +129,12 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
     let old_id = populated.id();
     let old_settings = populated.settings().clone();
 
-    cmd_tx.send(Command::NewSession).unwrap();
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
 
     let cleared = wait_for_snapshot(&mut event_rx, 500, |session| {
         session.turns().is_empty() && session.pending_user_turn_id().is_none()
@@ -1020,7 +1025,12 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
     ));
 
     cmd_tx.send(Command::SetMode("plan".to_string())).unwrap();
-    cmd_tx.send(Command::NewSession).unwrap();
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().is_empty()).await;
     cmd_tx
         .send(Command::SubmitComposer {

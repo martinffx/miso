@@ -134,8 +134,8 @@ pub fn skill_command_name(name: &str) -> String {
 pub fn skill_request_for(
     input: &str,
     catalog: &crate::skills::SkillCatalog,
-) -> Result<Option<crate::agent::types::SkillRequest>, super::submission::SubmissionError> {
-    use super::submission::SubmissionError;
+) -> Result<Option<crate::agent::types::SkillRequest>, crate::agent::protocol::SubmissionError> {
+    use crate::agent::protocol::SubmissionError;
     let RecognizedSlash::Unknown(invocation) = recognize(input) else {
         return Ok(None);
     };
