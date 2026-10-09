@@ -22,7 +22,8 @@ meant to be one — if the agent wants to run something harmful, it still can on
 approved anything at all, because Miso has no sandbox and isn't getting one. Explicitly out of
 scope, rejected during discovery as unnecessary hardening/scope creep:
 
-- Argument-path checks ("is this path outside the workspace").
+- Argument-path checks ("is this path outside the workspace"). *Reversed by ADR-0005 after the
+  code review: see "Review response".*
 - Per-program flag denylists or special-casing (no `sed -i`, `find -exec`, `rg --pre`, etc.).
 - Deny rules, rule precedence, or anything that lets one source override another.
 - A scroll-to-unlock gate on long commands before Approve is clickable.
@@ -456,9 +457,11 @@ When the command was `Rejected` there are no segments to propose from, so the op
 Default Permissions are a fixed list built at construction — no config, no I/O:
 
 ```
-ls *, pwd, cat *, head *, tail *, wc *, grep *, rg *, fd *, tree *, which *, echo *,
-git status *, git diff *, git log *, git show *, git branch
+ls *, pwd, cat *, head *, tail *, wc *, grep *, which *, echo *, git status *, git branch
 ```
+
+(Revised after the code review, see "Review response": `rg`, `fd`, `tree` and `git diff/log/show`
+were removed because they take switches that run programs or write files.)
 
 (Deliberately: bare `pwd` and bare `git branch`, with no trailing `*`, only match the exact
 argument-less invocation — `git branch -a` still prompts, keeping Default Permissions narrow;
@@ -787,6 +790,36 @@ Remaining, deferred to implementation as noted at each item (not blocking):
    to the panel's contents, the read-only/editable split per source, and its mount model;
    concrete keybindings and layout are `spec-plan`/implementation-time detail, consistent with not
    designing the approval panel's layout here either.
+
+## Review response (2026-10-09)
+
+`/code-review rq` on the implemented branch found one Critical issue and several smaller ones;
+the owner's decisions are recorded in ADR-0005 and implemented as tasks T27 to T31.
+
+- **Threat model:** an aligned model is assumed. Built-in Defaults must be safe on their own;
+  rules a user chooses to grant (`python *`) are the user's call. Review finding S5 (widening to
+  `bash *`) is accepted as is.
+- **Safe Defaults (T27):** the Default list above is minimal and flagless. Lexer fixes from the
+  same review: `=` never starts a word even after an empty quote pair (`echo ""=ls` is `=ls` in
+  zsh), zsh-only reserved words (`repeat foreach nocorrect end always`) are rejected as the
+  program word and never proposed as a rule, a literal `*` argument never produces a proposal
+  (`rm -rf '*'` would otherwise offer the glob `rm -rf *`), and exactly one trailing `;` is
+  accepted.
+- **Workspace-boundary guard (T28):** `ShellPermissions` holds a `WorkspaceScope` (the Workspace
+  Root plus read-only workspaces) and exposes one entry point,
+  `evaluate(&str) -> Verdict { Permitted, Prompt { offer } }`. It lexes, applies the guard, then
+  the rules. `ShellTool::approval_for` and the loop's `recheck_waiting_approvals` both call it, so
+  the permit decision has one owner. A guard hit yields `Prompt` with an empty offer.
+- **Read-only workspaces, phase A (T29):** `[permissions] read_roots` in `miso.toml`, a typed
+  `ReadRoot`, wired into the `read` tool's existing extra read roots and into the guard for
+  read-only Default segments only. `/permissions` lists them. Runtime add/remove and an approval
+  panel action are phase B (follow-up epic).
+- **UI and session (T30):** the approval surface scrolls to keep the selected call's proposal block
+  and key footer visible; an explicit deny now wins over a rule's automatic approval of a call
+  that has not started (`Approved` may become `Denied` until `ExecuteApprovedTools`).
+- **Cleanup (T31):** test-only production surface (`effective()`/`EffectiveRules`,
+  `Session::replace_shell_rules`) and the module-wide `expect(dead_code)` are removed.
+- **Deferred:** the remaining review findings are tracked in beads epic miso-jod8.
 
 ## Domain terms
 

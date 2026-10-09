@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted
+Accepted. Partly superseded by [ADR-0005](0005-workspace-boundary-guard.md): the first
+rejection below (argument-path checks) was reversed; the other rejections stand.
 
 ## Context
 
@@ -36,7 +37,8 @@ segment means the whole call still prompts, exactly as it does today.
 
 Explicitly rejected, and not to be reconsidered without a new ADR:
 
-- Argument-path checks (whether a path argument falls outside the workspace).
+- Argument-path checks (whether a path argument falls outside the workspace). *Superseded by
+  ADR-0005, which adds a workspace-boundary guard.*
 - Per-program flag denylists or special-casing of specific tools' flags.
 - Deny rules, or any precedence between rule sources.
 - A scroll-to-unlock gate that disables Approve until a long command has been fully viewed.

@@ -287,7 +287,7 @@
             "operational_limits_reject_zero_with_setting_name (src/config/tests.rs:42) as the span-snippet precedent",
             "Confirmed config path: ~/.config/miso/miso.toml"
           ],
-          "description": "Add pub permissions: PermissionsConfig to Config (src/config.rs:175-196) with #[serde(default)], following the ToolsConfig/AgentsConfig shape, and add it to Default for Config. PermissionsConfig { shell: ShellRules }. Rule and bound errors are raised by ShellRules' TryFrom inside toml::from_str, so they surface as ConfigError::ParseError with the file path and TOML line snippet, matching the NonZeroUsize limits precedent; no separate validate step. Do not add a [permissions] section to the first-run scaffold (default_config_toml, config.rs:515) — an absent key already deserializes to an empty rule set.",
+          "description": "Add pub permissions: PermissionsConfig to Config (src/config.rs:175-196) with #[serde(default)], following the ToolsConfig/AgentsConfig shape, and add it to Default for Config. PermissionsConfig { shell: ShellRules }. Rule and bound errors are raised by ShellRules' TryFrom inside toml::from_str, so they surface as ConfigError::ParseError with the file path and TOML line snippet, matching the NonZeroUsize limits precedent; no separate validate step. Do not add a [permissions] section to the first-run scaffold (default_config_toml, config.rs:515) \u2014 an absent key already deserializes to an empty rule set.",
           "files": {
             "create": [],
             "modify": [
@@ -423,7 +423,7 @@
             "T8"
           ],
           "inputs": [
-            "child_command_allowed (loop_task.rs:1314), SubagentCoordinator::command (subagents.rs:153) and root_scoped_command (root_subagents.rs:151): children must reject the new commands, and the new commands must be unscoped because root_scoped_command would silently drop a SessionCommand{root, …} wrapper"
+            "child_command_allowed (loop_task.rs:1314), SubagentCoordinator::command (subagents.rs:153) and root_scoped_command (root_subagents.rs:151): children must reject the new commands, and the new commands must be unscoped because root_scoped_command would silently drop a SessionCommand{root, \u2026} wrapper"
           ],
           "description": "Add two unscoped root commands to Command (protocol.rs:89-131): AddSessionShellRules(Vec<PermissionRule>) and RemoveSessionShellRule(PermissionRule). Command::ToolApproval keeps its shape (no remember field). Handle both in wait_for_stream_start, process_idle_command and process_stream_command (safe mid-stream: they touch only Session rules; persisting mid-stream already happens via enqueue_user_message). Ensure child_command_allowed drops them and SubagentCoordinator::command errors on them (surfaces as a SessionEvent Error).",
           "files": {
@@ -459,7 +459,7 @@
             "The three NewSession sites: wait_for_stream_start (loop_task.rs:1764), process_idle_command (:2014), process_stream_command (:2175); SwitchSession no longer exists",
             "Each site already awaits drain_children before replacing *session, and calls prepare_activated_session after"
           ],
-          "description": "Add a helper activate_session_rules(writer, session) used only when a root-only writer is present. Call it once at loop start (initial activation, including a resumed session) and immediately after '*session = begin_new_session(...)' at the three NewSession sites — wait_for_stream_start (loop_task.rs:1764), process_idle_command (:2014), process_stream_command (:2175) — after drain_children so no child is alive during the swap. prepare_activated_session runs only at loop start (:752); at the NewSession sites the code after '*session = …' clears allow_startup_call, sends the snapshot and returns, so the resync goes directly after the assignment. SwitchSession and activate_switch no longer exist.",
+          "description": "Add a helper activate_session_rules(writer, session) used only when a root-only writer is present. Call it once at loop start (initial activation, including a resumed session) and immediately after '*session = begin_new_session(...)' at the three NewSession sites \u2014 wait_for_stream_start (loop_task.rs:1764), process_idle_command (:2014), process_stream_command (:2175) \u2014 after drain_children so no child is alive during the swap. prepare_activated_session runs only at loop start (:752); at the NewSession sites the code after '*session = \u2026' clears allow_startup_call, sends the snapshot and returns, so the resync goes directly after the assignment. SwitchSession and activate_switch no longer exist.",
           "files": {
             "create": [],
             "modify": [
@@ -699,7 +699,7 @@
             "QuestionPanel (components/question.rs:26, mounted at model.rs:1180) as the on-demand panel precedent; TodoView (components/todos.rs:11) as the Model-drawn precedent",
             "US-5: Session rules editable; Config and Default read-only, Config annotated with its file path"
           ],
-          "description": "Create a new panel component rendering three grouped sections: Session (editable — add via text entry, remove per row), Config (read-only, annotated with the resolved miso.toml path), Default (read-only). Register a new Id::Permissions, mounted and unmounted on demand like QuestionPanel (model.rs:1180/1152). Session add/remove send the unscoped AddSessionShellRules/RemoveSessionShellRule commands. Default and Config rules come from the startup EffectiveRules snapshot (T21); the Model never holds the live ShellPermissions handle. The panel renders from the root latest_session (model.rs:223), so it always reflects the root Session's effective rules, even while a child's approval is on screen.",
+          "description": "Create a new panel component rendering three grouped sections: Session (editable \u2014 add via text entry, remove per row), Config (read-only, annotated with the resolved miso.toml path), Default (read-only). Register a new Id::Permissions, mounted and unmounted on demand like QuestionPanel (model.rs:1180/1152). Session add/remove send the unscoped AddSessionShellRules/RemoveSessionShellRule commands. Default and Config rules come from the startup EffectiveRules snapshot (T21); the Model never holds the live ShellPermissions handle. The panel renders from the root latest_session (model.rs:223), so it always reflects the root Session's effective rules, even while a child's approval is on screen.",
           "files": {
             "create": [
               "src/ui/realm/components/permissions.rs"
@@ -836,6 +836,178 @@
             "acceptance": [
               "CONTEXT.md defines Permission Rule, Default Permissions and Session Rules",
               "the snapshot rule and the no-approval-calls line mention the shell Permission Rule exceptions"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P8",
+      "name": "Code-review response",
+      "tasks": [
+        {
+          "id": "T27",
+          "name": "Safe Default rules and lexer fixes",
+          "depends_on": [
+            "T25"
+          ],
+          "inputs": [
+            "Code-review findings S1, S3, S4, S6, S12",
+            "ADR-0005 decision 1"
+          ],
+          "description": "Shrink DEFAULT_RULES to ls, pwd, cat, head, tail, wc, grep, which, echo, git status, git branch. In shell_segments.rs: '=' only after a non-empty word (echo \"\"=ls rejected); add repeat, foreach, nocorrect, end, always to RESERVED; accept exactly one trailing ';'. In propose_for: no proposal for a reserved program word and none when any word contains '*'. Regression tests drive the real ShellTool and assert the exploit commands prompt.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/shell_permissions.rs",
+              "src/agent/shell_segments.rs",
+              "src/agent/tools/shell/tool_contract_tests.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "default_rules_are_the_minimal_flagless_set",
+              "flag_bearing_tools_prompt_by_default",
+              "empty_quote_prefix_does_not_start_an_equals_expansion",
+              "zsh_only_reserved_words_are_rejected_and_never_proposed",
+              "literal_star_argument_offers_no_rule",
+              "one_trailing_semicolon_is_accepted"
+            ],
+            "acceptance": [
+              "rg --pre, fd -x, git diff --output and tree -o prompt with no rules configured",
+              "echo \"\"=ls is rejected by the lexer"
+            ]
+          }
+        },
+        {
+          "id": "T28",
+          "name": "Workspace-boundary guard and one ShellPermissions::evaluate entry point",
+          "depends_on": [
+            "T27"
+          ],
+          "inputs": [
+            "ADR-0005 decision 2",
+            "Review finding A1 (two owners of the permit decision)"
+          ],
+          "description": "Add a lexical WorkspaceScope (src/agent/workspace_scope.rs) and Verdict; ShellPermissions::new takes the scope. evaluate(&str) lexes, applies the guard (an argument that contains '/' or is '..' and resolves, lexically against the root, outside it; the program word is exempt; no filesystem access, no symlink, flag-value or glued-flag handling), then the rules. A guard hit prompts with no offer. approval_for and recheck_waiting_approvals both call evaluate().",
+          "files": {
+            "create": [
+              "src/agent/workspace_scope.rs"
+            ],
+            "modify": [
+              "src/agent/shell_permissions.rs",
+              "src/agent/mod.rs",
+              "src/agent/tools/shell.rs",
+              "src/agent/loop_task.rs",
+              "src/app.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "absolute_and_parent_paths_are_outside",
+              "paths_inside_the_workspace_are_inside",
+              "absolute_and_parent_paths_always_prompt",
+              "relative_paths_inside_the_workspace_still_skip",
+              "guard_beats_a_matching_session_rule",
+              "guard_prompt_offers_no_rule",
+              "path_leaving_the_workspace_prompts_through_the_real_shell_tool"
+            ],
+            "acceptance": [
+              "cat /etc/passwd, cat ../x and ls / prompt with a matching rule present",
+              "ls, cat src/main.rs and git status do not prompt"
+            ]
+          }
+        },
+        {
+          "id": "T29",
+          "name": "Read-only workspaces from miso.toml",
+          "depends_on": [
+            "T28"
+          ],
+          "inputs": [
+            "ADR-0005 decision 3",
+            "read tool's existing file_tools_with_read_roots and skills read roots"
+          ],
+          "description": "Add [permissions] read_roots to Config, parsed into a typed ReadRoot (absolute after ~ expansion, must exist, canonical; errors carry the TOML span). Pass them to the read tool alongside the skills roots. WorkspaceScope accepts a path inside a read-only root only when every segment is a read-only Default. /permissions lists them in a read-only 'Read-only workspaces' section (PermissionsOverview gains the roots).",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/config.rs",
+              "src/config/tests.rs",
+              "src/agent/shell_permissions.rs",
+              "src/agent/loop_task.rs",
+              "src/app.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/permissions.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "read_roots_parse_from_toml",
+              "bad_read_root_is_rejected_with_span",
+              "read_tool_reads_inside_a_read_root",
+              "read_only_default_may_touch_a_read_root",
+              "other_programs_in_a_read_root_still_prompt",
+              "permissions_panel_lists_read_only_workspaces"
+            ],
+            "acceptance": [
+              "cat <read-root>/file does not prompt but rm <read-root>/file does"
+            ]
+          }
+        },
+        {
+          "id": "T30",
+          "name": "Approval panel auto-scroll and deny after auto-approve",
+          "depends_on": [
+            "T25"
+          ],
+          "inputs": [
+            "Review findings S7, S8"
+          ],
+          "description": "ApprovalSurface keeps the selected call's proposal block and key footer inside the viewport (scroll follows selection, as PermissionsPanel does). Allow Approved (not started) to become Denied so an explicit deny beats a rule's automatic approval; report a clear message if the call has already started.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/approval.rs",
+              "src/agent/types/mod.rs",
+              "src/agent/types/tool_item.rs",
+              "src/agent/loop_task.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "selected_call_and_proposals_stay_in_view",
+              "deny_wins_over_rule_auto_approval",
+              "deny_after_start_reports_a_clear_error"
+            ],
+            "acceptance": [
+              "pressing R on the third of several tall calls shows its proposals and footer"
+            ]
+          }
+        },
+        {
+          "id": "T31",
+          "name": "Remove test-only production surface",
+          "depends_on": [
+            "T25"
+          ],
+          "inputs": [
+            "Review finding S13"
+          ],
+          "description": "Delete ShellPermissions::effective and EffectiveRules and Session::replace_shell_rules, and drop the module-wide cfg_attr expect(dead_code) on shell_permissions, fixing tests to assert through permits/propose_rules and snapshots.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/shell_permissions.rs",
+              "src/agent/types/mod.rs",
+              "src/agent/mod.rs",
+              "src/agent/loop_task/rule_tests.rs"
+            ]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "clippy -D warnings passes with no module-wide dead_code expectation"
             ]
           }
         }

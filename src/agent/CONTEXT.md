@@ -141,8 +141,14 @@ A shell glob that lets a Shell Call skip approval when every segment of its cano
 _Avoid_: Allowlist, permission policy.
 
 **Default Permissions**:
-The built-in, fixed Permission Rules for routine read-only commands.
+The built-in, fixed Permission Rules for routine read-only commands that have no flag able to run a program or write a file (ADR-0005).
 _Avoid_: Whitelist.
+
+**Workspace Guard**:
+The lexical check that a Shell Call naming a path outside the Workspace Root always prompts, whichever Permission Rule matches, and offers no "don't ask again". Not a sandbox: it does not follow symlinks or inspect flag values.
+
+**Read-only Workspace**:
+An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt.
 
 **Session Rules**:
 The Permission Rules stored on the root Session Record and read live by every Subagent Run of that Delegating Session. Only the root loop writes them, through Session transitions that refuse a Delegated Session.
