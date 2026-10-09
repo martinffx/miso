@@ -511,20 +511,6 @@ impl Session {
         &self.permissions.shell
     }
 
-    /// Replaces the stored shell rules wholesale. Refused on a Delegated Session.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called from the agent loop in miso-q7g.15")
-    )]
-    pub(crate) fn replace_shell_rules(
-        &mut self,
-        rules: ShellRules,
-    ) -> Result<(), SessionValidationError> {
-        self.ensure_root_for_shell_rules()?;
-        self.permissions.shell = rules;
-        Ok(())
-    }
-
     /// Adds shell rules, skipping ones already present. Refused on a Delegated Session, and when
     /// the result would exceed the bound; the stored rules are then untouched.
     pub(crate) fn add_shell_rules(
@@ -1102,7 +1088,12 @@ impl Session {
             ToolStatus::Completed | ToolStatus::Interrupted => {
                 tool.status() == ToolItemStatus::Running
             }
-            ToolStatus::Denied => tool.status() == ToolItemStatus::AwaitingApproval,
+            // Approved is included: a permission rule may approve a call before the user denies
+            // it, and the denial wins until the call starts.
+            ToolStatus::Denied => matches!(
+                tool.status(),
+                ToolItemStatus::AwaitingApproval | ToolItemStatus::Approved
+            ),
             ToolStatus::Cancelled => tool.status() != ToolItemStatus::Running,
             ToolStatus::Failed => true,
         };

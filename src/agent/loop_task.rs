@@ -11,14 +11,14 @@ mod scheduler_reducer;
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::shell::resolved_shell;
 use crate::agent::shell_permissions::{
-    LoopRules, PermissionRule, SessionRuleWriter, ShellPermissions,
+    LoopRules, PermissionRule, SessionRuleWriter, ShellPermissions, Verdict,
 };
-use crate::agent::shell_segments::{self, ParseOutcome};
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
     CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
 };
+use crate::agent::workspace_scope::ReadRoot;
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
@@ -137,6 +137,7 @@ pub async fn agent_task_with_skills<P: Provider>(
         shell,
         &tool_limits,
         skills,
+        &[],
         ShellPermissions::prompt_always(),
     )?;
     agent_task_with_modes_and_question_tools(
@@ -161,6 +162,7 @@ pub(crate) fn runtime_tools(
     shell: PathBuf,
     tool_limits: &ToolLimits,
     skills: Arc<crate::skills::SkillCatalog>,
+    config_read_roots: &[ReadRoot],
     shell_permissions: ShellPermissions,
 ) -> Result<(ToolRegistry, mpsc::Receiver<QuestionMessage>), AgentError> {
     let mut registry = ToolRegistry::default();
@@ -172,6 +174,11 @@ pub(crate) fn runtime_tools(
                 &skills
                     .read_roots()
                     .map(std::path::Path::to_path_buf)
+                    .chain(
+                        config_read_roots
+                            .iter()
+                            .map(|root| root.path().to_path_buf()),
+                    )
                     .collect::<Vec<_>>(),
             )
             .map_err(|e| AgentError::Config(format!("{e:?}")))?,
@@ -1464,10 +1471,7 @@ async fn recheck_waiting_approvals(
         .filter(|waiting| {
             waiting.request.details["command"]
                 .as_str()
-                .is_some_and(|command| match shell_segments::parse(command) {
-                    ParseOutcome::Segments(segments) => reader.permits(&segments),
-                    ParseOutcome::Rejected => false,
-                })
+                .is_some_and(|command| reader.evaluate(command) == Verdict::Permitted)
         })
         .map(|waiting| (waiting.tool_item_id, true))
         .collect();

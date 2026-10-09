@@ -1185,6 +1185,51 @@ fn successful_result_cannot_bypass_approval() {
 }
 
 #[test]
+fn an_explicit_denial_beats_an_approval_until_the_call_starts() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let gated = |session: &mut Session, call: &str| {
+        let id = session
+            .append_provider_tool_call(call, call, "shell", r#"{"command":"pwd"}"#)
+            .unwrap();
+        session
+            .prepare_provider_tool(
+                id,
+                crate::tool::GateRequest {
+                    arguments: serde_json::json!({"command":"pwd"}),
+                    approval: Some(crate::tool::ToolApproval {
+                        title: "Run shell command".into(),
+                        details: serde_json::json!({}),
+                    }),
+                    exclusive_resource: None,
+                },
+            )
+            .unwrap();
+        session.approve_provider_tool(id).unwrap();
+        id
+    };
+    let denied = || crate::tool::ToolResult::Denied {
+        message: "no".into(),
+    };
+
+    // A permission rule approved it, then the user denied before it ran.
+    let approved = gated(&mut session, "fc_a");
+    session.settle_provider_tool(approved, denied()).unwrap();
+    assert_eq!(
+        session.tool_item_status(approved),
+        Some(ToolItemStatus::Denied)
+    );
+
+    // Once running, a denial is too late.
+    let running = gated(&mut session, "fc_b");
+    session.start_provider_tool_item(running).unwrap();
+    assert_eq!(
+        session.settle_provider_tool(running, denied()),
+        Err(ToolItemUpdateError::InvalidToolStatus)
+    );
+}
+
+#[test]
 fn provider_tool_items_can_be_found_and_updated_by_provider_item_id() {
     let mut session = Session::default();
     session.start_assistant_turn().unwrap();
@@ -1814,16 +1859,6 @@ fn shell_rule(text: &str) -> PermissionRule {
     PermissionRule::try_from(text.to_owned()).expect("valid rule")
 }
 
-fn shell_rules(texts: &[&str]) -> ShellRules {
-    ShellRules::try_from(
-        texts
-            .iter()
-            .map(|text| shell_rule(text))
-            .collect::<Vec<_>>(),
-    )
-    .expect("within bounds")
-}
-
 fn rule_texts(session: &Session) -> Vec<String> {
     session
         .shell_rules()
@@ -1878,7 +1913,7 @@ fn root_session_shell_rules_serialize_and_load() {
 }
 
 #[test]
-fn root_transitions_replace_add_and_remove_rules() {
+fn root_transitions_add_and_remove_rules() {
     let mut session = Session::default();
     session
         .add_shell_rules(&[shell_rule("ls *"), shell_rule("ls  *")])
@@ -1891,11 +1926,7 @@ fn root_transitions_replace_add_and_remove_rules() {
     assert!(session.remove_shell_rule(&shell_rule("make")).unwrap());
     assert_eq!(rule_texts(&session), ["ls *"]);
 
-    session
-        .replace_shell_rules(shell_rules(&["npm run *"]))
-        .unwrap();
-    assert_eq!(rule_texts(&session), ["npm run *"]);
-    session.replace_shell_rules(ShellRules::default()).unwrap();
+    assert!(session.remove_shell_rule(&shell_rule("ls *")).unwrap());
     assert!(session.shell_rules().is_empty());
 }
 
@@ -1935,10 +1966,6 @@ fn delegated_session_with_shell_rules_json_is_rejected() {
 #[test]
 fn delegated_session_transitions_refuse_shell_rules() {
     let mut child = delegated_session();
-    assert!(matches!(
-        child.replace_shell_rules(shell_rules(&["ls *"])),
-        Err(SessionValidationError::DelegatedSessionHasShellRules)
-    ));
     assert!(matches!(
         child.add_shell_rules(&[shell_rule("ls *")]),
         Err(SessionValidationError::DelegatedSessionHasShellRules)

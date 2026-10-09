@@ -10,6 +10,7 @@ use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, Session};
+use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{Config, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
@@ -44,6 +45,12 @@ impl MisoApp {
             auth_path,
             config_path,
         } = inputs;
+        let read_roots: Vec<PathBuf> = config
+            .permissions
+            .read_roots
+            .iter()
+            .map(|root| root.path().to_path_buf())
+            .collect();
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
         } else {
@@ -72,6 +79,7 @@ impl MisoApp {
                         defaults: crate::agent::shell_permissions::default_rules(),
                         config: config.permissions.shell.iter().cloned().collect(),
                         config_path,
+                        read_roots: read_roots.clone(),
                     },
                 },
             },
@@ -87,6 +95,7 @@ impl MisoApp {
                 shell,
                 config.tools.limits.clone(),
                 config.permissions.shell.clone(),
+                config.permissions.read_roots.clone(),
                 catalog,
                 config.provider.to_string(),
                 auth_path,
@@ -184,6 +193,8 @@ pub struct MisoAgent {
     tool_limits: ToolLimits,
     /// Read handle on Default, Config and Session shell rules; cloned into the shell tool.
     shell_permissions: ShellPermissions,
+    /// Read-only workspaces from config; the `read` tool may open files there.
+    read_roots: Vec<ReadRoot>,
     /// The only write access to the Session rules; held by the root loop.
     rule_writer: SessionRuleWriter,
     catalog: Arc<AgentCatalog>,
@@ -209,6 +220,7 @@ impl MisoAgent {
         shell: PathBuf,
         tool_limits: ToolLimits,
         config_shell_rules: ShellRules,
+        read_roots: Vec<ReadRoot>,
         catalog: Arc<AgentCatalog>,
         provider_identity: String,
         auth_path: PathBuf,
@@ -218,8 +230,11 @@ impl MisoAgent {
             SessionRuntime::start(session_store, startup_mode)
                 .map_err(map_session_runtime_error)?;
         initial_session.replace_settings(initial_settings.clone());
-        let (shell_permissions, rule_writer) =
-            ShellPermissions::new(config_shell_rules, initial_session.shell_rules().clone());
+        let (shell_permissions, rule_writer) = ShellPermissions::new(
+            config_shell_rules,
+            initial_session.shell_rules().clone(),
+            WorkspaceScope::new(workspace_root.clone()).with_read_roots(&read_roots),
+        );
         Ok(Self {
             provider,
             initial_settings,
@@ -233,6 +248,7 @@ impl MisoAgent {
             shell,
             tool_limits,
             shell_permissions,
+            read_roots,
             rule_writer,
             catalog,
             provider_identity,
@@ -257,6 +273,7 @@ impl MisoAgent {
                 self.shell,
                 &self.tool_limits,
                 self.skills,
+                &self.read_roots,
                 self.shell_permissions.clone(),
             )?;
             let provider = Arc::new(self.provider);
@@ -695,6 +712,7 @@ mod tests {
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
             ShellRules::default(),
+            Vec::new(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
@@ -731,6 +749,7 @@ mod tests {
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
             ShellRules::default(),
+            Vec::new(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
@@ -765,6 +784,7 @@ mod tests {
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
             ShellRules::default(),
+            Vec::new(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
@@ -794,6 +814,7 @@ mod tests {
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
             ShellRules::default(),
+            Vec::new(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),

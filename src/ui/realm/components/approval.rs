@@ -11,7 +11,7 @@ use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
-use tuirealm::ratatui::layout::Rect;
+use tuirealm::ratatui::layout::{Constraint, Layout, Rect};
 use tuirealm::state::{State, StateValue};
 
 pub const APPROVAL_SURFACE_ATTR: &str = "miso.approval.surface";
@@ -32,8 +32,19 @@ pub struct ApprovalSurface {
     owner: String,
     selected: usize,
     scroll: u16,
+    /// Set when the selection or its content changed; the next render scrolls the selected call
+    /// into view, then clears it so PageUp/PageDown still scroll freely.
+    follow_selection: bool,
     theme: UiTheme,
     warning_consumed: bool,
+}
+
+/// What the surface shows: the scrolling body, a footer that stays on screen, and the rows the
+/// selected call occupies in the body.
+struct Rendering {
+    body: Vec<Line<'static>>,
+    footer: Line<'static>,
+    selected: std::ops::Range<usize>,
 }
 
 impl ApprovalSurface {
@@ -45,6 +56,7 @@ impl ApprovalSurface {
             owner: String::new(),
             selected: 0,
             scroll: 0,
+            follow_selection: true,
             theme: default_theme(),
             warning_consumed: false,
         }
@@ -95,10 +107,19 @@ impl ApprovalSurface {
             .is_some_and(|call| self.expanded.contains(&call.tool_item_id))
     }
 
+    #[cfg(test)]
     fn lines(&self) -> Vec<Line<'static>> {
-        let Some(data) = &self.data else {
+        let Some(layout) = self.rendering() else {
             return Vec::new();
         };
+        let mut lines = layout.body;
+        lines.push(layout.footer);
+        lines
+    }
+
+    fn rendering(&self) -> Option<Rendering> {
+        let data = self.data.as_ref()?;
+        let mut selected = 0..0;
 
         let mut lines = Vec::new();
         if !self.owner.is_empty() {
@@ -126,6 +147,7 @@ impl ApprovalSurface {
         lines.push(Line::default());
 
         for (index, call) in data.calls.iter().enumerate() {
+            let call_start = lines.len();
             let marker = if index == self.selected { ">" } else { " " };
             let decision = match call.decision {
                 ApprovalDecision::Awaiting => "awaiting decision",
@@ -206,6 +228,9 @@ impl ApprovalSurface {
                     )
                 }));
             }
+            if index == self.selected {
+                selected = call_start..lines.len();
+            }
             lines.push(Line::default());
         }
 
@@ -230,8 +255,11 @@ impl ApprovalSurface {
                 "Up/Down: select | A: approve | D: deny{remember}{view} | PageUp/PageDown: scroll | Ctrl-C: cancel"
             )
         };
-        lines.push(Line::styled(footer, self.theme.secondary));
-        lines
+        Some(Rendering {
+            body: lines,
+            footer: Line::styled(footer, self.theme.secondary),
+            selected,
+        })
     }
 }
 
@@ -249,11 +277,44 @@ impl Component for ApprovalSurface {
             .title(" Tool approval ");
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        let Some(layout) = self.rendering() else {
+            return;
+        };
+        // The footer stays on screen so the available actions are always visible.
+        let width = usize::from(inner.width).max(1);
+        let footer_height =
+            u16::try_from(layout.footer.to_string().chars().count().div_ceil(width))
+                .unwrap_or(u16::MAX)
+                .clamp(1, (inner.height / 2).max(1));
+        let [body_area, footer_area] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(footer_height)]).areas(inner);
+        if std::mem::take(&mut self.follow_selection) && body_area.height > 0 {
+            // Rows on screen, not lines: a long line wraps onto several.
+            let rows = |lines: &[Line<'static>]| {
+                let total: usize = lines
+                    .iter()
+                    .map(|line| line.to_string().chars().count().div_ceil(width).max(1))
+                    .sum();
+                u16::try_from(total).unwrap_or(u16::MAX)
+            };
+            let start = rows(&layout.body[..layout.selected.start]);
+            let end = rows(&layout.body[..layout.selected.end]);
+            if start < self.scroll {
+                self.scroll = start;
+            } else if end > self.scroll.saturating_add(body_area.height) {
+                // Show the whole call when it fits, otherwise at least its start.
+                self.scroll = end.saturating_sub(body_area.height).min(start);
+            }
+        }
         frame.render_widget(
-            Paragraph::new(Text::from(self.lines()))
+            Paragraph::new(Text::from(layout.body))
                 .wrap(Wrap { trim: false })
                 .scroll((self.scroll, 0)),
-            inner,
+            body_area,
+        );
+        frame.render_widget(
+            Paragraph::new(Text::from(layout.footer)).wrap(Wrap { trim: false }),
+            footer_area,
         );
     }
 
@@ -277,6 +338,7 @@ impl Component for ApprovalSurface {
         if attr == Attribute::Custom(APPROVAL_PROPOSALS_ATTR) {
             if let AttrValue::String(value) = value {
                 self.proposals = serde_json::from_str(&value).unwrap_or_default();
+                self.follow_selection = true;
             }
             return;
         }
@@ -286,6 +348,7 @@ impl Component for ApprovalSurface {
         {
             if let Some(data) = &data {
                 self.selected = self.selected.min(data.calls.len().saturating_sub(1));
+                self.follow_selection = true;
             } else {
                 self.warning_consumed |= self.data.as_ref().is_some_and(|data| {
                     data.calls
@@ -325,10 +388,12 @@ impl AppComponent<UiMsg, AgentEvent> for ApprovalSurface {
             Key::Esc => Some(UiMsg::Interrupt),
             Key::Up => {
                 self.selected = self.selected.saturating_sub(1);
+                self.follow_selection = true;
                 None
             }
             Key::Down => {
                 self.selected = (self.selected + 1).min(call_count.saturating_sub(1));
+                self.follow_selection = true;
                 None
             }
             Key::PageUp => {
@@ -446,6 +511,85 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
             .map(|n| format!("echo line-{n}"))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn three_long_calls() -> ApprovalSurface {
+        let calls: Vec<_> = (0..3)
+            .map(|n| crate::agent::protocol::ApprovalCall {
+                tool_item_id: uuid::Uuid::from_u128(n + 1),
+                name: "shell".into(),
+                request: crate::tool::ToolApproval {
+                    title: "Run shell command".into(),
+                    details: serde_json::json!({
+                        "command": numbered_command(14),
+                        "timeout_ms": 120_000,
+                        "workspace_root": "/workspace",
+                        "shell": "/bin/zsh",
+                    }),
+                },
+                decision: ApprovalDecision::Awaiting,
+            })
+            .collect();
+        let mut surface = ApprovalSurface::new();
+        surface.attr(
+            Attribute::Custom(APPROVAL_SURFACE_ATTR),
+            AttrValue::String(serde_json::to_string(&ApprovalBatch { calls }).unwrap()),
+        );
+        surface
+    }
+
+    fn screen(surface: &mut ApprovalSurface, width: u16, height: u16) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| surface.view(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn selected_call_proposals_and_footer_stay_on_screen() {
+        let mut surface = three_long_calls();
+        surface.attr(
+            Attribute::Custom(APPROVAL_PROPOSALS_ATTR),
+            AttrValue::String(
+                serde_json::to_string(&vec![
+                    Vec::<PermissionRule>::new(),
+                    Vec::new(),
+                    vec![PermissionRule::try_from("cargo test *".to_owned()).unwrap()],
+                ])
+                .unwrap(),
+            ),
+        );
+        // Shorter than the three calls together, but tall enough for one call.
+        let first = screen(&mut surface, 100, 30);
+        assert!(first.contains("Call 1"), "{first}");
+
+        surface.on(&key(Key::Down));
+        surface.on(&key(Key::Down));
+        let third = screen(&mut surface, 100, 30);
+        assert!(third.contains("Call 3"), "{third}");
+        assert!(third.contains("cargo test *"), "{third}");
+        assert!(third.contains("R: approve and don't ask again"), "{third}");
+    }
+
+    #[test]
+    fn manual_scrolling_is_not_undone_by_the_next_render() {
+        let mut surface = three_long_calls();
+        let _ = screen(&mut surface, 100, 24);
+        surface.on(&key(Key::PageDown));
+        let scrolled = screen(&mut surface, 100, 24);
+        let again = screen(&mut surface, 100, 24);
+        assert_eq!(scrolled, again);
+        assert!(!scrolled.contains("Review every tool call"), "{scrolled}");
     }
 
     #[test]

@@ -147,6 +147,7 @@ pub struct PermissionsOverview {
     pub defaults: Vec<crate::agent::shell_permissions::PermissionRule>,
     pub config: Vec<crate::agent::shell_permissions::PermissionRule>,
     pub config_path: std::path::PathBuf,
+    pub read_roots: Vec<std::path::PathBuf>,
 }
 
 impl Default for PermissionsOverview {
@@ -155,6 +156,7 @@ impl Default for PermissionsOverview {
             defaults: crate::agent::shell_permissions::default_rules(),
             config: Vec::new(),
             config_path: std::path::PathBuf::new(),
+            read_roots: Vec::new(),
         }
     }
 }
@@ -1543,6 +1545,11 @@ impl<T: MisoTerminal> Model<T> {
             defaults: overview.defaults.clone(),
             config: overview.config.clone(),
             config_path: overview.config_path.display().to_string(),
+            read_roots: overview
+                .read_roots
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect(),
             session: self
                 .latest_session
                 .as_ref()

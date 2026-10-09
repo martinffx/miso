@@ -168,7 +168,11 @@ fn rules(texts: &[&str]) -> ShellRules {
 }
 
 fn tool_with(root: &std::path::Path, config: &[&str], session: &[&str]) -> ShellTool {
-    let (permissions, _writer) = ShellPermissions::new(rules(config), rules(session));
+    let (permissions, _writer) = ShellPermissions::new(
+        rules(config),
+        rules(session),
+        crate::agent::workspace_scope::WorkspaceScope::new(root.to_path_buf()),
+    );
     ShellTool::with_permissions(
         root.to_path_buf(),
         PathBuf::from("/bin/sh"),
@@ -195,6 +199,64 @@ async fn gate_for(
     });
     let gate = runtime.requests.recv().await.unwrap();
     (gate, task, runtime)
+}
+
+#[tokio::test]
+async fn flag_bearing_tools_prompt_by_default() {
+    // Each of these once matched a Default rule and ran with no prompt: rg --pre, fd -x/-X,
+    // git's --output and tree -o run programs or write files.
+    let root = tempfile::tempdir().unwrap();
+    for command in [
+        "rg --pre ./pre.sh needle a.txt",
+        "rg needle",
+        "fd . -x rm",
+        "fd -X rm -rf",
+        "git diff --output=out.txt a b",
+        "git diff",
+        "git log --output=out.txt",
+        "git show --output=out.txt HEAD",
+        "tree -o out.txt",
+    ] {
+        let (gate, task, _runtime) = gate_for(tool_with(root.path(), &[], &[]), command).await;
+        assert!(gate.request.approval.is_some(), "{command:?} must prompt");
+        gate.decision.send(Err(ToolError::denied("no"))).unwrap();
+        let _ = task.await;
+    }
+}
+
+#[tokio::test]
+async fn path_leaving_the_workspace_prompts_through_the_real_shell_tool() {
+    let root = tempfile::tempdir().unwrap();
+    // `cat` and `ls` are Default rules, and a Config rule even names the very command; the guard
+    // still asks, and offers no rule because none could take effect.
+    for command in [
+        "cat /etc/passwd",
+        "cat ../x",
+        "ls /",
+        "grep -r token /Users/me",
+    ] {
+        let tool = tool_with(root.path(), &["cat /etc/passwd"], &[]);
+        let (gate, task, _runtime) = gate_for(tool, command).await;
+        let approval = gate
+            .request
+            .approval
+            .as_ref()
+            .unwrap_or_else(|| panic!("{command:?}"));
+        assert_eq!(approval.details["propose_rules"], json!([]), "{command:?}");
+        gate.decision.send(Err(ToolError::denied("no"))).unwrap();
+        let _ = task.await;
+    }
+    // Inside the workspace the same programs still skip the prompt.
+    for command in ["ls", "cat Cargo.toml", "ls src/../src", "git status"] {
+        let tool = tool_with(root.path(), &[], &[]);
+        let (gate, task, _runtime) = gate_for(tool, command).await;
+        assert!(
+            gate.request.approval.is_none(),
+            "{command:?} should not prompt"
+        );
+        gate.decision.send(Ok(())).unwrap();
+        let _ = task.await;
+    }
 }
 
 #[tokio::test]

@@ -8,8 +8,7 @@ use crate::agent::shell::{
 };
 #[cfg(test)]
 use crate::agent::shell::{parse_shell_input, shell_tool_definition};
-use crate::agent::shell_permissions::ShellPermissions;
-use crate::agent::shell_segments::{self, ParseOutcome};
+use crate::agent::shell_permissions::{ShellPermissions, Verdict};
 use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
@@ -73,14 +72,13 @@ impl ShellTool {
         }
     }
 
-    /// The approval to request for `input`, or `None` when every segment of the command is
-    /// permitted by a rule. A command the segment lexer cannot fully understand always prompts,
-    /// with no rules to offer.
+    /// The approval to request for `input`, or `None` when the permissions let it skip approval.
+    /// A command that cannot be read fully, or that leaves the workspace, always prompts and
+    /// offers no rules.
     fn approval_for(&self, input: &ShellInput) -> Option<ToolApproval> {
-        let proposed = match shell_segments::parse(&input.command) {
-            ParseOutcome::Segments(segments) if self.permissions.permits(&segments) => return None,
-            ParseOutcome::Segments(segments) => self.permissions.propose_rules(&segments),
-            ParseOutcome::Rejected => Vec::new(),
+        let proposed = match self.permissions.evaluate(&input.command) {
+            Verdict::Permitted => return None,
+            Verdict::Prompt { offer } => offer,
         };
         Some(ToolApproval {
             title: "Run shell command".into(),

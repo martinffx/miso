@@ -28,6 +28,8 @@ pub struct PermissionsData {
     pub defaults: Vec<PermissionRule>,
     pub config: Vec<PermissionRule>,
     pub config_path: String,
+    /// Read-only workspaces from `[permissions] read_roots`.
+    pub read_roots: Vec<String>,
     pub session: Vec<PermissionRule>,
 }
 
@@ -99,6 +101,20 @@ impl PermissionsPanel {
         self.section(&mut lines, &config_heading, &self.data.config);
         lines.push(Line::default());
         self.section(&mut lines, "Default rules (read-only)", &self.data.defaults);
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            "Read-only workspaces (from miso.toml)",
+            self.theme.primary_bold,
+        ));
+        if self.data.read_roots.is_empty() {
+            lines.push(Line::styled("    (none)", self.theme.secondary));
+        }
+        lines.extend(self.data.read_roots.iter().map(|root| {
+            Line::styled(
+                format!("    {}", sanitize_terminal_text(root)),
+                self.theme.secondary,
+            )
+        }));
         lines.push(Line::default());
 
         if let Some(error) = &self.error {
@@ -284,12 +300,24 @@ mod tests {
                     defaults: vec![rule("ls *"), rule("pwd")],
                     config: vec![rule("cargo test *")],
                     config_path: "/home/u/.config/miso/miso.toml".into(),
+                    read_roots: vec!["/home/u/code/other-repo".into()],
                     session: session.iter().map(|text| rule(text)).collect(),
                 })
                 .unwrap(),
             ),
         );
         panel
+    }
+
+    #[test]
+    fn read_only_workspaces_are_listed_after_the_default_rules() {
+        let text = rendered(&panel(&[]));
+        let defaults = text.find("Default rules (read-only)").expect(&text);
+        let roots = text
+            .find("Read-only workspaces (from miso.toml)")
+            .expect(&text);
+        assert!(defaults < roots, "{text}");
+        assert!(text.contains("/home/u/code/other-repo"), "{text}");
     }
 
     fn rendered(panel: &PermissionsPanel) -> String {

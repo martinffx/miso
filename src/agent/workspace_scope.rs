@@ -1,0 +1,214 @@
+//! Where a shell command may reach without asking: the Workspace Root.
+//!
+//! A command with a path argument outside the scope always prompts, whichever Permission Rule
+//! would otherwise match (ADR-0005). The check is deliberately simple and lexical: it catches the
+//! ordinary ways a command leaves the project (`/etc/passwd`, `../x`), to prevent mistakes. It
+//! does not follow symlinks or look inside flag values, and it is not a sandbox.
+
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+
+use super::shell_segments::Segment;
+
+/// Why a `read_roots` entry was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReadRootError {
+    #[error("read root `{0}` must be an absolute path or start with `~/`")]
+    NotAbsolute(String),
+    #[error("read root `{0}` is not an existing directory")]
+    NotADirectory(String),
+}
+
+/// An extra directory the agent may read but not change (`[permissions] read_roots`). Built only
+/// through `TryFrom<String>`: absolute after `~` expansion, an existing directory, canonical.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ReadRoot(PathBuf);
+
+impl ReadRoot {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ReadRoot {
+    type Error = ReadRootError;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        let expanded = match raw.strip_prefix("~/") {
+            Some(rest) => dirs::home_dir().map(|home| home.join(rest)),
+            None => Some(PathBuf::from(&raw)),
+        };
+        let Some(path) = expanded.filter(|path| path.is_absolute()) else {
+            return Err(ReadRootError::NotAbsolute(raw));
+        };
+        match std::fs::canonicalize(&path) {
+            Ok(path) if path.is_dir() => Ok(Self(path)),
+            _ => Err(ReadRootError::NotADirectory(raw)),
+        }
+    }
+}
+
+/// The directory shell commands may name without a prompt.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkspaceScope {
+    root: PathBuf,
+    read_roots: Vec<PathBuf>,
+}
+
+impl WorkspaceScope {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            read_roots: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_read_roots(mut self, roots: &[ReadRoot]) -> Self {
+        self.read_roots = roots.iter().map(|root| root.path().to_path_buf()).collect();
+        self
+    }
+
+    /// A fixed root, so tests resolve paths lexically and never touch the disk.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self::new(PathBuf::from("/workspace"))
+    }
+
+    /// True when any argument of any segment is a path outside the scope. The program word is
+    /// exempt: rules already match it literally. With `reading_only`, paths inside a read-only
+    /// root count as inside too; the caller passes it only for commands that cannot write.
+    pub(crate) fn leaves_workspace(&self, segments: &[Segment], reading_only: bool) -> bool {
+        segments
+            .iter()
+            .flat_map(|segment| segment.words.iter().skip(1))
+            .any(|word| self.is_outside(word, reading_only))
+    }
+
+    fn is_outside(&self, word: &str, reading_only: bool) -> bool {
+        if !(word.contains('/') || word == "..") {
+            return false;
+        }
+        let path = Path::new(word);
+        let joined = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.root.join(path)
+        };
+        let joined = normalize(&joined);
+        !(joined.starts_with(&self.root)
+            || (reading_only && self.read_roots.iter().any(|root| joined.starts_with(root))))
+    }
+}
+
+/// Removes `.` and resolves `..` without touching the disk. `..` at the root stays at the root.
+fn normalize(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(words: &[&str]) -> Segment {
+        Segment {
+            words: words.iter().map(|word| (*word).to_owned()).collect(),
+        }
+    }
+
+    fn leaves(words: &[&str]) -> bool {
+        WorkspaceScope::for_tests().leaves_workspace(&[seg(words)], false)
+    }
+
+    #[test]
+    fn absolute_and_parent_paths_are_outside() {
+        for words in [
+            &["cat", "/etc/passwd"][..],
+            &["ls", "/"],
+            &["ls", ".."],
+            &["cat", "../x"],
+            &["cat", "./../x"],
+            &["cat", "a/../../x"],
+            &["grep", "-r", "secret", "/Users/me"],
+            // A sibling that merely shares the root's name as a prefix is outside.
+            &["cat", "/workspace-other/x"],
+        ] {
+            assert!(leaves(words), "{words:?} should leave the workspace");
+        }
+    }
+
+    #[test]
+    fn paths_inside_the_workspace_are_inside() {
+        for words in [
+            &["ls"][..],
+            &["ls", "src"],
+            &["cat", "src/main.rs"],
+            &["cat", "./src/main.rs"],
+            &["grep", "-rn", "todo", "."],
+            &["ls", "a/../b"],
+            &["cat", "/workspace/src/x"],
+            // Not paths: URLs, sed scripts, plain words and flags.
+            &["echo", "https://example.com/a/../b"],
+            &["sed", "s/a/b/"],
+            &["echo", "hello"],
+            &["cargo", "test", "--lib"],
+        ] {
+            assert!(!leaves(words), "{words:?} should stay inside");
+        }
+    }
+
+    #[test]
+    fn the_program_word_is_never_a_path_argument() {
+        assert!(!leaves(&["/usr/bin/git", "status"]));
+    }
+
+    #[test]
+    fn every_segment_is_checked() {
+        let scope = WorkspaceScope::for_tests();
+        assert!(scope.leaves_workspace(&[seg(&["ls"]), seg(&["cat", "/etc/passwd"])], false));
+        assert!(!scope.leaves_workspace(&[seg(&["ls"]), seg(&["cat", "Cargo.toml"])], false));
+    }
+
+    fn scope_with_read_root(dir: &Path) -> WorkspaceScope {
+        let root = ReadRoot::try_from(dir.to_string_lossy().into_owned()).unwrap();
+        WorkspaceScope::for_tests().with_read_roots(&[root])
+    }
+
+    #[test]
+    fn read_root_must_be_an_existing_absolute_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = ReadRoot::try_from(dir.path().to_string_lossy().into_owned()).unwrap();
+        assert_eq!(ok.path(), std::fs::canonicalize(dir.path()).unwrap());
+        for bad in ["relative/dir", "/definitely/not/here"] {
+            assert!(ReadRoot::try_from(bad.to_owned()).is_err(), "{bad}");
+        }
+        let file = dir.path().join("f");
+        std::fs::write(&file, "x").unwrap();
+        assert!(ReadRoot::try_from(file.to_string_lossy().into_owned()).is_err());
+    }
+
+    #[test]
+    fn read_only_commands_may_name_a_read_root_and_others_may_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = scope_with_read_root(dir.path());
+        let inside = format!("{}/src/lib.rs", scope.read_roots[0].display());
+        let segments = [seg(&["cat", &inside])];
+        assert!(!scope.leaves_workspace(&segments, true));
+        assert!(scope.leaves_workspace(&segments, false));
+        // A read root does not open its parent or a sibling.
+        let sibling = format!("{}-x/f", scope.read_roots[0].display());
+        assert!(scope.leaves_workspace(&[seg(&["cat", &sibling])], true));
+        assert!(scope.leaves_workspace(&[seg(&["cat", "/etc/passwd"])], true));
+    }
+}

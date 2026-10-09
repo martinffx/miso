@@ -42,7 +42,11 @@ fn inert() -> (
 
 /// A root loop with a live handle and its writer, and a clone of the handle for assertions.
 fn root_with_rules(config: ShellRules, session: ShellRules) -> (LoopHarness, ShellPermissions) {
-    let (permissions, writer) = ShellPermissions::new(config, session);
+    let (permissions, writer) = ShellPermissions::new(
+        config,
+        session,
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (provider, _streams) = inert();
     let harness = LoopHarness::root_with_rules(
         provider,
@@ -91,7 +95,11 @@ fn session_rule_commands_are_not_wrapped_by_root_scoping() {
 
 #[tokio::test]
 async fn children_reject_session_rule_commands() {
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), rules(&["make *"]));
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        rules(&["make *"]),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (provider, _streams) = inert();
     let mut child = LoopHarness::child_with_rules(
         "inspect",
@@ -125,7 +133,11 @@ async fn children_reject_session_rule_commands() {
 async fn resumed_session_rules_are_live_before_first_call() {
     let (dir, store, id) = seeded_store(&["make *"]);
     // A handle built without the stored rules, as if it had gone stale.
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     assert!(!permits(&permissions, &["make", "all"]));
     let (provider, _streams) = inert();
     let mut harness = LoopHarness::root_resumed_with_rules(
@@ -149,7 +161,11 @@ async fn resumed_session_rules_are_live_before_first_call() {
 #[tokio::test]
 async fn new_session_clears_live_session_rules() {
     let (dir, store, id) = seeded_store(&["make *"]);
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), rules(&["make *"]));
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        rules(&["make *"]),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (provider, _streams) = inert();
     let mut harness = LoopHarness::root_resumed_with_rules(
         dir,
@@ -182,7 +198,11 @@ async fn new_session_clears_live_session_rules() {
 
 #[tokio::test]
 async fn child_loop_never_overwrites_live_rules() {
-    let (permissions, _writer) = ShellPermissions::new(ShellRules::default(), rules(&["make *"]));
+    let (permissions, _writer) = ShellPermissions::new(
+        ShellRules::default(),
+        rules(&["make *"]),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (provider, _streams) = inert();
     let mut child = LoopHarness::child_with_rules(
         "inspect",
@@ -318,7 +338,11 @@ async fn failed_persist_leaves_rules_unchanged() {
 
 #[tokio::test]
 async fn add_and_remove_session_rule_while_streaming() {
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (provider, mut streams) = inert();
     let mut harness = LoopHarness::root_with_rules(
         provider,
@@ -353,7 +377,11 @@ async fn add_and_remove_session_rule_while_streaming() {
 
 /// A root loop whose model has just delegated to a running child, plus the child's id.
 async fn root_with_running_child() -> (LoopHarness, ShellPermissions, uuid::Uuid) {
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (launched, mut launches) = mpsc::unbounded_channel();
     let harness = LoopHarness::root_with_rules(
         RootProvider(std::sync::atomic::AtomicUsize::new(0), false),
@@ -515,7 +543,11 @@ struct Waiting {
 /// A root loop whose model has issued `calls` and finished its response, so every call is
 /// waiting in one approval batch. `calls` are `(tool name, command)`.
 async fn waiting_on(calls: &[(&str, &str)], stream_done: bool) -> Waiting {
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (provider, mut streams) = inert();
     let (shell, shell_ran) = GatedTool::new("shell");
     let (other, other_ran) = GatedTool::new("fetch");
@@ -612,6 +644,38 @@ async fn rule_change_auto_approves_own_awaiting_siblings() {
 }
 
 #[tokio::test]
+async fn rule_change_does_not_approve_a_call_that_leaves_the_workspace() {
+    // Both calls match `touch *`, but only the first stays inside the workspace.
+    let mut waiting = waiting_on(
+        &[
+            ("shell", "touch notes.txt"),
+            ("shell", "touch /etc/notes.txt"),
+        ],
+        true,
+    )
+    .await;
+    waiting
+        .harness
+        .send(Command::AddSessionShellRules(vec![rule("touch *")]));
+    let event = waiting
+        .harness
+        .events_until(|event| {
+            decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Approved)
+        })
+        .await;
+    assert_eq!(
+        decisions(&event).unwrap(),
+        [
+            ("touch notes.txt".to_owned(), ApprovalDecision::Approved),
+            (
+                "touch /etc/notes.txt".to_owned(),
+                ApprovalDecision::Awaiting
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn auto_approval_still_requires_execute() {
     let mut waiting = waiting_on(&[("shell", "make build"), ("shell", "rm -rf x")], true).await;
     waiting
@@ -694,7 +758,11 @@ async fn change_during_stream_applies_after_stream() {
 
 #[tokio::test]
 async fn dropped_writer_does_not_busy_loop() {
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
 
     // The watch reports a change once, then the dropped writer disables it for good.
     let mut watch = RuleWatch::new(Some(&permissions));
@@ -765,7 +833,11 @@ fn shell_item<'a>(
 /// rules, and a model that has just issued `commands` as one response.
 async fn real_shell_batch(commands: &[&str]) -> (LoopHarness, tempfile::TempDir, StreamHandle) {
     let workspace = tempfile::tempdir().unwrap();
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let shell = crate::agent::tools::shell::ShellTool::with_permissions(
         workspace.path().to_path_buf(),
         "/bin/sh".into(),
@@ -975,7 +1047,11 @@ fn is_completed(session: &Session, command: &str) -> bool {
 #[tokio::test]
 async fn child_inherits_root_rules_live() {
     let workspace = tempfile::tempdir().unwrap();
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (mut child, stream) = child_with_real_shell(workspace.path(), &permissions).await;
 
     // The rule is added after the child is already running, by the root.
@@ -1034,7 +1110,11 @@ async fn child_remember_scopes_to_root() {
 
 #[tokio::test]
 async fn rule_change_auto_approves_across_sessions() {
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
 
     // A root loop and a child loop, each with its own call waiting on `cargo test`.
     let (root_tool, root_ran) = GatedTool::new("shell");
@@ -1105,7 +1185,11 @@ async fn rule_change_auto_approves_across_sessions() {
 #[tokio::test]
 async fn session_rule_removal_reaches_running_child() {
     let workspace = tempfile::tempdir().unwrap();
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (root_provider, _root_streams) = inert();
     let mut root = LoopHarness::root_with_rules(
         root_provider,
@@ -1145,7 +1229,11 @@ async fn session_rule_removal_reaches_running_child() {
 #[tokio::test]
 async fn new_session_isolates_rules() {
     let workspace = tempfile::tempdir().unwrap();
-    let (permissions, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (provider, mut streams) = inert();
     let mut root = LoopHarness::root_with_rules(
         provider,

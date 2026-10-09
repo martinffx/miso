@@ -1,5 +1,6 @@
 use crate::agent::shell_permissions::ShellRules;
 use crate::agent::types::Effort;
+use crate::agent::workspace_scope::ReadRoot;
 use crate::prompt::{CODE_MODE_ID, PromptMode, PromptModeRegistry, label_from_prompt_body};
 use serde::Deserialize;
 use std::fs;
@@ -162,6 +163,8 @@ pub struct ToolsConfig {
 pub struct PermissionsConfig {
     /// Shell globs that may skip the approval prompt, e.g. `"cargo test *"`.
     pub shell: ShellRules,
+    /// Extra directories the agent may read but not change, e.g. `"~/code/other-repo"`.
+    pub read_roots: Vec<ReadRoot>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

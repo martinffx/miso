@@ -692,13 +692,20 @@ fn child_task_receives_reader_but_no_writer() {
     };
 
     let rule = PermissionRule::try_from("make *".to_owned()).unwrap();
-    let (reader, writer) = ShellPermissions::new(ShellRules::default(), ShellRules::default());
+    let (reader, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     writer.append(&[rule]).unwrap();
 
     // The shape `child_task` builds from the coordinator's read handle.
     let child = LoopRules::child(Some(reader.clone()));
     let seen = child.reader().expect("a child reads the rules");
-    assert_eq!(seen.effective().session.len(), 1);
+    assert_eq!(
+        seen.evaluate("make all"),
+        crate::agent::shell_permissions::Verdict::Permitted
+    );
     assert!(child.writer().is_none());
 
     // The root is the only loop given both, and a legacy loop gets neither.

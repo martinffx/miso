@@ -1814,12 +1814,17 @@ async fn configured_shell_rules_reach_runtime_tools() {
         PermissionRule::try_from("touch *".to_owned()).unwrap(),
     ])
     .unwrap();
-    let (permissions, _writer) = ShellPermissions::new(rules, ShellRules::default());
+    let (permissions, _writer) = ShellPermissions::new(
+        rules,
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
     let (registry, _questions) = runtime_tools(
         root.path().to_path_buf(),
         "/bin/sh".into(),
         &ToolLimits::default(),
         Arc::default(),
+        &[],
         permissions,
     )
     .unwrap();
@@ -1859,4 +1864,42 @@ async fn configured_shell_rules_reach_runtime_tools() {
         .unwrap();
     let _ = task.await.unwrap();
     assert!(root.path().join("made").exists());
+}
+
+#[tokio::test]
+async fn configured_read_roots_reach_the_read_tool() {
+    use crate::agent::shell_permissions::ShellPermissions;
+    use crate::agent::workspace_scope::ReadRoot;
+    use crate::tool::ToolContext;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("notes.txt"), "from another repo").unwrap();
+    let root = ReadRoot::try_from(other.path().display().to_string()).unwrap();
+    let (registry, _questions) = runtime_tools(
+        workspace.path().to_path_buf(),
+        "/bin/sh".into(),
+        &ToolLimits::default(),
+        Arc::default(),
+        std::slice::from_ref(&root),
+        ShellPermissions::prompt_always(),
+    )
+    .unwrap();
+    let path = other.path().join("notes.txt").display().to_string();
+
+    let read = registry.get_for_test("read").expect("read tool");
+    let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+    let task = tokio::spawn(async move {
+        read.execute(serde_json::json!({"path": path}), context)
+            .await
+    });
+    runtime
+        .requests
+        .recv()
+        .await
+        .unwrap()
+        .decision
+        .send(Ok(()))
+        .unwrap();
+    assert_eq!(task.await.unwrap().unwrap().text, "1: from another repo");
 }

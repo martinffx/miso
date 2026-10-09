@@ -684,3 +684,25 @@ fn default_config_scaffold_omits_permissions() {
     let config: Config = toml::from_str(contents).unwrap();
     assert!(config.permissions.shell.is_empty());
 }
+
+#[test]
+fn read_roots_parse_into_existing_directories_and_reject_bad_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let config: Config = toml::from_str(&format!(
+        "[permissions]\nread_roots = [{:?}]",
+        dir.path().display().to_string()
+    ))
+    .unwrap();
+    assert_eq!(config.permissions.read_roots.len(), 1);
+    assert_eq!(
+        config.permissions.read_roots[0].path(),
+        std::fs::canonicalize(dir.path()).unwrap()
+    );
+
+    for bad in ["\"relative/dir\"", "\"/no/such/dir/anywhere\"", "5"] {
+        let err =
+            toml::from_str::<Config>(&format!("[permissions]\nread_roots = [{bad}]")).unwrap_err();
+        assert!(err.span().is_some(), "{bad}: {err}");
+    }
+    assert!(Config::default().permissions.read_roots.is_empty());
+}

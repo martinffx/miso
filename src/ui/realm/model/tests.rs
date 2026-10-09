@@ -2171,6 +2171,7 @@ fn harness_with_startup_rules() -> UiHarness {
         defaults: vec![permission_rule("ls *"), permission_rule("pwd")],
         config: vec![permission_rule("cargo test *")],
         config_path: std::path::PathBuf::from("/home/u/.config/miso/miso.toml"),
+        read_roots: vec![std::path::PathBuf::from("/home/u/code/other-repo")],
     };
     harness
 }

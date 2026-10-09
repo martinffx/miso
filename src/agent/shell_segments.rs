@@ -28,8 +28,29 @@ pub(crate) enum ParseOutcome {
 
 /// Shell reserved words. As the program word they start compound syntax rather than a command.
 const RESERVED: &[&str] = &[
-    "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
-    "in", "function", "select", "time", "coproc",
+    "if",
+    "then",
+    "else",
+    "elif",
+    "fi",
+    "for",
+    "while",
+    "until",
+    "do",
+    "done",
+    "case",
+    "esac",
+    "in",
+    "function",
+    "select",
+    "time",
+    "coproc",
+    // zsh only: `repeat 3 cmd` runs `cmd` three times, `foreach ... end` loops.
+    "repeat",
+    "foreach",
+    "nocorrect",
+    "end",
+    "always",
 ];
 
 /// Parses `canonical_command` into one [`Segment`] per simple command, or
@@ -84,8 +105,14 @@ fn lex(src: &str) -> Option<Vec<Segment>> {
     let chars: Vec<char> = src.chars().collect();
     let mut builder = Builder::default();
     let mut i = 0;
+    // True while the only thing since the last `;` is whitespace, so one dangling `;` can end the
+    // command (`ls;`) where a dangling `|`, `&&` or `||` still cannot.
+    let mut after_semicolon = false;
     while i < chars.len() {
         let c = chars[i];
+        if !matches!(c, ' ' | '\t' | ';') {
+            after_semicolon = false;
+        }
         match c {
             ' ' | '\t' => {
                 builder.end_word()?;
@@ -104,6 +131,7 @@ fn lex(src: &str) -> Option<Vec<Segment>> {
             }
             ';' => {
                 builder.end_segment()?;
+                after_semicolon = true;
                 i += 1;
             }
             '\'' | '"' => {
@@ -125,9 +153,12 @@ fn lex(src: &str) -> Option<Vec<Segment>> {
             '2' if builder.word.is_none() && chars.get(i + 1) == Some(&'>') => {
                 i = redirect(&chars, i)?;
             }
-            // `=` never starts a word (zsh `=cmd`) and never appears in the program word
+            // `=` never starts a word (zsh `=cmd`, which an empty quote pair before it does not
+            // prevent: `echo ""=ls` is `echo =ls` there) and never appears in the program word
             // (`FOO=1 ls` is an assignment, not a command).
-            '=' if builder.word.is_some() && !builder.words.is_empty() => {
+            '=' if builder.word.as_deref().is_some_and(|word| !word.is_empty())
+                && !builder.words.is_empty() =>
+            {
                 builder.push(c);
                 i += 1;
             }
@@ -138,7 +169,9 @@ fn lex(src: &str) -> Option<Vec<Segment>> {
             _ => return None,
         }
     }
-    builder.end_segment()?;
+    if !(after_semicolon && builder.word.is_none() && builder.words.is_empty()) {
+        builder.end_segment()?;
+    }
     Some(builder.segments)
 }
 
@@ -399,6 +432,48 @@ mod tests {
             "ls ''",
             "FOO=1 ls",
             "\"FOO\"=1 ls",
+        ] {
+            assert_eq!(parse(src), ParseOutcome::Rejected, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn empty_quote_prefix_does_not_start_an_equals_expansion() {
+        // zsh treats the word as beginning with an unquoted `=`: `echo ""=ls` prints /bin/ls.
+        for src in ["echo \"\"=ls", "echo ''=ls", "echo \"\"\"\"=ls"] {
+            assert_eq!(parse(src), ParseOutcome::Rejected, "{src:?}");
+        }
+        // A non-empty word before the `=` is an ordinary argument everywhere.
+        assert_eq!(segments("echo a=b"), [words(&["echo", "a=b"])]);
+        assert_eq!(segments("echo \"a\"=b"), [words(&["echo", "a=b"])]);
+    }
+
+    #[test]
+    fn zsh_only_reserved_words_are_rejected_and_never_proposed() {
+        for src in [
+            "repeat 3 ls",
+            "foreach x (a b)",
+            "nocorrect ls",
+            "end",
+            "always",
+        ] {
+            assert_eq!(parse(src), ParseOutcome::Rejected, "{src:?}");
+        }
+        // Only the program word is reserved.
+        assert_eq!(
+            segments("echo repeat foreach end"),
+            [words(&["echo", "repeat", "foreach", "end"])]
+        );
+    }
+
+    #[test]
+    fn one_trailing_semicolon_is_accepted() {
+        assert_eq!(segments("ls;"), [words(&["ls"])]);
+        assert_eq!(segments("git status ;"), [words(&["git", "status"])]);
+        assert_eq!(segments("ls; pwd;"), [words(&["ls"]), words(&["pwd"])]);
+        // Anything else dangling is still an incomplete command.
+        for src in [
+            ";", "ls;;", "ls ; ;", "ls ;;", "ls &&", "ls ||", "ls |", "ls; |",
         ] {
             assert_eq!(parse(src), ParseOutcome::Rejected, "{src:?}");
         }
