@@ -7,7 +7,6 @@ One prompt panel for tool approval and the question tool: a tab strip, numbered 
 The tool-approval prompt and the question tool both ask the user to pick one of a few options, but they are two separate UIs.
 
 - The approval panel is a bespoke batch page with `A` / `D` / `R` keys. Its scrolling was hand-rolled and hid the proposed rules and the footer on small terminals.
-- Pressing `R` ("approve and don't ask again") adds a rule, and the agent then approves every other waiting call that matches. The user never reviewed those calls, and the UI offers no way to deny them one at a time.
 - The question panel already has the better idiom (numbered options, per-option notes, wrap-aware scrolling), but the same logic is copied in `approval.rs` and `permissions.rs`, so the panels drift apart.
 
 Who has the problem: anyone approving shell commands or answering a model's questions in the terminal UI.
