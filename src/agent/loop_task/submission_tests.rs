@@ -225,7 +225,10 @@ async fn unknown_slash_text_is_an_ordinary_user_turn() {
 #[tokio::test]
 async fn oversized_submission_fails_without_mutation() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    let id = submit(&harness, &"é".repeat(32_001));
+    let id = submit(
+        &harness,
+        &"é".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1),
+    );
     let AgentEvent::SubmissionFailed { error, .. } = answer(&mut harness, id).await else {
         panic!("oversized input must fail")
     };
@@ -257,10 +260,10 @@ async fn persistence_failure_fails_the_submission_and_never_acknowledges_it() {
 
 // ---- Built-ins executed by the Agent -------------------------------------
 
-use crate::agent::protocol::{CompletedBuiltin, UiPicker};
+use crate::agent::protocol::{Builtin, UiPicker};
 use crate::provider::types::StopReason;
 
-fn builtin_accepted(command: CompletedBuiltin) -> impl Fn(&AgentEvent) -> bool {
+fn builtin_accepted(command: Builtin) -> impl Fn(&AgentEvent) -> bool {
     move |event| {
         matches!(
             event,
@@ -284,7 +287,7 @@ async fn picker_builtins_open_pickers_without_turns_or_store_writes() {
         let id = submit(&harness, text);
         let event = answer(&mut harness, id).await;
         assert!(
-            builtin_accepted(CompletedBuiltin::OpenPicker(picker))(&event),
+            builtin_accepted(Builtin::OpenPicker(picker))(&event),
             "{text}: {event:?}"
         );
         assert!(harness.store.read(harness.id).is_err(), "{text} wrote");
@@ -310,9 +313,9 @@ async fn picker_builtin_while_streaming_does_not_interrupt_the_stream() {
 
     let id = submit(&harness, "/help");
     let event = answer(&mut harness, id).await;
-    assert!(builtin_accepted(CompletedBuiltin::OpenPicker(
-        UiPicker::Help
-    ))(&event));
+    assert!(builtin_accepted(Builtin::OpenPicker(UiPicker::Help))(
+        &event
+    ));
 
     stream
         .send(ProviderEvent::TextDelta(" two".into()))
@@ -444,7 +447,7 @@ async fn assert_clear_acknowledged_under_new_root(forwarded: &mut Forwarded, old
         unreachable!()
     };
     assert_eq!((root_session_id, session_id), (fresh.id(), fresh.id()));
-    assert!(builtin_accepted(CompletedBuiltin::NewSession)(&event));
+    assert!(builtin_accepted(Builtin::NewSession)(&event));
 }
 
 #[tokio::test]
@@ -545,10 +548,8 @@ async fn quit_during_the_startup_gap_persists_the_recovered_user_turn_as_ready()
     submit(&harness, "hello");
     let id = submit(&harness, "/quit");
     let event = answer(&mut harness, id).await;
-    assert!(
-        builtin_accepted(CompletedBuiltin::Exit)(&event),
-        "{event:?}"
-    );
+    assert!(builtin_accepted(Builtin::Exit)(&event), "{event:?}");
+    harness.send(Command::Shutdown);
     harness.finish().await.expect("loop exits cleanly");
     let session = harness.record(harness.id);
     assert!(
@@ -564,22 +565,20 @@ async fn quit_during_the_startup_gap_persists_the_recovered_user_turn_as_ready()
 }
 
 #[tokio::test]
-async fn quit_and_exit_acknowledge_then_end_the_loop() {
+async fn quit_and_exit_are_acknowledged_and_the_parent_shuts_the_loop_down() {
     for text in ["/quit", "/exit"] {
         let mut harness =
             LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
         let id = submit(&harness, text);
         let event = answer(&mut harness, id).await;
-        assert!(
-            builtin_accepted(CompletedBuiltin::Exit)(&event),
-            "{text}: {event:?}"
-        );
+        assert!(builtin_accepted(Builtin::Exit)(&event), "{text}: {event:?}");
+        harness.send(Command::Shutdown);
         harness.finish().await.expect("loop exits cleanly");
     }
 }
 
 #[tokio::test]
-async fn quit_fails_the_submission_when_final_persistence_fails() {
+async fn quit_is_acknowledged_and_shutdown_reports_a_persistence_failure() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     let hello = submit(&harness, "hello");
     answer(&mut harness, hello).await;
@@ -594,10 +593,12 @@ async fn quit_fails_the_submission_when_final_persistence_fails() {
 
     let id = submit(&harness, "/quit");
     let event = answer(&mut harness, id).await;
+    assert!(builtin_accepted(Builtin::Exit)(&event), "{event:?}");
+    harness.send(Command::Shutdown);
+    let error = harness.finish().await.expect_err("shutdown must fail");
     assert!(
-        matches!(&event, AgentEvent::SubmissionFailed { error, .. }
-            if error.to_string().contains("session persistence failed")),
-        "{event:?}"
+        error.to_string().contains("session persistence failed"),
+        "{error}"
     );
 }
 
@@ -622,10 +623,8 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
 
     let id = submit(&harness, "/quit");
     let event = answer(&mut harness, id).await;
-    assert!(
-        builtin_accepted(CompletedBuiltin::Exit)(&event),
-        "{event:?}"
-    );
+    assert!(builtin_accepted(Builtin::Exit)(&event), "{event:?}");
+    harness.send(Command::Shutdown);
     harness.finish().await.expect("loop exits cleanly");
     assert!(matches!(
         harness.record(harness.id).turns().get(1),

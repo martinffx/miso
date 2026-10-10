@@ -112,8 +112,6 @@ _Avoid_: Git status, live git state.
 The 1.5 second window after a first Ctrl-C on an idle turn with an empty Composer, during which the Mode Line reads `Press Ctrl-C again to exit` and a second Ctrl-C quits. Only Ctrl-C opens or confirms it, never Esc, and it does not open while an approval overlay hides the Mode Line. Editing the Composer or submitting closes it; Shift+Tab does not.
 _Avoid_: Double-press timer.
 
-Once the Agent has disconnected nothing can answer a submission, so `/quit` and `/exit` exit locally instead of waiting for an acceptance.
-
 **Stream Section**:
 The region of the Viewport that shows the visible tail of the Session Projection.
 _Avoid_: Transcript, history pane.
@@ -143,7 +141,7 @@ Composer text with a leading `/` that the Agent resolves when it is submitted: a
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
-The shared catalog of slash-command names, aliases, and descriptions used by the UI command surfaces.
+The shared catalog of slash-command names, aliases, and descriptions (`src/command/`, neutral to both layers). The Agent resolves submissions against it and the Command Picker builds its rows from it, so neither keeps its own list.
 _Avoid_: Divergent command picker and dispatcher definitions.
 
 **Composer Picker**:
@@ -171,6 +169,8 @@ The Modal that lets the user choose the live UI Theme.
 _Avoid_: Persistent settings screen, Agent control.
 
 ## Operational Rules
+
+- Once the Agent has disconnected nothing can answer a submission, so `/quit` and `/exit` exit locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
 - Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
 - Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the picker (Ctrl+N never does); Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.

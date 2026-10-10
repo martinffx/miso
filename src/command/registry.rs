@@ -72,7 +72,7 @@ pub struct ResolvedSlash<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecognizedSlash<'a> {
-    Text(&'a str),
+    Text,
     Empty,
     Command(ResolvedSlash<'a>),
     Unknown(SlashInvocation<'a>),
@@ -88,28 +88,9 @@ pub fn lookup(name: &str) -> Option<&'static SlashCommand> {
         .find(|command| command.name == name || command.aliases.contains(&name))
 }
 
-#[cfg(test)]
-pub fn filter(prefix: &str) -> Vec<&'static SlashCommand> {
-    let prefix = prefix.trim_start_matches('/');
-    if prefix.is_empty() {
-        return commands().iter().collect();
-    }
-
-    commands()
-        .iter()
-        .filter(|command| {
-            command.name.starts_with(prefix)
-                || command
-                    .aliases
-                    .iter()
-                    .any(|alias| alias.starts_with(prefix))
-        })
-        .collect()
-}
-
 pub fn recognize(input: &str) -> RecognizedSlash<'_> {
     match parse(input) {
-        ParsedSlash::Text => RecognizedSlash::Text(input),
+        ParsedSlash::Text => RecognizedSlash::Text,
         ParsedSlash::Empty => RecognizedSlash::Empty,
         ParsedSlash::Invocation(invocation) => match lookup(invocation.name) {
             Some(command) => RecognizedSlash::Command(ResolvedSlash {
@@ -121,6 +102,15 @@ pub fn recognize(input: &str) -> RecognizedSlash<'_> {
     }
 }
 
+/// Whether `input` is exactly the `/quit` (or `/exit`) built-in.
+pub fn is_quit(input: &str) -> bool {
+    matches!(
+        recognize(input),
+        RecognizedSlash::Command(resolved)
+            if resolved.command.id == SlashCommandId::Quit && resolved.args.trim().is_empty()
+    )
+}
+
 pub fn skill_command_name(name: &str) -> String {
     if lookup(name).is_some() {
         format!("skill:{name}")
@@ -129,33 +119,51 @@ pub fn skill_command_name(name: &str) -> String {
     }
 }
 
-/// The Skill a submission explicitly invokes, if any. Built-ins and plain text
-/// never name a Skill; `/skill:name` forces one over a same-name built-in.
-pub fn skill_request_for(
-    input: &str,
+/// How an unrecognised slash invocation relates to the Skill Catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillLookup<'a> {
+    /// Not a Skill: plain text, a built-in, or no Skill by that name.
+    None,
+    Blocked(&'a str),
+    NotUserInvocable(&'a str),
+    Invocable {
+        name: &'a str,
+        arguments: &'a str,
+    },
+}
+
+/// The Skill an invocation explicitly names. `/skill:name` forces the Skill over a
+/// same-name built-in, which `recognize` already treats as `Unknown`.
+pub fn lookup_skill<'a>(
+    invocation: &SlashInvocation<'a>,
     catalog: &crate::skills::SkillCatalog,
-) -> Result<Option<crate::agent::types::SkillRequest>, crate::agent::protocol::SubmissionError> {
-    use crate::agent::protocol::SubmissionError;
-    let RecognizedSlash::Unknown(invocation) = recognize(input) else {
-        return Ok(None);
-    };
+) -> SkillLookup<'a> {
     let name = invocation
         .name
         .strip_prefix("skill:")
         .unwrap_or(invocation.name);
     if catalog.is_blocked(name) {
-        return Err(SubmissionError::SkillBlocked(name.into()));
+        return SkillLookup::Blocked(name);
     }
-    let Some(skill) = catalog.get(name) else {
-        return Ok(None);
-    };
-    if !skill.metadata().user_invocable {
-        return Err(SubmissionError::SkillNotUserInvocable(name.into()));
+    match catalog.get(name) {
+        None => SkillLookup::None,
+        Some(skill) if !skill.metadata().user_invocable => SkillLookup::NotUserInvocable(name),
+        Some(_) => SkillLookup::Invocable {
+            name,
+            arguments: invocation.args,
+        },
     }
-    Ok(Some(crate::agent::types::SkillRequest {
-        name: name.into(),
-        arguments: invocation.args.into(),
-    }))
+}
+
+/// The Skill that `input` would invoke, for UI hints. Built-ins and plain text never do.
+pub fn skill_named_by<'a>(
+    input: &'a str,
+    catalog: &crate::skills::SkillCatalog,
+) -> SkillLookup<'a> {
+    match recognize(input) {
+        RecognizedSlash::Unknown(invocation) => lookup_skill(&invocation, catalog),
+        _ => SkillLookup::None,
+    }
 }
 
 #[cfg(test)]
@@ -198,20 +206,5 @@ mod tests {
                 args: ""
             })
         ));
-    }
-
-    #[test]
-    fn prefix_filtering_uses_registry_names_and_aliases() {
-        let names = filter("mo")
-            .into_iter()
-            .map(|command| command.name)
-            .collect::<Vec<_>>();
-        assert_eq!(names, vec!["model", "mode"]);
-
-        let alias_names = filter("ex")
-            .into_iter()
-            .map(|command| command.name)
-            .collect::<Vec<_>>();
-        assert_eq!(alias_names, vec!["quit"]);
     }
 }

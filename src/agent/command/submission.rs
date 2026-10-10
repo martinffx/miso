@@ -3,18 +3,20 @@
 //! Text is parsed once here; callers receive a typed outcome and never
 //! re-inspect the string or command names.
 
-use crate::agent::protocol::{CompletedBuiltin, SubmissionError, UiPicker};
-use crate::agent::types::UserMessage;
+use crate::agent::protocol::{Builtin, SubmissionError, UiPicker};
+use crate::agent::types::{SkillRequest, UserMessage};
 use crate::skills::SkillCatalog;
 
-use super::registry::{RecognizedSlash, SlashCommandId, recognize, skill_request_for};
+use crate::command::registry::{
+    RecognizedSlash, SkillLookup, SlashCommandId, lookup_skill, recognize,
+};
 
 /// What a submission means, decided once at the Agent boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedSubmission {
     /// Ordinary text or an explicit Skill request; `content` is the raw text.
     UserInput(UserMessage),
-    Builtin(CompletedBuiltin),
+    Builtin(Builtin),
 }
 
 pub fn resolve_submission(
@@ -28,7 +30,7 @@ pub fn resolve_submission(
         return Err(SubmissionError::Blank);
     }
     match recognize(text) {
-        RecognizedSlash::Empty => Ok(ResolvedSubmission::Builtin(CompletedBuiltin::OpenPicker(
+        RecognizedSlash::Empty => Ok(ResolvedSubmission::Builtin(Builtin::OpenPicker(
             UiPicker::Commands,
         ))),
         RecognizedSlash::Command(resolved) if !resolved.args.trim().is_empty() => Err(
@@ -37,24 +39,37 @@ pub fn resolve_submission(
         RecognizedSlash::Command(resolved) => Ok(ResolvedSubmission::Builtin(builtin_for(
             resolved.command.id,
         ))),
-        RecognizedSlash::Text(_) | RecognizedSlash::Unknown(_) => Ok(
-            ResolvedSubmission::UserInput(match skill_request_for(text, skills)? {
-                Some(request) => UserMessage::with_skill(text, request),
-                None => UserMessage::new(text),
-            }),
-        ),
+        RecognizedSlash::Text => Ok(ResolvedSubmission::UserInput(UserMessage::new(text))),
+        RecognizedSlash::Unknown(invocation) => Ok(ResolvedSubmission::UserInput(
+            match lookup_skill(&invocation, skills) {
+                SkillLookup::None => UserMessage::new(text),
+                SkillLookup::Blocked(name) => {
+                    return Err(SubmissionError::SkillBlocked(name.into()));
+                }
+                SkillLookup::NotUserInvocable(name) => {
+                    return Err(SubmissionError::SkillNotUserInvocable(name.into()));
+                }
+                SkillLookup::Invocable { name, arguments } => UserMessage::with_skill(
+                    text,
+                    SkillRequest {
+                        name: name.into(),
+                        arguments: arguments.into(),
+                    },
+                ),
+            },
+        )),
     }
 }
 
-fn builtin_for(id: SlashCommandId) -> CompletedBuiltin {
+fn builtin_for(id: SlashCommandId) -> Builtin {
     match id {
-        SlashCommandId::Help => CompletedBuiltin::OpenPicker(UiPicker::Help),
-        SlashCommandId::Model => CompletedBuiltin::OpenPicker(UiPicker::Models),
-        SlashCommandId::Theme => CompletedBuiltin::OpenPicker(UiPicker::Themes),
-        SlashCommandId::Mode => CompletedBuiltin::OpenPicker(UiPicker::Modes),
-        SlashCommandId::Agents => CompletedBuiltin::OpenPicker(UiPicker::Agents),
-        SlashCommandId::Clear => CompletedBuiltin::NewSession,
-        SlashCommandId::Quit => CompletedBuiltin::Exit,
+        SlashCommandId::Help => Builtin::OpenPicker(UiPicker::Help),
+        SlashCommandId::Model => Builtin::OpenPicker(UiPicker::Models),
+        SlashCommandId::Theme => Builtin::OpenPicker(UiPicker::Themes),
+        SlashCommandId::Mode => Builtin::OpenPicker(UiPicker::Modes),
+        SlashCommandId::Agents => Builtin::OpenPicker(UiPicker::Agents),
+        SlashCommandId::Clear => Builtin::NewSession,
+        SlashCommandId::Quit => Builtin::Exit,
     }
 }
 
@@ -95,7 +110,7 @@ mod tests {
         resolve_submission(text, &catalog)
     }
 
-    fn builtin(text: &str) -> CompletedBuiltin {
+    fn builtin(text: &str) -> Builtin {
         match resolve(text) {
             Ok(ResolvedSubmission::Builtin(command)) => command,
             other => panic!("{text:?} should resolve to a built-in, got {other:?}"),
@@ -104,7 +119,7 @@ mod tests {
 
     #[test]
     fn every_builtin_and_alias_maps_to_its_command() {
-        use CompletedBuiltin::*;
+        use Builtin::*;
         use UiPicker::*;
         for (text, expected) in [
             ("/help", OpenPicker(Help)),
@@ -135,18 +150,12 @@ mod tests {
 
     #[test]
     fn bare_slash_opens_the_command_picker() {
-        assert_eq!(
-            builtin("/"),
-            CompletedBuiltin::OpenPicker(UiPicker::Commands)
-        );
+        assert_eq!(builtin("/"), Builtin::OpenPicker(UiPicker::Commands));
     }
 
     #[test]
     fn builtin_wins_over_same_name_skill_and_skill_prefix_selects_the_skill() {
-        assert_eq!(
-            builtin("/help"),
-            CompletedBuiltin::OpenPicker(UiPicker::Help)
-        );
+        assert_eq!(builtin("/help"), Builtin::OpenPicker(UiPicker::Help));
         let Ok(ResolvedSubmission::UserInput(message)) = resolve("/skill:help") else {
             panic!("/skill:help should resolve to the skill");
         };

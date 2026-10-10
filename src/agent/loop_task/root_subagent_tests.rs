@@ -1345,11 +1345,11 @@ impl Provider for ChildScript {
     }
 }
 
-/// `Command::NewSession` (`/clear`) must, at each of the 3 sites it's handled
+/// `/clear` (a `Command::SubmitComposer` built-in) must, at each of the 3 sites it's handled
 /// (startup, idle and mid-stream), signal children, drain the root's own
 /// scheduler, persist the root, and only then drain the children — in that
 /// order. `SwitchSession` no longer exists (deleted in miso-0ff.26), so
-/// `NewSession` is the only command that takes this path.
+/// `/clear` is the only command that takes this path.
 #[tokio::test]
 async fn new_session_signals_drains_persists_then_drains_children() {
     for case in ["idle", "startup", "stream"] {
@@ -1393,7 +1393,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         .await
         .unwrap();
 
-        // Establish the code site this case targets before sending NewSession,
+        // Establish the code site this case targets before sending /clear,
         // so the command can't race an earlier or later site into handling it.
         match case {
             "idle" => {
@@ -1453,7 +1453,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         }
 
         // Persist (root turn Interrupted) must land before `drain_children`
-        // completes (child still unsettled, no post-NewSession snapshot yet).
+        // completes (child still unsettled, no post-/clear snapshot yet).
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let interrupted = matches!(

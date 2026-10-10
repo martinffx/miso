@@ -5,7 +5,7 @@ use crate::agent::materialization::{MaterializationCoordinator, MaterializationO
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
     AcceptedSubmission, AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision,
-    Command, CompletedBuiltin, SubmissionId,
+    Builtin, Command, SubmissionId,
 };
 use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
 mod root_subagents;
@@ -28,8 +28,8 @@ use crate::tool::SchedulerEvent;
 use crate::tool::{Scheduler, ToolInvocation, ToolRegistry};
 use futures::StreamExt;
 use root_subagents::{
-    ChildSignal, RootSubagents, cancel_children, drain_children, events_send_child_snapshot,
-    forward_child_event, route_command, signal_child_cancellation,
+    ChildSignal, RootSubagents, drain_children, events_send_child_snapshot, forward_child_event,
+    route_command, signal_child_cancellation,
 };
 use scheduler_reducer::{
     apply_materialization_outcome, cancel_and_drain_provider_tools, cancel_and_drain_scheduler,
@@ -647,7 +647,7 @@ struct LoopEnv<'a> {
     instruction_set: &'a InstructionSet,
     registry: &'a ToolRegistry,
     tool_limits: &'a ToolLimits,
-    /// Startup Skill Catalog shared with the UI and `SkillTool`.
+    /// Skill Catalog that resolves Composer submissions (empty for child loops).
     skills: &'a crate::skills::SkillCatalog,
 }
 
@@ -893,17 +893,6 @@ async fn run_agent_loop<P: Provider>(
                     state.call.start_stream(stream, tools);
                 }
                 StartupAction::Aborted => {}
-                StartupAction::Exit(submission_id) => {
-                    let shutdown = shutdown_active_work(
-                        session,
-                        &mut session_runtime,
-                        &event_tx,
-                        &mut state.work,
-                    )
-                    .await;
-                    acknowledge_exit(&event_tx, submission_id, shutdown).await?;
-                    return Ok(());
-                }
                 StartupAction::Shutdown => {
                     shutdown_active_work(
                         session,
@@ -954,16 +943,6 @@ async fn run_agent_loop<P: Provider>(
                 &mut state,
                         ).await? {
                             IdleAction::Continue => {}
-                            IdleAction::Exit(submission_id) => {
-                                let shutdown = shutdown_active_work(
-                                    session,
-                                    &mut session_runtime,
-                                    &event_tx,
-                                    &mut state.work,
-                                ).await;
-                                acknowledge_exit(&event_tx, submission_id, shutdown).await?;
-                                break;
-                            },
                             IdleAction::Shutdown => {
                                 shutdown_active_work(
                                     session,
@@ -1083,17 +1062,6 @@ async fn run_agent_loop<P: Provider>(
             .await?
             {
                 IdleAction::Continue => {}
-                IdleAction::Exit(submission_id) => {
-                    let shutdown = shutdown_active_work(
-                        session,
-                        &mut session_runtime,
-                        &event_tx,
-                        &mut state.work,
-                    )
-                    .await;
-                    acknowledge_exit(&event_tx, submission_id, shutdown).await?;
-                    break;
-                }
                 IdleAction::Shutdown => {
                     shutdown_active_work(
                         session,
@@ -1143,19 +1111,6 @@ async fn run_agent_loop<P: Provider>(
                     StreamCommandAction::DropStream => {
                         state.call.drop_all();
                     }
-                    StreamCommandAction::Exit(submission_id) => {
-                        let shutdown = shutdown_active_work(
-                            session,
-                            &mut session_runtime,
-                            &event_tx,
-                            &mut state.work,
-                        ).await;
-                        if shutdown.is_ok() {
-                            let _ = send_snapshot(&event_tx, session).await;
-                        }
-                        acknowledge_exit(&event_tx, submission_id, shutdown).await?;
-                        return Ok(());
-                    },
                     StreamCommandAction::Shutdown { emit_snapshot } => {
                         shutdown_active_work(
                             session,
@@ -1374,17 +1329,19 @@ fn final_child_answer(turn: &crate::agent::types::AssistantTurn) -> String {
 }
 
 /// What the calling phase does after one raw submission was handled.
-enum SubmissionStep {
-    /// Accepted or rejected; nothing further for the phase to do.
-    Done,
+enum SubmissionOutcome {
+    /// Accepted or rejected, including relayed pickers and `/quit`; the phase carries on.
+    Handled,
     /// The UI event channel closed; the phase should shut down.
     Closed,
-    /// The submission resolved to a built-in the phase must execute.
-    Builtin(CompletedBuiltin),
+    /// `/clear`: the phase replaces the Session, then acknowledges the submission.
+    NewSession,
 }
 
 /// Resolves one raw Composer submission exactly once. Failures never mutate the
 /// Session; ordinary input and Skill requests take the durable enqueue path.
+/// Pickers and `/quit` are acknowledged here: the UI exits on the `/quit`
+/// acknowledgement and the parent then sends `Command::Shutdown`.
 async fn handle_submission(
     env: LoopEnv<'_>,
     session: &mut Session,
@@ -1392,42 +1349,39 @@ async fn handle_submission(
     work: &mut WorkState,
     submission_id: SubmissionId,
     text: &str,
-) -> Result<SubmissionStep, AgentError> {
-    match resolve_submission(text, env.skills) {
-        Err(error) => {
-            let sent = env
-                .event_tx
-                .send(AgentEvent::SubmissionFailed {
-                    submission_id,
-                    error: error.into(),
-                })
-                .await
-                .is_ok();
-            Ok(if sent {
-                SubmissionStep::Done
-            } else {
-                SubmissionStep::Closed
+) -> Result<SubmissionOutcome, AgentError> {
+    let open = match resolve_submission(text, env.skills) {
+        Err(error) => env
+            .event_tx
+            .send(AgentEvent::SubmissionFailed {
+                submission_id,
+                error: error.into(),
             })
-        }
+            .await
+            .is_ok(),
         Ok(ResolvedSubmission::UserInput(message)) => {
-            let open =
-                enqueue_user_message(env, session, session_runtime, work, submission_id, message)
-                    .await?;
-            Ok(if open {
-                SubmissionStep::Done
-            } else {
-                SubmissionStep::Closed
-            })
+            enqueue_user_message(env, session, session_runtime, work, submission_id, message)
+                .await?
         }
-        Ok(ResolvedSubmission::Builtin(command)) => Ok(SubmissionStep::Builtin(command)),
-    }
+        Ok(ResolvedSubmission::Builtin(Builtin::NewSession)) => {
+            return Ok(SubmissionOutcome::NewSession);
+        }
+        Ok(ResolvedSubmission::Builtin(command)) => {
+            send_builtin_accepted(env.event_tx, submission_id, command).await
+        }
+    };
+    Ok(if open {
+        SubmissionOutcome::Handled
+    } else {
+        SubmissionOutcome::Closed
+    })
 }
 
 /// Sends a built-in's acceptance. Returns false when the UI event channel is closed.
 async fn send_builtin_accepted(
     event_tx: &mpsc::Sender<AgentEvent>,
     submission_id: SubmissionId,
-    command: CompletedBuiltin,
+    command: Builtin,
 ) -> bool {
     event_tx
         .send(AgentEvent::SubmissionAccepted {
@@ -1436,67 +1390,6 @@ async fn send_builtin_accepted(
         })
         .await
         .is_ok()
-}
-
-/// Acknowledges a `/clear` after the new Session's snapshot. False if the channel closed.
-async fn acknowledge_new_session(
-    event_tx: &mpsc::Sender<AgentEvent>,
-    submission_id: SubmissionId,
-) -> bool {
-    send_builtin_accepted(event_tx, submission_id, CompletedBuiltin::NewSession).await
-}
-
-/// Reports the outcome of shutdown work for a `/quit` submission: accepted once
-/// shutdown (including final persistence) succeeded, failed otherwise.
-async fn acknowledge_exit(
-    event_tx: &mpsc::Sender<AgentEvent>,
-    submission_id: SubmissionId,
-    shutdown: Result<(), AgentError>,
-) -> Result<(), AgentError> {
-    match shutdown {
-        Ok(()) => {
-            let _ = send_builtin_accepted(event_tx, submission_id, CompletedBuiltin::Exit).await;
-            Ok(())
-        }
-        Err(error) => {
-            let _ = event_tx
-                .send(AgentEvent::SubmissionFailed {
-                    submission_id,
-                    error: error.clone(),
-                })
-                .await;
-            Err(error)
-        }
-    }
-}
-
-/// Runs a resolved built-in in whichever phase received it. Pickers are only
-/// relayed; `/clear` and `/quit` return for the phase to execute.
-enum BuiltinStep {
-    /// Handled here (picker acknowledged); the phase carries on.
-    Done,
-    /// The UI event channel closed.
-    Closed,
-    NewSession,
-    Exit,
-}
-
-async fn run_builtin(
-    event_tx: &mpsc::Sender<AgentEvent>,
-    submission_id: SubmissionId,
-    command: CompletedBuiltin,
-) -> BuiltinStep {
-    match command {
-        CompletedBuiltin::OpenPicker(_) => {
-            if send_builtin_accepted(event_tx, submission_id, command).await {
-                BuiltinStep::Done
-            } else {
-                BuiltinStep::Closed
-            }
-        }
-        CompletedBuiltin::NewSession => BuiltinStep::NewSession,
-        CompletedBuiltin::Exit => BuiltinStep::Exit,
-    }
 }
 
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
@@ -1519,8 +1412,6 @@ enum StartupAction {
     },
     Aborted,
     Shutdown,
-    /// `/quit`: shut down, then acknowledge the submission.
-    Exit(SubmissionId),
 }
 
 // Recovered Pending input has never been submitted, so it can still accumulate
@@ -1878,25 +1769,18 @@ async fn wait_for_stream_start<P: Provider>(
                     Some(Command::QuestionResponse(response)) => { questions.respond(response); }
                     Some(Command::SubmitComposer { submission_id, text }) => {
                         match handle_submission(env, session, session_runtime, work, submission_id, &text).await? {
-                            SubmissionStep::Done => {}
-                            SubmissionStep::Closed => return Ok(StartupAction::Shutdown),
-                            SubmissionStep::Builtin(command) => {
-                                match run_builtin(event_tx, submission_id, command).await {
-                                    BuiltinStep::Done => {}
-                                    BuiltinStep::Closed => return Ok(StartupAction::Shutdown),
-                                    BuiltinStep::NewSession => {
-                                        drop(startup);
-                                        return startup_new_session(
-                                            role, session, session_runtime, event_tx, work, mode,
-                                            continuation_start, submission_id,
-                                        ).await;
-                                    }
-                                    BuiltinStep::Exit => {
-                                        drop(startup);
-                                        cancel_children(role.root_subagents_mut(), event_tx).await;
-                                        return Ok(StartupAction::Exit(submission_id));
-                                    }
-                                }
+                            SubmissionOutcome::Handled => {}
+                            SubmissionOutcome::Closed => return Ok(StartupAction::Shutdown),
+                            SubmissionOutcome::NewSession => {
+                                drop(startup);
+                                let fresh = FreshSession {
+                                    requester: submission_id,
+                                    recovery: FreshSessionRecovery::StartupGap { continuation_start },
+                                };
+                                let open = begin_fresh_session(
+                                    role, session, session_runtime, event_tx, work, mode, fresh,
+                                ).await?;
+                                return Ok(if open { StartupAction::Aborted } else { StartupAction::Shutdown });
                             }
                         }
                     }
@@ -1999,28 +1883,57 @@ async fn wait_for_stream_start<P: Provider>(
     }
 }
 
-/// Replaces the Session while the startup call is pending. The caller has already
-/// dropped the pending provider future.
-#[allow(clippy::too_many_arguments)]
-async fn startup_new_session(
+/// How `/clear` recovers the in-flight user turn in each loop phase.
+enum FreshSessionRecovery {
+    /// The startup call is pending; the caller already dropped the provider future.
+    StartupGap {
+        continuation_start: bool,
+    },
+    Idle,
+    Stream,
+}
+
+/// The `/clear` submission and the phase it arrived in.
+struct FreshSession {
+    requester: SubmissionId,
+    recovery: FreshSessionRecovery,
+}
+
+/// Replaces the Session for `/clear`: cancels and drains work, recovers and persists the
+/// old Session, then starts the new one and acknowledges the requester under the new root.
+/// Returns false when the UI event channel closed and the phase should shut down.
+async fn begin_fresh_session(
     role: &mut LoopRole,
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
     mode: &ModeState,
-    continuation_start: bool,
-    requester: SubmissionId,
-) -> Result<StartupAction, AgentError> {
+    fresh: FreshSession,
+) -> Result<bool, AgentError> {
+    let FreshSession {
+        requester,
+        recovery,
+    } = fresh;
     session.revert_child_results();
     signal_child_cancellation(role.root_subagents_mut())?;
     cancel_and_drain_scheduler(session, session_runtime, event_tx, work).await?;
-    if continuation_start {
-        session.interrupt_assistant_turn();
-    } else {
-        recover_startup_gap_user_turn(session)?;
+    let persist_always = matches!(recovery, FreshSessionRecovery::Stream);
+    let clears_approval_batch = matches!(recovery, FreshSessionRecovery::Idle);
+    match recovery {
+        FreshSessionRecovery::StartupGap {
+            continuation_start: false,
+        } => recover_startup_gap_user_turn(session)?,
+        FreshSessionRecovery::Stream
+            if session.has_submitting_user_turn() && !session.has_active_assistant_turn() =>
+        {
+            recover_startup_gap_user_turn(session)?
+        }
+        FreshSessionRecovery::StartupGap { .. }
+        | FreshSessionRecovery::Idle
+        | FreshSessionRecovery::Stream => session.interrupt_assistant_turn(),
     }
-    if !session.turns().is_empty() {
+    if persist_always || !session.turns().is_empty() {
         persist_required(session_runtime, session, event_tx).await?;
     }
     drain_children(
@@ -2032,19 +1945,16 @@ async fn startup_new_session(
     .await?;
     *session = session_runtime.begin_new_session(mode.settings.clone());
     work.allow_startup_call = false;
-    if !send_snapshot(event_tx, session).await
-        || !acknowledge_new_session(event_tx, requester).await
-    {
-        return Ok(StartupAction::Shutdown);
-    }
-    Ok(StartupAction::Aborted)
+    Ok(
+        (!clears_approval_batch || send_approval_batch(event_tx, None).await)
+            && send_snapshot(event_tx, session).await
+            && send_builtin_accepted(event_tx, requester, Builtin::NewSession).await,
+    )
 }
 
 enum IdleAction {
     Continue,
     Shutdown,
-    /// `/quit`: shut down, then acknowledge the submission.
-    Exit(SubmissionId),
 }
 
 async fn process_idle_command(
@@ -2087,29 +1997,28 @@ async fn process_idle_command(
             match handle_submission(env, session, session_runtime, work, submission_id, &text)
                 .await?
             {
-                SubmissionStep::Done => {}
-                SubmissionStep::Closed => return Ok(IdleAction::Shutdown),
-                SubmissionStep::Builtin(command) => {
-                    match run_builtin(event_tx, submission_id, command).await {
-                        BuiltinStep::Done => {}
-                        BuiltinStep::Closed => return Ok(IdleAction::Shutdown),
-                        BuiltinStep::NewSession => {
-                            return idle_new_session(
-                                role,
-                                session,
-                                session_runtime,
-                                event_tx,
-                                work,
-                                mode,
-                                submission_id,
-                            )
-                            .await;
-                        }
-                        BuiltinStep::Exit => {
-                            cancel_children(role.root_subagents_mut(), event_tx).await;
-                            return Ok(IdleAction::Exit(submission_id));
-                        }
-                    }
+                SubmissionOutcome::Handled => {}
+                SubmissionOutcome::Closed => return Ok(IdleAction::Shutdown),
+                SubmissionOutcome::NewSession => {
+                    let fresh = FreshSession {
+                        requester: submission_id,
+                        recovery: FreshSessionRecovery::Idle,
+                    };
+                    let open = begin_fresh_session(
+                        role,
+                        session,
+                        session_runtime,
+                        event_tx,
+                        work,
+                        mode,
+                        fresh,
+                    )
+                    .await?;
+                    return Ok(if open {
+                        IdleAction::Continue
+                    } else {
+                        IdleAction::Shutdown
+                    });
                 }
             }
             Ok(IdleAction::Continue)
@@ -2269,48 +2178,10 @@ async fn process_idle_command(
     }
 }
 
-async fn idle_new_session(
-    role: &mut LoopRole,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
-    work: &mut WorkState,
-    mode: &ModeState,
-    requester: SubmissionId,
-) -> Result<IdleAction, AgentError> {
-    session.revert_child_results();
-    signal_child_cancellation(role.root_subagents_mut())?;
-    cancel_and_drain_scheduler(session, session_runtime, event_tx, work).await?;
-    session.interrupt_assistant_turn();
-    if !session.turns().is_empty() {
-        persist_required(session_runtime, session, event_tx).await?;
-    }
-    drain_children(
-        role.root_subagents_mut(),
-        session,
-        session_runtime,
-        event_tx,
-    )
-    .await?;
-    *session = session_runtime.begin_new_session(mode.settings.clone());
-    work.allow_startup_call = false;
-    if !send_approval_batch(event_tx, None).await
-        || !send_snapshot(event_tx, session).await
-        || !acknowledge_new_session(event_tx, requester).await
-    {
-        return Ok(IdleAction::Shutdown);
-    }
-    Ok(IdleAction::Continue)
-}
-
 enum StreamCommandAction {
     Continue,
     DropStream,
-    Shutdown {
-        emit_snapshot: bool,
-    },
-    /// `/quit`: shut down, then acknowledge the submission.
-    Exit(SubmissionId),
+    Shutdown { emit_snapshot: bool },
 }
 
 async fn process_stream_command(
@@ -2364,29 +2235,30 @@ async fn process_stream_command(
             match handle_submission(env, session, session_runtime, work, submission_id, &text)
                 .await?
             {
-                SubmissionStep::Done => {}
-                SubmissionStep::Closed => return closed,
-                SubmissionStep::Builtin(command) => {
-                    match run_builtin(event_tx, submission_id, command).await {
-                        BuiltinStep::Done => {}
-                        BuiltinStep::Closed => return closed,
-                        BuiltinStep::NewSession => {
-                            return stream_new_session(
-                                role,
-                                session,
-                                session_runtime,
-                                event_tx,
-                                work,
-                                mode,
-                                submission_id,
-                            )
-                            .await;
+                SubmissionOutcome::Handled => {}
+                SubmissionOutcome::Closed => return closed,
+                SubmissionOutcome::NewSession => {
+                    let fresh = FreshSession {
+                        requester: submission_id,
+                        recovery: FreshSessionRecovery::Stream,
+                    };
+                    let open = begin_fresh_session(
+                        role,
+                        session,
+                        session_runtime,
+                        event_tx,
+                        work,
+                        mode,
+                        fresh,
+                    )
+                    .await?;
+                    return Ok(if open {
+                        StreamCommandAction::DropStream
+                    } else {
+                        StreamCommandAction::Shutdown {
+                            emit_snapshot: false,
                         }
-                        BuiltinStep::Exit => {
-                            cancel_children(role.root_subagents_mut(), event_tx).await;
-                            return Ok(StreamCommandAction::Exit(submission_id));
-                        }
-                    }
+                    });
                 }
             }
             Ok(StreamCommandAction::Continue)
@@ -2474,43 +2346,6 @@ async fn process_stream_command(
             emit_snapshot: true,
         }),
     }
-}
-
-async fn stream_new_session(
-    role: &mut LoopRole,
-    session: &mut Session,
-    session_runtime: &mut SessionRuntime,
-    event_tx: &mpsc::Sender<AgentEvent>,
-    work: &mut WorkState,
-    mode: &ModeState,
-    requester: SubmissionId,
-) -> Result<StreamCommandAction, AgentError> {
-    session.revert_child_results();
-    signal_child_cancellation(role.root_subagents_mut())?;
-    cancel_and_drain_scheduler(session, session_runtime, event_tx, work).await?;
-    if session.has_submitting_user_turn() && !session.has_active_assistant_turn() {
-        recover_startup_gap_user_turn(session)?;
-    } else {
-        session.interrupt_assistant_turn();
-    }
-    persist_required(session_runtime, session, event_tx).await?;
-    drain_children(
-        role.root_subagents_mut(),
-        session,
-        session_runtime,
-        event_tx,
-    )
-    .await?;
-    *session = session_runtime.begin_new_session(mode.settings.clone());
-    work.allow_startup_call = false;
-    if !send_snapshot(event_tx, session).await
-        || !acknowledge_new_session(event_tx, requester).await
-    {
-        return Ok(StreamCommandAction::Shutdown {
-            emit_snapshot: false,
-        });
-    }
-    Ok(StreamCommandAction::DropStream)
 }
 
 fn map_tool_item_update_error(err: crate::agent::types::ToolItemUpdateError) -> AgentError {

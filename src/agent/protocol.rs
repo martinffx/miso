@@ -129,6 +129,7 @@ pub enum Command {
 }
 
 /// The UI picker a built-in asks for.
+// review-decision: UiPicker (including the UI-only Themes) lives in the Agent protocol — the Agent resolves all slash text, so the shared Agent/UI contract names the pickers it relays. Reconsider if a non-TUI client consumes the protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiPicker {
     Commands,
@@ -141,7 +142,7 @@ pub enum UiPicker {
 
 /// A built-in the Agent executes or relays instead of creating a User Turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompletedBuiltin {
+pub enum Builtin {
     OpenPicker(UiPicker),
     NewSession,
     Exit,
@@ -168,7 +169,7 @@ pub enum AcceptedSubmission {
     /// Ordinary input or a Skill request, durably stored as a User Turn.
     UserTurn,
     /// A built-in completed without creating a User Turn.
-    Builtin(CompletedBuiltin),
+    Builtin(Builtin),
 }
 
 /// Events sent from the agent to the UI.
@@ -234,23 +235,6 @@ pub enum AgentError {
 mod tests {
     use super::*;
     use crate::provider::types::ProviderError;
-
-    #[test]
-    fn submission_accepted_carries_both_outcomes() {
-        for accepted in [
-            AcceptedSubmission::UserTurn,
-            AcceptedSubmission::Builtin(CompletedBuiltin::NewSession),
-        ] {
-            let event = AgentEvent::SubmissionAccepted {
-                submission_id: Uuid::nil(),
-                accepted,
-            };
-            assert!(matches!(
-                event,
-                AgentEvent::SubmissionAccepted { accepted: got, .. } if got == accepted
-            ));
-        }
-    }
 
     #[test]
     fn command_variants_exist() {

@@ -16,8 +16,15 @@ impl ModeCatalogEntry {
     }
 }
 
-pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> Vec<PickerItem> {
-    let mut items: Vec<_> = crate::agent::command::registry::commands()
+/// The slash picker's rows. Built-in rows are recorded as they are built, so the picker
+/// decides "run or insert" from its own catalog and not by re-parsing the row text.
+pub struct CommandCatalog {
+    pub items: Vec<PickerItem>,
+    pub builtins: std::collections::HashSet<String>,
+}
+
+pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> CommandCatalog {
+    let mut items: Vec<_> = crate::command::registry::commands()
         .iter()
         .map(|command| {
             PickerItem::new(
@@ -27,13 +34,14 @@ pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> Vec<PickerItem> 
             )
         })
         .collect();
+    let builtins = items.iter().map(|item| item.value.clone()).collect();
     items.extend(
         skills
             .skills()
             .filter(|skill| skill.metadata().user_invocable)
             .map(|skill| {
                 let metadata = skill.metadata();
-                let name = crate::agent::command::registry::skill_command_name(&metadata.name);
+                let name = crate::command::registry::skill_command_name(&metadata.name);
                 let label = match metadata.argument_hint.as_deref() {
                     Some(hint) => format!("/{name} {hint}"),
                     None => format!("/{name}"),
@@ -41,7 +49,7 @@ pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> Vec<PickerItem> 
                 PickerItem::new(name, label, &metadata.description)
             }),
     );
-    items
+    CommandCatalog { items, builtins }
 }
 
 pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {

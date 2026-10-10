@@ -641,15 +641,16 @@ fn paste_strips_terminal_control_sequences() {
 }
 
 #[test]
-fn active_non_file_picker_paste_remains_composer_only() {
+fn active_non_file_picker_ignores_paste_and_modified_enter() {
     let mut composer = Composer::new();
     let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
 
+    assert_eq!(composer.on(&Event::Paste("model".to_string())), None);
     assert_eq!(
-        composer.on(&Event::Paste("model".to_string())),
-        Some(UiMsg::ComposerChanged(1))
+        composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
+        None
     );
-    assert_eq!(composer_text(&composer), "model");
+    assert_eq!(composer_text(&composer), "");
 }
 
 #[test]
@@ -842,7 +843,7 @@ fn typing_email_address_does_not_open_file_picker() {
 fn modified_enter_still_inserts_newline_instead_of_selecting_file() {
     let mut composer = Composer::new();
     composer.on(&key(Key::Char('@')));
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
 
     assert_eq!(
         composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
@@ -1139,6 +1140,29 @@ fn up_in_a_multi_line_draft_moves_before_asking_for_an_older_entry() {
         "Up moved to line one"
     );
     assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+}
+
+#[test]
+fn a_word_jump_across_a_blank_line_leaves_the_cursor_unknown_so_up_never_recalls() {
+    let mut composer = Composer::new();
+    for text in ["abc", "", "def"] {
+        for ch in text.chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        if text != "def" {
+            composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
+        }
+    }
+    composer.on(&alt_key(Key::Char('b')));
+    composer.on(&alt_key(Key::Char('b')));
+
+    assert_ne!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+    assert_ne!(
+        composer.on(&key(Key::Down)),
+        Some(UiMsg::HistoryNewer {
+            agents_shortcut: true
+        })
+    );
 }
 
 #[test]
