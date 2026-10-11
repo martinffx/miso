@@ -78,7 +78,7 @@ These were recorded during `spec-plan` after subagents landed and are now part o
 - **D1 — Child "don't ask again" saves to the root Session, as two commands.** A delegated
   Session never carries rules. "Approve, don't ask again" sends two commands: an unscoped
   `AddSessionShellRules(rules)` (always handled by the root loop) and then the ordinary
-  owner-scoped `ToolApproval`. `ToolApproval` gains no field, and `route_command` is unchanged
+  owner-scoped `ToolApproval`. `Command::ToolApproval` gains no field (the typed shell offer rides on the approval request, not the command), and `route_command` is unchanged
   — it cannot reach the root Session (`root_subagents.rs:197-202`) and only learns whether the
   root owns a child after forwarding. Because the add command is unscoped, a child's rules land
   on the root Session. No new `AgentEvent`/`ChildEvent`.
@@ -341,11 +341,12 @@ and every downstream site holds a valid type.
   free function to forget to call.
 - **`ShellRules`** wraps a bounded, de-duplicated `Vec<PermissionRule>`
   (`MAX_SESSION_PERMISSION_RULES` = 256). Programmatic construction
-  (`TryFrom<Vec<PermissionRule>>`) is strict and refuses an over-bound or duplicated set.
-  Deserialization is lenient: it reads a list of strings and drops invalid, duplicate or
-  past-the-bound rules with a `tracing::warn!`, so one stale rule cannot make a config or a stored
-  session unreadable. A wrongly-typed value (not a list of strings) is still a parse error. This
-  applies to Config `[permissions] shell` and to stored Sessions alike. Set transitions are pure:
+  (`TryFrom<Vec<PermissionRule>>`) is strict: it de-duplicates and refuses a set that is over the bound once de-duplicated.
+  Deserialization (stored Sessions) and `ShellRules::lenient(Vec<String>)` (Config) are lenient:
+  they drop invalid, duplicate or past-the-bound rules with a `tracing::warn!` that names the
+  rule, so one stale rule cannot make a config or a stored session unreadable. A wrongly-typed
+  value (not a list of strings) is still a parse error. Config keeps the text and the app wiring
+  calls `lenient`, because tracing starts only after the config is parsed. Set transitions are pure:
   `ShellRules::with_added` and `without`.
 - This narrows an earlier position ("no syntax validation on rules"): a structurally invalid rule
   is rejected at the boundary it enters (and logged when loaded); whether a well-formed rule can
@@ -687,19 +688,18 @@ pub permissions: PermissionsConfig,
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct PermissionsConfig {
     #[serde(default)]
-    pub shell: ShellRules,
+    pub shell: Vec<String>,
     #[serde(default)]
     pub read_roots: Vec<String>,
 }
 ```
 
-Same shape as `ToolsConfig { limits: ToolLimits }` (`:151-155`). `shell` loads leniently: an
-invalid, duplicate or past-the-bound rule is dropped with a `tracing::warn!`, while a
-wrongly-typed value (not a list of strings) still fails inside `toml::from_str` with the file path
-and TOML line snippet (`ConfigError::ParseError`). `read_roots` is `Vec<String>` (text), so a
-stale entry cannot fail config loading: `ReadRoot::resolve_all(&[String])`
-(`src/agent/workspace_scope.rs`) runs where the app is wired (`src/app.rs`) and logs and skips
-entries that are relative, missing or not directories. `WorkspaceScope::new` canonicalizes the
+Same shape as `ToolsConfig { limits: ToolLimits }` (`:151-155`). `shell` and `read_roots` are
+`Vec<String>` (text): a wrongly-typed value still fails inside `toml::from_str` with the file path
+and TOML line snippet (`ConfigError::ParseError`), but a stale entry cannot fail config loading.
+`ShellRules::lenient` and `ReadRoot::resolve_all(&[String])`
+(`src/agent/workspace_scope.rs`) run where the app is wired (`src/app.rs`) and log and skip
+rules that do not parse and entries that are relative, missing or not directories. `WorkspaceScope::new` canonicalizes the
 root once (falling back to the given path).
 
 No new persistent storage: everything durable already rides inside the existing `Session`

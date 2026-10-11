@@ -1,4 +1,3 @@
-use crate::agent::shell_permissions::ShellRules;
 use crate::agent::types::Effort;
 use crate::prompt::{CODE_MODE_ID, PromptMode, PromptModeRegistry, label_from_prompt_body};
 use serde::Deserialize;
@@ -155,14 +154,14 @@ pub struct ToolsConfig {
     pub limits: ToolLimits,
 }
 
-/// User-configured Permission Rules. A rule that does not parse, or one past the bound, is
-/// dropped with a warning when the file loads. Read roots stay text here; they are resolved
-/// against the disk where the app is wired.
+/// User-configured Permission Rules, kept as text. They are resolved where the app is wired
+/// (`ShellRules::lenient`, `ReadRoot::resolve_all`), after logging has started, so a rule that
+/// does not parse or a directory that is gone is skipped with a warning in `miso.log`.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PermissionsConfig {
     /// Shell globs that may skip the approval prompt, e.g. `"cargo test *"`.
-    pub shell: ShellRules,
+    pub shell: Vec<String>,
     /// Extra directories the agent may read but not change, e.g. `"~/code/other-repo"`.
     pub read_roots: Vec<String>,
 }

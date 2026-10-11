@@ -626,13 +626,11 @@ fn permissions_shell_parses_from_toml() {
     let config: Config =
         toml::from_str("[permissions]\nshell = [\"cargo test *\", \"npm  run *\", \"make\"]")
             .unwrap();
-    let rules: Vec<String> = config
-        .permissions
-        .shell
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(rules, ["cargo test *", "npm run *", "make"]);
+    // Config keeps the text; the app wiring turns it into rules.
+    assert_eq!(
+        config.permissions.shell,
+        ["cargo test *", "npm  run *", "make"]
+    );
     config.validate().unwrap();
 }
 
@@ -671,13 +669,12 @@ fn unusable_configured_rules_are_dropped_not_fatal() {
     let config: Config = toml::from_str(&format!(
         "[permissions]\nshell = [\"cargo * test\", \"\", \"* test\", \"{oversized}\", \"make *\", {too_many}]"
     ))
-    .expect("lenient");
-    let kept: Vec<String> = config
-        .permissions
-        .shell
-        .iter()
-        .map(ToString::to_string)
-        .collect();
+    .expect("the file still loads");
+    let kept: Vec<String> =
+        crate::agent::shell_permissions::ShellRules::lenient(config.permissions.shell)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
     assert_eq!(kept.len(), MAX_SESSION_PERMISSION_RULES);
     assert_eq!(kept[0], "make *");
 }

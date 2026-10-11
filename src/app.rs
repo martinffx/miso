@@ -46,6 +46,8 @@ impl MisoApp {
             config_path,
         } = inputs;
         let read_roots = ReadRoot::resolve_all(&config.permissions.read_roots);
+        let config_shell_rules =
+            crate::agent::shell_permissions::ShellRules::lenient(config.permissions.shell.clone());
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
         } else {
@@ -72,7 +74,7 @@ impl MisoApp {
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
                     permissions: PermissionsOverview {
                         defaults: crate::agent::shell_permissions::default_rules(),
-                        config: config.permissions.shell.iter().cloned().collect(),
+                        config: config_shell_rules.iter().cloned().collect(),
                         config_path,
                         read_roots: read_roots
                             .iter()
@@ -92,7 +94,7 @@ impl MisoApp {
                 workspace_root,
                 shell,
                 config.tools.limits.clone(),
-                config.permissions.shell.clone(),
+                config_shell_rules,
                 read_roots.clone(),
                 catalog,
                 config.provider.to_string(),

@@ -123,7 +123,7 @@ pub struct ShellRules(Vec<PermissionRule>);
 
 impl<'de> Deserialize<'de> for ShellRules {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Vec::<String>::deserialize(deserializer).map(Self::from_stored)
+        Vec::<String>::deserialize(deserializer).map(Self::lenient)
     }
 }
 
@@ -158,22 +158,21 @@ impl ShellRules {
         Self(Vec::new())
     }
 
-    /// The valid, distinct rules among `stored`, up to the bound; everything else is logged and
-    /// dropped.
-    fn from_stored(stored: Vec<String>) -> Self {
+    /// The valid, distinct rules among `stored`, up to the bound. Everything else is dropped with
+    /// a warning naming the rule, so a typo narrows permissions visibly in `miso.log` instead of
+    /// stopping miso. Callers run after tracing starts (the app wiring, not config parsing).
+    pub(crate) fn lenient(stored: Vec<String>) -> Self {
         let mut rules: Vec<PermissionRule> = Vec::new();
         for text in stored {
-            let len = text.len();
+            let preview: String = text.chars().take(80).collect();
             match PermissionRule::try_from(text) {
                 Ok(rule) if rules.contains(&rule) => {}
                 Ok(_) if rules.len() == MAX_SESSION_PERMISSION_RULES => {
-                    tracing::warn!(
-                        "dropping a permission rule: over the {MAX_SESSION_PERMISSION_RULES}-rule limit"
-                    );
+                    tracing::warn!(rule = %preview, "dropping a permission rule: over the {MAX_SESSION_PERMISSION_RULES}-rule limit");
                 }
                 Ok(rule) => rules.push(rule),
                 Err(error) => {
-                    tracing::warn!(len, %error, "dropping an invalid permission rule");
+                    tracing::warn!(rule = %preview, %error, "dropping an invalid permission rule");
                 }
             }
         }
@@ -223,7 +222,7 @@ fn default_rule(text: &str) -> PermissionRule {
 }
 
 /// True when `segments` is non-empty and every segment matches at least one of `rules`.
-pub(crate) fn permits<'a>(
+fn permits<'a>(
     rules: impl IntoIterator<Item = &'a PermissionRule> + Clone,
     segments: &[Segment],
 ) -> bool {
@@ -239,7 +238,7 @@ pub(crate) fn permits<'a>(
 /// Empty when every segment is already permitted, or when any unmatched segment cannot be
 /// written as a rule that matches itself (for example a quoted argument containing a space);
 /// offering a partial set would not make the command permitted next time.
-pub(crate) fn propose_rules<'a>(
+fn propose_rules<'a>(
     rules: impl IntoIterator<Item = &'a PermissionRule> + Clone,
     segments: &[Segment],
 ) -> Vec<PermissionRule> {
