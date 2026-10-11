@@ -28,10 +28,13 @@ unsandboxed with its full process authority (ADR-0001) and that does not change.
 A Permission Rule is a shell glob. The effective set for a Session is the union of three
 sources — built-in Default Permissions, user-authored Config (`~/.config/miso/miso.toml`,
 never written by Miso), and Session (grown only by explicit "don't ask again" choices, scoped
-to that Session). Union only: no source can deny or override a rule from another source. Session rules are the
+to that Session). "Don't ask again" offers the exact command segment and never a wildcard: a
+wildcard on a launcher or interpreter (`sh *`, `python *`) would approve arbitrary code. A user
+who wants a wildcard writes it in Config or adds it as a Session rule in `/permissions`. Union only: no source can deny or override a rule from another source. Session rules are the
 one mutable source and the user may remove them (via `/permissions`); Config and Default rules
 are read-only. "Session" here means the root Session and every agent it delegates to: rules
-live on the root Session, and delegated agents consult them live rather than snapshotting them. A command skips approval only when
+live on the root Session (`SessionKind::Root`, so a delegated session cannot hold them), and
+delegated agents consult them live rather than snapshotting them. A command skips approval only when
 every pipeline/`;`/`&&`/`||` segment of it matches some rule in that union; one unmatched
 segment means the whole call still prompts, exactly as it does today.
 
@@ -51,7 +54,9 @@ remains a future decision, not one this ADR forecloses.
 
 Rules are parsed into a valid type once, at the boundary where they enter (config load, session
 load, the approval prompt), per ADR-0003 (type-driven simplification); nothing downstream
-re-validates a rule string.
+re-validates a rule string. Loading is lenient: an invalid, duplicate or over-bound stored rule is
+dropped with a warning rather than making the config or session unreadable. The offer reaches the
+approval prompt as typed data on the approval request, not as JSON the UI re-parses.
 
 This supersedes ADR-0001's statement that "every shell call requires explicit user approval":
 approval is now conditional on Permission Rules, but ADR-0001's authority model — unsandboxed
@@ -69,3 +74,6 @@ behavior, and are rendered identically to the user — there is deliberately no 
 a given call didn't need approval, because that distinction has no security or operational
 consequence worth tracking. A permitted call is an ordinary no-approval call, so it can run during Provider streaming and alongside other ready tools; that timing difference is accepted. A future decision to add real sandboxing would need to revisit this
 ADR's rejections list, not extend it.
+
+The persisted session format is `miso-session-v3`, a deliberate pre-v1 break from v2 (shell rules
+moved onto `SessionKind::Root`; old files are not migrated, the same policy as dd88d8d).
