@@ -359,7 +359,9 @@ mod tests {
             .unwrap();
         let metadata = match record.session.kind() {
             SessionKind::Delegated(metadata) => metadata,
-            SessionKind::Root => unreachable!("spawn_agent always creates a delegated child"),
+            SessionKind::Root { .. } => {
+                unreachable!("spawn_agent always creates a delegated child")
+            }
         };
         assert_eq!(metadata.spawn_tool_call_id, "provider-call-id");
         assert_eq!(metadata.assignment.text, "assignment @file");

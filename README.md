@@ -378,7 +378,7 @@ construction, validate and resolve arguments locally, then await
 approval, scheduler admission, and the Agent's durable execution checkpoint.
 Tools return a common result and may report bounded ephemeral progress.
 
-Every session record carries a top-level `format: "miso-session-v2"` marker.
+Every session record carries a top-level `format: "miso-session-v3"` marker.
 Miso is pre-v1, so session files from earlier versions (no marker, or an
 unsupported one) are deliberately not migrated, rewritten, or deleted. `--continue`
 skips unreadable root files with a logged warning and resumes the newest readable

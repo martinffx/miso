@@ -727,7 +727,7 @@ async fn run_agent_loop<P: Provider>(
     // a `RootSubagents`, so `subagents` only makes sense in the `Root` role;
     // handing one to a delegated session is rejected here, not dropped.
     let mut role = match session.kind() {
-        SessionKind::Root => LoopRole::Root(subagents),
+        SessionKind::Root { .. } => LoopRole::Root(subagents),
         SessionKind::Delegated(_) if subagents.is_some() => {
             return Err(AgentError::Config(
                 "a delegated child session cannot own a subagent coordinator".into(),
@@ -1542,7 +1542,7 @@ async fn apply_session_rule_change(
 }
 
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
-    matches!(session.kind(), SessionKind::Root)
+    matches!(session.kind(), SessionKind::Root { .. })
         || matches!(
             command,
             Command::Cancel
@@ -1574,7 +1574,7 @@ async fn prepare_activated_session(
     let LoopEnv {
         catalog, event_tx, ..
     } = env;
-    if matches!(session.kind(), SessionKind::Root) && !session.turns().is_empty() {
+    if matches!(session.kind(), SessionKind::Root { .. }) && !session.turns().is_empty() {
         for record in session_runtime
             .store()
             .children(session.id())

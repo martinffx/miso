@@ -194,7 +194,7 @@ fn start_from_record(
 
 fn ensure_root(session: &Session) -> Result<(), SessionRuntimeError> {
     match session.kind() {
-        SessionKind::Root => Ok(()),
+        SessionKind::Root { .. } => Ok(()),
         SessionKind::Delegated(_) => Err(SessionStoreError::Validation(
             "child Sessions are inspection-only and cannot be resumed or activated".into(),
         )

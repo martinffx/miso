@@ -179,7 +179,7 @@ fn root_sessions_and_locally_authored_turns_have_no_metadata() {
     let mut session = Session::new();
     session.start_assistant_turn().unwrap();
     let value = serde_json::to_value(&session).unwrap();
-    assert_eq!(value["kind"], "Root");
+    assert_eq!(value["kind"], serde_json::json!({ "Root": {} }));
     assert!(value["turns"][0]["Assistant"].get("attribution").is_none());
     let decoded = Session::from_value_for_test(value).unwrap();
     assert!(decoded.delegation().is_none());

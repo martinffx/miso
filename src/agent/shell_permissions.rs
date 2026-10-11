@@ -153,6 +153,11 @@ impl From<ShellRules> for Vec<PermissionRule> {
 }
 
 impl ShellRules {
+    /// The empty set, usable in a `static`.
+    pub(crate) const fn none() -> Self {
+        Self(Vec::new())
+    }
+
     /// The valid, distinct rules among `stored`, up to the bound; everything else is logged and
     /// dropped.
     fn from_stored(stored: Vec<String>) -> Self {

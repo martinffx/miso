@@ -1,6 +1,6 @@
 //! Golden-fixture round-trip tests for on-disk `SessionRecord` JSON.
 //!
-//! These fixtures capture the `miso-session-v2` on-disk shape: every state the
+//! These fixtures capture the `miso-session-v3` on-disk shape: every state the
 //! derived `Serialize`/`Deserialize` on the domain types can produce. They
 //! are generated from real serialized values and reviewed by eye; a change to
 //! the shape must regenerate them and bump the format marker.
@@ -47,7 +47,7 @@ fn minimal_root_session_round_trips() {
 
     assert_eq!(record.id(), record.session.id());
     assert_eq!(record.branch, None);
-    assert!(matches!(record.session.kind(), SessionKind::Root));
+    assert!(matches!(record.session.kind(), SessionKind::Root { .. }));
     assert!(record.session.turns().is_empty());
     assert!(record.session.todos().is_empty());
     assert!(record.session.pending_restorations().is_empty());
@@ -57,7 +57,7 @@ fn minimal_root_session_round_trips() {
 fn root_session_with_turns_round_trips() {
     let record = assert_round_trips(ROOT_SESSION_WITH_TURNS);
 
-    assert!(matches!(record.session.kind(), SessionKind::Root));
+    assert!(matches!(record.session.kind(), SessionKind::Root { .. }));
     assert_eq!(
         record.branch.as_deref(),
         Some("refactor/type-driven-simplification")
@@ -269,7 +269,7 @@ fn existing_golden_fixtures_still_round_trip() {
         assert!(record.session.shell_rules().is_empty());
         let json = serde_json::to_value(&record).expect("serializes");
         assert!(json["session"].get("permissions").is_none());
-        assert_eq!(json["format"], "miso-session-v2");
+        assert_eq!(json["format"], "miso-session-v3");
     }
 }
 
@@ -277,7 +277,7 @@ fn existing_golden_fixtures_still_round_trip() {
 fn root_session_with_shell_rules_round_trips() {
     let record = assert_round_trips(ROOT_SESSION_WITH_SHELL_RULES);
 
-    assert!(matches!(record.session.kind(), SessionKind::Root));
+    assert!(matches!(record.session.kind(), SessionKind::Root { .. }));
     let rules: Vec<String> = record
         .session
         .shell_rules()

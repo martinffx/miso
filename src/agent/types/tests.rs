@@ -20,7 +20,7 @@ fn user_turn(status: UserTurnStatus) -> Turn {
 fn session_json_with_user_tool_item(tool_item: &ToolItem) -> serde_json::Value {
     let now = Utc::now();
     serde_json::json!({
-        "kind": "Root",
+        "kind": { "Root": {} },
         "id": Uuid::new_v4(),
         "todos": [],
         "turns": [{
@@ -241,9 +241,8 @@ fn create_pending_user_turn_creates_pending_user_turn() {
 fn session_serde_omits_runtime_settings() {
     let base = Utc::now();
     let session = Session {
-        kind: SessionKind::Root,
+        kind: SessionKind::root(),
         todos: Vec::new(),
-        permissions: SessionPermissions::default(),
         id: Uuid::new_v4(),
         turns: vec![
             Turn::User(UserTurn {
@@ -283,7 +282,7 @@ fn session_serde_omits_runtime_settings() {
 #[test]
 fn session_serde_accepts_records_without_runtime_settings() {
     let json = serde_json::json!({
-        "kind": "Root",
+        "kind": { "Root": {} },
         "id": Uuid::nil(),
         "turns": []
     });
@@ -318,7 +317,7 @@ fn session_kind_round_trips_every_variant() {
         },
         "Inspection".into(),
     )));
-    for kind in [SessionKind::Root, delegated] {
+    for kind in [SessionKind::root(), delegated] {
         let encoded = serde_json::to_value(&kind).unwrap();
         assert_eq!(
             serde_json::from_value::<SessionKind>(encoded).unwrap(),
@@ -326,8 +325,8 @@ fn session_kind_round_trips_every_variant() {
         );
     }
     assert_eq!(
-        serde_json::to_value(SessionKind::Root).unwrap(),
-        serde_json::json!("Root")
+        serde_json::to_value(SessionKind::root()).unwrap(),
+        serde_json::json!({ "Root": {} })
     );
 }
 
@@ -711,7 +710,7 @@ fn validate_accepts_multiple_submitting_user_turns() {
 fn user_turn_sidecar_defaults_when_deserializing_legacy_records() {
     let now = Utc::now();
     let session = Session::from_value_for_test(serde_json::json!({
-        "kind": "Root",
+        "kind": { "Root": {} },
         "id": Uuid::new_v4(),
         "turns": [{
             "User": {
@@ -1904,8 +1903,8 @@ fn root_session_shell_rules_serialize_and_load() {
 
     let json = serde_json::to_value(&session).unwrap();
     assert_eq!(
-        json["permissions"],
-        serde_json::json!({ "shell": ["cargo test *", "make"] })
+        json["kind"],
+        serde_json::json!({ "Root": { "shell": ["cargo test *", "make"] } })
     );
     let loaded = Session::from_value_for_test(json).unwrap();
     assert_eq!(loaded, session);
@@ -1954,28 +1953,15 @@ fn add_shell_rules_over_the_bound_is_refused_and_changes_nothing() {
 }
 
 #[test]
-fn delegated_session_with_shell_rules_json_is_rejected() {
-    let mut value = serde_json::to_value(delegated_session()).unwrap();
-    assert!(Session::from_value_for_test(value.clone()).is_ok());
-    value["permissions"] = serde_json::json!({ "shell": ["cargo test *"] });
-
-    let error = Session::from_value_for_test(value).unwrap_err();
-    assert!(
-        error.contains("delegated session cannot carry shell permission rules"),
-        "{error}"
-    );
-}
-
-#[test]
 fn delegated_session_transitions_refuse_shell_rules() {
     let mut child = delegated_session();
     assert!(matches!(
         child.add_shell_rules(&[shell_rule("ls *")]),
-        Err(SessionValidationError::DelegatedSessionHasShellRules)
+        Err(SessionValidationError::InvalidShellRules(_))
     ));
     assert!(matches!(
         child.remove_shell_rule(&shell_rule("ls *")),
-        Err(SessionValidationError::DelegatedSessionHasShellRules)
+        Err(SessionValidationError::InvalidShellRules(_))
     ));
     assert!(child.shell_rules().is_empty());
     child.assert_round_trips_for_test();
@@ -1989,7 +1975,7 @@ fn stored_shell_rules_that_do_not_load_are_dropped_not_fatal() {
     let too_many: Vec<String> = (0..=MAX_SESSION_PERMISSION_RULES)
         .map(|n| format!("cmd{n}"))
         .collect();
-    value["permissions"] = serde_json::json!({ "shell": too_many });
+    value["kind"] = serde_json::json!({ "Root": { "shell": too_many } });
     let session = Session::from_value_for_test(value).expect("loads");
     assert_eq!(
         session.shell_rules().iter().count(),
@@ -1997,7 +1983,7 @@ fn stored_shell_rules_that_do_not_load_are_dropped_not_fatal() {
     );
 
     let mut value = serde_json::to_value(Session::default()).unwrap();
-    value["permissions"] = serde_json::json!({ "shell": ["cargo * test", "make *"] });
+    value["kind"] = serde_json::json!({ "Root": { "shell": ["cargo * test", "make *"] } });
     let session = Session::from_value_for_test(value).expect("loads");
     assert_eq!(session.shell_rules().iter().count(), 1);
 }

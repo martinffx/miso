@@ -40,21 +40,6 @@ pub type TurnId = Uuid;
 /// Unique identifier for a durable assistant item.
 pub type ItemId = Uuid;
 
-/// Permission state a Session carries. Only a root Session may hold rules: a Delegated Session
-/// reads its Delegating Session's rules live instead, so a child file with rules is refused at
-/// load.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SessionPermissions {
-    #[serde(default)]
-    shell: ShellRules,
-}
-
-impl SessionPermissions {
-    fn is_empty(&self) -> bool {
-        self.shell.is_empty()
-    }
-}
-
 /// The input struct for a stored `Session`: mirrors its persisted shape
 /// exactly (same field names, order and defaults; `settings`/`accumulation`
 /// are runtime-only and never on disk). `Session` itself is not
@@ -67,8 +52,6 @@ pub(crate) struct RawSession {
     id: Uuid,
     #[serde(default)]
     todos: Vec<super::todo::TodoItem>,
-    #[serde(default)]
-    permissions: SessionPermissions,
     turns: Vec<Turn>,
     #[serde(default)]
     pending_restorations: Vec<RestoredUserTurn>,
@@ -82,7 +65,6 @@ impl TryFrom<RawSession> for Session {
             kind,
             id,
             todos,
-            permissions,
             turns,
             pending_restorations,
         } = raw;
@@ -90,7 +72,6 @@ impl TryFrom<RawSession> for Session {
             kind,
             id,
             todos,
-            permissions,
             turns,
             pending_restorations,
             settings: CallSettings::default(),
@@ -106,8 +87,6 @@ pub struct Session {
     kind: SessionKind,
     id: Uuid,
     todos: Vec<super::todo::TodoItem>,
-    #[serde(skip_serializing_if = "SessionPermissions::is_empty")]
-    permissions: SessionPermissions,
     turns: Vec<Turn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pending_restorations: Vec<RestoredUserTurn>,
@@ -221,11 +200,10 @@ pub enum Effort {
 impl Default for Session {
     fn default() -> Self {
         Self {
-            kind: SessionKind::Root,
+            kind: SessionKind::root(),
             id: Uuid::new_v4(),
             turns: Vec::new(),
             todos: Vec::new(),
-            permissions: SessionPermissions::default(),
             settings: CallSettings::default(),
             accumulation: Accumulation::Closed,
             pending_restorations: Vec::new(),
@@ -318,7 +296,7 @@ impl Session {
 
     pub fn delegation(&self) -> Option<&DelegationMetadata> {
         match &self.kind {
-            SessionKind::Root => None,
+            SessionKind::Root { .. } => None,
             SessionKind::Delegated(metadata) => Some(metadata),
         }
     }
@@ -327,7 +305,7 @@ impl Session {
     /// settled child keeps its first outcome, and a root has none to settle.
     pub(crate) fn settle_delegation(&mut self, outcome: RunOutcome) -> Result<(), SettleError> {
         match &mut self.kind {
-            SessionKind::Root => Err(SettleError::NotDelegated),
+            SessionKind::Root { .. } => Err(SettleError::NotDelegated),
             SessionKind::Delegated(metadata) => Ok(metadata.settle(outcome)?),
         }
     }
@@ -508,7 +486,11 @@ impl Session {
 
     /// The shell Permission Rules stored on this Session. Always empty for a Delegated Session.
     pub(crate) fn shell_rules(&self) -> &ShellRules {
-        &self.permissions.shell
+        static NONE: ShellRules = ShellRules::none();
+        match &self.kind {
+            SessionKind::Root { shell } => shell,
+            SessionKind::Delegated(_) => &NONE,
+        }
     }
 
     /// Adds shell rules, skipping ones already present. Refused on a Delegated Session, and when
@@ -517,10 +499,10 @@ impl Session {
         &mut self,
         rules: &[PermissionRule],
     ) -> Result<(), SessionValidationError> {
-        self.ensure_root_for_shell_rules()?;
-        self.permissions.shell = self
-            .permissions
-            .shell
+        let SessionKind::Root { shell } = &mut self.kind else {
+            return Err(Self::delegated_has_no_rules());
+        };
+        *shell = shell
             .with_added(rules)
             .map_err(|error| SessionValidationError::InvalidShellRules(error.to_string()))?;
         Ok(())
@@ -531,19 +513,20 @@ impl Session {
         &mut self,
         rule: &PermissionRule,
     ) -> Result<bool, SessionValidationError> {
-        self.ensure_root_for_shell_rules()?;
-        let Some(remaining) = self.permissions.shell.without(rule) else {
+        let SessionKind::Root { shell } = &mut self.kind else {
+            return Err(Self::delegated_has_no_rules());
+        };
+        let Some(remaining) = shell.without(rule) else {
             return Ok(false);
         };
-        self.permissions.shell = remaining;
+        *shell = remaining;
         Ok(true)
     }
 
-    fn ensure_root_for_shell_rules(&self) -> Result<(), SessionValidationError> {
-        match self.kind {
-            SessionKind::Root => Ok(()),
-            SessionKind::Delegated(_) => Err(SessionValidationError::DelegatedSessionHasShellRules),
-        }
+    fn delegated_has_no_rules() -> SessionValidationError {
+        SessionValidationError::InvalidShellRules(
+            "a delegated session reads its delegating session's rules".into(),
+        )
     }
 
     pub fn pending_restorations(&self) -> &[RestoredUserTurn] {
@@ -1517,9 +1500,6 @@ impl Session {
     /// The cross-turn rules a `Session` must satisfy. Private: the only
     /// caller is `TryFrom<RawSession>` (and `debug_assert_valid`).
     fn validate(&self) -> Result<(), SessionValidationError> {
-        if !self.permissions.is_empty() {
-            self.ensure_root_for_shell_rules()?;
-        }
         super::todo::validate_todos(&self.todos).map_err(SessionValidationError::InvalidTodos)?;
         let mut pending_user_turns = 0;
         let mut active_assistant_turns = 0;
@@ -1677,8 +1657,6 @@ pub enum SessionValidationError {
     InvalidToolLifecycle,
     #[error("user-owned tool items must be completed read or skill results with a call ID")]
     InvalidUserToolItem,
-    #[error("a delegated session cannot carry shell permission rules")]
-    DelegatedSessionHasShellRules,
     #[error("invalid shell permission rules: {0}")]
     InvalidShellRules(String),
 }
