@@ -784,7 +784,7 @@ pub(crate) async fn wait_for_submission_accepted(
 ) {
     loop {
         match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
-            Ok(Some(AgentEvent::SubmissionAccepted { submission_id }))
+            Ok(Some(AgentEvent::SubmissionAccepted { submission_id, .. }))
                 if submission_id == expected =>
             {
                 return;

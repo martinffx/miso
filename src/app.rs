@@ -236,7 +236,7 @@ impl MisoAgent {
                 self.workspace_root,
                 self.shell,
                 &self.tool_limits,
-                self.skills,
+                self.skills.clone(),
             )?;
             let provider = Arc::new(self.provider);
             let providers =
@@ -258,6 +258,7 @@ impl MisoAgent {
                 self.catalog,
                 self.max_children,
                 Some(question_requests),
+                self.skills,
             )
             .await
         })
@@ -304,7 +305,7 @@ mod tests {
 
     #[tokio::test]
     async fn app_runtime_handles_root_question_and_delivers_two_children() {
-        use crate::agent::types::{ResultDeliveryState, Turn, UserMessage};
+        use crate::agent::types::{ResultDeliveryState, Turn};
         use serde_json::{Value, json};
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -393,9 +394,9 @@ mod tests {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
         let task = app.agent.spawn(command_rx, event_tx);
         command_tx
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
-                message: UserMessage::new("Delegate two assignments and continue"),
+                text: "Delegate two assignments and continue".into(),
             })
             .unwrap();
         let first_request =

@@ -12,7 +12,9 @@ use tui_realm_textarea::{
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
-use tuirealm::props::{AttrValue, Attribute, BorderSides, Borders, QueryResult};
+use tuirealm::props::{
+    AttrValue, Attribute, BorderSides, Borders, PropPayload, PropValue, QueryResult,
+};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::ratatui::style::Style;
@@ -192,6 +194,8 @@ pub struct Composer {
 pub const COMPOSER_ARGUMENT_HINT_ATTR: &str = "miso.composer.argument_hint";
 pub const COMPOSER_LOCKED_ATTR: &str = "miso.composer.locked";
 pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
+/// Replaces the text and sets the cursor: a `(text, char offset)` pair payload.
+pub const COMPOSER_SET_TEXT_CURSOR_ATTR: &str = "miso.composer.set_text_cursor";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
 pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
@@ -550,6 +554,16 @@ impl Component for Composer {
             }
             return;
         }
+        if attr == Attribute::Custom(COMPOSER_SET_TEXT_CURSOR_ATTR) {
+            if let AttrValue::Payload(PropPayload::Pair((
+                PropValue::Str(text),
+                PropValue::Usize(cursor),
+            ))) = value
+            {
+                self.set_text_with_cursor(&text, cursor);
+            }
+            return;
+        }
         if attr == Attribute::Custom(COMPOSER_TEXT_ATTR) {
             if let AttrValue::String(text) = value {
                 self.clear();
@@ -634,6 +648,11 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         }
 
         if let Event::Paste(text) = ev {
+            // The Command Picker rebuilds the Composer from its own draft and a Modal hides
+            // it, so a paste there would be wiped or land unseen.
+            if self.picker.is_open() && !self.picker.is_file() {
+                return None;
+            }
             let sanitized = sanitize_terminal_text(text);
             if !self.allow_insertion(sanitized.chars().count()) {
                 return Some(UiMsg::Redraw);
@@ -654,11 +673,10 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
 
         let key = ev.as_keyboard()?;
         if !self.picker.is_open()
-            && self.current_text().is_empty()
-            && key.code == Key::Down
-            && key.modifiers.is_empty()
+            && !self.plain_text
+            && let Some(intent) = self.history_intent(key)
         {
-            return Some(UiMsg::OpenPicker(PickerKind::Agents));
+            return Some(intent);
         }
         let added = match key_to_action(key) {
             Some(ComposerAction::Type(ch)) => self.command_added_chars(&Cmd::Type(ch)),
@@ -675,6 +693,9 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                 && key
                     .modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+            if is_modified_enter && !self.picker.is_file() {
+                return None;
+            }
             if is_modified_enter {
                 let previous_text = self.current_text();
                 let action = ComposerAction::Newline;
@@ -809,6 +830,30 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         self.update_cursor_hint(&action, &previous_text);
 
         self.changed_msg(result)
+    }
+}
+
+impl Composer {
+    /// The history intent for an Up or Down that would leave the draft.
+    /// Only plain Down carries the Agents shortcut; Ctrl+N does not.
+    pub(super) fn history_intent(&self, key: &KeyEvent) -> Option<UiMsg> {
+        let bare_arrow = matches!(key.code, Key::Up | Key::Down) && key.modifiers.is_empty();
+        let ctrl_letter =
+            matches!(key.code, Key::Char(_)) && key.modifiers == KeyModifiers::CONTROL;
+        if !bare_arrow && !ctrl_letter {
+            return None;
+        }
+        match key_to_action(key)? {
+            ComposerAction::Move(Direction::Up) => {
+                self.is_at_vertical_edge(-1).then_some(UiMsg::HistoryOlder)
+            }
+            ComposerAction::Move(Direction::Down) => {
+                self.is_at_vertical_edge(1).then_some(UiMsg::HistoryNewer {
+                    agents_shortcut: key.code == Key::Down && key.modifiers.is_empty(),
+                })
+            }
+            _ => None,
+        }
     }
 }
 

@@ -44,15 +44,18 @@ async fn durable_enqueue_is_accepted_before_file_materialization_starts() {
     let submission_id = Uuid::new_v4();
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id,
-            message: UserMessage::new("Use @context.txt"),
+            text: "Use @context.txt".into(),
         })
         .unwrap();
 
     assert_eq!(
         event_rx.recv().await.unwrap(),
-        AgentEvent::SubmissionAccepted { submission_id }
+        AgentEvent::SubmissionAccepted {
+            submission_id,
+            accepted: miso::agent::protocol::AcceptedSubmission::UserTurn,
+        }
     );
     let materializing = next_snapshot(&mut event_rx).await;
     let persisted = store.read(materializing.id()).unwrap();
@@ -98,9 +101,9 @@ async fn file_materialization_settles_to_a_durable_ready_turn() {
     let submission_id = Uuid::new_v4();
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id,
-            message: UserMessage::new("Use @first.txt then @second.txt"),
+            text: "Use @first.txt then @second.txt".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, submission_id).await;
@@ -156,9 +159,9 @@ async fn failed_file_materialization_removes_and_rejects_the_complete_turn() {
     let submission_id = Uuid::new_v4();
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id,
-            message: UserMessage::new("keep this text and missing @does-not-exist.txt"),
+            text: "keep this text and missing @does-not-exist.txt".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, submission_id).await;
@@ -216,15 +219,18 @@ async fn plain_text_enqueue_advances_durably_to_ready_after_acceptance() {
     let submission_id = Uuid::new_v4();
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id,
-            message: UserMessage::new("plain text"),
+            text: "plain text".into(),
         })
         .unwrap();
 
     assert_eq!(
         event_rx.recv().await.unwrap(),
-        AgentEvent::SubmissionAccepted { submission_id }
+        AgentEvent::SubmissionAccepted {
+            submission_id,
+            accepted: miso::agent::protocol::AcceptedSubmission::UserTurn,
+        }
     );
     let ready = wait_for_snapshot(&mut event_rx, 500, |session| {
         session
@@ -268,9 +274,9 @@ async fn enqueue_checkpoint_failure_emits_no_acceptance_or_provider_call() {
     let submission_id = Uuid::new_v4();
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id,
-            message: UserMessage::new("recoverable text"),
+            text: "recoverable text".into(),
         })
         .unwrap();
 
@@ -320,9 +326,9 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
 
     let initial_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: initial_submission,
-            message: UserMessage::new("initial"),
+            text: "initial".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, initial_submission).await;
@@ -338,9 +344,9 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
 
     let first_steering = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: first_steering,
-            message: UserMessage::new("first steering"),
+            text: "first steering".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, first_steering).await;
@@ -352,9 +358,9 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
 
     let second_steering = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: second_steering,
-            message: UserMessage::new("add @context.txt"),
+            text: "add @context.txt".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, second_steering).await;
@@ -452,9 +458,9 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
 
@@ -482,9 +488,9 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 4).await;
@@ -517,9 +523,9 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
     // Queue commands before polling the loop so cancellation wins over read starts.
     for text in ["read @context.txt", "and explain it"] {
         cmd_tx
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new(text),
+                text: text.into(),
             })
             .unwrap();
     }
@@ -552,9 +558,9 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
     let stored = store.read(session_id).unwrap().session;
     // Queue another read to verify the drained scheduler can be reused.
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("again @context.txt"),
+            text: "again @context.txt".into(),
         })
         .unwrap();
     let ready = wait_for_snapshot(&mut event_rx, 500, |s| s.has_ready_user_turn()).await;
@@ -583,9 +589,9 @@ async fn shutdown_materialization_preserves_text_for_explicit_recovery() {
     );
     let session_id = session.id();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("read @context.txt"),
+            text: "read @context.txt".into(),
         })
         .unwrap();
     cmd_tx.send(Command::Shutdown).unwrap();
@@ -722,9 +728,9 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
     );
     wait_for_prompt_count(&observations, 1).await;
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("later @context.txt"),
+            text: "later @context.txt".into(),
         })
         .unwrap();
     let ready = wait_for_snapshot(&mut event_rx, 500, |s| {
@@ -806,11 +812,11 @@ async fn startup_failure_preserves_materialization_and_readiness_retries_the_exa
         ToolLimits::default(),
     ));
     wait_for_prompt_count(&observations, 1).await;
-    // Both become ready to poll together: Enqueue wins, then startup fails before read settlement.
+    // Both become ready to poll together: the submission wins, then startup fails before read settlement.
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("later @context.txt"),
+            text: "later @context.txt".into(),
         })
         .unwrap();
     release.notify_one();

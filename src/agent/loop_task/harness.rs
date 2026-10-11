@@ -42,6 +42,20 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
+        Self::root_with_skills(provider, child_provider, tools, Arc::default())
+    }
+
+    /// A root loop whose submission resolver sees `skills`.
+    pub(super) fn root_with_skills<P, C>(
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+        skills: Arc<crate::skills::SkillCatalog>,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (runtime, session) =
@@ -54,6 +68,7 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
+            skills,
         )
     }
 
@@ -87,9 +102,11 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
+            Arc::default(),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_root<P, C>(
         dir: tempfile::TempDir,
         store: SessionStore,
@@ -98,6 +115,7 @@ impl LoopHarness {
         provider: P,
         child_provider: Arc<C>,
         tools: Vec<Arc<dyn Tool>>,
+        skills: Arc<crate::skills::SkillCatalog>,
     ) -> Self
     where
         P: Provider + Send + Sync + 'static,
@@ -151,6 +169,7 @@ impl LoopHarness {
             Some(catalog),
             Some(children),
             None,
+            skills,
         ));
         Self {
             _dir: dir,

@@ -223,15 +223,20 @@ async fn child_tools_require_approval_then_continue_assignment() {
     let (commands, rx) = mpsc::unbounded_channel();
     // Attempts to inject a new human turn or widen the launch policy are ignored.
     commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("injected @secret.txt"),
+            text: "injected @secret.txt".into(),
         })
         .unwrap();
     commands
         .send(Command::SetModel("injected-model".into()))
         .unwrap();
-    commands.send(Command::NewSession).unwrap();
+    commands
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
     let (tx, mut events) = mpsc::channel(64);
     let task = tokio::spawn(child_task(
         rx,

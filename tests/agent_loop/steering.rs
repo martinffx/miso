@@ -41,9 +41,9 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
 
     let first_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: first_submission,
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, first_submission).await;
@@ -56,9 +56,9 @@ async fn pending_steering_preempts_continuation_after_tools_settle_before_done()
     .await;
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("steer"),
+            text: "steer".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.has_ready_user_turn()).await;
@@ -127,9 +127,9 @@ async fn invalid_and_duplicate_tool_calls_are_persisted_without_synthetic_orphan
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("test"),
+            text: "test".into(),
         })
         .unwrap();
 
@@ -214,9 +214,9 @@ async fn duplicate_correlation_after_admission_does_not_obscure_tool_execution()
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("write"),
+            text: "write".into(),
         })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -259,9 +259,9 @@ async fn cancel_mid_stream_keeps_partial_assistant_response() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("test"),
+            text: "test".into(),
         })
         .unwrap();
 
@@ -325,9 +325,9 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -343,9 +343,9 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
 
     let steering_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: steering_submission,
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, steering_submission).await;
@@ -401,9 +401,9 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
 
     let first_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: first_submission,
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, first_submission).await;
@@ -411,16 +411,16 @@ async fn pending_user_turns_are_consumed_as_distinct_prompt_turns_in_order() {
 
     let second_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: second_submission,
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, second_submission).await;
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("third"),
+            text: "third".into(),
         })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -544,9 +544,9 @@ async fn assistant_terminal_state_promotes_pending_steering() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -561,9 +561,9 @@ async fn assistant_terminal_state_promotes_pending_steering() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     let terminal = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -685,9 +685,9 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -702,9 +702,9 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     .await;
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -776,9 +776,9 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("test"),
+            text: "test".into(),
         })
         .unwrap();
 
@@ -837,9 +837,9 @@ async fn raw_reasoning_first_event_marks_submitting_user_turn_done() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("test"),
+            text: "test".into(),
         })
         .unwrap();
 
@@ -1060,9 +1060,9 @@ async fn idle_command_channel_closure_cancels_open_tool_items_before_exit() {
     let _ = next_snapshot(&mut event_rx).await;
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
 
@@ -1120,9 +1120,9 @@ async fn cancel_during_running_tool_marks_the_tool_item_cancelled_and_then_promo
     let _ = next_snapshot(&mut event_rx).await;
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.has_ready_user_turn()).await;
@@ -1234,9 +1234,9 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("write repeatedly"),
+            text: "write repeatedly".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1259,9 +1259,9 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     .await;
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("continue"),
+            text: "continue".into(),
         })
         .unwrap();
     let recovered = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1307,9 +1307,9 @@ async fn cancel_when_idle_is_no_op() {
 
     cmd_tx.send(Command::Cancel).unwrap();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
 
@@ -1360,9 +1360,9 @@ async fn thinking_deltas_create_thinking_item_without_changing_response_text() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
 
@@ -1413,9 +1413,9 @@ async fn reasoning_done_first_creates_reasoning_item_for_replay() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
 

@@ -38,9 +38,9 @@ async fn plain_text_turn_completes_as_user_and_assistant_turns() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("test"),
+            text: "test".into(),
         })
         .unwrap();
 
@@ -100,9 +100,9 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("test"),
+            text: "test".into(),
         })
         .unwrap();
 
@@ -192,9 +192,9 @@ async fn settled_provider_tool_calls_start_one_native_continuation() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("test"),
+            text: "test".into(),
         })
         .unwrap();
 
@@ -285,9 +285,9 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("run command"),
+            text: "run command".into(),
         })
         .unwrap();
     let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -438,9 +438,9 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         ToolLimits::default(),
     ));
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("run commands"),
+            text: "run commands".into(),
         })
         .unwrap();
     let batch = wait_for_approval_batch(&mut event_rx).await;
@@ -533,9 +533,9 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("run command"),
+            text: "run command".into(),
         })
         .unwrap();
     let batch = wait_for_approval_batch(&mut agent.events).await;
@@ -633,9 +633,9 @@ async fn shell_approval_requires_all_decisions_and_explicit_confirmation() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("run commands"),
+            text: "run commands".into(),
         })
         .unwrap();
     let batch = wait_for_approval_batch(&mut agent.events).await;
@@ -706,9 +706,9 @@ async fn shell_cancellation_revokes_pending_and_approved_authority() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("cancel commands"),
+            text: "cancel commands".into(),
         })
         .unwrap();
     let batch = wait_for_approval_batch(&mut agent.events).await;
@@ -895,9 +895,9 @@ async fn shell_batch_continues_once_after_denial_failure_and_gated_success_settl
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("run batch"),
+            text: "run batch".into(),
         })
         .unwrap();
     let batch = wait_for_approval_batch(&mut agent.events).await;
@@ -1034,9 +1034,9 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("do not run command"),
+            text: "do not run command".into(),
         })
         .unwrap();
     let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1138,9 +1138,9 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("start command"),
+            text: "start command".into(),
         })
         .unwrap();
     let awaiting = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1298,9 +1298,9 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("update files"),
+            text: "update files".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
