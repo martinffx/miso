@@ -863,7 +863,30 @@ async fn run_agent_loop<P: Provider>(
             };
             questions.deliver(permit);
         }
-        let batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
+        let mut batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
+        if displayed_batch.is_none() && batch.is_some() {
+            // Approvals cannot be decided while the response streams, so a rule added meanwhile
+            // has not reached these calls yet. Apply the current rules as the batch first appears.
+            if !recheck_waiting_approvals(
+                session,
+                &mut session_runtime,
+                &event_tx,
+                &mut state.call,
+                env.rules,
+            )
+            .await
+            {
+                shutdown_active_work(
+                    session,
+                    &mut session_runtime,
+                    &event_tx,
+                    &mut state.work,
+                )
+                .await?;
+                return Ok(());
+            }
+            batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
+        }
         if batch != displayed_batch {
             if !send_approval_batch(&event_tx, batch.clone()).await {
                 shutdown_active_work(
@@ -1495,6 +1518,35 @@ fn activate_session_rules(rules: &LoopRules, session: &Session) {
     }
 }
 
+/// Switches the model for future provider calls. Returns false once the event channel is closed.
+async fn apply_set_model(
+    model: String,
+    mode: &mut ModeState,
+    session: &mut Session,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> bool {
+    mode.settings.model = model.clone();
+    session.set_model(model);
+    send_snapshot(event_tx, session).await
+}
+
+/// Switches the prompt mode for future provider calls; an unknown mode is reported as an error.
+/// Returns false once the event channel is closed.
+async fn apply_set_mode(
+    mode_id: String,
+    mode: &mut ModeState,
+    prompt_modes: &PromptModeRegistry,
+    session: &Session,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> bool {
+    match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
+        Ok(mode_id) => {
+            send_mode_changed(event_tx, mode_id).await && send_snapshot(event_tx, session).await
+        }
+        Err(err) => send_error(event_tx, err).await,
+    }
+}
+
 enum SessionRuleChange {
     Add(Vec<PermissionRule>),
     Remove(PermissionRule),
@@ -2012,27 +2064,13 @@ async fn wait_for_stream_start<P: Provider>(
                                }
                            }
                            Some(Command::SetModel(model)) => {
-                               mode.settings.model = model.clone();
-                               session.set_model(model);
-                               if !send_snapshot(event_tx, session).await {
+                               if !apply_set_model(model, mode, session, event_tx).await {
                                    return Ok(StartupAction::Shutdown);
                                }
                            }
                            Some(Command::SetMode(mode_id)) => {
-                               match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
-                                   Ok(mode_id) => {
-                                       if !send_mode_changed(event_tx, mode_id).await {
-                                           return Ok(StartupAction::Shutdown);
-                                       }
-                                       if !send_snapshot(event_tx, session).await {
-                                           return Ok(StartupAction::Shutdown);
-                                       }
-                                   }
-                                   Err(err) => {
-                                       if !send_error(event_tx, err).await {
-                                           return Ok(StartupAction::Shutdown);
-                                       }
-                                   }
+                               if !apply_set_mode(mode_id, mode, prompt_modes, session, event_tx).await {
+                                   return Ok(StartupAction::Shutdown);
                                }
                            }
                            None => return Ok(StartupAction::Shutdown),
@@ -2067,6 +2105,15 @@ async fn wait_for_stream_start<P: Provider>(
 enum IdleAction {
     Continue,
     Shutdown,
+}
+
+/// Keep serving commands while the event channel is open.
+fn idle_action(channel_open: bool) -> IdleAction {
+    if channel_open {
+        IdleAction::Continue
+    } else {
+        IdleAction::Shutdown
+    }
 }
 
 async fn process_idle_command(
@@ -2239,62 +2286,32 @@ async fn process_idle_command(
             }
             Ok(IdleAction::Continue)
         }
-        Command::AddSessionShellRules(added) => {
-            let kept_open = apply_session_rule_change(
+        Command::AddSessionShellRules(added) => Ok(idle_action(
+            apply_session_rule_change(
                 env.rules,
                 session,
                 session_runtime,
                 event_tx,
                 SessionRuleChange::Add(added),
             )
-            .await;
-            Ok(if kept_open {
-                IdleAction::Continue
-            } else {
-                IdleAction::Shutdown
-            })
-        }
-        Command::RemoveSessionShellRule(rule) => {
-            let kept_open = apply_session_rule_change(
+            .await,
+        )),
+        Command::RemoveSessionShellRule(rule) => Ok(idle_action(
+            apply_session_rule_change(
                 env.rules,
                 session,
                 session_runtime,
                 event_tx,
                 SessionRuleChange::Remove(rule),
             )
-            .await;
-            Ok(if kept_open {
-                IdleAction::Continue
-            } else {
-                IdleAction::Shutdown
-            })
-        }
-        Command::SetModel(model) => {
-            mode.settings.model = model.clone();
-            session.set_model(model);
-            if !send_snapshot(event_tx, session).await {
-                return Ok(IdleAction::Shutdown);
-            }
-            Ok(IdleAction::Continue)
-        }
-        Command::SetMode(mode_id) => {
-            match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
-                Ok(mode_id) => {
-                    if !send_mode_changed(event_tx, mode_id).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                }
-                Err(err) => {
-                    if !send_error(event_tx, err).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                }
-            }
-            Ok(IdleAction::Continue)
-        }
+            .await,
+        )),
+        Command::SetModel(model) => Ok(idle_action(
+            apply_set_model(model, mode, session, event_tx).await,
+        )),
+        Command::SetMode(mode_id) => Ok(idle_action(
+            apply_set_mode(mode_id, mode, prompt_modes, session, event_tx).await,
+        )),
     }
 }
 
@@ -2302,6 +2319,17 @@ enum StreamCommandAction {
     Continue,
     DropStream,
     Shutdown { emit_snapshot: bool },
+}
+
+/// Keep streaming while the event channel is open; a closed channel has no one to snapshot to.
+fn stream_action(channel_open: bool) -> StreamCommandAction {
+    if channel_open {
+        StreamCommandAction::Continue
+    } else {
+        StreamCommandAction::Shutdown {
+            emit_snapshot: false,
+        }
+    }
 }
 
 async fn process_stream_command(
@@ -2430,74 +2458,32 @@ async fn process_stream_command(
             }
             Ok(StreamCommandAction::DropStream)
         }
-        Some(Command::AddSessionShellRules(added)) => {
-            let kept_open = apply_session_rule_change(
+        Some(Command::AddSessionShellRules(added)) => Ok(stream_action(
+            apply_session_rule_change(
                 env.rules,
                 session,
                 session_runtime,
                 event_tx,
                 SessionRuleChange::Add(added),
             )
-            .await;
-            Ok(if kept_open {
-                StreamCommandAction::Continue
-            } else {
-                StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                }
-            })
-        }
-        Some(Command::RemoveSessionShellRule(rule)) => {
-            let kept_open = apply_session_rule_change(
+            .await,
+        )),
+        Some(Command::RemoveSessionShellRule(rule)) => Ok(stream_action(
+            apply_session_rule_change(
                 env.rules,
                 session,
                 session_runtime,
                 event_tx,
                 SessionRuleChange::Remove(rule),
             )
-            .await;
-            Ok(if kept_open {
-                StreamCommandAction::Continue
-            } else {
-                StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                }
-            })
-        }
-        Some(Command::SetModel(model)) => {
-            mode.settings.model = model.clone();
-            session.set_model(model);
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                });
-            }
-            Ok(StreamCommandAction::Continue)
-        }
-        Some(Command::SetMode(mode_id)) => {
-            match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
-                Ok(mode_id) => {
-                    if !send_mode_changed(event_tx, mode_id).await {
-                        return Ok(StreamCommandAction::Shutdown {
-                            emit_snapshot: false,
-                        });
-                    }
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(StreamCommandAction::Shutdown {
-                            emit_snapshot: false,
-                        });
-                    }
-                }
-                Err(err) => {
-                    if !send_error(event_tx, err).await {
-                        return Ok(StreamCommandAction::Shutdown {
-                            emit_snapshot: false,
-                        });
-                    }
-                }
-            }
-            Ok(StreamCommandAction::Continue)
-        }
+            .await,
+        )),
+        Some(Command::SetModel(model)) => Ok(stream_action(
+            apply_set_model(model, mode, session, event_tx).await,
+        )),
+        Some(Command::SetMode(mode_id)) => Ok(stream_action(
+            apply_set_mode(mode_id, mode, prompt_modes, session, event_tx).await,
+        )),
         None => Ok(StreamCommandAction::Shutdown {
             emit_snapshot: true,
         }),
