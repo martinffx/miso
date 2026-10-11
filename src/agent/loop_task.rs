@@ -1471,11 +1471,13 @@ async fn recheck_waiting_approvals(
     let now_permitted: Vec<(ItemId, bool)> = batch
         .calls
         .iter()
-        .filter(|waiting| waiting.decision == ApprovalDecision::Awaiting && waiting.name == "shell")
+        .filter(|waiting| waiting.decision == ApprovalDecision::Awaiting)
         .filter(|waiting| {
-            waiting.request.details["command"]
-                .as_str()
-                .is_some_and(|command| reader.evaluate(command) == Verdict::Permitted)
+            waiting
+                .request
+                .shell
+                .as_ref()
+                .is_some_and(|shell| reader.evaluate(&shell.command) == Verdict::Permitted)
         })
         .map(|waiting| (waiting.tool_item_id, true))
         .collect();

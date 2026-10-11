@@ -409,6 +409,7 @@ impl ToolItemLifecycle {
             ToolGate::new(
                 serde_json::json!({}),
                 crate::tool::ToolApproval {
+                    shell: None,
                     title: "approve".into(),
                     details: serde_json::json!({}),
                 },
@@ -733,6 +734,7 @@ mod tests {
         ToolGate::new(
             json!({"command": "ls"}),
             ToolApproval {
+                shell: None,
                 title: "Run".into(),
                 details: json!({}),
             },

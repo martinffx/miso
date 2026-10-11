@@ -1163,6 +1163,7 @@ fn successful_result_cannot_bypass_approval() {
                 )
                 .unwrap(),
                 approval: Some(crate::tool::ToolApproval {
+                    shell: None,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
                 }),
@@ -1197,6 +1198,7 @@ fn an_explicit_denial_beats_an_approval_until_the_call_starts() {
                 crate::tool::GateRequest {
                     arguments: serde_json::json!({"command":"pwd"}),
                     approval: Some(crate::tool::ToolApproval {
+                        shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),
@@ -1700,6 +1702,7 @@ fn approving_a_shell_call_creates_a_durable_approved_state() {
                 )
                 .unwrap(),
                 approval: Some(crate::tool::ToolApproval {
+                    shell: None,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
                 }),
@@ -1737,6 +1740,7 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
                     )
                     .unwrap(),
                     approval: Some(crate::tool::ToolApproval {
+                        shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),
@@ -1823,6 +1827,7 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
                     )
                     .unwrap(),
                     approval: Some(crate::tool::ToolApproval {
+                        shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),

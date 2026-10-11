@@ -219,6 +219,7 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
             gate.exclusive_resource = Some(PathBuf::from("shared-runtime-resource"));
             if index < 3 {
                 gate.approval = Some(ToolApproval {
+                    shell: None,
                     title: format!("Review action {index}"),
                     details: json!({"index":index}),
                 });

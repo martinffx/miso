@@ -12,6 +12,7 @@ fn generic_approval_and_terminal_result_preserve_domain_errors() {
         .unwrap();
     let mut request = GateRequest::new(json!({"resolved":true}));
     request.approval = Some(ToolApproval {
+        shell: None,
         title: "Review runtime action".into(),
         details: json!({"resource":"record"}),
     });
@@ -290,6 +291,7 @@ fn approving_an_already_approved_call_is_a_noop() {
         .unwrap();
     let mut request = GateRequest::new(json!({"resolved": true}));
     request.approval = Some(ToolApproval {
+        shell: None,
         title: "Review runtime action".into(),
         details: json!({"resource": "record"}),
     });

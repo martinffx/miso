@@ -57,15 +57,6 @@ impl ToolRegistry {
         Ok(())
     }
 
-    /// Test access to a registered implementation, bypassing the scheduler.
-    #[cfg(test)]
-    pub(crate) fn get_for_test(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.entries
-            .iter()
-            .find(|entry| entry.implementation.definition().name == name)
-            .map(|entry| Arc::clone(&entry.implementation))
-    }
-
     pub fn definitions(&self) -> impl Iterator<Item = &ToolDefinition> {
         self.entries
             .iter()

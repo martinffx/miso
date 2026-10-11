@@ -458,7 +458,7 @@ mod tests {
                     calls: vec![crate::agent::protocol::ApprovalCall {
                         tool_item_id: uuid::Uuid::nil(),
                         name: "shell".into(),
-request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":command.to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/zsh".to_string()}) },
+request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":command.to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/zsh".to_string()}) },
                         decision,
                     }],
                 })
@@ -519,6 +519,7 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
                 tool_item_id: uuid::Uuid::from_u128(n + 1),
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "Run shell command".into(),
                     details: serde_json::json!({
                         "command": numbered_command(14),
@@ -729,6 +730,7 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
         let call = &mut surface.data.as_mut().unwrap().calls[0];
         call.name = "remote_action".into();
         call.request = crate::tool::ToolApproval {
+            shell: None,
             title: "Review \u{1b}[31mremote action".into(),
             details: serde_json::json!({"target":"record"}),
         };

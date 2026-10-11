@@ -39,26 +39,13 @@ pub(super) enum ApprovalOwner {
     Child(uuid::Uuid),
 }
 
-/// The rules offered by "don't ask again" for one call, parsed once from its
-/// `propose_rules` detail. A missing, malformed or partly invalid value means no offer: the
-/// panel never offers a rule the engine would have refused.
+/// The rules offered by "don't ask again" for one call: the shell tool's own offer, already
+/// parsed, or nothing for any other tool.
 fn proposals_for(call: &ApprovalCall) -> Vec<PermissionRule> {
-    if call.name != "shell" {
-        return Vec::new();
-    }
     call.request
-        .details
-        .get("propose_rules")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .map(|item| {
-                    item.as_str()
-                        .and_then(|text| PermissionRule::try_from(text.to_owned()).ok())
-                })
-                .collect::<Option<Vec<_>>>()
-        })
+        .shell
+        .as_ref()
+        .map(|shell| shell.offer.clone())
         .unwrap_or_default()
 }
 
@@ -395,6 +382,7 @@ mod tests {
             tool_item_id: id,
             name: "shell".into(),
             request: crate::tool::ToolApproval {
+                shell: None,
                 title: "t".into(),
                 details: serde_json::json!({}),
             },
@@ -420,13 +408,17 @@ mod tests {
         PermissionRule::try_from(text.to_owned()).unwrap()
     }
 
+    /// A shell call offering `offer`, or a call with no shell approval at all for `None`.
     fn proposing(
         id: uuid::Uuid,
-        details: serde_json::Value,
+        offer: Option<&[&str]>,
         decision: ApprovalDecision,
     ) -> NonEmptyBatch {
         let mut call = item(id, decision);
-        call.request.details = details;
+        call.request.shell = offer.map(|offer| crate::tool::ShellApproval {
+            command: "cmd".into(),
+            offer: offer.iter().map(|text| rule(text)).collect(),
+        });
         NonEmptyBatch::new(ApprovalBatch { calls: vec![call] }).unwrap()
     }
 
@@ -435,7 +427,7 @@ mod tests {
         let call_id = uuid::Uuid::new_v4();
         let batch = proposing(
             call_id,
-            serde_json::json!({"command": "cargo publish", "propose_rules": ["cargo publish *"]}),
+            Some(&["cargo publish *"]),
             ApprovalDecision::Awaiting,
         );
 
@@ -483,28 +475,21 @@ mod tests {
     #[test]
     fn remember_is_unavailable_without_usable_proposals_or_once_decided() {
         let owner = ApprovalOwner::Root(uuid::Uuid::new_v4());
-        for details in [
-            serde_json::json!({}),
-            serde_json::json!({"propose_rules": []}),
-            serde_json::json!({"propose_rules": "cargo *"}),
-            serde_json::json!({"propose_rules": [1]}),
-            serde_json::json!({"propose_rules": ["cargo * test"]}),
-            serde_json::json!({"propose_rules": ["cargo test *", ""]}),
-        ] {
+        for offer in [None, Some(&[][..])] {
             let mut queue = ApprovalQueue::default();
             queue.upsert(
                 owner,
                 Some(proposing(
                     uuid::Uuid::new_v4(),
-                    details.clone(),
+                    offer,
                     ApprovalDecision::Awaiting,
                 )),
             );
-            assert_eq!(queue.remember_commands(0), None, "{details}");
+            assert_eq!(queue.remember_commands(0), None, "{offer:?}");
             assert_eq!(
                 queue.proposals(),
                 [Vec::<PermissionRule>::new()],
-                "{details}"
+                "{offer:?}"
             );
         }
 
@@ -513,7 +498,7 @@ mod tests {
             owner,
             Some(proposing(
                 uuid::Uuid::new_v4(),
-                serde_json::json!({"propose_rules": ["ls *"]}),
+                Some(&["ls *"]),
                 ApprovalDecision::Approved,
             )),
         );
@@ -522,13 +507,13 @@ mod tests {
     }
 
     #[test]
-    fn proposals_are_parsed_once_per_call_on_receipt() {
+    fn proposals_are_the_calls_typed_offer() {
         let mut queue = ApprovalQueue::default();
         queue.upsert(
             ApprovalOwner::Root(uuid::Uuid::new_v4()),
             Some(proposing(
                 uuid::Uuid::new_v4(),
-                serde_json::json!({"propose_rules": ["make  build", "just *"]}),
+                Some(&["make  build", "just *"]),
                 ApprovalDecision::Awaiting,
             )),
         );

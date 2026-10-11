@@ -292,6 +292,7 @@ mod tests {
                 tool_item_id: Uuid::nil(),
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "Run shell".into(),
                     details: serde_json::json!({"command":"pwd","timeout_ms":120000,"workspace_root":"/workspace","shell":"/bin/sh"}),
                 },

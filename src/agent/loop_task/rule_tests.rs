@@ -12,8 +12,8 @@ use crate::agent::shell_permissions::{
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use crate::tool::{
-    GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-    ToolOutput, ToolScope,
+    GateRequest, ShellApproval, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility,
+    ToolError, ToolOutput, ToolScope,
 };
 use std::sync::Mutex;
 
@@ -505,6 +505,10 @@ impl Tool for GatedTool {
         context
             .permission(GateRequest {
                 approval: Some(ToolApproval {
+                    shell: (self.definition.name == "shell").then(|| ShellApproval {
+                        command: command.clone(),
+                        offer: Vec::new(),
+                    }),
                     title: "Run".into(),
                     details: serde_json::json!({"command": command}),
                 }),
@@ -916,8 +920,12 @@ async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
     );
     assert_eq!(batch.calls[0].request.details["command"], "cargo publish");
     assert_eq!(
-        batch.calls[0].request.details["propose_rules"],
-        serde_json::json!(["cargo publish"])
+        batch.calls[0]
+            .request
+            .shell
+            .as_ref()
+            .map(|shell| shell.offer.clone()),
+        Some(vec![rule("cargo publish")])
     );
 
     // The permitted call ran, and finished, while the prompted one is still undecided.
@@ -1001,8 +1009,12 @@ async fn one_unmatched_segment_prompts_whole_call() {
     );
     // Only the unmatched segment is offered, never the matched one.
     assert_eq!(
-        batch.calls[0].request.details["propose_rules"],
-        serde_json::json!(["rm -rf x"])
+        batch.calls[0]
+            .request
+            .shell
+            .as_ref()
+            .map(|shell| shell.offer.clone()),
+        Some(vec![rule("rm -rf x")])
     );
 
     harness.send(Command::ToolApproval {

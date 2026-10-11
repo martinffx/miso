@@ -1332,6 +1332,7 @@ fn provider_tool<'a>(
 
 fn shell_approval() -> crate::tool::ToolApproval {
     crate::tool::ToolApproval {
+        shell: None,
         title: "Run shell command".into(),
         details: serde_json::json!({}),
     }
@@ -1828,13 +1829,15 @@ async fn configured_shell_rules_reach_runtime_tools() {
         permissions,
     )
     .unwrap();
-    let shell = registry
-        .get_for_test("shell")
-        .expect("shell tool is registered");
+    let lookup = |command: &str| {
+        registry
+            .lookup("shell", &serde_json::json!({ "command": command }), "build")
+            .expect("shell tool is registered")
+    };
 
     // The configured rule skips the prompt and the command runs.
     let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
-    let permitted = Arc::clone(&shell);
+    let permitted = lookup("touch made");
     let task = tokio::spawn(async move {
         permitted
             .execute(serde_json::json!({"command": "touch made"}), context)
@@ -1848,16 +1851,23 @@ async fn configured_shell_rules_reach_runtime_tools() {
 
     // A command no rule covers still prompts, offering a rule.
     let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+    let prompted = lookup("rm made");
     let task = tokio::spawn(async move {
-        shell
+        prompted
             .execute(serde_json::json!({"command": "rm made"}), context)
             .await
     });
     let gate = runtime.requests.recv().await.unwrap();
     let approval = gate.request.approval.as_ref().expect("prompts");
+    let shell = approval.shell.as_ref().expect("shell approval");
+    assert_eq!(shell.command, "rm made");
     assert_eq!(
-        approval.details["propose_rules"],
-        serde_json::json!(["rm made"])
+        shell
+            .offer
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["rm made"]
     );
     gate.decision
         .send(Err(crate::tool::ToolError::denied("no")))
@@ -1887,7 +1897,9 @@ async fn configured_read_roots_reach_the_read_tool() {
     .unwrap();
     let path = other.path().join("notes.txt").display().to_string();
 
-    let read = registry.get_for_test("read").expect("read tool");
+    let read = registry
+        .lookup("read", &serde_json::json!({ "path": path }), "build")
+        .expect("read tool");
     let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
     let task = tokio::spawn(async move {
         read.execute(serde_json::json!({"path": path}), context)

@@ -136,6 +136,7 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
         .unwrap();
     let mut request = GateRequest::new(json!({}));
     request.approval = Some(ToolApproval {
+        shell: None,
         title: "approve".into(),
         details: json!({}),
     });

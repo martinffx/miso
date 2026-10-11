@@ -11,8 +11,8 @@ use crate::agent::shell::{parse_shell_input, shell_tool_definition};
 use crate::agent::shell_permissions::{ShellPermissions, Verdict};
 use crate::config::ToolLimits;
 use crate::tool::{
-    GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-    ToolOutput, ToolScope,
+    GateRequest, ShellApproval, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility,
+    ToolError, ToolOutput, ToolScope,
 };
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use serde_json::{Value, json};
@@ -34,22 +34,6 @@ pub struct ShellTool {
 }
 
 impl ShellTool {
-    /// A tool that prompts for every command, as before permission rules existed.
-    #[cfg(test)]
-    pub fn new(workspace_root: PathBuf, shell: PathBuf) -> Self {
-        Self::with_limits(workspace_root, shell, &ToolLimits::default())
-    }
-
-    #[cfg(test)]
-    pub fn with_limits(workspace_root: PathBuf, shell: PathBuf, limits: &ToolLimits) -> Self {
-        Self::with_permissions(
-            workspace_root,
-            shell,
-            limits,
-            ShellPermissions::prompt_always(),
-        )
-    }
-
     pub(crate) fn with_permissions(
         workspace_root: PathBuf,
         shell: PathBuf,
@@ -76,9 +60,8 @@ impl ShellTool {
     /// A command that cannot be read fully, or that leaves the workspace, always prompts and
     /// offers no rules.
     fn approval_for(&self, input: &ShellInput) -> Option<ToolApproval> {
-        let proposed = match self.permissions.evaluate(&input.command) {
-            Verdict::Permitted => return None,
-            Verdict::Prompt { offer } => offer,
+        let Verdict::Prompt { offer } = self.permissions.evaluate(&input.command) else {
+            return None;
         };
         Some(ToolApproval {
             title: "Run shell command".into(),
@@ -87,7 +70,10 @@ impl ShellTool {
                 "timeout_ms": input.timeout_ms,
                 "workspace_root": authority_path_display(&self.workspace_root),
                 "shell": authority_path_display(&self.shell),
-                "propose_rules": proposed.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            }),
+            shell: Some(ShellApproval {
+                command: input.command.clone(),
+                offer,
             }),
         })
     }
