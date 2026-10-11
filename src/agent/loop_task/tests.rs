@@ -1478,7 +1478,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let tool_limits = ToolLimits::default();
     let prompt_modes = PromptModeRegistry::built_in();
     let instruction_set = InstructionSet::default();
-    let rules = crate::agent::shell_permissions::LoopRules::none();
+    let rules = crate::agent::shell_permissions::LoopRules::None;
     enqueue_user_message(
         LoopEnv {
             catalog: None,
@@ -1857,7 +1857,7 @@ async fn configured_shell_rules_reach_runtime_tools() {
     let approval = gate.request.approval.as_ref().expect("prompts");
     assert_eq!(
         approval.details["propose_rules"],
-        serde_json::json!(["rm *"])
+        serde_json::json!(["rm made"])
     );
     gate.decision
         .send(Err(crate::tool::ToolError::denied("no")))

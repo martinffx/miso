@@ -5,7 +5,7 @@
 //! when every [`Segment`] of it matches some rule in the union of Default, Config and Session
 //! rules. This is a convenience filter, not a security boundary.
 
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -18,28 +18,19 @@ pub(crate) const MAX_PERMISSION_RULE_BYTES: usize = 512;
 /// Most rules a [`ShellRules`] set may hold.
 pub(crate) const MAX_SESSION_PERMISSION_RULES: usize = 256;
 
-/// Built-in Default Permissions: routine read-only commands. A Default matches ANY arguments
-/// after its program, so each program here must have no switch that runs another program or
-/// writes a file (ADR-0005). That is why `rg` (`--pre`), `fd` (`-x`), `tree` (`-o`) and
-/// `git diff/log/show` (`--output`) are not Defaults. Bare `pwd` and bare `git branch` match only
-/// the argument-less invocation; `git status *` also matches plain `git status`.
-const DEFAULT_RULES: &[&str] = &[
-    "ls *",
-    "pwd",
-    "cat *",
-    "head *",
-    "tail *",
-    "wc *",
-    "grep *",
-    "which *",
-    "echo *",
-    "git status *",
-    "git branch",
+/// Defaults that only read files. They are the only commands allowed to name a read-only
+/// workspace (`[permissions] read_roots`). A Default matches ANY arguments after its program, so
+/// each program here must have no switch that runs another program or writes a file (ADR-0005).
+/// That is why `rg` (`--pre`), `fd` (`-x`), `tree` (`-o`) and `git diff/log/show` (`--output`) are
+/// not Defaults.
+const READ_DEFAULTS: &[&str] = &[
+    "ls *", "pwd", "cat *", "head *", "tail *", "wc *", "grep *", "which *", "echo *",
 ];
 
-/// The Defaults that only read files: the commands allowed to name a read-only workspace
-/// (`[permissions] read_roots`). The rest of [`DEFAULT_RULES`] inspect the repository itself.
-const READ_FILE_DEFAULTS: usize = 9;
+/// Defaults that inspect the repository itself. Bare `git branch` matches only the argument-less
+/// invocation; `git status *` also matches plain `git status`.
+// review-decision: `git status *` is a Default although git runs repo-config hooks (core.fsmonitor) and write/edit can change .git/config unprompted — Miso trusts the model it runs and is not hardened against prompt injection (ADR-0001/0005). Reconsider if Miso must defend against a prompt-injected model or write/edit gain an approval gate.
+const REPO_DEFAULTS: &[&str] = &["git status *", "git branch"];
 
 /// Why a rule string was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -122,9 +113,19 @@ pub enum ShellRulesError {
 }
 
 /// A bounded, de-duplicated set of rules from one source, in first-seen order.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<PermissionRule>", into = "Vec<PermissionRule>")]
+///
+/// Programmatic construction (`try_from`) is strict. Deserializing a stored Session or Config is
+/// lenient: a rule that no longer parses, or one past the bound, is dropped with a warning rather
+/// than making the whole file unreadable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(into = "Vec<PermissionRule>")]
 pub struct ShellRules(Vec<PermissionRule>);
+
+impl<'de> Deserialize<'de> for ShellRules {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<String>::deserialize(deserializer).map(Self::from_stored)
+    }
+}
 
 impl TryFrom<Vec<PermissionRule>> for ShellRules {
     type Error = ShellRulesError;
@@ -152,13 +153,30 @@ impl From<ShellRules> for Vec<PermissionRule> {
 }
 
 impl ShellRules {
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, PermissionRule> {
-        self.0.iter()
+    /// The valid, distinct rules among `stored`, up to the bound; everything else is logged and
+    /// dropped.
+    fn from_stored(stored: Vec<String>) -> Self {
+        let mut rules: Vec<PermissionRule> = Vec::new();
+        for text in stored {
+            let len = text.len();
+            match PermissionRule::try_from(text) {
+                Ok(rule) if rules.contains(&rule) => {}
+                Ok(_) if rules.len() == MAX_SESSION_PERMISSION_RULES => {
+                    tracing::warn!(
+                        "dropping a permission rule: over the {MAX_SESSION_PERMISSION_RULES}-rule limit"
+                    );
+                }
+                Ok(rule) => rules.push(rule),
+                Err(error) => {
+                    tracing::warn!(len, %error, "dropping an invalid permission rule");
+                }
+            }
+        }
+        Self(rules)
     }
 
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, PermissionRule> {
+        self.0.iter()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -188,12 +206,15 @@ impl ShellRules {
 
 /// The built-in Default Permissions.
 pub(crate) fn default_rules() -> Vec<PermissionRule> {
-    DEFAULT_RULES
+    READ_DEFAULTS
         .iter()
-        .map(|text| {
-            PermissionRule::try_from((*text).to_owned()).expect("built-in default rule is valid")
-        })
+        .chain(REPO_DEFAULTS)
+        .map(|text| default_rule(text))
         .collect()
+}
+
+fn default_rule(text: &str) -> PermissionRule {
+    PermissionRule::try_from(text.to_owned()).expect("built-in default rule is valid")
 }
 
 /// True when `segments` is non-empty and every segment matches at least one of `rules`.
@@ -232,32 +253,16 @@ pub(crate) fn propose_rules<'a>(
     proposed
 }
 
-/// Programs whose first argument names the operation, so `git push` and `git status` differ.
-const SUBCOMMAND_TOOLS: &[&str] = &["git", "cargo", "npm", "go", "docker"];
-
-/// The narrowest useful rule for one unmatched segment: `<program> <subcommand> *` for
-/// subcommand-shaped tools, `<program> *` otherwise, and the exact segment (no widening) when
-/// the second word is a flag or a subcommand tool was run bare. `None` when the result would not
-/// match the segment it came from (words that contain whitespace or `*`).
+/// The rule "don't ask again" offers for one unmatched segment: exactly that segment, never a
+/// wildcard. A wildcard on a launcher or interpreter (`sh *`, `python *`, `env *`) would approve
+/// arbitrary code. `None` when the segment cannot be written as a rule that matches itself
+/// (a word that contains whitespace or `*`).
 fn propose_for(segment: &Segment) -> Option<PermissionRule> {
-    let words = &segment.words;
-    let program = words.first()?;
-    let second = words.get(1).map(String::as_str);
-    let text = match second {
-        // An "exact" rule that ends in a literal `*` would parse as the glob, not the argument.
-        Some(flag) if flag.starts_with('-') => {
-            if words.iter().any(|word| word.contains('*')) {
-                return None;
-            }
-            words.join(" ")
-        }
-        Some(subcommand) if SUBCOMMAND_TOOLS.contains(&program.as_str()) => {
-            format!("{program} {subcommand} *")
-        }
-        None if SUBCOMMAND_TOOLS.contains(&program.as_str()) => program.clone(),
-        _ => format!("{program} *"),
-    };
-    PermissionRule::try_from(text)
+    // `rm -rf '*'` removes a file literally named `*`, but the rule `rm -rf *` is the glob.
+    if segment.words.iter().any(|word| word.contains('*')) {
+        return None;
+    }
+    PermissionRule::try_from(segment.words.join(" "))
         .ok()
         .filter(|rule| rule.matches(segment))
 }
@@ -267,11 +272,11 @@ fn propose_for(segment: &Segment) -> Option<PermissionRule> {
 /// child; only the root loop is given the writer.
 #[derive(Clone)]
 pub(crate) struct ShellPermissions {
-    default_rules: Arc<[PermissionRule]>,
+    read_defaults: Arc<[PermissionRule]>,
+    repo_defaults: Arc<[PermissionRule]>,
     config_rules: Arc<ShellRules>,
-    session_rules: Arc<RwLock<ShellRules>>,
     scope: Arc<WorkspaceScope>,
-    changes: watch::Receiver<u64>,
+    session_rules: watch::Receiver<Arc<ShellRules>>,
 }
 
 /// Whether a shell command may skip the approval prompt, decided in one place.
@@ -288,8 +293,7 @@ pub(crate) enum Verdict {
 /// Write handle on the Session Rules. Root loop only; a child loop is handed a
 /// [`ShellPermissions`] and no writer.
 pub(crate) struct SessionRuleWriter {
-    session_rules: Arc<RwLock<ShellRules>>,
-    changes: watch::Sender<u64>,
+    session_rules: watch::Sender<Arc<ShellRules>>,
 }
 
 impl ShellPermissions {
@@ -298,193 +302,122 @@ impl ShellPermissions {
         session: ShellRules,
         scope: WorkspaceScope,
     ) -> (Self, SessionRuleWriter) {
-        let session_rules = Arc::new(RwLock::new(session));
-        let (changes_tx, changes_rx) = watch::channel(0);
+        let (session_tx, session_rx) = watch::channel(Arc::new(session));
         let permissions = Self {
-            default_rules: default_rules().into(),
+            read_defaults: defaults(READ_DEFAULTS),
+            repo_defaults: defaults(REPO_DEFAULTS),
             config_rules: Arc::new(config),
-            session_rules: Arc::clone(&session_rules),
             scope: Arc::new(scope),
-            changes: changes_rx,
+            session_rules: session_rx,
         };
-        let writer = SessionRuleWriter {
-            session_rules,
-            changes: changes_tx,
-        };
-        (permissions, writer)
+        (
+            permissions,
+            SessionRuleWriter {
+                session_rules: session_tx,
+            },
+        )
     }
 
     /// No rules at all, not even Defaults: every command prompts. For tests and entry points
     /// that predate permission rules.
     pub(crate) fn prompt_always() -> Self {
         Self {
-            default_rules: Arc::from([]),
+            read_defaults: Arc::from([]),
+            repo_defaults: Arc::from([]),
             config_rules: Arc::default(),
-            session_rules: Arc::default(),
             scope: Arc::new(WorkspaceScope::new(std::path::PathBuf::from("/"))),
-            changes: watch::channel(0).1,
+            session_rules: watch::channel(Arc::default()).1,
         }
     }
 
     /// Decides whether `command` may skip approval. In order: a command that cannot be read
     /// fully always prompts; so does one with a path argument outside the workspace, whichever
-    /// rule would match (ADR-0005); otherwise every segment must match a rule.
+    /// rule would match (ADR-0005); otherwise every segment must match a rule. The Session Rules
+    /// are read once, so the verdict and its offer come from the same rule set.
     pub(crate) fn evaluate(&self, command: &str) -> Verdict {
         let ParseOutcome::Segments(segments) = shell_segments::parse(command) else {
             return Verdict::Prompt { offer: Vec::new() };
         };
         if self
             .scope
-            .leaves_workspace(&segments, self.reads_files_only(&segments))
+            .leaves_workspace(&segments, permits(self.read_defaults.iter(), &segments))
         {
             return Verdict::Prompt { offer: Vec::new() };
         }
-        if self.permits(&segments) {
+        let session = self.session_rules.borrow().clone();
+        let rules = self.rules(&session);
+        if permits(rules.clone(), &segments) {
             Verdict::Permitted
         } else {
             Verdict::Prompt {
-                offer: self.propose_rules(&segments),
+                offer: propose_rules(rules, &segments),
             }
         }
-    }
-
-    /// True when every segment is one of the file-reading Defaults, which may name a read-only
-    /// workspace. Config and Session rules never qualify: the user granted them for the project.
-    fn reads_files_only(&self, segments: &[Segment]) -> bool {
-        permits(self.default_rules.iter().take(READ_FILE_DEFAULTS), segments)
     }
 
     fn rules<'a>(
         &'a self,
         session: &'a ShellRules,
     ) -> impl Iterator<Item = &'a PermissionRule> + Clone {
-        self.default_rules
+        self.read_defaults
             .iter()
+            .chain(self.repo_defaults.iter())
             .chain(self.config_rules.iter())
             .chain(session.iter())
     }
 
-    pub(crate) fn permits(&self, segments: &[Segment]) -> bool {
-        let session = read(&self.session_rules);
-        permits(self.rules(&session), segments)
-    }
-
-    pub(crate) fn propose_rules(&self, segments: &[Segment]) -> Vec<PermissionRule> {
-        let session = read(&self.session_rules);
-        propose_rules(self.rules(&session), segments)
-    }
-
-    /// A receiver whose value increases every time the Session Rules change.
-    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
-        self.changes.clone()
+    /// A receiver that is marked changed every time the Session Rules change.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<ShellRules>> {
+        self.session_rules.clone()
     }
 }
 
+fn defaults(texts: &[&str]) -> Arc<[PermissionRule]> {
+    texts.iter().map(|text| default_rule(text)).collect()
+}
+
 impl SessionRuleWriter {
-    /// Replaces the whole Session Rule set (loop start, new session).
+    /// Replaces the whole Session Rule set (loop start, new session, every rule change). Readers
+    /// are only woken when the set actually differs.
     pub(crate) fn replace(&self, rules: ShellRules) {
-        let changed = {
-            let mut session = write(&self.session_rules);
-            let changed = *session != rules;
-            *session = rules;
-            changed
-        };
-        if changed {
-            self.bump();
-        }
-    }
-
-    /// Adds rules, skipping ones already present. Refused, changing nothing, if the result would
-    /// exceed the bound. Production publishes whole sets through `replace`; these two are used
-    /// by tests until the writer becomes publish-only (miso-jod8.3).
-    #[cfg(test)]
-    pub(crate) fn append(&self, rules: &[PermissionRule]) -> Result<(), ShellRulesError> {
-        let changed = {
-            let mut session = write(&self.session_rules);
-            let next = session.with_added(rules)?;
-            let changed = next != *session;
-            *session = next;
-            changed
-        };
-        if changed {
-            self.bump();
-        }
-        Ok(())
-    }
-
-    /// Removes exactly `rule`; returns whether it was present.
-    #[cfg(test)]
-    pub(crate) fn remove(&self, rule: &PermissionRule) -> bool {
-        let removed = {
-            let mut session = write(&self.session_rules);
-            match session.without(rule) {
-                Some(remaining) => {
-                    *session = remaining;
-                    true
-                }
-                None => false,
+        self.session_rules.send_if_modified(|current| {
+            if **current == rules {
+                return false;
             }
-        };
-        if removed {
-            self.bump();
-        }
-        removed
-    }
-
-    fn bump(&self) {
-        self.changes.send_modify(|generation| *generation += 1);
+            *current = Arc::new(rules);
+            true
+        });
     }
 }
 
 /// What a loop may do with shell Permission Rules. Every loop can read them; only the root loop
 /// is given the writer, so "children never write" is a fact about the value passed in.
-pub(crate) struct LoopRules {
-    reader: Option<ShellPermissions>,
-    writer: Option<SessionRuleWriter>,
+pub(crate) enum LoopRules {
+    /// No rules: the loop prompts for every shell command (legacy entry points and tests).
+    None,
+    /// A child loop: reads the rules its Delegating Session holds, never writes them.
+    Child(ShellPermissions),
+    /// The root loop: reads the rules and is the only one that writes the Session Rules.
+    Root {
+        reader: ShellPermissions,
+        writer: SessionRuleWriter,
+    },
 }
 
 impl LoopRules {
-    /// No rules: the loop prompts for every shell command (legacy entry points and tests).
-    pub(crate) fn none() -> Self {
-        Self {
-            reader: None,
-            writer: None,
-        }
-    }
-
-    /// The root loop: reads the rules and is the only one that writes the Session Rules.
-    pub(crate) fn root(reader: ShellPermissions, writer: SessionRuleWriter) -> Self {
-        Self {
-            reader: Some(reader),
-            writer: Some(writer),
-        }
-    }
-
-    /// A child loop: reads the rules its Delegating Session holds, never writes them.
-    pub(crate) fn child(reader: Option<ShellPermissions>) -> Self {
-        Self {
-            reader,
-            writer: None,
-        }
-    }
-
     pub(crate) fn reader(&self) -> Option<&ShellPermissions> {
-        self.reader.as_ref()
+        match self {
+            Self::None => None,
+            Self::Child(reader) | Self::Root { reader, .. } => Some(reader),
+        }
     }
 
     pub(crate) fn writer(&self) -> Option<&SessionRuleWriter> {
-        self.writer.as_ref()
+        match self {
+            Self::Root { writer, .. } => Some(writer),
+            Self::None | Self::Child(_) => None,
+        }
     }
-}
-
-fn read(lock: &RwLock<ShellRules>) -> RwLockReadGuard<'_, ShellRules> {
-    lock.read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn write(lock: &RwLock<ShellRules>) -> RwLockWriteGuard<'_, ShellRules> {
-    lock.write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -585,7 +518,7 @@ mod tests {
     #[test]
     fn default_rules_cover_routine_read_only_commands() {
         let defaults = default_rules();
-        assert_eq!(defaults.len(), DEFAULT_RULES.len());
+        assert_eq!(defaults.len(), READ_DEFAULTS.len() + REPO_DEFAULTS.len());
         for command in [
             &["ls"][..],
             &["ls", "-la", "src"],
@@ -671,7 +604,7 @@ mod tests {
     #[test]
     fn shell_rules_reject_oversized_sets_and_dedupe() {
         let deduped = shell_rules(&["ls *", "pwd", "ls  *", "pwd"]);
-        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped.iter().count(), 2);
         assert_eq!(
             deduped.iter().map(ToString::to_string).collect::<Vec<_>>(),
             ["ls *", "pwd"]
@@ -681,7 +614,7 @@ mod tests {
             .map(|n| rule(&format!("cmd{n}")))
             .collect();
         assert_eq!(
-            ShellRules::try_from(at_limit.clone()).map(|r| r.len()),
+            ShellRules::try_from(at_limit.clone()).map(|r| r.iter().count()),
             Ok(MAX_SESSION_PERMISSION_RULES)
         );
         let mut over = at_limit;
@@ -697,7 +630,10 @@ mod tests {
     #[test]
     fn duplicates_do_not_count_toward_the_bound() {
         let many_dupes = vec![rule("ls *"); MAX_SESSION_PERMISSION_RULES * 2];
-        assert_eq!(ShellRules::try_from(many_dupes).map(|r| r.len()), Ok(1));
+        assert_eq!(
+            ShellRules::try_from(many_dupes).map(|r| r.iter().count()),
+            Ok(1)
+        );
     }
 
     fn proposals(segments: &[&[&str]]) -> Vec<String> {
@@ -709,25 +645,17 @@ mod tests {
     }
 
     #[test]
-    fn proposes_subcommand_globs_for_subcommand_tools() {
+    fn proposes_the_exact_segment_never_a_wildcard() {
+        // A wildcard on a launcher or interpreter would approve arbitrary code.
         assert_eq!(
             proposals(&[&["cargo", "publish", "--dry-run"]]),
-            ["cargo publish *"]
+            ["cargo publish --dry-run"]
         );
-        assert_eq!(proposals(&[&["git", "push", "origin"]]), ["git push *"]);
-        assert_eq!(
-            proposals(&[&["npm", "install", "left-pad"]]),
-            ["npm install *"]
-        );
-        assert_eq!(proposals(&[&["go", "test", "./..."]]), ["go test *"]);
-        assert_eq!(proposals(&[&["docker", "run", "alpine"]]), ["docker run *"]);
-    }
-
-    #[test]
-    fn proposes_program_glob_otherwise() {
-        assert_eq!(proposals(&[&["rm", "x"]]), ["rm *"]);
-        assert_eq!(proposals(&[&["curl", "https://example.com"]]), ["curl *"]);
-        assert_eq!(proposals(&[&["make"]]), ["make *"]);
+        assert_eq!(proposals(&[&["python", "build.py"]]), ["python build.py"]);
+        assert_eq!(proposals(&[&["sh", "x.sh"]]), ["sh x.sh"]);
+        assert_eq!(proposals(&[&["rm", "-rf", "/tmp/x"]]), ["rm -rf /tmp/x"]);
+        assert_eq!(proposals(&[&["make"]]), ["make"]);
+        assert_eq!(proposals(&[&["git"]]), ["git"]);
     }
 
     #[test]
@@ -737,48 +665,25 @@ mod tests {
                 &["git", "status"],
                 &["cargo", "publish"],
                 &["rm", "a"],
-                &["cargo", "publish", "--dry-run"],
+                &["cargo", "publish"],
                 &["rm", "b"],
             ]),
-            ["cargo publish *", "rm *"]
+            ["cargo publish", "rm a", "rm b"]
         );
         assert!(proposals(&[&["git", "status"], &["ls", "-la"]]).is_empty());
         assert!(proposals(&[]).is_empty());
     }
 
     #[test]
-    fn flag_second_word_proposes_exact_segment() {
-        assert_eq!(proposals(&[&["rm", "-rf", "/tmp/x"]]), ["rm -rf /tmp/x"]);
-        assert_eq!(proposals(&[&["cargo", "--version"]]), ["cargo --version"]);
-        assert_eq!(
-            proposals(&[&["git", "-C", "repo", "push"]]),
-            ["git -C repo push"]
-        );
-    }
-
-    #[test]
-    fn literal_star_argument_offers_no_rule() {
+    fn unexpressible_segments_withhold_the_whole_offer() {
         // `rm -rf '*'` removes a file literally named `*`; an "exact" rule `rm -rf *` would be
         // the glob that matches every argument.
         assert!(proposals(&[&["rm", "-rf", "*"]]).is_empty());
         assert!(proposals(&[&["rm", "-f", "*.o"]]).is_empty());
-        assert!(proposals(&[&["cargo", "--features", "*"]]).is_empty());
-        // A star in a later word of a widened form is not part of the proposed rule.
-        assert_eq!(proposals(&[&["make", "a*b"]]), ["make *"]);
-    }
-
-    #[test]
-    fn a_lone_subcommand_tool_is_not_widened() {
-        assert_eq!(proposals(&[&["git"]]), ["git"]);
-        assert_eq!(proposals(&[&["cargo"]]), ["cargo"]);
-    }
-
-    #[test]
-    fn unexpressible_segments_withhold_the_whole_offer() {
+        assert!(proposals(&[&["make", "a*b"]]).is_empty());
         // An exact rule for `rm -f "a b"` would split into three words and never match.
         assert!(proposals(&[&["rm", "-f", "a b"]]).is_empty());
         assert!(proposals(&[&["curl", "x"], &["rm", "-f", "a b"]]).is_empty());
-        assert!(proposals(&[&["rm", "-f", "*.o"]]).is_empty());
         // A program word containing a space cannot be a rule word either.
         assert!(proposals(&[&["my prog", "x"]]).is_empty());
     }
@@ -795,75 +700,61 @@ mod tests {
         assert!(permits(&proposed, &segments));
     }
 
-    fn segs(commands: &[&[&str]]) -> Vec<Segment> {
-        commands.iter().map(|words| seg(words)).collect()
-    }
-
     fn texts(rules: &[PermissionRule]) -> Vec<String> {
         rules.iter().map(ToString::to_string).collect()
     }
 
-    fn generation(permissions: &ShellPermissions) -> u64 {
-        *permissions.subscribe().borrow()
+    fn permitted(permissions: &ShellPermissions, command: &str) -> bool {
+        permissions.evaluate(command) == Verdict::Permitted
+    }
+
+    fn offer(permissions: &ShellPermissions, command: &str) -> Vec<String> {
+        match permissions.evaluate(command) {
+            Verdict::Prompt { offer } => texts(&offer),
+            Verdict::Permitted => panic!("{command:?} was permitted"),
+        }
+    }
+
+    fn for_tests(config: ShellRules, session: ShellRules) -> (ShellPermissions, SessionRuleWriter) {
+        ShellPermissions::new(
+            config,
+            session,
+            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+        )
     }
 
     #[test]
     fn prompt_always_permits_nothing() {
         let permissions = ShellPermissions::prompt_always();
-        assert!(!permissions.permits(&segs(&[&["ls"]])));
-        assert!(!permissions.permits(&segs(&[&["git", "status"]])));
+        assert!(!permitted(&permissions, "ls"));
+        assert!(!permitted(&permissions, "git status"));
+        assert_eq!(offer(&permissions, "ls"), ["ls"]);
+    }
+
+    #[test]
+    fn evaluate_permits_the_union_of_default_config_and_session() {
+        let (permissions, _writer) =
+            for_tests(shell_rules(&["cargo test *"]), shell_rules(&["npm run *"]));
+        assert!(permitted(&permissions, "git status"));
+        assert!(permitted(&permissions, "cargo test --lib"));
+        assert!(permitted(&permissions, "npm run build"));
+        assert!(permitted(
+            &permissions,
+            "git status && cargo test && npm run x"
+        ));
+        assert!(!permitted(&permissions, "cargo publish"));
+        assert!(!permitted(&permissions, "git status && cargo publish"));
+        assert!(!permitted(&permissions, "npm publish"));
+    }
+
+    #[test]
+    fn offer_skips_segments_any_source_already_permits() {
+        let (permissions, _writer) =
+            for_tests(shell_rules(&["cargo test *"]), ShellRules::default());
         assert_eq!(
-            texts(&permissions.propose_rules(&segs(&[&["ls"]]))),
-            ["ls *"]
+            offer(&permissions, "git status && cargo test && rm x"),
+            ["rm x"]
         );
-    }
-
-    #[test]
-    fn new_permits_the_union_of_default_config_and_session() {
-        let (permissions, _writer) = ShellPermissions::new(
-            shell_rules(&["cargo test *"]),
-            shell_rules(&["npm run *"]),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-        );
-        assert!(permissions.permits(&segs(&[&["git", "status"]])));
-        assert!(permissions.permits(&segs(&[&["cargo", "test", "--lib"]])));
-        assert!(permissions.permits(&segs(&[&["npm", "run", "build"]])));
-        assert!(permissions.permits(&segs(&[
-            &["git", "status"],
-            &["cargo", "test"],
-            &["npm", "run", "x"]
-        ])));
-        assert!(!permissions.permits(&segs(&[&["cargo", "publish"]])));
-        assert!(!permissions.permits(&segs(&[&["git", "status"], &["cargo", "publish"]])));
-        assert!(!permissions.permits(&[]));
-    }
-
-    #[test]
-    fn propose_rules_skips_segments_any_source_already_permits() {
-        let (permissions, _writer) = ShellPermissions::new(
-            shell_rules(&["cargo test *"]),
-            ShellRules::default(),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-        );
-        let proposed = permissions.propose_rules(&segs(&[
-            &["git", "status"],
-            &["cargo", "test"],
-            &["rm", "x"],
-        ]));
-        assert_eq!(texts(&proposed), ["rm *"]);
-    }
-
-    #[test]
-    fn every_source_contributes_rules() {
-        let (permissions, _writer) = ShellPermissions::new(
-            shell_rules(&["cargo test *"]),
-            shell_rules(&["npm run *"]),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-        );
-        assert!(permissions.permits(&segs(&[&["git", "status"]])));
-        assert!(permissions.permits(&segs(&[&["cargo", "test"]])));
-        assert!(permissions.permits(&segs(&[&["npm", "run", "x"]])));
-        assert!(!permissions.permits(&segs(&[&["npm", "publish"]])));
     }
 
     // --- the workspace-boundary guard and the single `evaluate` entry point (ADR-0005) ---------
@@ -949,7 +840,7 @@ mod tests {
         let permissions = permissions_in(workspace.path(), &[], &[]);
         // Inside the workspace an unmatched command offers a rule; outside it never does,
         // because a rule could not take effect.
-        assert_eq!(permissions.evaluate("rm build/x"), prompt(&["rm *"]));
+        assert_eq!(permissions.evaluate("rm build/x"), prompt(&["rm build/x"]));
         assert_eq!(permissions.evaluate("rm /tmp/x"), prompt(&[]));
         assert_eq!(
             permissions.evaluate("rm build/x && cat /etc/passwd"),
@@ -966,177 +857,134 @@ mod tests {
         // An absolute program path is not a path argument; rules just do not match it.
         assert_eq!(
             permissions.evaluate("/usr/bin/git status"),
-            prompt(&["/usr/bin/git *"])
+            prompt(&["/usr/bin/git status"])
         );
     }
 
     #[test]
     fn prompt_always_offers_rules_but_permits_nothing() {
         let permissions = ShellPermissions::prompt_always();
-        assert_eq!(permissions.evaluate("ls"), prompt(&["ls *"]));
-        assert_eq!(
-            permissions.evaluate("git status"),
-            prompt(&["git status *"])
-        );
+        assert_eq!(permissions.evaluate("ls"), prompt(&["ls"]));
+        assert_eq!(permissions.evaluate("git status"), prompt(&["git status"]));
     }
 
     #[test]
-    fn writer_changes_are_visible_to_clones_and_bump_generation() {
-        let (permissions, writer) = ShellPermissions::new(
-            ShellRules::default(),
-            ShellRules::default(),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-        );
+    fn replace_is_visible_to_clones_and_wakes_subscribers() {
+        let (permissions, writer) = for_tests(ShellRules::default(), ShellRules::default());
         let clone = permissions.clone();
-        let command = segs(&[&["make", "build"]]);
-        assert!(!clone.permits(&command));
-        assert_eq!(generation(&clone), 0);
+        let mut changes = clone.subscribe();
+        assert!(!permitted(&clone, "make build"));
+        assert!(!changes.has_changed().unwrap());
 
-        writer.append(&[rule("make *")]).expect("within bounds");
-        assert!(clone.permits(&command));
-        assert!(permissions.permits(&command));
-        assert_eq!(generation(&clone), 1);
+        writer.replace(shell_rules(&["make *"]));
+        assert!(permitted(&clone, "make build"));
+        assert!(permitted(&permissions, "make build"));
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
 
-        assert!(writer.remove(&rule("make *")));
-        assert!(!clone.permits(&command));
-        assert_eq!(generation(&clone), 2);
+        writer.replace(ShellRules::default());
+        assert!(!permitted(&clone, "make build"));
+        assert!(changes.has_changed().unwrap());
     }
 
     #[test]
-    fn append_dedupes_and_remove_is_exact() {
-        let (permissions, writer) = ShellPermissions::new(
-            ShellRules::default(),
-            ShellRules::default(),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-        );
-        writer
-            .append(&[rule("make *"), rule("make  *"), rule("just *")])
+    fn an_identical_replace_wakes_nobody() {
+        let (permissions, writer) = for_tests(ShellRules::default(), shell_rules(&["make *"]));
+        let changes = permissions.subscribe();
+        writer.replace(shell_rules(&["make *"]));
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    #[test]
+    fn replace_touches_only_session_rules() {
+        let (permissions, writer) =
+            for_tests(shell_rules(&["cargo test *"]), shell_rules(&["make *"]));
+        writer.replace(ShellRules::default());
+        assert!(permitted(&permissions, "cargo test"));
+        assert!(permitted(&permissions, "git status"));
+        assert!(!permitted(&permissions, "make all"));
+    }
+
+    #[test]
+    fn with_added_dedupes_and_is_bounded() {
+        let added = ShellRules::default()
+            .with_added(&[rule("make *"), rule("make  *"), rule("just *")])
             .expect("within bounds");
-        assert!(permissions.permits(&segs(&[&["make"], &["just", "x"]])));
-        let before = generation(&permissions);
-        writer.append(&[rule("make *")]).expect("within bounds");
-        assert_eq!(
-            generation(&permissions),
-            before,
-            "adding a present rule changes nothing"
-        );
+        assert_eq!(texts(&Vec::from(added.clone())), ["make *", "just *"]);
+        assert_eq!(added.with_added(&[rule("make *")]).as_ref(), Ok(&added));
 
-        // `make` is not `make *`.
-        assert!(!writer.remove(&rule("make")));
-        assert_eq!(generation(&permissions), before);
-        assert!(writer.remove(&rule("make *")));
-        assert!(!permissions.permits(&segs(&[&["make", "all"]])));
-        assert!(permissions.permits(&segs(&[&["just", "x"]])));
-    }
-
-    #[test]
-    fn append_over_the_bound_is_refused_and_changes_nothing() {
-        let full: Vec<_> = (0..MAX_SESSION_PERMISSION_RULES)
-            .map(|n| rule(&format!("cmd{n}")))
-            .collect();
-        let (permissions, writer) = ShellPermissions::new(
-            ShellRules::default(),
-            ShellRules::try_from(full).expect("at the limit"),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-        );
+        let full = ShellRules::try_from(
+            (0..MAX_SESSION_PERMISSION_RULES)
+                .map(|n| rule(&format!("cmd{n}")))
+                .collect::<Vec<_>>(),
+        )
+        .expect("at the limit");
         assert_eq!(
-            writer.append(&[rule("one-too-many")]),
+            full.with_added(&[rule("one-too-many")]),
             Err(ShellRulesError::TooMany {
                 count: MAX_SESSION_PERMISSION_RULES + 1
             })
         );
-        assert!(permissions.permits(&segs(&[&["cmd0"]])));
-        assert!(!permissions.permits(&segs(&[&["one-too-many"]])));
-        assert_eq!(generation(&permissions), 0);
         // A rule that is already present still fits.
-        writer
-            .append(&[rule("cmd0")])
-            .expect("duplicate adds nothing");
+        assert_eq!(full.with_added(&[rule("cmd0")]).as_ref(), Ok(&full));
     }
 
     #[test]
-    fn replace_swaps_the_set_and_an_identical_replace_does_not_bump() {
-        let (permissions, writer) = ShellPermissions::new(
-            ShellRules::default(),
-            shell_rules(&["make *"]),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    fn without_removes_exactly_one_rule() {
+        let rules = shell_rules(&["make *", "just *"]);
+        // `make` is not `make *`.
+        assert_eq!(rules.without(&rule("make")), None);
+        assert_eq!(
+            rules.without(&rule("make *")),
+            Some(shell_rules(&["just *"]))
         );
-        writer.replace(shell_rules(&["make *"]));
-        assert_eq!(generation(&permissions), 0);
-        writer.replace(shell_rules(&["just *"]));
-        assert!(permissions.permits(&segs(&[&["just", "x"]])));
-        assert!(!permissions.permits(&segs(&[&["make", "x"]])));
-        assert_eq!(generation(&permissions), 1);
-        writer.replace(ShellRules::default());
-        assert!(!permissions.permits(&segs(&[&["just", "x"]])));
-        assert_eq!(generation(&permissions), 2);
-    }
-
-    #[test]
-    fn default_and_config_rules_cannot_be_removed_through_the_writer() {
-        let (permissions, writer) = ShellPermissions::new(
-            shell_rules(&["cargo test *"]),
-            ShellRules::default(),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-        );
-        assert!(!writer.remove(&rule("cargo test *")));
-        assert!(!writer.remove(&rule("git status *")));
-        assert!(permissions.permits(&segs(&[&["cargo", "test"]])));
-        assert!(permissions.permits(&segs(&[&["git", "status"]])));
-        assert_eq!(generation(&permissions), 0);
-    }
-
-    #[test]
-    fn poisoned_lock_recovers_inner_value() {
-        let (permissions, writer) = ShellPermissions::new(
-            ShellRules::default(),
-            shell_rules(&["make *"]),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-        );
-        let lock = Arc::clone(&permissions.session_rules);
-        let _ = std::thread::spawn(move || {
-            let _guard = lock.write().expect("not yet poisoned");
-            panic!("poison the session rules lock");
-        })
-        .join();
-        assert!(permissions.session_rules.is_poisoned());
-
-        assert!(permissions.permits(&segs(&[&["make", "all"]])));
-        assert!(permissions.permits(&segs(&[&["make", "x"]])));
-        writer.append(&[rule("just *")]).expect("within bounds");
-        assert!(permissions.permits(&segs(&[&["just", "build"]])));
-        assert!(writer.remove(&rule("make *")));
     }
 
     #[tokio::test]
     async fn subscribers_are_woken_by_a_change() {
-        let (permissions, writer) = ShellPermissions::new(
-            ShellRules::default(),
-            ShellRules::default(),
-            crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-        );
+        let (permissions, writer) = for_tests(ShellRules::default(), ShellRules::default());
         let mut changes = permissions.subscribe();
-        writer.append(&[rule("make *")]).expect("within bounds");
+        writer.replace(shell_rules(&["make *"]));
         changes.changed().await.expect("sender alive");
-        assert_eq!(*changes.borrow_and_update(), 1);
+        assert_eq!(
+            *changes.borrow_and_update(),
+            Arc::new(shell_rules(&["make *"]))
+        );
     }
 
     #[test]
-    fn shell_rules_serde_rejects_oversized_sets_and_bad_rules() {
+    fn shell_rules_serde_round_trips() {
         let json = serde_json::to_string(&shell_rules(&["ls *", "pwd"])).expect("serializes");
         assert_eq!(json, "[\"ls *\",\"pwd\"]");
         assert_eq!(
             serde_json::from_str::<ShellRules>(&json).expect("round trips"),
             shell_rules(&["ls *", "pwd"])
         );
-        assert!(serde_json::from_str::<ShellRules>("[\"ls *\",\"\"]").is_err());
+    }
+
+    #[test]
+    fn stored_rules_that_no_longer_parse_are_dropped_not_fatal() {
+        let loaded: ShellRules =
+            serde_json::from_str("[\"ls *\",\"\",\"a*b\",\"ls *\",\"pwd\"]").expect("lenient");
+        assert_eq!(loaded, shell_rules(&["ls *", "pwd"]));
+        assert!(serde_json::from_str::<ShellRules>("[1]").is_err());
+    }
+
+    #[test]
+    fn stored_rules_past_the_bound_are_dropped_not_fatal() {
         let oversized = serde_json::to_string(
             &(0..=MAX_SESSION_PERMISSION_RULES)
                 .map(|n| format!("cmd{n}"))
                 .collect::<Vec<_>>(),
         )
         .expect("serializes");
-        assert!(serde_json::from_str::<ShellRules>(&oversized).is_err());
+        let loaded: ShellRules = serde_json::from_str(&oversized).expect("lenient");
+        assert_eq!(loaded.iter().count(), MAX_SESSION_PERMISSION_RULES);
+        assert!(
+            loaded
+                .iter()
+                .all(|rule| rule.to_string() != format!("cmd{MAX_SESSION_PERMISSION_RULES}"))
+        );
     }
 
     #[test]

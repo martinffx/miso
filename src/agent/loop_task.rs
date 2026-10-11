@@ -239,7 +239,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         None,
         None,
         None,
-        crate::agent::shell_permissions::LoopRules::none(),
+        crate::agent::shell_permissions::LoopRules::None,
     )
     .await
     .map(|_| ())
@@ -276,7 +276,7 @@ pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
         None,
         None,
         question_requests,
-        crate::agent::shell_permissions::LoopRules::none(),
+        crate::agent::shell_permissions::LoopRules::None,
     )
     .await
     .map(|_| ())
@@ -319,7 +319,7 @@ pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
                 limits: child_limits.clone(),
                 admission: child_admission.clone(),
                 max_concurrent: max_children,
-                shell_rules: Some(child_shell_rules.clone()),
+                shell_rules: child_shell_rules.clone(),
             },
             providers.clone(),
         )
@@ -350,7 +350,10 @@ pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
         Some(catalog),
         Some(subagents),
         question_requests,
-        LoopRules::root(shell_permissions, rule_writer),
+        LoopRules::Root {
+            reader: shell_permissions,
+            writer: rule_writer,
+        },
     );
     let (result, ()) = tokio::join!(run, forward_root_events(root_rx, event_tx));
     result.map(|_| ())
@@ -399,7 +402,7 @@ pub(crate) async fn child_task<P: Provider>(
     settings: crate::agent::definitions::ChildSettings,
     limits: ToolLimits,
     admission: crate::tool::SharedAdmission,
-    shell_rules: Option<ShellPermissions>,
+    shell_rules: ShellPermissions,
 ) -> Result<Session, AgentError> {
     if session
         .delegation()
@@ -427,7 +430,7 @@ pub(crate) async fn child_task<P: Provider>(
         None,
         None,
         None,
-        LoopRules::child(shell_rules),
+        LoopRules::Child(shell_rules),
     )
     .await
 }
@@ -1415,7 +1418,8 @@ async fn decide_tool_calls(
 /// gone) makes `changed()` return immediately forever, which would spin a biased `select!`, so
 /// the watch disables itself after the first such error.
 struct RuleWatch {
-    receiver: Option<tokio::sync::watch::Receiver<u64>>,
+    receiver:
+        Option<tokio::sync::watch::Receiver<Arc<crate::agent::shell_permissions::ShellRules>>>,
 }
 
 impl RuleWatch {

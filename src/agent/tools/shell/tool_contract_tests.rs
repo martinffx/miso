@@ -301,7 +301,7 @@ async fn unmatched_command_attaches_proposed_rules() {
     let approval = gate.request.approval.as_ref().expect("prompts");
     assert_eq!(approval.title, "Run shell command");
     assert_eq!(approval.details["command"], "touch made");
-    assert_eq!(approval.details["propose_rules"], json!(["touch *"]));
+    assert_eq!(approval.details["propose_rules"], json!(["touch made"]));
     assert_eq!(
         approval.details["workspace_root"],
         root.path().to_str().unwrap()
@@ -339,7 +339,7 @@ async fn partially_permitted_sequence_still_prompts() {
         gate_for(tool_with(root.path(), &[], &[]), "pwd && touch made").await;
     let approval = gate.request.approval.as_ref().expect("prompts");
     // Only the unmatched segment is proposed.
-    assert_eq!(approval.details["propose_rules"], json!(["touch *"]));
+    assert_eq!(approval.details["propose_rules"], json!(["touch made"]));
     gate.decision.send(Err(ToolError::denied("no"))).unwrap();
     let _ = task.await.unwrap();
     assert!(!root.path().join("made").exists());

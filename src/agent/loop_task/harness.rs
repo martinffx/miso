@@ -54,7 +54,7 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
-            LoopRules::none(),
+            LoopRules::None,
         )
     }
 
@@ -112,7 +112,7 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
-            LoopRules::none(),
+            LoopRules::None,
         )
     }
 
@@ -162,7 +162,10 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let root = session.id();
-        let child_shell_rules = rules.reader().cloned();
+        let child_shell_rules = rules
+            .reader()
+            .cloned()
+            .unwrap_or_else(ShellPermissions::prompt_always);
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
         let factory_catalog = catalog.clone();
@@ -231,7 +234,13 @@ impl LoopHarness {
         tools: Vec<Arc<dyn Tool>>,
         limits: ToolLimits,
     ) -> Self {
-        Self::child_with_rules(assignment, provider, tools, limits, None)
+        Self::child_with_rules(
+            assignment,
+            provider,
+            tools,
+            limits,
+            ShellPermissions::prompt_always(),
+        )
     }
 
     /// A child whose loop can read the root's shell Permission Rules (never write them).
@@ -240,7 +249,7 @@ impl LoopHarness {
         provider: P,
         tools: Vec<Arc<dyn Tool>>,
         limits: ToolLimits,
-        shell_rules: Option<ShellPermissions>,
+        shell_rules: ShellPermissions,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path().into(), Project::from_cwd(dir.path()).unwrap());

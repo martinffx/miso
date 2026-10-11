@@ -75,7 +75,7 @@ pub(crate) struct CoordinatorConfig {
     pub max_concurrent: usize,
     /// Read access to the root's shell Permission Rules, handed to every child loop. Children
     /// never receive the writer.
-    pub shell_rules: Option<ShellPermissions>,
+    pub shell_rules: ShellPermissions,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, AgentError>>;
@@ -420,7 +420,7 @@ async fn launch<P, F, Fut>(
     events: mpsc::UnboundedSender<ChildEvent>,
     limits: ToolLimits,
     admission: SharedAdmission,
-    shell_rules: Option<ShellPermissions>,
+    shell_rules: ShellPermissions,
 ) -> Option<Result<Session, AgentError>>
 where
     P: Provider + Send + Sync + 'static,

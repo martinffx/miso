@@ -239,7 +239,7 @@ mod tests {
                 limits: ToolLimits::default(),
                 admission: admission.clone(),
                 max_concurrent: 1,
-                shell_rules: None,
+                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
             },
             move |_| {
                 let provider = provider.clone();

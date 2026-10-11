@@ -648,33 +648,38 @@ fn absent_permissions_section_defaults_empty() {
 }
 
 #[test]
-fn malformed_or_oversized_permissions_config_is_rejected_with_span() {
-    // Rule and bound errors are raised while deserializing, so the TOML span snippet names the
-    // offending line, as with the nonzero tool limits.
-    for bad in [
-        "shell = [\"cargo * test\"]",
-        "shell = [\"\"]",
-        "shell = [\"   \"]",
-        "shell = [\"* test\"]",
-        "shell = \"cargo test *\"",
-        "shell = [1]",
-    ] {
+fn wrongly_typed_permissions_config_is_rejected_with_span() {
+    // Type errors are raised while deserializing, so the TOML span snippet names the offending
+    // line, as with the nonzero tool limits.
+    for bad in ["shell = \"cargo test *\"", "shell = [1]"] {
         let err = toml::from_str::<Config>(&format!("[permissions]\n{bad}")).unwrap_err();
         assert!(err.to_string().contains(bad), "{bad}: {err}");
     }
+}
 
-    let too_many = (0..=crate::agent::shell_permissions::MAX_SESSION_PERMISSION_RULES)
+#[test]
+fn unusable_configured_rules_are_dropped_not_fatal() {
+    use crate::agent::shell_permissions::{
+        MAX_PERMISSION_RULE_BYTES, MAX_SESSION_PERMISSION_RULES,
+    };
+
+    let oversized = "a".repeat(MAX_PERMISSION_RULE_BYTES + 1);
+    let too_many = (0..=MAX_SESSION_PERMISSION_RULES)
         .map(|n| format!("\"cmd{n}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let err =
-        toml::from_str::<Config>(&format!("[permissions]\nshell = [{too_many}]")).unwrap_err();
-    assert!(err.to_string().contains("permission rules"), "{err}");
-
-    let oversized = "a".repeat(crate::agent::shell_permissions::MAX_PERMISSION_RULE_BYTES + 1);
-    let err =
-        toml::from_str::<Config>(&format!("[permissions]\nshell = [\"{oversized}\"]")).unwrap_err();
-    assert!(err.to_string().contains("byte limit"), "{err}");
+    let config: Config = toml::from_str(&format!(
+        "[permissions]\nshell = [\"cargo * test\", \"\", \"* test\", \"{oversized}\", \"make *\", {too_many}]"
+    ))
+    .expect("lenient");
+    let kept: Vec<String> = config
+        .permissions
+        .shell
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(kept.len(), MAX_SESSION_PERMISSION_RULES);
+    assert_eq!(kept[0], "make *");
 }
 
 #[test]

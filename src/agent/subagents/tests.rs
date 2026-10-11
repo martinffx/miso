@@ -58,7 +58,7 @@ fn fixture(
         limits: ToolLimits::default(),
         admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
         max_concurrent: limit,
-        shell_rules: None,
+        shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     };
     let (owner, events) =
         SubagentCoordinator::start_with(config, |_| async { Ok(Arc::new(Pending)) });
@@ -215,7 +215,7 @@ fn config(dir: &tempfile::TempDir) -> CoordinatorConfig {
         limits: ToolLimits::default(),
         admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
         max_concurrent: 1,
-        shell_rules: None,
+        shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     }
 }
 #[tokio::test]

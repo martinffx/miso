@@ -1945,7 +1945,10 @@ fn add_shell_rules_over_the_bound_is_refused_and_changes_nothing() {
         result,
         Err(SessionValidationError::InvalidShellRules(_))
     ));
-    assert_eq!(session.shell_rules().len(), MAX_SESSION_PERMISSION_RULES);
+    assert_eq!(
+        session.shell_rules().iter().count(),
+        MAX_SESSION_PERMISSION_RULES
+    );
     // A rule that is already present still fits.
     session.add_shell_rules(&[shell_rule("cmd0")]).unwrap();
 }
@@ -1979,7 +1982,7 @@ fn delegated_session_transitions_refuse_shell_rules() {
 }
 
 #[test]
-fn oversized_shell_rules_json_is_rejected() {
+fn stored_shell_rules_that_do_not_load_are_dropped_not_fatal() {
     use crate::agent::shell_permissions::MAX_SESSION_PERMISSION_RULES;
 
     let mut value = serde_json::to_value(Session::default()).unwrap();
@@ -1987,10 +1990,14 @@ fn oversized_shell_rules_json_is_rejected() {
         .map(|n| format!("cmd{n}"))
         .collect();
     value["permissions"] = serde_json::json!({ "shell": too_many });
-    assert!(Session::from_value_for_test(value).is_err());
+    let session = Session::from_value_for_test(value).expect("loads");
+    assert_eq!(
+        session.shell_rules().iter().count(),
+        MAX_SESSION_PERMISSION_RULES
+    );
 
-    // A malformed rule is refused at load too, not silently dropped.
     let mut value = serde_json::to_value(Session::default()).unwrap();
-    value["permissions"] = serde_json::json!({ "shell": ["cargo * test"] });
-    assert!(Session::from_value_for_test(value).is_err());
+    value["permissions"] = serde_json::json!({ "shell": ["cargo * test", "make *"] });
+    let session = Session::from_value_for_test(value).expect("loads");
+    assert_eq!(session.shell_rules().iter().count(), 1);
 }

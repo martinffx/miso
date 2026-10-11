@@ -9,7 +9,6 @@ use crate::agent::session_runtime::StartupSessionMode;
 use crate::agent::shell_permissions::{
     LoopRules, MAX_SESSION_PERMISSION_RULES, PermissionRule, ShellPermissions, ShellRules,
 };
-use crate::agent::shell_segments::Segment;
 use crate::project::Project;
 use crate::session_store::SessionStore;
 use crate::tool::{
@@ -27,9 +26,7 @@ fn rules(texts: &[&str]) -> ShellRules {
 }
 
 fn permits(permissions: &ShellPermissions, command: &[&str]) -> bool {
-    permissions.permits(&[Segment {
-        words: command.iter().map(|word| (*word).to_owned()).collect(),
-    }])
+    permissions.evaluate(&command.join(" ")) == Verdict::Permitted
 }
 
 fn inert() -> (
@@ -52,7 +49,10 @@ fn root_with_rules(config: ShellRules, session: ShellRules) -> (LoopHarness, She
         provider,
         Arc::new(inert().0),
         Vec::new(),
-        LoopRules::root(permissions.clone(), writer),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
     );
     (harness, permissions)
 }
@@ -71,7 +71,7 @@ fn seeded_store(stored: &[&str]) -> (tempfile::TempDir, SessionStore, uuid::Uuid
 }
 
 fn snapshot_with_rules(count: usize) -> impl FnMut(&AgentEvent) -> bool {
-    move |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.shell_rules().len() == count)
+    move |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.shell_rules().iter().count() == count)
 }
 
 // --- T13: the unscoped rule commands -------------------------------------------------------
@@ -106,7 +106,7 @@ async fn children_reject_session_rule_commands() {
         provider,
         Vec::new(),
         ToolLimits::default(),
-        Some(permissions.clone()),
+        permissions.clone(),
     );
 
     child.send(Command::AddSessionShellRules(vec![rule("just *")]));
@@ -147,7 +147,10 @@ async fn resumed_session_rules_are_live_before_first_call() {
         provider,
         Arc::new(inert().0),
         Vec::new(),
-        LoopRules::root(permissions.clone(), writer),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
     );
 
     // Any command that produces a snapshot proves the loop is running past activation.
@@ -174,7 +177,10 @@ async fn new_session_clears_live_session_rules() {
         provider,
         Arc::new(inert().0),
         Vec::new(),
-        LoopRules::root(permissions.clone(), writer),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
     );
     harness.send(Command::SetModel("probe".into()));
     harness.events_until(snapshot_with_rules(1)).await;
@@ -209,7 +215,7 @@ async fn child_loop_never_overwrites_live_rules() {
         provider,
         Vec::new(),
         ToolLimits::default(),
-        Some(permissions.clone()),
+        permissions.clone(),
     );
     // The child's own session has no rules; starting it must not clear the root's live rules.
     child.send(Command::SetModel("probe".into()));
@@ -289,7 +295,7 @@ async fn over_bound_add_reports_error_and_keeps_loop_running() {
     harness.send(Command::AddSessionShellRules(vec![rule("make *")]));
     harness.events_until(snapshot_with_rules(1)).await;
     assert!(permits(&permissions, &["make", "all"]));
-    assert_eq!(harness.record(harness.id).shell_rules().len(), 1);
+    assert_eq!(harness.record(harness.id).shell_rules().iter().count(), 1);
 }
 
 #[tokio::test]
@@ -348,7 +354,10 @@ async fn add_and_remove_session_rule_while_streaming() {
         provider,
         Arc::new(inert().0),
         Vec::new(),
-        LoopRules::root(permissions.clone(), writer),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
     );
     harness.send(Command::Enqueue {
         submission_id: uuid::Uuid::new_v4(),
@@ -363,7 +372,7 @@ async fn add_and_remove_session_rule_while_streaming() {
     harness.send(Command::AddSessionShellRules(vec![rule("make *")]));
     harness.events_until(snapshot_with_rules(1)).await;
     assert!(permits(&permissions, &["make", "all"]));
-    assert_eq!(harness.record(harness.id).shell_rules().len(), 1);
+    assert_eq!(harness.record(harness.id).shell_rules().iter().count(), 1);
 
     harness.send(Command::RemoveSessionShellRule(rule("make *")));
     harness.events_until(snapshot_with_rules(0)).await;
@@ -387,7 +396,10 @@ async fn root_with_running_child() -> (LoopHarness, ShellPermissions, uuid::Uuid
         RootProvider(std::sync::atomic::AtomicUsize::new(0), false),
         Arc::new(ChildProvider(launched)),
         Vec::new(),
-        LoopRules::root(permissions.clone(), writer),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
     );
     harness.send(Command::Enqueue {
         submission_id: uuid::Uuid::new_v4(),
@@ -410,7 +422,7 @@ async fn child_add_rules_persist_to_root_record_not_child() {
 
     assert!(permits(&permissions, &["make", "all"]));
     let root_record = harness.record(harness.id);
-    assert_eq!(root_record.shell_rules().len(), 1);
+    assert_eq!(root_record.shell_rules().iter().count(), 1);
     let child_record = harness
         .store
         .read_child(harness.root, child)
@@ -555,7 +567,10 @@ async fn waiting_on(calls: &[(&str, &str)], stream_done: bool) -> Waiting {
         provider,
         Arc::new(inert().0),
         vec![shell as Arc<dyn Tool>, other as Arc<dyn Tool>],
-        LoopRules::root(permissions.clone(), writer),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
     );
     harness.send(Command::Enqueue {
         submission_id: uuid::Uuid::new_v4(),
@@ -638,9 +653,7 @@ async fn rule_change_auto_approves_own_awaiting_siblings() {
             ("rm -rf x".to_owned(), ApprovalDecision::Awaiting),
         ]
     );
-    assert!(waiting.permissions.permits(&[Segment {
-        words: vec!["make".into(), "build".into()]
-    }]));
+    assert!(permits(&waiting.permissions, &["make", "build"]));
 }
 
 #[tokio::test]
@@ -738,9 +751,7 @@ async fn change_during_stream_applies_after_stream() {
         .harness
         .send(Command::AddSessionShellRules(vec![rule("make *")]));
     waiting.harness.events_until(snapshot_with_rules(1)).await;
-    assert!(waiting.permissions.permits(&[Segment {
-        words: vec!["make".into(), "build".into()]
-    }]));
+    assert!(permits(&waiting.permissions, &["make", "build"]));
 
     done(&waiting.stream);
     let event = waiting
@@ -792,7 +803,7 @@ async fn dropped_writer_does_not_busy_loop() {
         provider,
         Vec::new(),
         ToolLimits::default(),
-        Some(permissions),
+        permissions,
     );
     child.send(Command::SetModel("probe".into()));
     child
@@ -849,7 +860,10 @@ async fn real_shell_batch(commands: &[&str]) -> (LoopHarness, tempfile::TempDir,
         provider,
         Arc::new(inert().0),
         vec![Arc::new(shell) as Arc<dyn Tool>],
-        LoopRules::root(permissions, writer),
+        LoopRules::Root {
+            reader: permissions,
+            writer,
+        },
     );
     harness.send(Command::Enqueue {
         submission_id: uuid::Uuid::new_v4(),
@@ -903,7 +917,7 @@ async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
     assert_eq!(batch.calls[0].request.details["command"], "cargo publish");
     assert_eq!(
         batch.calls[0].request.details["propose_rules"],
-        serde_json::json!(["cargo publish *"])
+        serde_json::json!(["cargo publish"])
     );
 
     // The permitted call ran, and finished, while the prompted one is still undecided.
@@ -1031,7 +1045,7 @@ async fn child_with_real_shell(
         provider,
         vec![real_shell(workspace, permissions)],
         ToolLimits::default(),
-        Some(permissions.clone()),
+        permissions.clone(),
     );
     let stream = tokio::time::timeout(std::time::Duration::from_secs(3), streams.recv())
         .await
@@ -1055,7 +1069,11 @@ async fn child_inherits_root_rules_live() {
     let (mut child, stream) = child_with_real_shell(workspace.path(), &permissions).await;
 
     // The rule is added after the child is already running, by the root.
-    writer.append(&[rule("touch *")]).unwrap();
+    writer.replace(
+        ShellRules::default()
+            .with_added(&[rule("touch *")])
+            .unwrap(),
+    );
     call_events(&stream, &[("shell", "touch made_by_child")]);
     done(&stream);
 
@@ -1123,7 +1141,10 @@ async fn rule_change_auto_approves_across_sessions() {
         root_provider,
         Arc::new(inert().0),
         vec![root_tool as Arc<dyn Tool>],
-        LoopRules::root(permissions.clone(), writer),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
     );
     root.send(Command::Enqueue {
         submission_id: uuid::Uuid::new_v4(),
@@ -1140,7 +1161,7 @@ async fn rule_change_auto_approves_across_sessions() {
         child_provider,
         vec![child_tool as Arc<dyn Tool>],
         ToolLimits::default(),
-        Some(permissions.clone()),
+        permissions.clone(),
     );
     let child_stream = child_streams.recv().await.expect("child stream");
     call_events(&child_stream, &[("shell", "cargo test")]);
@@ -1195,7 +1216,10 @@ async fn session_rule_removal_reaches_running_child() {
         root_provider,
         Arc::new(inert().0),
         Vec::new(),
-        LoopRules::root(permissions.clone(), writer),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
     );
     root.send(Command::AddSessionShellRules(vec![rule("touch *")]));
     root.events_until(snapshot_with_rules(1)).await;
@@ -1239,7 +1263,10 @@ async fn new_session_isolates_rules() {
         provider,
         Arc::new(inert().0),
         vec![real_shell(workspace.path(), &permissions)],
-        LoopRules::root(permissions.clone(), writer),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
     );
     root.send(Command::AddSessionShellRules(vec![rule("touch *")]));
     root.events_until(snapshot_with_rules(1)).await;
