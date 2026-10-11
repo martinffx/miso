@@ -83,7 +83,7 @@ fn default_config_has_all_sensible_defaults() {
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
     assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
-    assert_eq!(config.model, "openai/gpt-5.5");
+    assert_eq!(config.model, "openai/gpt-6.1-sol");
     assert_eq!(config.mode, "code");
     assert_eq!(config.reasoning_effort, None);
     assert_eq!(config.file_reference_git_timeout_ms, 2_000);
@@ -116,18 +116,15 @@ fn agent_limits_default_and_validate() {
 
 #[test]
 fn provider_profiles_resolve_expected_model_catalogs() {
-    assert_eq!(
-        models_for_provider(OPENAI_OAUTH_PROVIDER),
-        &["openai/gpt-5.5"]
-    );
-    assert_eq!(
-        models_for_provider(OPENAI_API_KEY_PROVIDER),
-        &["openai/gpt-5.5"]
-    );
-    assert_eq!(
-        models_for_provider(OPENROUTER_PROVIDER),
-        &["moonshotai/kimi-k2.6"]
-    );
+    let openai = models_for_provider(OPENAI_OAUTH_PROVIDER);
+    assert_eq!(openai, models_for_provider(OPENAI_API_KEY_PROVIDER));
+    assert_eq!(openai[0], "openai/gpt-6-astra");
+    assert!(openai.contains(&"openai/gpt-6.1-sol"));
+    assert!(openai.iter().all(|model| model.starts_with("openai/")));
+
+    let openrouter = models_for_provider(OPENROUTER_PROVIDER);
+    assert_eq!(openrouter[0], "moonshotai/kimi-k3");
+    assert!(openrouter.contains(&"deepseek/deepseek-v4-pro-0813"));
     assert!(models_for_provider("unknown").is_empty());
 }
 
@@ -174,7 +171,7 @@ fn load_from_missing_file_returns_defaults() {
     let config = Config::load_from(&path).unwrap();
 
     assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
-    assert_eq!(config.model, "openai/gpt-5.5");
+    assert_eq!(config.model, "openai/gpt-6.1-sol");
     assert_eq!(config.mode, "code");
     assert!(path.exists());
 }
@@ -336,14 +333,14 @@ fn load_from_missing_file_creates_default_config() {
     assert!(path.exists());
     let contents = std::fs::read_to_string(&path).unwrap();
     assert!(contents.contains("provider = \"openai_oauth\""));
-    assert!(contents.contains("model = \"openai/gpt-5.5\""));
+    assert!(contents.contains("model = \"openai/gpt-6.1-sol\""));
     assert!(contents.contains("mode = \"code\""));
     assert!(contents.contains("file_reference_git_timeout_ms = 2000"));
     assert!(contents.contains("[tools.limits]"));
     assert!(contents.contains("arguments_bytes = 1048576"));
     assert!(!contents.contains("[providers."));
     assert_eq!(config.provider, ProviderKind::OpenAiOAuth);
-    assert_eq!(config.model, "openai/gpt-5.5");
+    assert_eq!(config.model, "openai/gpt-6.1-sol");
     assert_eq!(config.mode, "code");
 }
 
@@ -570,7 +567,7 @@ fn legacy_openai_provider_is_replaced_with_default_config() {
 
     assert_eq!(config, Config::default());
     assert!(contents.contains("provider = \"openai_oauth\""));
-    assert!(contents.contains("model = \"openai/gpt-5.5\""));
+    assert!(contents.contains("model = \"openai/gpt-6.1-sol\""));
     assert!(contents.contains("log_level = \"info\""));
 }
 

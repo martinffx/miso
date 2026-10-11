@@ -216,7 +216,7 @@ fn default_log_level() -> String {
 }
 
 fn default_model() -> String {
-    "openai/gpt-5.5".to_string()
+    "openai/gpt-6.1-sol".to_string()
 }
 
 fn default_mode() -> String {
@@ -229,8 +229,27 @@ fn default_file_reference_git_timeout_ms() -> u64 {
 
 pub fn models_for_provider(provider: &str) -> &'static [&'static str] {
     match provider {
-        OPENAI_OAUTH_PROVIDER | OPENAI_API_KEY_PROVIDER => &["openai/gpt-5.5"],
-        OPENROUTER_PROVIDER => &["moonshotai/kimi-k2.6"],
+        OPENAI_OAUTH_PROVIDER | OPENAI_API_KEY_PROVIDER => &[
+            "openai/gpt-6-astra",
+            "openai/gpt-6.1-sol",
+            "openai/gpt-6-luna",
+            "openai/gpt-5.6-sol",
+            "openai/gpt-5.6-terra",
+            "openai/gpt-5.6-luna",
+        ],
+        OPENROUTER_PROVIDER => &[
+            "moonshotai/kimi-k3",
+            "z-ai/glm-5.3",
+            "z-ai/glm-5.3-flash",
+            "xiaomi/mimo-v2.6-pro",
+            "xiaomi/mimo-v2.6-flash",
+            "qwen/qwen3.8-max-prime",
+            "qwen/qwen3.8-2.4t-a95b",
+            "qwen/qwen3.8-flash",
+            "deepseek/deepseek-v4-pro-0813",
+            "deepseek/deepseek-v4.1-flash",
+            "minimax/minimax-m3",
+        ],
         _ => &[],
     }
 }
@@ -515,7 +534,7 @@ fn write_default_config(path: &Path) -> Result<(), ConfigError> {
 fn default_config_toml() -> &'static str {
     concat!(
         "provider = \"openai_oauth\"\n",
-        "model = \"openai/gpt-5.5\"\n",
+        "model = \"openai/gpt-6.1-sol\"\n",
         "mode = \"code\"\n",
         "theme = \"\"\n",
         "log_level = \"info\"\n",
