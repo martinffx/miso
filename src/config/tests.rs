@@ -691,23 +691,22 @@ fn default_config_scaffold_omits_permissions() {
 }
 
 #[test]
-fn read_roots_parse_into_existing_directories_and_reject_bad_entries() {
+fn read_roots_keep_their_text_and_resolve_to_existing_directories_only() {
+    use crate::agent::workspace_scope::ReadRoot;
+
     let dir = tempfile::tempdir().unwrap();
+    let text = dir.path().display().to_string();
     let config: Config = toml::from_str(&format!(
-        "[permissions]\nread_roots = [{:?}]",
-        dir.path().display().to_string()
+        "[permissions]\nread_roots = [{text:?}, \"relative/dir\", \"/no/such/dir/anywhere\"]"
     ))
     .unwrap();
-    assert_eq!(config.permissions.read_roots.len(), 1);
-    assert_eq!(
-        config.permissions.read_roots[0].path(),
-        std::fs::canonicalize(dir.path()).unwrap()
-    );
+    assert_eq!(config.permissions.read_roots.len(), 3);
 
-    for bad in ["\"relative/dir\"", "\"/no/such/dir/anywhere\"", "5"] {
-        let err =
-            toml::from_str::<Config>(&format!("[permissions]\nread_roots = [{bad}]")).unwrap_err();
-        assert!(err.span().is_some(), "{bad}: {err}");
-    }
+    // A stale or relative entry is skipped, not fatal.
+    let roots = ReadRoot::resolve_all(&config.permissions.read_roots);
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].path(), std::fs::canonicalize(dir.path()).unwrap());
+
+    assert!(toml::from_str::<Config>("[permissions]\nread_roots = [5]").is_err());
     assert!(Config::default().permissions.read_roots.is_empty());
 }

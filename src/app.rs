@@ -45,12 +45,7 @@ impl MisoApp {
             auth_path,
             config_path,
         } = inputs;
-        let read_roots: Vec<PathBuf> = config
-            .permissions
-            .read_roots
-            .iter()
-            .map(|root| root.path().to_path_buf())
-            .collect();
+        let read_roots = ReadRoot::resolve_all(&config.permissions.read_roots);
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
         } else {
@@ -79,7 +74,10 @@ impl MisoApp {
                         defaults: crate::agent::shell_permissions::default_rules(),
                         config: config.permissions.shell.iter().cloned().collect(),
                         config_path,
-                        read_roots: read_roots.clone(),
+                        read_roots: read_roots
+                            .iter()
+                            .map(|root| root.path().to_path_buf())
+                            .collect(),
                     },
                 },
             },
@@ -95,7 +93,7 @@ impl MisoApp {
                 shell,
                 config.tools.limits.clone(),
                 config.permissions.shell.clone(),
-                config.permissions.read_roots.clone(),
+                read_roots.clone(),
                 catalog,
                 config.provider.to_string(),
                 auth_path,

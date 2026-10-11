@@ -7,8 +7,6 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use serde::Deserialize;
-
 use super::shell_segments::Segment;
 
 /// Why a `read_roots` entry was refused.
@@ -22,13 +20,27 @@ pub enum ReadRootError {
 
 /// An extra directory the agent may read but not change (`[permissions] read_roots`). Built only
 /// through `TryFrom<String>`: absolute after `~` expansion, an existing directory, canonical.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRoot(PathBuf);
 
 impl ReadRoot {
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// The usable roots among the configured `entries`. One that is relative or no longer an
+    /// existing directory is logged and skipped: a stale optional setting must not stop miso.
+    pub fn resolve_all(entries: &[String]) -> Vec<Self> {
+        entries
+            .iter()
+            .filter_map(|entry| match Self::try_from(entry.clone()) {
+                Ok(root) => Some(root),
+                Err(error) => {
+                    tracing::warn!(%error, "ignoring a [permissions] read_roots entry");
+                    None
+                }
+            })
+            .collect()
     }
 }
 
@@ -58,9 +70,11 @@ pub(crate) struct WorkspaceScope {
 }
 
 impl WorkspaceScope {
+    /// Scope for `root`, canonicalized once so an absolute path written with the real location
+    /// (`/private/tmp` for `/tmp`) is still inside. Falls back to `root` as given.
     pub(crate) fn new(root: PathBuf) -> Self {
         Self {
-            root,
+            root: std::fs::canonicalize(&root).unwrap_or(root),
             read_roots: Vec::new(),
         }
     }
@@ -210,5 +224,17 @@ mod tests {
         let sibling = format!("{}-x/f", scope.read_roots[0].display());
         assert!(scope.leaves_workspace(&[seg(&["cat", &sibling])], true));
         assert!(scope.leaves_workspace(&[seg(&["cat", "/etc/passwd"])], true));
+    }
+
+    #[test]
+    fn the_root_is_canonical_so_its_real_path_is_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let scope = WorkspaceScope::new(link);
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        let file = format!("{}/src/lib.rs", real.display());
+        assert!(!scope.leaves_workspace(&[seg(&["cat", &file])], false));
+        assert!(scope.leaves_workspace(&[seg(&["cat", "/etc/passwd"])], false));
     }
 }

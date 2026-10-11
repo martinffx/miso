@@ -1,6 +1,5 @@
 use crate::agent::shell_permissions::ShellRules;
 use crate::agent::types::Effort;
-use crate::agent::workspace_scope::ReadRoot;
 use crate::prompt::{CODE_MODE_ID, PromptMode, PromptModeRegistry, label_from_prompt_body};
 use serde::Deserialize;
 use std::fs;
@@ -156,15 +155,16 @@ pub struct ToolsConfig {
     pub limits: ToolLimits,
 }
 
-/// User-configured Permission Rules. Rules are parsed into valid types while the file loads, so a
-/// malformed or oversized rule is a `ConfigError::ParseError` pointing at its line.
+/// User-configured Permission Rules. A rule that does not parse, or one past the bound, is
+/// dropped with a warning when the file loads. Read roots stay text here; they are resolved
+/// against the disk where the app is wired.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PermissionsConfig {
     /// Shell globs that may skip the approval prompt, e.g. `"cargo test *"`.
     pub shell: ShellRules,
     /// Extra directories the agent may read but not change, e.g. `"~/code/other-repo"`.
-    pub read_roots: Vec<ReadRoot>,
+    pub read_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
