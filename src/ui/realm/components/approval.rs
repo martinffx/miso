@@ -1,6 +1,6 @@
 use crate::agent::protocol::{AgentEvent, ApprovalBatch, ApprovalDecision};
 use crate::agent::shell_permissions::PermissionRule;
-use crate::ui::realm::text::sanitize_terminal_text;
+use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use ratatui::text::{Line, Text};
@@ -281,24 +281,14 @@ impl Component for ApprovalSurface {
             return;
         };
         // The footer stays on screen so the available actions are always visible.
-        let width = usize::from(inner.width).max(1);
-        let footer_height =
-            u16::try_from(layout.footer.to_string().chars().count().div_ceil(width))
-                .unwrap_or(u16::MAX)
-                .clamp(1, (inner.height / 2).max(1));
+        let footer_height = wrapped_rows(std::slice::from_ref(&layout.footer), inner.width)
+            .clamp(1, (inner.height / 2).max(1));
         let [body_area, footer_area] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(footer_height)]).areas(inner);
         if std::mem::take(&mut self.follow_selection) && body_area.height > 0 {
             // Rows on screen, not lines: a long line wraps onto several.
-            let rows = |lines: &[Line<'static>]| {
-                let total: usize = lines
-                    .iter()
-                    .map(|line| line.to_string().chars().count().div_ceil(width).max(1))
-                    .sum();
-                u16::try_from(total).unwrap_or(u16::MAX)
-            };
-            let start = rows(&layout.body[..layout.selected.start]);
-            let end = rows(&layout.body[..layout.selected.end]);
+            let start = wrapped_rows(&layout.body[..layout.selected.start], inner.width);
+            let end = wrapped_rows(&layout.body[..layout.selected.end], inner.width);
             if start < self.scroll {
                 self.scroll = start;
             } else if end > self.scroll.saturating_add(body_area.height) {

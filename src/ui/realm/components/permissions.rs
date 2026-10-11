@@ -4,7 +4,7 @@
 
 use crate::agent::protocol::AgentEvent;
 use crate::agent::shell_permissions::PermissionRule;
-use crate::ui::realm::text::sanitize_terminal_text;
+use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use ratatui::text::{Line, Text};
@@ -166,11 +166,14 @@ impl Component for PermissionsPanel {
 
         // Keep the selected row on screen.
         let (lines, selected_line) = self.lines();
-        if let Some(line) = selected_line.and_then(|line| u16::try_from(line).ok()) {
-            if line < self.scroll {
-                self.scroll = line;
-            } else if inner.height > 0 && line >= self.scroll + inner.height {
-                self.scroll = line + 1 - inner.height;
+        // Rows on screen, not lines: a long rule or path wraps onto several.
+        if let Some(line) = selected_line.filter(|line| *line < lines.len()) {
+            let start = wrapped_rows(&lines[..line], inner.width);
+            let end = wrapped_rows(&lines[..=line], inner.width);
+            if start < self.scroll {
+                self.scroll = start;
+            } else if inner.height > 0 && end > self.scroll.saturating_add(inner.height) {
+                self.scroll = end.saturating_sub(inner.height);
             }
         }
         frame.render_widget(

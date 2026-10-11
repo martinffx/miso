@@ -1,3 +1,16 @@
+/// Terminal rows `lines` take when drawn word-wrapped in `width` columns, exactly as a
+/// `Paragraph` with `Wrap { trim: false }` lays them out (so wide characters and word breaks are
+/// counted, unlike a character count).
+pub fn wrapped_rows(lines: &[ratatui::text::Line<'static>], width: u16) -> u16 {
+    if lines.is_empty() {
+        return 0;
+    }
+    let rows = ratatui::widgets::Paragraph::new(ratatui::text::Text::from(lines.to_vec()))
+        .wrap(ratatui::widgets::Wrap { trim: false })
+        .line_count(width.max(1));
+    u16::try_from(rows).unwrap_or(u16::MAX)
+}
+
 /// Return text that is safe to render into a terminal as plain text.
 ///
 /// LLM/provider output is untrusted display data. Strip terminal escape/control
@@ -153,5 +166,19 @@ mod tests {
         let safe = SafeText::from_raw("hello");
         let borrowed: &str = safe.as_ref();
         assert_eq!(borrowed, "hello");
+    }
+
+    #[test]
+    fn wrapped_rows_count_word_breaks_and_wide_characters() {
+        use ratatui::text::Line;
+
+        let lines = |text: &str| vec![Line::from(text.to_owned())];
+        assert_eq!(wrapped_rows(&[], 10), 0);
+        assert_eq!(wrapped_rows(&lines("short"), 10), 1);
+        // 20 characters would fit in 2 rows of 10, but each 6-letter word needs its own row.
+        assert_eq!(wrapped_rows(&lines("abcdef ghijkl mnopqr"), 10), 3);
+        // Each of these characters is two cells wide: 10 characters need 20 cells.
+        assert_eq!(wrapped_rows(&lines("日本語日本語日本語日"), 10), 2);
+        assert_eq!(wrapped_rows(&[Line::from("a"), Line::from("b")], 10), 2);
     }
 }
