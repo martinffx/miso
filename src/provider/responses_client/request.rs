@@ -184,7 +184,10 @@ pub(crate) fn build_request(
 
 fn is_known_reasoning_model(model: &str) -> bool {
     let model = model.strip_prefix("openai/").unwrap_or(model);
-    model.starts_with("gpt-5") || model.starts_with('o') || model.contains("codex")
+    model.starts_with("gpt-5")
+        || model.starts_with("gpt-6")
+        || model.starts_with('o')
+        || model.contains("codex")
 }
 
 fn compose_instructions(default: Option<String>, system_context: &str) -> Option<String> {
