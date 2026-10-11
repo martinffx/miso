@@ -22,7 +22,7 @@ pub(crate) const MAX_SESSION_PERMISSION_RULES: usize = 256;
 /// workspace (`[permissions] read_roots`). A Default matches ANY arguments after its program, so
 /// each program here must have no switch that runs another program or writes a file (ADR-0005).
 /// That is why `rg` (`--pre`), `fd` (`-x`), `tree` (`-o`) and `git diff/log/show` (`--output`) are
-/// not Defaults.
+/// not Defaults. (`git status` is the one accepted exception; see [`REPO_DEFAULTS`].)
 const READ_DEFAULTS: &[&str] = &[
     "ls *", "pwd", "cat *", "head *", "tail *", "wc *", "grep *", "which *", "echo *",
 ];

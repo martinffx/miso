@@ -1071,8 +1071,7 @@ impl Session {
             ToolStatus::Completed | ToolStatus::Interrupted => {
                 tool.status() == ToolItemStatus::Running
             }
-            // Approved is included: a permission rule may approve a call before the user denies
-            // it, and the denial wins until the call starts.
+            // review-decision: Denied is accepted from Approved — a permission rule may approve a call before the user's denial arrives, and the denial wins until the call starts. Reconsider if rule-driven approvals go through the same command path as user decisions.
             ToolStatus::Denied => matches!(
                 tool.status(),
                 ToolItemStatus::AwaitingApproval | ToolItemStatus::Approved

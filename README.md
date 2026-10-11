@@ -435,6 +435,11 @@ read_roots = ["~/code/other-repo"]
 ```
 
 A rule is whitespace-separated words with an optional trailing `*` (any further arguments).
+"Approve and don't ask again" adds the exact command you were shown (for example `cargo test
+--lib`), never a wildcard; add a pattern such as `cargo test *` in `miso.toml` or `/permissions`.
+A rule or `read_roots` entry that no longer parses or exists is skipped with a warning in
+`miso.log` instead of stopping miso. `git status` is a Default although git can run hooks from
+the repository's own config, which the write and edit tools can change; see ADR-0005.
 A command that cannot be read fully, or that names a path outside the workspace, always prompts
 whatever rules exist. Read-only workspaces are reachable without a prompt only by the file-reading
 Defaults. This is a convenience filter that prevents mistakes, not a sandbox; see

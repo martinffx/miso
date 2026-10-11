@@ -141,7 +141,7 @@ A shell glob that lets a Shell Call skip approval when every segment of its cano
 _Avoid_: Allowlist, permission policy.
 
 **Default Permissions**:
-The built-in, fixed Permission Rules for routine read-only commands that have no flag able to run a program or write a file (ADR-0005).
+The built-in, fixed Permission Rules for routine read-only commands that have no flag able to run a program or write a file (ADR-0005; `git status` is the accepted exception, since git runs hooks named in the repository config).
 _Avoid_: Whitelist.
 
 **Workspace Guard**:

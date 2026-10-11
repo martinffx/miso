@@ -100,6 +100,7 @@ impl WorkspaceScope {
             .any(|word| self.is_outside(word, reading_only))
     }
 
+    // review-decision: flag values (`--x=/etc/y`, `-f/etc/y`) are not inspected as paths — the Defaults only read, and this is a convenience filter, not a sandbox (ADR-0005). Reconsider if a Default gains a flag that writes or executes, or the guard is treated as a security boundary.
     fn is_outside(&self, word: &str, reading_only: bool) -> bool {
         if !(word.contains('/') || word == "..") {
             return false;
@@ -117,6 +118,7 @@ impl WorkspaceScope {
 }
 
 /// Removes `.` and resolves `..` without touching the disk. `..` at the root stays at the root.
+// review-decision: paths are compared lexically and symlinks are not followed — the guard never touches the disk per command (ADR-0005). Reconsider if out-of-workspace reads through committed symlinks become a concern.
 fn normalize(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {

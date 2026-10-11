@@ -59,7 +59,11 @@ authority.
 
 ## Consequences
 
-Out of the box, no built-in rule can run another program or write a file, and no rule-permitted
-command leaves the project without the user being asked. Users who work across repositories add
+Out of the box, no built-in rule has a switch that runs another program or writes a file, and no
+rule-permitted command leaves the project without the user being asked. The one accepted gap is
+`git status`: git runs hooks named in the repository's own config (`core.fsmonitor`), and the
+write and edit tools can change `.git/config` without a prompt, so an aligned model's stance is
+what keeps that safe. Reconsider if Miso must defend against a prompt-injected model, or if write
+and edit gain an approval gate or refuse `.git/`. Users who work across repositories add
 the other repositories to `read_roots`. Some harmless commands that mention an absolute path now
 prompt. The read-only-workspace boundary is enforced by the shell guard and the `read` tool only.
