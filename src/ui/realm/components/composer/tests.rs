@@ -641,15 +641,16 @@ fn paste_strips_terminal_control_sequences() {
 }
 
 #[test]
-fn active_non_file_picker_paste_remains_composer_only() {
+fn active_non_file_picker_ignores_paste_and_modified_enter() {
     let mut composer = Composer::new();
     let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
 
+    assert_eq!(composer.on(&Event::Paste("model".to_string())), None);
     assert_eq!(
-        composer.on(&Event::Paste("model".to_string())),
-        Some(UiMsg::ComposerChanged(1))
+        composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
+        None
     );
-    assert_eq!(composer_text(&composer), "model");
+    assert_eq!(composer_text(&composer), "");
 }
 
 #[test]
@@ -842,7 +843,7 @@ fn typing_email_address_does_not_open_file_picker() {
 fn modified_enter_still_inserts_newline_instead_of_selecting_file() {
     let mut composer = Composer::new();
     composer.on(&key(Key::Char('@')));
-    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_PICKER_ACTIVE));
+    let _ = composer.perform(Cmd::Custom(COMPOSER_CMD_FILE_PICKER_ACTIVE));
 
     assert_eq!(
         composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT)),
@@ -1051,4 +1052,216 @@ fn theme_change_preserves_slash_picker_start_detection() {
         Some(UiMsg::OpenPicker(PickerKind::Commands))
     );
     assert_eq!(composer_text(&composer), "a");
+}
+
+fn slash_edit(composer: &mut Composer, text: &str, cursor: usize) {
+    composer.attr(
+        Attribute::Custom(COMPOSER_SET_TEXT_CURSOR_ATTR),
+        AttrValue::Payload(tuirealm::props::PropPayload::Pair((
+            tuirealm::props::PropValue::Str(text.into()),
+            tuirealm::props::PropValue::Usize(cursor),
+        ))),
+    );
+}
+
+#[test]
+fn slash_edit_attr_sets_text_and_leaves_the_cursor_after_the_command() {
+    let mut composer = Composer::new();
+    composer.on(&Event::Paste("stale".into()));
+
+    slash_edit(&mut composer, "/help foo", 6);
+    assert_eq!(composer.current_text(), "/help foo");
+    composer.on(&key(Key::Char('X')));
+    assert_eq!(composer.current_text(), "/help Xfoo");
+}
+
+#[test]
+fn set_text_cursor_attr_places_the_cursor_from_either_edge() {
+    for (cursor, expected) in [
+        (0, "Xabcdef"),
+        (2, "abXcdef"),
+        (5, "abcdeXf"),
+        (6, "abcdefX"),
+    ] {
+        let mut composer = Composer::new();
+        slash_edit(&mut composer, "abcdef", cursor);
+        composer.on(&key(Key::Char('X')));
+        assert_eq!(composer.current_text(), expected, "cursor {cursor}");
+    }
+}
+
+#[test]
+fn slash_edit_attr_restores_text_with_the_cursor_at_the_start() {
+    let mut composer = Composer::new();
+    slash_edit(&mut composer, "foo", 0);
+    composer.on(&key(Key::Char('Y')));
+    composer.on(&key(Key::Char('Z')));
+    assert_eq!(composer.current_text(), "YZfoo");
+
+    slash_edit(&mut composer, "", 0);
+    assert_eq!(composer.current_text(), "");
+}
+
+fn type_two_lines(composer: &mut Composer) {
+    for ch in "top".chars() {
+        composer.on(&key(Key::Char(ch)));
+    }
+    composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
+    for ch in "word".chars() {
+        composer.on(&key(Key::Char(ch)));
+    }
+}
+
+#[test]
+fn up_on_a_single_line_draft_asks_for_an_older_entry() {
+    let mut composer = Composer::new();
+    for ch in "hello".chars() {
+        composer.on(&key(Key::Char(ch)));
+    }
+
+    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+    assert_eq!(composer_text(&composer), "hello");
+    assert_eq!(
+        composer.on(&ctrl_key(Key::Char('p'))),
+        Some(UiMsg::HistoryOlder)
+    );
+}
+
+#[test]
+fn up_in_a_multi_line_draft_moves_before_asking_for_an_older_entry() {
+    let mut composer = Composer::new();
+    type_two_lines(&mut composer);
+
+    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::ComposerChanged(2)));
+    composer.on(&key(Key::Char('X')));
+    assert_eq!(
+        composer_text(&composer),
+        "topX\nword",
+        "Up moved to line one"
+    );
+    assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+}
+
+#[test]
+fn a_word_jump_across_a_blank_line_leaves_the_cursor_unknown_so_up_never_recalls() {
+    let mut composer = Composer::new();
+    for text in ["abc", "", "def"] {
+        for ch in text.chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        if text != "def" {
+            composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
+        }
+    }
+    composer.on(&alt_key(Key::Char('b')));
+    composer.on(&alt_key(Key::Char('b')));
+
+    assert_ne!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+    assert_ne!(
+        composer.on(&key(Key::Down)),
+        Some(UiMsg::HistoryNewer {
+            agents_shortcut: true
+        })
+    );
+}
+
+#[test]
+fn down_in_a_multi_line_draft_moves_before_asking_for_a_newer_entry() {
+    let mut composer = Composer::new();
+    type_two_lines(&mut composer);
+    composer.on(&key(Key::Up));
+
+    assert_eq!(
+        composer.on(&key(Key::Down)),
+        Some(UiMsg::ComposerChanged(2))
+    );
+    composer.on(&key(Key::Char('X')));
+    assert_eq!(
+        composer_text(&composer),
+        "top\nworXd",
+        "Down moved to line two"
+    );
+    assert_eq!(
+        composer.on(&key(Key::Down)),
+        Some(UiMsg::HistoryNewer {
+            agents_shortcut: true
+        })
+    );
+}
+
+#[test]
+fn history_still_works_after_a_delete_word_that_deleted_nothing() {
+    for delete_word in [
+        ctrl_key(Key::Char('w')),
+        key_with_modifiers(Key::Backspace, KeyModifiers::ALT),
+    ] {
+        let mut composer = Composer::new();
+        type_two_lines(&mut composer);
+        composer.on(&key(Key::Up));
+        composer.on(&ctrl_key(Key::Char('a')));
+
+        composer.on(&delete_word);
+
+        assert_eq!(composer_text(&composer), "top\nword", "nothing to delete");
+        assert_eq!(composer.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+    }
+}
+
+#[test]
+fn modified_arrows_do_not_ask_for_history() {
+    let mut composer = Composer::new();
+
+    for modifiers in [
+        KeyModifiers::SHIFT,
+        KeyModifiers::ALT,
+        KeyModifiers::CONTROL,
+    ] {
+        for code in [Key::Up, Key::Down] {
+            assert_ne!(
+                composer.on(&key_with_modifiers(code, modifiers)),
+                Some(UiMsg::HistoryOlder)
+            );
+            assert!(!matches!(
+                composer.on(&key_with_modifiers(code, modifiers)),
+                Some(UiMsg::HistoryNewer { .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn only_plain_down_carries_the_agents_shortcut() {
+    let mut composer = Composer::new();
+
+    assert_eq!(
+        composer.on(&key(Key::Down)),
+        Some(UiMsg::HistoryNewer {
+            agents_shortcut: true
+        })
+    );
+    assert_eq!(
+        composer.on(&ctrl_key(Key::Char('n'))),
+        Some(UiMsg::HistoryNewer {
+            agents_shortcut: false
+        })
+    );
+}
+
+#[test]
+fn history_intents_are_not_sent_by_the_note_editor_or_a_locked_composer() {
+    let mut notes = Composer::note_editor(default_theme());
+    notes.on(&key(Key::Char('x')));
+    assert_ne!(notes.on(&key(Key::Up)), Some(UiMsg::HistoryOlder));
+    assert!(!matches!(
+        notes.on(&key(Key::Down)),
+        Some(UiMsg::HistoryNewer { .. })
+    ));
+
+    let mut locked = Composer::new();
+    locked.attr(
+        Attribute::Custom(COMPOSER_LOCKED_ATTR),
+        AttrValue::Flag(true),
+    );
+    assert_eq!(locked.on(&key(Key::Up)), None);
+    assert_eq!(locked.on(&key(Key::Down)), None);
 }

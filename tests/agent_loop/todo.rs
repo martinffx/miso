@@ -2,7 +2,7 @@ use crate::common::*;
 use miso::agent::loop_task::agent_task_with_modes_and_shell;
 use miso::agent::protocol::Command;
 use miso::agent::session_runtime::StartupSessionMode;
-use miso::agent::types::{CallSettings, ToolItemStatus, UserMessage};
+use miso::agent::types::{CallSettings, ToolItemStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::{PromptMode, PromptModeRegistry};
@@ -61,9 +61,9 @@ async fn default_todo_tool_executes_without_approval_in_every_mode() {
             ToolLimits::default(),
         ));
         commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new("Track progress"),
+                text: "Track progress".into(),
             })
             .unwrap();
         let settled = wait_for_snapshot(&mut events, 2000, |session| {
@@ -152,9 +152,9 @@ async fn todo_provider_context_tracks_replacement_invalid_input_and_clearing() {
         ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, scripts);
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("Track work"),
+            text: "Track work".into(),
         })
         .unwrap();
     let final_session = wait_for_snapshot(&mut agent.events, 2000, |session| {

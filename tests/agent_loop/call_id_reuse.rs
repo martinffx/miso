@@ -1,7 +1,7 @@
 use crate::common::*;
 use miso::agent::protocol::Command;
 use miso::agent::session_runtime::StartupSessionMode;
-use miso::agent::types::{CallSettings, Session, UserMessage};
+use miso::agent::types::{CallSettings, Session};
 use miso::provider::types::{ProviderEvent, StopReason};
 use uuid::Uuid;
 
@@ -58,9 +58,9 @@ async fn provider_call_id_reused_from_an_earlier_turn_is_a_protocol_error_and_se
     ));
     let enqueue = |text: &str| {
         cmd_tx
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new(text),
+                text: text.into(),
             })
             .unwrap();
     };

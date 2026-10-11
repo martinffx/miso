@@ -1,0 +1,164 @@
+{
+  "feature": "composer-history",
+  "spec": "docs/specs/2026-10-08-composer-history/design.md",
+  "goal": "Recall accepted Composer submissions with Up and Down, kept in memory for the current Miso run.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Domain",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "ComposerHistory value type",
+          "depends_on": [],
+          "inputs": [
+            "design.md Architecture 1 (state) and 3-6 (behaviour)",
+            "ADR-0003: the stashed draft lives only inside the Browsing variant"
+          ],
+          "description": "Add a pure value type with no UI or Agent dependency. ComposerHistory holds entries (oldest to newest, capped at 100 by a constant) and a HistoryPosition of Draft or Browsing { index, draft }. Operations: record(text) skips a duplicate of the newest entry, drops the oldest past the cap and returns to Draft; older(current_text) stashes the draft on the first call and returns the next older entry, or None at the oldest or when empty; newer(current_text) returns the next newer entry or the restored draft, or None when not browsing; older and newer first detach when current_text differs from the shown entry, and reconcile(current_text) does the same eagerly (returns to Draft and drops the stash).",
+          "files": {
+            "create": ["src/ui/realm/composer_history.rs"],
+            "modify": ["src/ui/realm/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "walking older returns entries newest first and stops at the oldest",
+              "newer past the newest entry restores the stashed draft, including an empty draft",
+              "recording the same text as the newest entry stores it once",
+              "recording past the cap drops the oldest entry",
+              "reconcile keeps a matching entry and detaches an edited one",
+              "record returns the position to Draft"
+            ],
+            "acceptance": [
+              "A stashed draft cannot exist outside the Browsing variant",
+              "The module imports nothing from the Agent or the Model"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Component",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "The Composer reports history intents",
+          "depends_on": [],
+          "inputs": [
+            "design.md Architecture 2 and US-4",
+            "composer.rs on(): the empty-Composer Down branch that returns OpenPicker(Agents), the locked early return, and the picker-open branch",
+            "cursor.rs move_cursor_vertically: None means no row in that direction",
+            "Ctrl+P and Ctrl+N map to Move(Up) and Move(Down) in key_to_action"
+          ],
+          "description": "Add UiMsg::HistoryOlder and UiMsg::HistoryNewer { agents_shortcut: bool }. Remove the empty-Composer plain-Down branch that returns OpenPicker(Agents). For Up, Down, Ctrl+P and Ctrl+N, when the Composer is not plain_text, no picker is open and it is not locked, emit the intent if the cursor is at that edge; otherwise move the cursor as today. agents_shortcut is true only for plain Down, so Ctrl+N never opens Agents. Add an edge helper in cursor.rs: a draft without a newline is on both edges; a multi-line draft uses move_cursor_vertically(..).is_none() with cursor_index_hint; an unknown hint counts as not at the edge. Add a placeholder arm for the two variants in the Model's update match that only keeps the Agents shortcut (plain Down on an empty Composer opens the Agents picker); T3 replaces it.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/types.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/composer/cursor.rs",
+              "src/ui/realm/components/composer/tests.rs",
+              "src/ui/realm/model.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Up on a single-line draft emits HistoryOlder",
+              "Up on a multi-line draft moves within the draft and emits HistoryOlder only from the first row",
+              "Down on a multi-line draft emits HistoryNewer only from the last row",
+              "an unknown cursor hint on a multi-line draft emits nothing",
+              "plain Down on an empty Composer emits HistoryNewer { agents_shortcut: true }",
+              "Ctrl+N on an empty Composer emits HistoryNewer { agents_shortcut: false }",
+              "a plain_text Composer and a locked Composer emit nothing",
+              "existing picker-open Up/Down and rejected-vertical-move tests still pass"
+            ],
+            "acceptance": [
+              "The Composer no longer returns OpenPicker(Agents) itself",
+              "cargo test passes with the placeholder Model arm, including the Down-opens-Agents test in model/tests.rs"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Model",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "The Model owns the history and applies the intents",
+          "depends_on": ["T1", "T2"],
+          "inputs": [
+            "design.md Architecture 3-7 and US-1 to US-5",
+            "model.rs: finish_accepted_submission, composer_changed, set_composer_edit, open_picker, SubmissionSource",
+            "model/tests.rs helpers: sink_model, submit_pasted, accept, send_key, paste_text",
+            "model/tests.rs:1589 test that Down opens the Agents picker must keep passing"
+          ],
+          "description": "Give the Model a ComposerHistory field. Handle HistoryOlder and HistoryNewer, ignoring them while a submission is awaited, an approval or question is active, or a picker is open. Show a recalled entry or restored draft with set_composer_edit(text, end of text) followed by composer_changed. HistoryNewer in the Draft position with an empty Composer and agents_shortcut true calls open_picker(PickerKind::Agents); with a non-empty draft it does nothing. composer_changed calls history.reconcile with the current Composer text. finish_accepted_submission records the draft for SubmissionSource::Composer before clearing, whether or not the Composer still holds it; the Picker source and the failure path record nothing. Replace the no-op arm from T2.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "Up recalls accepted entries newest first and stops at the oldest",
+              "Down past the newest entry restores the typed draft",
+              "a failed submission is not recorded",
+              "a built-in run from the Command Picker is not recorded",
+              "a typed built-in that is accepted is recorded",
+              "the same text submitted twice in a row is stored once",
+              "editing a recalled entry then pressing Down does not restore the stashed draft",
+              "Down on an empty Composer with child runs still opens the Agents picker",
+              "Down on a non-empty single-line draft does nothing",
+              "/clear accepted, then Up still recalls earlier entries"
+            ],
+            "acceptance": [
+              "Nothing is sent to the Agent when recalling",
+              "Recorded text is the exact submitted text"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Docs and gates",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Glossary, spec touch-up, quality gates and smoke test",
+          "depends_on": ["T3"],
+          "inputs": [
+            "src/ui/CONTEXT.md glossary format",
+            "design.md Architecture 2 and 4"
+          ],
+          "description": "Add Composer History to the UI glossary, distinct from Session Turns and from a Composer draft. Record the agents_shortcut flag in design.md Architecture steps 2 and 4 so the spec matches the code. Run the quality gates. Smoke test in a real terminal through tmux, skipping anything that would start a provider turn.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/CONTEXT.md",
+              "docs/specs/2026-10-08-composer-history/design.md"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo clippy --all-targets -- -D warnings",
+              "cargo test"
+            ],
+            "acceptance": [
+              "Smoke: submit two inputs, then Up, Up, Down, Down returns the typed draft",
+              "Smoke: Up on a multi-line draft moves between lines before it recalls",
+              "Smoke: Ctrl+N on an empty Composer does not open Agents",
+              "rg 'HistoryOlder|HistoryNewer' src shows emission only in composer/cursor.rs and handling only in model.rs (plus the UiMsg definition and tests)"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

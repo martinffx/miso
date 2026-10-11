@@ -1,3 +1,4 @@
+pub mod command;
 pub mod definitions;
 pub mod file_reference;
 pub mod loop_task;

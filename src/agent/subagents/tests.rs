@@ -351,7 +351,18 @@ async fn only_owned_child_approval_commands_are_routed() {
         .await
         .unwrap()
         .child_session_id;
-    assert!(owner.command(id, Command::NewSession).await.is_err());
+    assert!(
+        owner
+            .command(
+                id,
+                Command::SubmitComposer {
+                    submission_id: Uuid::new_v4(),
+                    text: "/clear".into(),
+                }
+            )
+            .await
+            .is_err()
+    );
     assert!(
         owner
             .command(Uuid::new_v4(), Command::ExecuteApprovedTools)

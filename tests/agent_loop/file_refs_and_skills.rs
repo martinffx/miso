@@ -2,7 +2,7 @@ use crate::common::*;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{AgentEvent, Command};
 use miso::agent::session_runtime::StartupSessionMode;
-use miso::agent::types::{ToolItemStatus, Turn, TurnStatus, UserMessage};
+use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
 use miso::provider::types::{ProviderEvent, StopReason};
 use sha2::Digest;
@@ -40,9 +40,9 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
         let submission_id = Uuid::new_v4();
         agent
             .commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id,
-                message: UserMessage::new(text),
+                text: text.into(),
             })
             .unwrap();
         wait_for_submission_accepted(&mut agent.events, submission_id).await;
@@ -134,9 +134,9 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
     );
     resumed
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("repeat the stored context"),
+            text: "repeat the stored context".into(),
         })
         .unwrap();
     wait_for_prompt_count(&resumed.observations, 1).await;
@@ -160,9 +160,9 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     let submission_id = Uuid::new_v4();
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id,
-            message: UserMessage::new(text),
+            text: text.into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut agent.events, submission_id).await;
@@ -189,9 +189,9 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     assert!(agent.observations.prompts.lock().unwrap().is_empty());
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ordinary follow-up"),
+            text: "ordinary follow-up".into(),
         })
         .unwrap();
     wait_for_prompt_count(&agent.observations, 1).await;
@@ -216,14 +216,8 @@ fn write_review_skill(workspace: &Path, flags: &str, body: &str) -> PathBuf {
     path
 }
 
-fn review_message(arguments: &str) -> UserMessage {
-    UserMessage::with_skill(
-        format!("/review {arguments}"),
-        miso::agent::types::SkillRequest {
-            name: "review".into(),
-            arguments: arguments.into(),
-        },
-    )
+fn review_text(arguments: &str) -> String {
+    format!("/review {arguments}")
 }
 
 fn model_skill_call(arguments: &str) -> StreamScript {
@@ -279,9 +273,9 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
         let arguments = format!("request {index} @context.txt");
         agent
             .commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: review_message(&arguments),
+                text: review_text(&arguments),
             })
             .unwrap();
         let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
@@ -381,9 +375,9 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
     );
     resumed
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("Use stored instructions"),
+            text: "Use stored instructions".into(),
         })
         .unwrap();
     wait_for_snapshot(&mut resumed.events, 5000, |s| {
@@ -425,9 +419,9 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("Review"),
+            text: "Review".into(),
         })
         .unwrap();
     let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
@@ -486,8 +480,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
         } else {
             "@context.txt"
         };
-        let message = review_message(arguments);
-        let text = message.content.clone();
+        let text = review_text(arguments);
         let mut agent = ShellTestAgent::start_with_skills(
             &store,
             workspace.path(),
@@ -498,9 +491,9 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
         );
         agent
             .commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message,
+                text: text.clone(),
             })
             .unwrap();
         let session_id =
@@ -547,9 +540,9 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
         );
         agent
             .commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new("follow-up"),
+                text: "follow-up".into(),
             })
             .unwrap();
         wait_for_snapshot(&mut agent.events, 5000, |s| {
@@ -596,9 +589,9 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     wait_for_snapshot(&mut agent.events, 5000, |s| {
@@ -607,9 +600,9 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
     .await;
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: review_message("steering arguments"),
+            text: review_text("steering arguments"),
         })
         .unwrap();
     let ready = wait_for_snapshot(&mut agent.events, 5000, |s| s.has_ready_user_turn()).await;

@@ -1,0 +1,362 @@
+{
+  "feature": "composer-submission",
+  "spec": "docs/specs/2026-09-29-composer-submission/design.md",
+  "goal": "Make picker selection only edit the Composer, and have the Agent resolve raw submitted Composer text into a User Turn or a built-in.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Command Language",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Move slash parser and built-in registry to agent::command",
+          "depends_on": [],
+          "inputs": [
+            "src/ui/realm/slash/{parser,registry}.rs",
+            "design.md Trade-offs: Agent must not depend on UI internals"
+          ],
+          "description": "Pure move, no behaviour change. Move parse, ParsedSlash, SlashInvocation, BUILTIN_COMMANDS, SlashCommand/SlashCommandId, lookup, recognize and skill_command_name into src/agent/command/. Drop SlashCommandSource variants and available_while_streaming if nothing reads them. Point UI slash::{catalog,dispatch,mod} at the new module.",
+          "files": {
+            "create": [
+              "src/agent/command/mod.rs",
+              "src/agent/command/parser.rs",
+              "src/agent/command/registry.rs"
+            ],
+            "modify": [
+              "src/agent/mod.rs",
+              "src/ui/realm/slash/mod.rs",
+              "src/ui/realm/slash/catalog.rs",
+              "src/ui/realm/slash/dispatch.rs",
+              "src/ui/realm/model.rs"
+            ],
+            "delete": [
+              "src/ui/realm/slash/parser.rs",
+              "src/ui/realm/slash/registry.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "moved parser tests pass unchanged (name/args, empty slash, leading space is text)",
+              "moved registry tests pass unchanged (aliases, skill resolution respects built-ins, flags, /skill:name)"
+            ],
+            "acceptance": [
+              "cargo test is green",
+              "ui::realm::slash no longer defines the parser or registry"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "resolve_submission value types and resolver",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md Architecture 3",
+            "input_limits::input_fits",
+            "SkillCatalog::{get,is_blocked}",
+            "UserMessage and SkillRequest in src/agent/types/user_turn.rs"
+          ],
+          "description": "Add resolve_submission(text, &SkillCatalog) -> Result<ResolvedSubmission, SubmissionError>. ResolvedSubmission is UserInput(UserMessage) (Skill request inside, raw content kept) or Builtin(BuiltinCommand). BuiltinCommand is OpenPicker(BuiltinPicker) | NewSession | Exit; BuiltinPicker is Commands|Help|Models|Themes|Modes|Agents. SubmissionError: Blank, TooLarge, SkillBlocked, SkillNotUserInvocable; Display keeps today's user-facing messages and converts to AgentError. Order: size, blank, built-in (aliases), /skill:name or bare skill name, else ordinary input. Replace registry::resolve_skill with a public skill_request_for(text, skills) used by the resolver and the UI hint.",
+          "files": {
+            "create": ["src/agent/command/submission.rs"],
+            "modify": [
+              "src/agent/command/mod.rs",
+              "src/agent/command/registry.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "each built-in and alias maps to the right BuiltinCommand",
+              "'/' maps to OpenPicker(Commands)",
+              "/help with a same-name skill resolves to the built-in; /skill:help resolves to the skill",
+              "/review some args yields a SkillRequest with original arguments and content",
+              "blocked and non-user-invocable skills return their errors",
+              "/unknown x, a/b path and ' /help' are ordinary input",
+              "oversized input returns TooLarge; whitespace-only returns Blank"
+            ],
+            "acceptance": [
+              "No caller re-parses strings or inspects command names",
+              "Invalid combinations are unrepresentable in ResolvedSubmission"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Agent Boundary",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Thread Arc<SkillCatalog> into the agent loop",
+          "depends_on": [],
+          "inputs": [
+            "MisoAgent::with_skills in src/app.rs",
+            "agent_task_with_skills and agent_task_with_subagents_and_questions entry points",
+            "run_agent_loop and LoopEnv in src/agent/loop_task.rs"
+          ],
+          "description": "Pass the startup catalog into run_agent_loop and expose it as LoopEnv.skills. Legacy and test entry points pass SkillCatalog::default(). Child loops receive it for one constructor shape but never resolve submissions.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/app.rs",
+              "src/agent/loop_task/harness.rs",
+              "tests/agent_loop/common.rs"
+            ]
+          },
+          "validation": {
+            "tests": ["existing suite passes unchanged"],
+            "acceptance": [
+              "One SkillCatalog instance is shared by the UI, SkillTool and LoopEnv"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Protocol: SubmitComposer command and typed acceptance",
+          "depends_on": ["T2"],
+          "inputs": [
+            "design.md Protocol and Data Model",
+            "src/agent/protocol.rs",
+            "wait_for_submission_accepted in tests/agent_loop/common.rs"
+          ],
+          "description": "Add Command::SubmitComposer { submission_id, text }. Change AgentEvent::SubmissionAccepted to { submission_id, accepted: AcceptedSubmission } where AcceptedSubmission is UserTurn | Builtin(BuiltinCommand). SubmissionFailed unchanged. Update every constructor and matcher mechanically. Existing Enqueue stays as a temporary path that emits accepted: UserTurn.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "src/ui/realm/model.rs",
+              "tests/agent_loop/common.rs",
+              "tests/agent_loop/materialization.rs",
+              "src/agent/loop_task/tests.rs",
+              "src/ui/realm/model/tests.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "protocol tests construct SubmitComposer and both AcceptedSubmission variants",
+              "full suite passes"
+            ],
+            "acceptance": [
+              "No Option effect field whose meaning depends on another field"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Resolve raw submissions in startup, idle and streaming phases (ordinary input and Skills)",
+          "depends_on": ["T3", "T4"],
+          "inputs": [
+            "enqueue_user_message and the three Enqueue match sites in loop_task.rs",
+            "child_command_allowed",
+            "route_command and root_scoped_command in loop_task/root_subagents.rs"
+          ],
+          "description": "Handle SubmitComposer at all three sites through one handle_submission function: resolve once; on Err emit SubmissionFailed with no Session mutation; on UserInput call the existing enqueue_user_message path unchanged (persist before Accepted(UserTurn), steering unchanged). Builtins return a phase-neutral BuiltinCommand to the caller (stub: fail 'not yet supported' until T6). Nothing is re-queued on the command channel. Child runtimes and SessionCommand-wrapped submissions keep today's drop/deny rules.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/tests.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "idle: SubmitComposer('hello') gives Accepted(UserTurn) and a persisted User Turn with raw content",
+              "streaming: submission steers into the pending turn in the same order as Enqueue",
+              "startup: submission is accepted during the startup gap",
+              "/review args persists a User Item with SkillRequest and the Skill loads",
+              "blocked or non-invocable Skill gives SubmissionFailed, no store write, loop continues",
+              "/unknown becomes an ordinary User Turn",
+              "oversized input gives SubmissionFailed with no mutation",
+              "persist failure gives SubmissionFailed"
+            ],
+            "acceptance": [
+              "Ordinary input is never acknowledged before persistence"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Agent-executed built-ins: pickers, /clear, /quit",
+          "depends_on": ["T5"],
+          "inputs": [
+            "NewSession branches in startup, idle and streaming phases",
+            "Shutdown branches in the same phases",
+            "forward_root_events ordering"
+          ],
+          "description": "Picker built-ins emit Accepted(Builtin(OpenPicker(_))) immediately in any phase with no Session change. /clear reuses each phase's NewSession transition (shared, not duplicated) and emits Accepted(Builtin(NewSession)) only after the new-Session snapshot is sent so it forwards under the new root. /quit and /exit run graceful Shutdown handling, then emit Accepted(Builtin(Exit)) after shutdown work and final persistence succeed; on failure emit SubmissionFailed. Pass 'which transition and which submission to acknowledge' as a value into the shared helpers, not a loose Option<SubmissionId>.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/tests.rs",
+              "tests/agent_loop/new_session.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "/help /model /theme /mode /agents each give Accepted(OpenPicker(k)) with no User Turn and no store write",
+              "/clear idle and streaming: new-root snapshot then Accepted(NewSession) wrapped with the new root id via the production forwarding entry point; old session persisted",
+              "/quit gives Accepted(Exit) and the loop task returns Ok; /exit behaves the same",
+              "picker built-ins while streaming do not interrupt the stream"
+            ],
+            "acceptance": [
+              "No command name is inspected outside the resolver"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Migrate Enqueue callers and remove Command::Enqueue",
+          "depends_on": ["T6"],
+          "inputs": [
+            "About 170 Command::Enqueue sites in src/ and tests/",
+            "Six skill-bearing UserMessage constructions"
+          ],
+          "description": "Replace Command::Enqueue { submission_id, message: UserMessage::new(t) } with Command::SubmitComposer { submission_id, text: t }. Skill-bearing messages become '/name args' text and run with a skills catalog (start_with_skills or harness equivalent). Remove the Enqueue variant and compatibility arm. Tests using SessionCommand{Enqueue} to assert a drop keep that intent with SubmitComposer. Land src/** first, then tests/agent_loop/*.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "src/app.rs",
+              "src/agent/loop_task/tests.rs",
+              "src/agent/loop_task/root_subagent_tests.rs",
+              "src/agent/loop_task/child_tests.rs",
+              "tests/agent_loop/steering.rs",
+              "tests/agent_loop/questions.rs",
+              "tests/agent_loop/persistence.rs",
+              "tests/agent_loop/approvals.rs",
+              "tests/agent_loop/tool_lifecycle.rs",
+              "tests/agent_loop/todo.rs",
+              "tests/agent_loop/submitting_gap.rs",
+              "tests/agent_loop/materialization.rs",
+              "tests/agent_loop/file_refs_and_skills.rs",
+              "tests/agent_loop/new_session.rs",
+              "tests/agent_loop/call_id_reuse.rs",
+              "tests/agent_loop/settings.rs"
+            ]
+          },
+          "validation": {
+            "tests": ["full suite passes with Command::Enqueue removed"],
+            "acceptance": [
+              "grep -rn 'Command::Enqueue' src tests is empty",
+              "Test intent preserved; no test deleted without an equivalent"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "UI",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "UI submission boundary: AwaitingSubmission and typed results",
+          "depends_on": ["T4"],
+          "inputs": [
+            "Model::submit_composer, finish_submission, apply_slash_outcome and composer_changed in src/ui/realm/model.rs",
+            "AcceptedSubmission from T4",
+            "skill_request_for from T2"
+          ],
+          "description": "submit_composer keeps early returns (pending, approval, question) and no local validation (the Agent owns blank and size checks; a Blank failure is silent), and sends SubmitComposer { id, text } unchanged, with no dispatch and no resolve_skill. Replace pending_submission: Option<Uuid> with Option<AwaitingSubmission { id, draft }> controlling the lock. Matching acceptance unlocks, clears the composer, then applies the effect (OpenPicker opens the mapped picker; NewSession nothing extra; Exit sets quit). Matching failure unlocks, keeps text, shows the error; non-matching IDs change nothing; a disconnect counts as failure. Delete dispatch.rs, SlashOutcome, apply_slash_outcome and the preserve_draft special case. Use skill_request_for for the argument hint only.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/slash/mod.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": ["src/ui/realm/slash/dispatch.rs"]
+          },
+          "validation": {
+            "tests": [
+              "Enter on /help sends exactly one SubmitComposer { text: '/help' } and opens no picker until Accepted(OpenPicker(Help))",
+              "accepted /help clears the draft and renders the Help picker",
+              "Accepted(Exit) sets quit",
+              "SubmissionFailed keeps the text and shows the error",
+              "acceptance with a stale ID changes nothing",
+              "/review args is sent raw; the old skill_submission_retains_text_and_rejects_disabled_without_enqueue test is rewritten as a failure-event case",
+              "/clear acceptance under the new root after the snapshot clears the draft",
+              "oversized input is rejected locally with no command sent"
+            ],
+            "acceptance": [
+              "UI does not decide built-in or Skill behaviour at submission"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "CommandPicker: preview, Escape restore, commit as editable text",
+          "depends_on": ["T8"],
+          "inputs": [
+            "open_picker, close_picker, picker_select, picker_append, picker_backspace and move handlers in model.rs",
+            "Composer attrs and cursor helpers in components/composer.rs and composer/cursor.rs",
+            "Plan key decision 3 (preview semantics)"
+          ],
+          "description": "Replace picker: Option<PickerState> with an enum whose Commands variant owns PickerState and the captured draft together; other kinds carry only PickerState. Add one composer attr (e.g. COMPOSER_SLASH_EDIT_ATTR carrying {text, cursor}) that rebuilds the textarea and updates cursor hints via existing cursor.rs helpers. Typing and backspace render '/query' plus draft; movement renders '/row ' plus draft; Escape/Ctrl-C restores the draft with cursor at 0; Enter commits '/name ' (or '/query', with a separating space when a draft exists) before the draft, cursor after the command, closes the picker, and sends no Command. Built-in and Skill rows behave identically. The @ file/agent picker path is untouched.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/model.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/composer/cursor.rs",
+              "src/ui/realm/slash/picker.rs",
+              "src/ui/realm/components/composer/tests.rs",
+              "src/ui/realm/model/tests.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "'/', Down, Down renders '/clear ' in the Composer; Escape restores the empty draft",
+              "draft 'foo' with cursor at 0, '/he' then Enter gives '/help foo' with cursor after '/help ' and no outbound command",
+              "'/zzz' then Enter leaves editable '/zzz' with no command",
+              "multiline draft does not trigger the picker",
+              "selecting a Skill row inserts '/review ' without the argument hint",
+              "picker selection followed by Composer Enter sends a single SubmitComposer",
+              "existing @path and @agent insertion tests still pass"
+            ],
+            "acceptance": [
+              "Picker interaction produces no Agent traffic",
+              "Captured draft cannot exist without a command picker"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Verification",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Quality gates, docs touch-up and manual smoke test",
+          "depends_on": ["T7", "T9"],
+          "inputs": [
+            "src/agent/CONTEXT.md",
+            "design.md Edge Cases and Validation"
+          ],
+          "description": "Update src/agent/CONTEXT.md if it describes the Enqueue/UI-parsing flow. Run cargo fmt --check, cargo clippy --all-targets -- -D warnings and cargo test. Smoke-test with cargo run: '/' plus arrows previews and Escape restores; Enter on /help edits text and a second Enter opens Help; /clear starts a new session; /quit exits cleanly; /review x runs the Skill.",
+          "files": {
+            "create": [],
+            "modify": ["src/agent/CONTEXT.md"]
+          },
+          "validation": {
+            "tests": [
+              "cargo fmt --check",
+              "cargo clippy --all-targets -- -D warnings",
+              "cargo test"
+            ],
+            "acceptance": [
+              "grep -rn 'Command::Enqueue\\|slash::dispatch' src tests returns nothing",
+              "Manual smoke steps behave as US-1 through US-5 describe"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
