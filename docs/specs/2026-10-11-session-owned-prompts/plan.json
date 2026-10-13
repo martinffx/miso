@@ -1,0 +1,361 @@
+{
+  "feature": "session-owned-prompts",
+  "spec": "docs/specs/2026-10-11-session-owned-prompts/design.md",
+  "goal": "The session holds what is waiting on the user: approving a call starts it, a question never runs, and the UI derives its prompts from session snapshots.",
+  "preserved_behavior": [
+    "The model receives the same QuestionResult JSON as today",
+    "Esc on a root prompt cancels the turn",
+    "Shell rule matching and session shell rules are unchanged",
+    "Resume cancels or interrupts open items and nothing is prompted again",
+    "ToolApproval is rejected while a stream is open; child approvals are forwarded to the child first",
+    "The scheduler ignores Finished for a call already settled"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Approvals",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Approval note type and ToolApproval note field",
+          "depends_on": [],
+          "inputs": [
+            "design.md API Design: ApprovalNote is parsed once at the UI boundary and shares an implementation with normalize_note",
+            "normalize_note in src/agent/question.rs:257",
+            "Command::ToolApproval in src/agent/protocol.rs:114"
+          ],
+          "description": "Move the note normalisation out of the question module into a pure module under src/agent/types so the domain does not import the question service module. Add ApprovalNote (trimmed, non-empty, within the input limit) and add note: Option<ApprovalNote> to Command::ToolApproval. Pass None at every construction site; match arms keep working. Tests use one helper to build the command. Count construction sites with grep for 'Command::ToolApproval {' because match arms inflate per-file counts.",
+          "files": {
+            "reuse": ["src/agent/question.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/question.rs",
+              "src/agent/protocol.rs",
+              "src/agent/types/mod.rs",
+              "src/ui/realm/approval_queue.rs",
+              "src/agent/loop_task.rs",
+              "tests/agent_loop/approvals.rs",
+              "tests/agent_loop/questions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ApprovalNote",
+              "requirement": "US-4: attach a note to an approval decision",
+              "consumers": ["Command::ToolApproval", "Approver::Manual (T2)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "ApprovalNote rejects empty and whitespace-only input",
+              "ApprovalNote trims input",
+              "ApprovalNote rejects input over the limit",
+              "question note normalisation behaves as before"
+            ],
+            "acceptance": [
+              "cargo test and cargo clippy -D warnings pass",
+              "No behavior change: every construction site passes note None"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Exec lifecycle with approver and notes, persisted as miso-session-v3",
+          "depends_on": ["T1"],
+          "inputs": [
+            "ToolItemLifecycle, ToolGate, ToolPreparation, Settlement in src/agent/types/tool_item.rs:132-390",
+            "settle_provider_tool in src/agent/types/mod.rs:1091 and complete_tool_item at :1209",
+            "Format constant at src/session_store.rs:15 and check at :481",
+            "design.md Data Model, with the plan-level deviation below"
+          ],
+          "description": "Reshape the executable-call lifecycle so approval facts travel Approved -> Running -> Settled. Add Approver { Auto, Manual { note } }. Deviation from design.md: Settlement carries a decision enum (Ungated | Approved { gate, by } | Denied { gate }) instead of Option<Approval>, so a denied call keeps its gate and Manual approval of a never-gated call cannot be built. Make denied legal only from AwaitingApproval (remove the Approved -> Denied path in settle_provider_tool) so a stale deny cannot settle a call that was released. Update complete_tool_item for the new variants. Bump the format to miso-session-v3 with no migration, regenerate the golden fixtures, project 'denied by user: <note>' and append 'User note: <note>' to an approved call's output, and update the format decision in CONTEXT.md.",
+          "files": {
+            "reuse": ["src/agent/types/tool_item.rs", "src/agent/types/mod.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/types/tool_item.rs",
+              "src/agent/types/mod.rs",
+              "src/agent/types/tests.rs",
+              "src/agent/types/common_tool_tests.rs",
+              "src/agent/materialization.rs",
+              "src/agent/projection.rs",
+              "src/session_store.rs",
+              "src/session_store/golden_tests.rs",
+              "src/session_store/fixtures/minimal_root_session.json",
+              "src/session_store/fixtures/delegated_child_session.json",
+              "src/session_store/fixtures/root_session_with_turns.json",
+              "src/session_store/fixtures/root_session_with_shell_rules.json",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": ["src/session_store/fixtures/old_format_session.json"]
+          },
+          "new_abstractions": [
+            {
+              "name": "Approver",
+              "requirement": "US-1 and US-4: record whether a call was approved by rule or by the user, and the user's note",
+              "consumers": ["tool item projection", "ToolApproval handler (T4)"]
+            },
+            {
+              "name": "Settlement decision enum",
+              "requirement": "US-1: keep the gate of a denied call and make an unreachable approval state unconstructable",
+              "consumers": ["Settlement::new", "Session::validate", "projection"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "denied from Approved is rejected; denied from AwaitingApproval settles Denied with the gate",
+              "Manual approval note survives Approved -> Running -> Settled and appears as 'User note: <note>' in the model output",
+              "deny note renders as 'denied by user: <note>'",
+              "v3 golden fixtures round-trip losslessly",
+              "a v2 session is rejected by the exact-match format check",
+              "resume cancels or interrupts open items as before"
+            ],
+            "acceptance": [
+              "Domain tests on ToolItem and Session pass",
+              "cargo test and cargo clippy -D warnings pass",
+              "old_format_session.json fixture is replaced by a v2-rejection test if it only covered v2 loading"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Approval prompts derived from session snapshots",
+          "depends_on": ["T2"],
+          "inputs": [
+            "ApprovalQueue in src/ui/realm/approval_queue.rs and its upsert/confirm_command/interrupt_action",
+            "approval_batch gating in src/agent/loop_task.rs:3028-3035 (whole response prepared)",
+            "AgentViews child snapshots in src/ui/realm/agents.rs",
+            "ApprovalDecide(index, ...) in src/ui/realm/types.rs:27 and components/approval.rs:408",
+            "Decision: approvals before questions; awaiting_approvals() gated on AwaitingToolResponse"
+          ],
+          "description": "Add Session::awaiting_approvals(), returning the AwaitingApproval calls only while the open turn is AwaitingToolResponse and every call in the response is prepared. Add a pure prompts(root, children) -> Vec<(Owner, Prompt)> over the root snapshot and each child snapshot. Turn ApprovalQueue into PromptOrder: first-seen owner order plus an in-flight overlay keyed by ItemId that hides a decision already sent until a snapshot reflects it. Address decisions by ItemId rather than list index so a keypress cannot hit a different call after the list changes. model.rs stops reading AgentEvent::ApprovalBatch; proposals and rule offers come from the gate in the snapshot. The old barrier, ExecuteApprovedTools and the confirm step remain in this task so the tree stays green; child Esc keeps InterruptAction::DenyAwaiting.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/approval_queue.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/components/approval.rs"
+            ],
+            "create": ["src/ui/realm/prompts.rs"],
+            "modify": [
+              "src/agent/types/mod.rs",
+              "src/ui/realm/approval_queue.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/components/approval.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "prompts()",
+              "requirement": "US-3: prompts reflect the session and nothing else",
+              "consumers": ["model.rs approval panel", "question panel (T5)"]
+            },
+            {
+              "name": "PromptOrder",
+              "requirement": "US-3: first-seen owner order and hiding a decision already sent",
+              "consumers": ["model.rs approval panel", "question panel (T5)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "prompts(): a session AwaitingToolResponse with AwaitingApproval calls yields an approval prompt; a streaming turn yields none",
+              "prompts(): a call that finishes preparing late appears; a call approved by a rule recheck disappears",
+              "PromptOrder keeps owners in first-seen order and hides a sent decision until a snapshot reflects it",
+              "model test: a key press sends a ToolApproval carrying the ItemId of the displayed call",
+              "model test: a decision for an ItemId no longer waiting is a no-op",
+              "model test: child Esc denies that child's waiting calls"
+            ],
+            "acceptance": [
+              "prompts() is a pure function tested with Session fixtures",
+              "No approval prompt is built from AgentEvent::ApprovalBatch",
+              "cargo test and cargo clippy -D warnings pass"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Approving starts the call; remove the approval barrier",
+          "depends_on": ["T3"],
+          "inputs": [
+            "ToolApproval handler and decide_tool_calls in src/agent/loop_task.rs:2134, :1371-1403",
+            "recheck_waiting_approvals at src/agent/loop_task.rs:1454",
+            "Scheduler::release_approval in src/tool/scheduler.rs:349",
+            "Started and Finished arms in src/agent/loop_task/scheduler_reducer.rs:110-176",
+            "Continuation branches at loop_task.rs:2121, :2168, :2711 and the startup gate at :877"
+          ],
+          "description": "Make each decision take effect on its own. ToolApproval: approve gives Approved(Manual { note }), deny gives Denied with the note; order is transition, persist, commit, release_approval, snapshot, and nothing is released if the persist fails. Rule recheck gives Approved(Auto) and releases, reading awaiting_approvals() so a rule change during streaming starts nothing. In the scheduler Started arm, cancel the call when the item is no longer Approved or Pending instead of acknowledging it, so a deny that wins a race never runs the tool. Replace the four ad-hoc continuation paths with one after_settle() used by Finished, ToolApproval and ToolResponse; it owns startup-gate opening and interrupt_after_tools_settle, and continuation reads session state only. The approval panel drops its confirm step. Delete the barrier and its events.",
+          "files": {
+            "reuse": [
+              "src/tool/scheduler.rs",
+              "src/agent/loop_task/scheduler_reducer.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/scheduler_reducer.rs",
+              "src/agent/protocol.rs",
+              "src/agent/subagents.rs",
+              "src/ui/realm/approval_queue.rs",
+              "src/ui/realm/components/approval.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs",
+              "src/agent/loop_task/rule_tests.rs",
+              "src/agent/loop_task/child_tests.rs",
+              "src/agent/loop_task/harness.rs",
+              "src/agent/loop_task/root_subagents.rs",
+              "src/agent/loop_task/root_subagent_tests.rs",
+              "src/agent/loop_task/tests.rs",
+              "src/agent/subagents/tests.rs",
+              "tests/agent_loop/tool_lifecycle.rs",
+              "tests/agent_loop/approvals.rs",
+              "tests/agent_loop/common.rs"
+            ],
+            "delete": [
+              "Command::ExecuteApprovedTools",
+              "AgentEvent::ApprovalBatch, ApprovalCall, ApprovalDecision",
+              "ToolCallAssembly.executed, execute_approved, approval_batch, send_approval_batch",
+              "displayed_batch in loop_task.rs",
+              "ApprovalQueue::confirm_command"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "after_settle()",
+              "requirement": "Continuation after a call settles by any path (finish, deny, tool response) must restart or interrupt the turn from session state",
+              "consumers": ["Finished arm", "ToolApproval handler", "ToolResponse handler", "QuestionResponse handler (T5)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "approve runs the call at once and settles it with the result and the user note",
+              "deny settles the call Denied with 'denied by user: <note>' and the tool never runs",
+              "denying the last open call continues the turn, for a root and for a child session",
+              "rule recheck auto-approves a waiting call and starts it; a stale deny sent afterwards does not run the tool a second way or contradict the result",
+              "a failed persist during a decision releases nothing",
+              "a rule change while a response is streaming starts no calls",
+              "a ToolApproval for a call that is not AwaitingApproval is a no-op",
+              "interrupt-after-settle still fires when a response overflows with tool calls open"
+            ],
+            "acceptance": [
+              "Tests assert commands in and snapshots out, not event sequences",
+              "ExecuteApprovedTools, ApprovalBatch, executed and displayed_batch no longer exist",
+              "cargo test and cargo clippy -D warnings pass"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Questions",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Questions wait in the session and the answer settles them",
+          "depends_on": ["T4"],
+          "inputs": [
+            "QuestionService, QuestionClient, QuestionRequest::validated, ValidatedQuestionRequest::normalize in src/agent/question.rs:138-439",
+            "QuestionTool in src/agent/tools/question.rs:45-63",
+            "Question item creation while arguments stream, loop_task.rs:2899 and fail paths :2857-3081",
+            "QuestionEvent in src/agent/protocol.rs; UI handling at src/ui/realm/model.rs:1210-1238, src/ui/realm/agent_events.rs:184, src/app.rs:466-473",
+            "Decision: asked_question() gated on AwaitingToolResponse; approvals shown before the question"
+          ],
+          "description": "This is the largest task; land it as internal commits (domain, agent, UI) but it must merge as one green change because Question has no producer before the agent records Asked. Domain: ToolLifecycle { Exec | Question }; deviation from design.md: QuestionLifecycle is Pending | Asked | Answered(QuestionResult) | Withdrawn, with no Declined (QuestionResult already encodes a decline) and a Pending state because the item exists while its arguments stream; the request is derived from ToolItem.input rather than stored twice, and normalize is made usable on the stored request. A malformed or failed question call settles Exec -> Settled(Failed) exactly as today, and Session::validate allows it and allows Question only for the question tool. ToolItem::cancel maps Asked to Withdrawn so interrupt and resume work; has_open_tool_item counts both kinds; add Session::asked_question(). Agent: a completed question call is validated and recorded Asked and is never admitted to the scheduler; QuestionResponse with a valid reply settles Answered and calls after_settle(); an invalid reply or a non-Asked item sends QuestionEvent::Failed and leaves the item Asked; an overflowed response whose only open item is a question is interrupted. Keep the question schema registered with the model. UI: mount the question panel from asked_question() on the root snapshot via prompts()/PromptOrder, approvals first. Delete the in-memory queue and events.",
+          "files": {
+            "reuse": [
+              "src/agent/question.rs",
+              "src/ui/realm/question.rs",
+              "src/ui/realm/question_state.rs",
+              "src/ui/realm/prompts.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/types/tool_item.rs",
+              "src/agent/types/mod.rs",
+              "src/agent/question.rs",
+              "src/agent/tools/question.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/protocol.rs",
+              "src/agent/projection.rs",
+              "src/ui/realm/projection/item.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/agent_events.rs",
+              "src/ui/realm/prompts.rs",
+              "src/app.rs",
+              "src/ui/realm/model/tests.rs",
+              "tests/agent_loop/questions.rs",
+              "tests/agent_loop/common.rs",
+              "src/session_store/golden_tests.rs",
+              "src/session_store/fixtures/root_session_with_turns.json"
+            ],
+            "delete": [
+              "QuestionService and QuestionClient",
+              "QuestionTool::execute",
+              "QuestionEvent::Presented, Completed, Withdrawn"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "ToolLifecycle::Question / QuestionLifecycle",
+              "requirement": "US-2: a question waits in the session, never runs, and its answer settles it",
+              "consumers": ["agent loop QuestionResponse handler", "asked_question()", "projection"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a completed question call is Asked in the snapshot and never reaches the scheduler",
+              "a valid reply settles Answered and the model receives the same QuestionResult JSON as before",
+              "a decline reply settles with the Declined result JSON",
+              "an invalid reply sends QuestionEvent::Failed and the item stays Asked",
+              "an interrupt turns Asked into Withdrawn and the model sees 'interrupted'",
+              "resume turns Asked into Withdrawn and prompts nothing",
+              "a malformed question call settles Failed with invalid_arguments and never becomes Asked",
+              "answering the last open question continues the turn; an overflowed response with only a question is interrupted",
+              "model test: question panel appears from the root snapshot only after approvals are cleared",
+              "v3 fixtures round-trip with Asked and Answered items"
+            ],
+            "acceptance": [
+              "tests/agent_loop/questions.rs asserts commands in and snapshots out with no QuestionEvent sequence assertions",
+              "QuestionService, QuestionClient and the three QuestionEvent variants no longer exist",
+              "cargo test and cargo clippy -D warnings pass"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Cleanup and documentation",
+          "depends_on": ["T5"],
+          "inputs": [
+            "ADR-0003 soft ~800 production-line guideline",
+            "src/agent/CONTEXT.md"
+          ],
+          "description": "Remove dead code left behind by T4 and T5, update CONTEXT.md to describe prompts as session state, and check file sizes. loop_task.rs and approval_queue.rs are already over the guideline; look for an unencoded state machine rather than splitting arbitrarily. No new abstractions.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/CONTEXT.md",
+              "src/agent/loop_task.rs",
+              "src/ui/realm/prompts.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "full cargo test suite passes"
+            ],
+            "acceptance": [
+              "cargo clippy -D warnings reports no dead-code warnings",
+              "grep finds no references to ExecuteApprovedTools, ApprovalBatch, QuestionService, QuestionClient or QuestionEvent::Presented",
+              "CONTEXT.md matches the implemented lifecycle"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
