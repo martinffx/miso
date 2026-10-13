@@ -95,10 +95,10 @@ pub enum Command {
         command: Box<Command>,
     },
     QuestionResponse(QuestionResponse),
-    /// Append ordinary user input and wake the loop.
-    Enqueue {
+    /// Submit exactly what the Composer held; the Agent decides what it means.
+    SubmitComposer {
         submission_id: SubmissionId,
-        message: UserMessage,
+        text: String,
     },
     /// Confirm that restored text was installed in the Composer.
     AcknowledgeRestoration {
@@ -121,8 +121,6 @@ pub enum Command {
     Cancel,
     /// Persist state and shut the agent down gracefully.
     Shutdown,
-    /// Replace the current session with a fresh empty one.
-    NewSession,
     /// Update the active session model for future provider calls.
     SetModel(String),
     /// Update the active prompt Mode for future provider calls.
@@ -133,6 +131,52 @@ pub enum Command {
     /// Remove exactly one shell Permission Rule from the root Session.
     RemoveSessionShellRule(crate::agent::shell_permissions::PermissionRule),
     // Approve(ApprovalId, Decision) is stubbed for v2
+}
+
+/// The UI picker a built-in asks for.
+// review-decision: UiPicker (including the UI-only Themes) lives in the Agent protocol — the Agent resolves all slash text, so the shared Agent/UI contract names the pickers it relays. Reconsider if a non-TUI client consumes the protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiPicker {
+    Commands,
+    Help,
+    Models,
+    Themes,
+    Modes,
+    Agents,
+}
+
+/// A built-in the Agent executes or relays instead of creating a User Turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    OpenPicker(UiPicker),
+    /// Open the Permissions panel. Not a picker: it is a mounted panel with its own keys.
+    OpenPermissions,
+    NewSession,
+    Exit,
+}
+
+/// Why a Composer submission could not be resolved into input the Agent acts on.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SubmissionError {
+    #[error("Message is empty")]
+    Blank,
+    #[error("{}", crate::input_limits::INPUT_LIMIT_ERROR)]
+    TooLarge,
+    #[error("Skill {0} has an invalid startup package")]
+    SkillBlocked(String),
+    #[error("Skill {0} does not allow user invocation")]
+    SkillNotUserInvocable(String),
+    #[error("/{0} takes no arguments")]
+    BuiltinTakesNoArguments(String),
+}
+
+/// How the Agent accepted a submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptedSubmission {
+    /// Ordinary input or a Skill request, durably stored as a User Turn.
+    UserTurn,
+    /// A built-in completed without creating a User Turn.
+    Builtin(Builtin),
 }
 
 /// Events sent from the agent to the UI.
@@ -156,9 +200,10 @@ pub enum AgentEvent {
     ApprovalBatch(Option<ApprovalBatch>),
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
-    /// Submitted text and its preparation state were durably stored.
+    /// The submission was accepted: input was durably stored, or a built-in ran.
     SubmissionAccepted {
         submission_id: SubmissionId,
+        accepted: AcceptedSubmission,
     },
     /// A submission could not be durably accepted.
     SubmissionFailed {
@@ -185,6 +230,9 @@ pub enum AgentError {
     /// An error related to configuration.
     #[error("Config error: {0}")]
     Config(String),
+    /// A Composer submission the Agent rejected.
+    #[error(transparent)]
+    Submission(#[from] SubmissionError),
     /// A catch-all for unexpected errors.
     #[error("{0}")]
     Other(String),
@@ -197,9 +245,9 @@ mod tests {
 
     #[test]
     fn command_variants_exist() {
-        let _ = Command::Enqueue {
+        let _ = Command::SubmitComposer {
             submission_id: Uuid::nil(),
-            message: UserMessage::new("hello"),
+            text: "/help".to_string(),
         };
         let _ = Command::ToolResponse {
             tool_item_id: Uuid::nil(),
@@ -212,7 +260,6 @@ mod tests {
         let _ = Command::ExecuteApprovedTools;
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
-        let _ = Command::NewSession;
         let _ = Command::SetModel("gpt-test".to_string());
         let _ = Command::SetMode("plan".to_string());
         let rule =
@@ -222,11 +269,11 @@ mod tests {
     }
 
     #[test]
-    fn tool_response_command_is_distinct_from_enqueue() {
+    fn tool_response_command_is_distinct_from_submission() {
         assert_ne!(
-            Command::Enqueue {
+            Command::SubmitComposer {
                 submission_id: Uuid::nil(),
-                message: UserMessage::new("hello"),
+                text: "hello".into(),
             },
             Command::ToolResponse {
                 tool_item_id: Uuid::nil(),
@@ -267,6 +314,7 @@ mod tests {
         let _ = AgentEvent::ModeChanged("plan".to_string());
         let _ = AgentEvent::SubmissionAccepted {
             submission_id: Uuid::nil(),
+            accepted: AcceptedSubmission::UserTurn,
         };
         let _ = AgentEvent::UserTurnsRestored {
             session_id: Uuid::nil(),
@@ -305,11 +353,14 @@ mod tests {
     #[test]
     fn submission_acceptance_preserves_submission_id() {
         let submission_id = Uuid::new_v4();
-        let event = AgentEvent::SubmissionAccepted { submission_id };
+        let event = AgentEvent::SubmissionAccepted {
+            submission_id,
+            accepted: AcceptedSubmission::UserTurn,
+        };
 
         assert!(matches!(
             event,
-            AgentEvent::SubmissionAccepted { submission_id: id } if id == submission_id
+            AgentEvent::SubmissionAccepted { submission_id: id, .. } if id == submission_id
         ));
     }
 

@@ -5,6 +5,7 @@ pub mod agent;
 pub mod app;
 pub mod auth;
 pub mod cli;
+pub(crate) mod command;
 pub mod config;
 pub(crate) mod input_limits;
 pub mod instructions;

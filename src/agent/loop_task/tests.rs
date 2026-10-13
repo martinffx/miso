@@ -765,7 +765,17 @@ fn scoped_commands_cannot_retarget_root_or_nest_envelopes() {
         root_scoped_command(root, uuid::Uuid::new_v4(), Command::Cancel),
         None
     );
-    assert_eq!(root_scoped_command(root, root, Command::NewSession), None);
+    assert_eq!(
+        root_scoped_command(
+            root,
+            root,
+            Command::SubmitComposer {
+                submission_id: uuid::Uuid::new_v4(),
+                text: "/clear".into()
+            }
+        ),
+        None
+    );
     assert_eq!(
         root_scoped_command(
             root,
@@ -847,9 +857,9 @@ async fn completed_user_owned_outcomes_retry_checkpoint_without_losing_results()
         vec![read.clone() as Arc<dyn crate::tool::Tool>],
     );
 
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("read @context.txt"),
+        text: "read @context.txt".into(),
     });
 
     tokio::time::timeout(std::time::Duration::from_secs(2), read.entered.notified())
@@ -939,9 +949,9 @@ async fn completed_outcomes_retry_checkpoint_without_losing_results() {
         vec![hold.clone() as Arc<dyn crate::tool::Tool>],
     );
 
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("call the hold tool"),
+        text: "call the hold tool".into(),
     });
 
     // `HoldTool::entered` fires only after `context.permission()` returns --
@@ -1134,9 +1144,9 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
     // "general" also names a built-in agent (`LoopHarness::root` always wires
     // the default `AgentCatalog`), so a bare `@general` mention must resolve
     // as an agent reference and never enter file materialization.
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("Ask @general to inspect this"),
+        text: "Ask @general to inspect this".into(),
     });
     let ready = harness
         .events_until(|event| matches!(event, AgentEvent::SessionSnapshot(_)))
@@ -1157,9 +1167,9 @@ async fn agent_mentions_enqueue_without_materialization_and_force_colliding_file
     // An explicit `./` prefix is the escape hatch for a collision with an
     // agent name: it must still schedule a real file read, transitioning the
     // new turn through `Materializing` before any provider call could settle it.
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("also @./general"),
+        text: "also @./general".into(),
     });
     let materializing = harness
         .events_until(|event| {
@@ -1210,9 +1220,9 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
         tools,
     );
 
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("also @second.txt"),
+        text: "also @second.txt".into(),
     });
 
     let ready = harness
@@ -1240,9 +1250,9 @@ async fn rejected_text_survives_receiver_closure_after_acceptance() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
 
     let submission_id = uuid::Uuid::new_v4();
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id,
-        message: UserMessage::new("keep @../invalid.txt"),
+        text: "keep @../invalid.txt".into(),
     });
     // A turn with only an invalid reference is rejected wholesale: the durable
     // record already reflects the rejection (turn gone, text preserved as a
@@ -1273,9 +1283,9 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
 
     let oversized_id = uuid::Uuid::new_v4();
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: oversized_id,
-        message: UserMessage::new("é".repeat(32_001)),
+        text: "é".repeat(32_001),
     });
     let event = harness
         .events_until(|event| {
@@ -1294,9 +1304,9 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
     );
 
     let accepted_id = uuid::Uuid::new_v4();
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: accepted_id,
-        message: UserMessage::new("é".repeat(32_000)),
+        text: "é".repeat(32_000),
     });
     let event = harness
         .events_until(|event| {
@@ -1307,7 +1317,7 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
         })
         .await;
     assert!(
-        matches!(event, AgentEvent::SubmissionAccepted { submission_id } if submission_id == accepted_id)
+        matches!(event, AgentEvent::SubmissionAccepted { submission_id, .. } if submission_id == accepted_id)
     );
     assert_eq!(
         harness.record(harness.id).turns().len(),
@@ -1345,9 +1355,9 @@ async fn open_stream_awaiting_shell_approval(
     harness: &mut LoopHarness,
     calls: &mut mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
 ) -> (mpsc::UnboundedSender<ProviderEvent>, uuid::Uuid) {
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("first"),
+        text: "first".into(),
     });
     let call = tokio::time::timeout(std::time::Duration::from_secs(2), calls.recv())
         .await
@@ -1403,9 +1413,9 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
         // The next turn's read is now running (held), and the still-open stream
         // then fails: the shell call must be cancelled, but the user's
         // preparation must survive and still reach the next provider call.
-        harness.send(Command::Enqueue {
+        harness.send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("next @next.txt"),
+            text: "next @next.txt".into(),
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), read.entered.notified())
             .await
@@ -1479,6 +1489,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let tool_limits = ToolLimits::default();
     let prompt_modes = PromptModeRegistry::built_in();
     let instruction_set = InstructionSet::default();
+    let skills = crate::skills::SkillCatalog::default();
     let rules = crate::agent::shell_permissions::LoopRules::None;
     enqueue_user_message(
         LoopEnv {
@@ -1488,6 +1499,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             instruction_set: &instruction_set,
             registry: &registry,
             tool_limits: &tool_limits,
+            skills: &skills,
             rules: &rules,
         },
         &mut session,
@@ -1699,9 +1711,9 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
     tokio::time::timeout(std::time::Duration::from_secs(2), shell.entered.notified())
         .await
         .unwrap();
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("@context.txt"),
+        text: "@context.txt".into(),
     });
     tokio::time::timeout(std::time::Duration::from_secs(2), read.entered.notified())
         .await
@@ -1760,9 +1772,9 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
                     if session.tool_item_status(shell_id) == Some(ToolItemStatus::Approved))
             })
             .await;
-        harness.send(Command::Enqueue {
+        harness.send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
-            message: UserMessage::new("@context.txt"),
+            text: "@context.txt".into(),
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), read.entered.notified())
             .await
@@ -1770,7 +1782,10 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
 
         harness.send(match action {
             "cancel" => Command::Cancel,
-            _ => Command::NewSession,
+            _ => Command::SubmitComposer {
+                submission_id: uuid::Uuid::new_v4(),
+                text: "/clear".into(),
+            },
         });
         // Cancelling the held read blocks in `HoldTool` until released.
         tokio::time::timeout(std::time::Duration::from_secs(2), read.signalled.notified())

@@ -2,7 +2,7 @@ use crate::agent::protocol::AgentEvent;
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::ui::realm::slash::PickerKind;
 use crate::ui::realm::text::sanitize_terminal_text;
-use crate::ui::realm::types::UiMsg;
+use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
@@ -12,7 +12,9 @@ use tui_realm_textarea::{
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
-use tuirealm::props::{AttrValue, Attribute, BorderSides, Borders, QueryResult};
+use tuirealm::props::{
+    AttrValue, Attribute, BorderSides, Borders, PropPayload, PropValue, QueryResult,
+};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::ratatui::style::Style;
@@ -28,7 +30,7 @@ use tuirealm::state::{State, StateValue};
 #[derive(Debug, Clone, PartialEq)]
 enum ComposerAction {
     Submit,
-    Interrupt,
+    Interrupt(InterruptSource),
     Type(char),
     Move(Direction),
     GoTo(Position),
@@ -61,7 +63,7 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
         KeyEvent {
             code: Key::Char('c' | 'C'),
             ..
-        } if is_ctrl => Some(ComposerAction::Interrupt),
+        } if is_ctrl => Some(ComposerAction::Interrupt(InterruptSource::CtrlC)),
         KeyEvent {
             code: Key::Char('b' | 'B'),
             ..
@@ -118,7 +120,7 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
             code: Key::Char('d' | 'D'),
             ..
         } if is_alt => Some(ComposerAction::DelNextWord),
-        KeyEvent { code: Key::Esc, .. } => Some(ComposerAction::Interrupt),
+        KeyEvent { code: Key::Esc, .. } => Some(ComposerAction::Interrupt(InterruptSource::Esc)),
         KeyEvent {
             code: Key::Backspace,
             ..
@@ -192,6 +194,8 @@ pub struct Composer {
 pub const COMPOSER_ARGUMENT_HINT_ATTR: &str = "miso.composer.argument_hint";
 pub const COMPOSER_LOCKED_ATTR: &str = "miso.composer.locked";
 pub const COMPOSER_TEXT_ATTR: &str = "miso.composer.text";
+/// Replaces the text and sets the cursor: a `(text, char offset)` pair payload.
+pub const COMPOSER_SET_TEXT_CURSOR_ATTR: &str = "miso.composer.set_text_cursor";
 pub const COMPOSER_CMD_CLEAR: &str = "miso.composer.clear";
 pub const COMPOSER_CMD_PICKER_ACTIVE: &str = "miso.composer.picker.active";
 pub const COMPOSER_CMD_FILE_PICKER_ACTIVE: &str = "miso.composer.picker.file.active";
@@ -550,6 +554,16 @@ impl Component for Composer {
             }
             return;
         }
+        if attr == Attribute::Custom(COMPOSER_SET_TEXT_CURSOR_ATTR) {
+            if let AttrValue::Payload(PropPayload::Pair((
+                PropValue::Str(text),
+                PropValue::Usize(cursor),
+            ))) = value
+            {
+                self.set_text_with_cursor(&text, cursor);
+            }
+            return;
+        }
         if attr == Attribute::Custom(COMPOSER_TEXT_ATTR) {
             if let AttrValue::String(text) = value {
                 self.clear();
@@ -624,12 +638,21 @@ impl Component for Composer {
 impl AppComponent<UiMsg, AgentEvent> for Composer {
     fn on(&mut self, ev: &Event<AgentEvent>) -> Option<UiMsg> {
         if self.locked {
-            return ev.as_keyboard().and_then(key_to_action).and_then(|action| {
-                matches!(action, ComposerAction::Interrupt).then_some(UiMsg::Interrupt)
-            });
+            return ev
+                .as_keyboard()
+                .and_then(key_to_action)
+                .and_then(|action| match action {
+                    ComposerAction::Interrupt(source) => Some(UiMsg::Interrupt(source)),
+                    _ => None,
+                });
         }
 
         if let Event::Paste(text) = ev {
+            // The Command Picker rebuilds the Composer from its own draft and a Modal hides
+            // it, so a paste there would be wiped or land unseen.
+            if self.picker.is_open() && !self.picker.is_file() {
+                return None;
+            }
             let sanitized = sanitize_terminal_text(text);
             if !self.allow_insertion(sanitized.chars().count()) {
                 return Some(UiMsg::Redraw);
@@ -650,11 +673,10 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
 
         let key = ev.as_keyboard()?;
         if !self.picker.is_open()
-            && self.current_text().is_empty()
-            && key.code == Key::Down
-            && key.modifiers.is_empty()
+            && !self.plain_text
+            && let Some(intent) = self.history_intent(key)
         {
-            return Some(UiMsg::OpenPicker(PickerKind::Agents));
+            return Some(intent);
         }
         let added = match key_to_action(key) {
             Some(ComposerAction::Type(ch)) => self.command_added_chars(&Cmd::Type(ch)),
@@ -671,6 +693,9 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
                 && key
                     .modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+            if is_modified_enter && !self.picker.is_file() {
+                return None;
+            }
             if is_modified_enter {
                 let previous_text = self.current_text();
                 let action = ComposerAction::Newline;
@@ -782,7 +807,7 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
 
         let result = match action {
             ComposerAction::Submit => return self.submit(),
-            ComposerAction::Interrupt => return Some(UiMsg::Interrupt),
+            ComposerAction::Interrupt(source) => return Some(UiMsg::Interrupt(source)),
             ComposerAction::Type(ch) => self.perform(Cmd::Type(ch)),
             ComposerAction::Move(dir) => self.perform(Cmd::Move(dir)),
             ComposerAction::GoTo(pos) => self.perform(Cmd::GoTo(pos)),
@@ -805,6 +830,30 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         self.update_cursor_hint(&action, &previous_text);
 
         self.changed_msg(result)
+    }
+}
+
+impl Composer {
+    /// The history intent for an Up or Down that would leave the draft.
+    /// Only plain Down carries the Agents shortcut; Ctrl+N does not.
+    pub(super) fn history_intent(&self, key: &KeyEvent) -> Option<UiMsg> {
+        let bare_arrow = matches!(key.code, Key::Up | Key::Down) && key.modifiers.is_empty();
+        let ctrl_letter =
+            matches!(key.code, Key::Char(_)) && key.modifiers == KeyModifiers::CONTROL;
+        if !bare_arrow && !ctrl_letter {
+            return None;
+        }
+        match key_to_action(key)? {
+            ComposerAction::Move(Direction::Up) => {
+                self.is_at_vertical_edge(-1).then_some(UiMsg::HistoryOlder)
+            }
+            ComposerAction::Move(Direction::Down) => {
+                self.is_at_vertical_edge(1).then_some(UiMsg::HistoryNewer {
+                    agents_shortcut: key.code == Key::Down && key.modifiers.is_empty(),
+                })
+            }
+            _ => None,
+        }
     }
 }
 

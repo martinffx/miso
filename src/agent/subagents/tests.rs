@@ -353,7 +353,18 @@ async fn only_owned_child_approval_commands_are_routed() {
         .await
         .unwrap()
         .child_session_id;
-    assert!(owner.command(id, Command::NewSession).await.is_err());
+    assert!(
+        owner
+            .command(
+                id,
+                Command::SubmitComposer {
+                    submission_id: Uuid::new_v4(),
+                    text: "/clear".into(),
+                }
+            )
+            .await
+            .is_err()
+    );
     // Rule commands belong to the root Session, so a child is never a valid target.
     let rule =
         crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();

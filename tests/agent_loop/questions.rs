@@ -3,7 +3,7 @@ use chrono::Utc;
 use miso::agent::projection::PromptTurn;
 use miso::agent::protocol::{AgentEvent, Command};
 use miso::agent::session_runtime::StartupSessionMode;
-use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus, UserMessage};
+use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::{PromptMode, PromptModeRegistry};
@@ -74,9 +74,9 @@ async fn question_queues_correlates_and_continues_after_durable_answers() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let QuestionEvent::Presented { id: first, .. } = next_question_event(&mut agent.events).await
@@ -176,9 +176,9 @@ async fn question_reply_is_processed_while_provider_stream_remains_open() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
@@ -212,9 +212,9 @@ async fn question_runtime_cancellation_withdraws_without_declining() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
@@ -252,9 +252,9 @@ async fn question_persistence_retries_before_acknowledging_and_continuing_once()
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
@@ -397,9 +397,9 @@ async fn question_progresses_with_one_slot_and_exhausted_capacity() {
         );
         agent
             .commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new("ask"),
+                text: "ask".into(),
             })
             .unwrap();
         for _ in 0..3 {
@@ -462,9 +462,9 @@ async fn question_does_not_block_independent_tools_or_provider_events() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
@@ -515,15 +515,21 @@ async fn question_new_session_withdraws_and_rejects_late_replies() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
         panic!("expected question")
     };
-    agent.commands.send(Command::NewSession).unwrap();
+    agent
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
     assert_eq!(
         next_question_event(&mut agent.events).await,
         QuestionEvent::Withdrawn { id }
@@ -564,9 +570,9 @@ async fn question_shutdown_and_channel_closure_release_all_calls() {
         );
         agent
             .commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new("ask"),
+                text: "ask".into(),
             })
             .unwrap();
         let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
@@ -619,9 +625,9 @@ async fn question_provider_failure_withdraws_the_live_questionnaire() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
@@ -671,9 +677,9 @@ async fn question_respects_common_argument_limits() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let snapshot = wait_for_snapshot(&mut agent.events, 5000, |session| {
@@ -729,9 +735,9 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
         ),
     );
     commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut events).await else {
@@ -817,9 +823,9 @@ async fn question_complete_results_continue_once_and_replay_without_registration
         );
         agent
             .commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new("ask"),
+                text: "ask".into(),
             })
             .unwrap();
         let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
@@ -894,9 +900,9 @@ async fn question_complete_results_continue_once_and_replay_without_registration
             ToolLimits::default(),
         ));
         commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new("continue"),
+                text: "continue".into(),
             })
             .unwrap();
         wait_for_snapshot(&mut events, 5000, |s| {
@@ -927,9 +933,9 @@ async fn question_crash_recovery_interrupts_without_reopening() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask"),
+            text: "ask".into(),
         })
         .unwrap();
     let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
@@ -1010,9 +1016,9 @@ async fn question_queue_coexists_with_approval_and_running_shell() {
     );
     agent
         .commands
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("ask and run"),
+            text: "ask and run".into(),
         })
         .unwrap();
     let (first, shell_id) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -1096,9 +1102,9 @@ async fn question_reply_and_cancellation_race_release_waiters() {
         );
         agent
             .commands
-            .send(Command::Enqueue {
+            .send(Command::SubmitComposer {
                 submission_id: Uuid::new_v4(),
-                message: UserMessage::new("ask"),
+                text: "ask".into(),
             })
             .unwrap();
         let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await

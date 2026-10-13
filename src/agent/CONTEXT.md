@@ -187,8 +187,12 @@ The rendered or provider-facing view derived from the Agent-owned Session.
 _Avoid_: Session itself.
 
 **Agent Command**:
-A request sent to the Agent boundary, such as enqueueing user input or interrupting work.
+A request sent to the Agent boundary, such as submitting Composer text or interrupting work.
 _Avoid_: UI-only command.
+
+**Composer Submission**:
+One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/clear`, `/quit`). Only the first two create a User Turn.
+_Avoid_: Enqueue, prepared message, UI-parsed command.
 
 **Agent Event**:
 An event emitted by the Agent boundary toward the UI.
@@ -208,7 +212,7 @@ _Avoid_: Turn, Item.
   to its originating Session. Provider context carries the authoritative current
   Checklist separately from durable Turn history.
 
-- The UI retains and locks submitted Composer text until the Agent acknowledges its durable enqueue. A correlated submission failure preserves the text and unlocks editing. Appending a recognized reference to an open Ready turn atomically checkpoints the new text and Materializing status before acknowledgment.
+- The Command Picker submits a built-in immediately (the draft the user already had is neither sent nor cleared) and otherwise only edits the Composer draft; a later Composer Enter sends a Composer Submission. The UI retains and locks the submitted text until the Agent answers that submission: acceptance clears it (ordinary input is accepted only after its durable enqueue; a built-in is accepted after it ran, and the UI then opens the requested picker or exits; `/quit` is accepted as soon as it is recognised: the UI then exits and the parent process sends `Shutdown`, which persists the root Session and drains children; built-ins take no arguments and a trailing argument fails the submission), and a correlated failure preserves the text and unlocks editing. Results for other submission IDs change nothing. `/clear` is accepted only after the new Session's snapshot, so it travels under the new root. Appending a recognized reference to an open Ready turn atomically checkpoints the new text and Materializing status before acknowledgment.
 - Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.
 - Startup prepares recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
 - A Provider call may select an ordered batch of `Ready User Turn`s. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.

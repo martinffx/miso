@@ -5,11 +5,12 @@
 //! where the cursor lands after a vertical move, a word-boundary jump, or an
 //! arbitrary text change, plus the `cursor_column_hint`/`cursor_index_hint`
 //! bookkeeping the composer needs because the widget itself doesn't expose a
-//! stable cursor offset. Picker state and key dispatch stay in the parent
-//! `composer` module.
+//! stable cursor offset. Picker state and key dispatch (including the history
+//! intents built on `is_at_vertical_edge`) stay in the parent `composer` module.
 
-use super::{Composer, ComposerAction};
-use tuirealm::command::{Direction, Position};
+use super::{Composer, ComposerAction, input_fits};
+use tuirealm::command::{Cmd, Direction, Position};
+use tuirealm::component::Component;
 
 pub(super) fn changed_text_cursor(previous: &str, current: &str) -> Option<usize> {
     let prefix = previous
@@ -96,7 +97,64 @@ fn word_kind(ch: char) -> WordKind {
     }
 }
 
+fn newline_count(text: &str) -> usize {
+    text.chars().filter(|ch| *ch == '\n').count()
+}
+
+/// The cursor after a word jump, or `None` when the jump touches a newline. The
+/// widget never moves more than one line on a word jump while `move_cursor_by_word`
+/// treats `\n` as whitespace, so the two disagree across line boundaries and the
+/// cursor becomes unknown (which disables history recall until it is known again).
+fn word_move_hint(text: &str, cursor: usize, forward: bool) -> Option<usize> {
+    let target = move_cursor_by_word(text, cursor, forward);
+    let (from, to) = (cursor.min(target), cursor.max(target));
+    let crosses_newline = text.chars().skip(from).take(to - from).any(|ch| ch == '\n');
+    (!crosses_newline).then_some(target)
+}
+
 impl Composer {
+    /// Replaces the text for edits the model makes on the user's behalf (slash-command
+    /// preview and restore, and history recall). Single-line text puts the cursor at
+    /// char offset `cursor`; multi-line text always ends with it at the end, because
+    /// the widget can only be walked along one line.
+    pub(super) fn set_text_with_cursor(&mut self, text: &str, cursor: usize) {
+        let end = text.chars().count();
+        let cursor = cursor.min(end);
+        let multiline = text.contains('\n');
+        self.clear();
+        self.component.paste(text);
+        if !multiline {
+            // Each step recounts the line, so walk from the nearer edge.
+            if cursor <= end / 2 {
+                self.component.perform(Cmd::GoTo(Position::Begin));
+                for _ in 0..cursor {
+                    self.component.perform(Cmd::Move(Direction::Right));
+                }
+            } else {
+                self.component.perform(Cmd::GoTo(Position::End));
+                for _ in cursor..end {
+                    self.component.perform(Cmd::Move(Direction::Left));
+                }
+            }
+        }
+        self.cursor_index_hint = Some(if multiline { end } else { cursor });
+        self.cursor_column_hint = (!multiline).then_some(cursor);
+        self.line_count = Self::line_count_from_state(self.state()).unwrap_or(1);
+        self.limit_error = !input_fits(text);
+    }
+
+    /// Whether an Up (`direction` -1) or Down (+1) would leave the draft. A
+    /// single-line draft is on both edges; a multi-line draft needs a known
+    /// cursor, since the widget does not expose one.
+    pub(super) fn is_at_vertical_edge(&self, direction: isize) -> bool {
+        let text = self.current_text();
+        if !text.contains('\n') {
+            return true;
+        }
+        self.cursor_index_hint
+            .is_some_and(|cursor| move_cursor_vertically(&text, cursor, direction).is_none())
+    }
+
     pub(super) fn is_at_start_position(&self) -> bool {
         matches!(self.cursor_column_hint, Some(0)) && !self.current_text().contains('\n')
     }
@@ -207,15 +265,23 @@ impl Composer {
             ComposerAction::Move(Direction::Down) => previous_cursor.and_then(|cursor| {
                 move_cursor_vertically(previous_text, cursor, 1).or(Some(cursor))
             }),
-            ComposerAction::DelWord => changed_text_cursor(previous_text, &current_text),
+            // A deleted newline moves lines in ways the estimate cannot follow.
+            ComposerAction::DelWord
+                if newline_count(previous_text) != newline_count(&current_text) =>
+            {
+                None
+            }
+            ComposerAction::DelWord => {
+                changed_text_cursor(previous_text, &current_text).or(previous_cursor)
+            }
             ComposerAction::DelNextWord => previous_cursor.map(|cursor| cursor.min(current_len)),
             ComposerAction::MoveWordBack => {
-                previous_cursor.map(|cursor| move_cursor_by_word(previous_text, cursor, false))
+                previous_cursor.and_then(|cursor| word_move_hint(previous_text, cursor, false))
             }
             ComposerAction::MoveWordForward => {
-                previous_cursor.map(|cursor| move_cursor_by_word(previous_text, cursor, true))
+                previous_cursor.and_then(|cursor| word_move_hint(previous_text, cursor, true))
             }
-            ComposerAction::Submit | ComposerAction::Interrupt | ComposerAction::CycleMode => {
+            ComposerAction::Submit | ComposerAction::Interrupt(_) | ComposerAction::CycleMode => {
                 self.cursor_index_hint
             }
         };
@@ -252,7 +318,7 @@ impl Composer {
             | ComposerAction::DelNextWord
             | ComposerAction::MoveWordBack
             | ComposerAction::MoveWordForward => self.cursor_index_hint,
-            ComposerAction::Submit | ComposerAction::Interrupt | ComposerAction::CycleMode => {
+            ComposerAction::Submit | ComposerAction::Interrupt(_) | ComposerAction::CycleMode => {
                 self.cursor_column_hint
             }
         };

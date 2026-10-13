@@ -232,15 +232,23 @@ pub(super) async fn route_command(
         }
         command => command,
     };
-    if matches!(command, Command::Cancel | Command::Shutdown)
-        && let Some(children) = subagents
-    {
+    if matches!(command, Command::Cancel | Command::Shutdown) {
+        cancel_children(subagents, events).await;
+    }
+    Some(command)
+}
+
+/// Asks every running child to stop; a failure is reported as an error event.
+pub(super) async fn cancel_children(
+    subagents: Option<&mut RootSubagents>,
+    events: &mpsc::Sender<AgentEvent>,
+) {
+    if let Some(children) = subagents {
         children.signal.raise_cancel();
         if let Err(error) = children.owner.request_cancel_all() {
             let _ = send_error(events, error).await;
         }
     }
-    Some(command)
 }
 
 pub(super) async fn forward_child_event(

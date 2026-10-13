@@ -1,7 +1,7 @@
 use crate::agent::protocol::{AgentEvent, ApprovalBatch, ApprovalDecision};
 use crate::agent::shell_permissions::PermissionRule;
 use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
-use crate::ui::realm::types::UiMsg;
+use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
@@ -374,8 +374,8 @@ impl AppComponent<UiMsg, AgentEvent> for ApprovalSurface {
         let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
         match key.code {
-            Key::Char('c' | 'C') if is_ctrl => Some(UiMsg::Interrupt),
-            Key::Esc => Some(UiMsg::Interrupt),
+            Key::Char('c' | 'C') if is_ctrl => Some(UiMsg::Interrupt(InterruptSource::CtrlC)),
+            Key::Esc => Some(UiMsg::Interrupt(InterruptSource::Esc)),
             Key::Up => {
                 self.selected = self.selected.saturating_sub(1);
                 self.follow_selection = true;

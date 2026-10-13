@@ -4,7 +4,7 @@ use futures::stream;
 use miso::agent::projection::PromptProjection;
 use miso::agent::protocol::Command;
 use miso::agent::session_runtime::StartupSessionMode;
-use miso::agent::types::{CallSettings, TurnStatus, UserMessage, UserTurnStatus};
+use miso::agent::types::{CallSettings, TurnStatus, UserTurnStatus};
 use miso::provider::trait_def::Provider;
 use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
 use std::pin::Pin;
@@ -31,9 +31,9 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -74,9 +74,9 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let submitting =
@@ -126,9 +126,9 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let submitting = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -173,15 +173,20 @@ async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let submitting =
         wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 1).await;
 
-    cmd_tx.send(Command::NewSession).unwrap();
+    cmd_tx
+        .send(Command::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "/clear".into(),
+        })
+        .unwrap();
 
     let cleared = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().is_empty()).await;
 
@@ -214,9 +219,9 @@ async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_rest
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let submitting =
@@ -288,9 +293,9 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
 
     let first_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: first_submission,
-            message: UserMessage::new("first"),
+            text: "first".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, first_submission).await;
@@ -300,9 +305,9 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
 
     let startup_gap_submission = Uuid::new_v4();
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: startup_gap_submission,
-            message: UserMessage::new("second"),
+            text: "second".into(),
         })
         .unwrap();
     wait_for_submission_accepted(&mut event_rx, startup_gap_submission).await;
@@ -355,9 +360,9 @@ async fn first_text_event_marks_submitting_user_turn_done() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("prompt"),
+            text: "prompt".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -397,9 +402,9 @@ async fn provider_done_as_first_event_marks_submitting_user_turn_done() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("prompt"),
+            text: "prompt".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -443,9 +448,9 @@ async fn provider_error_before_first_event_reverts_submitting_to_ready() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("prompt"),
+            text: "prompt".into(),
         })
         .unwrap();
     let session = wait_for_error_and_snapshot(&mut event_rx, 500, |session| {
@@ -484,9 +489,9 @@ async fn stream_end_before_first_event_does_not_create_empty_interrupted_assista
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("prompt"),
+            text: "prompt".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -530,9 +535,9 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     assert_eq!(snapshot.settings().model, "current/model");
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("follow up"),
+            text: "follow up".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;

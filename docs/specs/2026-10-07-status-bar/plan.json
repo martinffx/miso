@@ -1,0 +1,287 @@
+{
+  "feature": "status-bar",
+  "spec": "docs/specs/2026-10-07-status-bar/design.md",
+  "goal": "Show a Status Bar (model, git branch, diff stat) and a Mode Line (mode, Shift+Tab hint, Ctrl-C exit confirmation) under the Composer, and move interrupt/error text to the Activity Row.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Domain core (pure)",
+      "tasks": [
+        {
+          "id": "T1",
+          "beads": "miso-rn7.1",
+          "name": "Footer domain types",
+          "depends_on": [],
+          "inputs": [
+            "design.md Architecture: footer.rs",
+            "ADR-0003 (types carry the rules)"
+          ],
+          "description": "Create footer.rs with DiffStat and parse_shortstat, GitSnapshot {branch: Option<String>, diff: Option<DiffStat>}, ExitConfirmation {Disarmed, Armed{until}} with arm/is_armed/expire, and EXIT_CONFIRMATION_WINDOW = 1.5s. Time is always passed in, never read from the clock.",
+          "files": {
+            "create": ["src/ui/realm/footer.rs"],
+            "modify": ["src/ui/realm/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "parse_shortstat handles insertions and deletions, insertions only, deletions only, empty output, singular '1 insertion(+)'",
+              "arm then is_armed inside the window",
+              "is_armed false after the window",
+              "expire returns true only on the armed-to-disarmed transition"
+            ],
+            "acceptance": [
+              "cargo test passes for footer",
+              "No Option<Instant> plus convention: ExitConfirmation is an enum",
+              "No clock reads inside footer.rs"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "beads": "miso-rn7.2",
+          "name": "Footer line builders",
+          "depends_on": ["T1"],
+          "inputs": [
+            "US-1, US-3, US-4 wording in design.md",
+            "UiTheme styles: secondary, git_accent, diff_add, diff_delete"
+          ],
+          "description": "Add status_bar_line(model, Option<&GitSnapshot>, &UiTheme) -> Line<'static> and mode_line(mode_id, &ExitConfirmation, now, &UiTheme) -> Line<'static>. Sanitize text with SafeText. Armed state returns 'Press Ctrl-C again to exit'; otherwise '<id> mode (shift+tab to cycle)'.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/realm/footer.rs"]
+          },
+          "validation": {
+            "tests": [
+              "model only when no snapshot",
+              "'model  ⎇ main  (+3,-1)' with a snapshot",
+              "clean tree renders (+0,-0)",
+              "branch None hides git segments",
+              "unborn branch (diff None) shows the branch only",
+              "'plan mode (shift+tab to cycle)'",
+              "armed mode line reads 'Press Ctrl-C again to exit'",
+              "styles land on the expected spans"
+            ],
+            "acceptance": [
+              "Pure functions: no IO, no clock",
+              "cargo test passes for footer"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Effectful edge",
+      "tasks": [
+        {
+          "id": "T3",
+          "beads": "miso-rn7.3",
+          "name": "Git probe and shared timeout runner",
+          "depends_on": ["T1"],
+          "inputs": [
+            "git_changed_paths deadline loop at src/ui/realm/file_reference.rs:289",
+            "file_reference_git_timeout_ms"
+          ],
+          "description": "Create git_probe.rs with run_git_with_timeout(root, args, timeout) -> Option<Output> and probe(root, timeout) -> Option<GitSnapshot> running 'rev-parse --abbrev-ref HEAD' and 'diff --shortstat HEAD'. HEAD output means detached (branch None). A failed diff with a branch gives diff None. Refactor git_changed_paths to use the shared runner without behaviour change.",
+          "files": {
+            "create": ["src/ui/realm/git_probe.rs"],
+            "modify": ["src/ui/realm/file_reference.rs", "src/ui/realm/mod.rs"]
+          },
+          "validation": {
+            "tests": [
+              "temp repo: clean tree gives (+0,-0), then an edit gives the counts",
+              "non-repo directory gives branch None",
+              "unborn repo gives the branch with diff None",
+              "detached HEAD gives branch None",
+              "timeout returns None"
+            ],
+            "acceptance": [
+              "Existing file_reference tests pass unchanged",
+              "One deadline loop in the codebase"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Component",
+      "tasks": [
+        {
+          "id": "T4",
+          "beads": "miso-rn7.4",
+          "name": "StatusLine renders styled lines",
+          "depends_on": [],
+          "inputs": ["src/ui/realm/components/status.rs"],
+          "description": "Accept a styled Line payload through a custom attribute alongside the existing Content string. Plain Content behaviour (SafeText, single style) is unchanged.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/realm/components/status.rs"]
+          },
+          "validation": {
+            "tests": [
+              "a Line payload renders its spans and styles",
+              "plain content still strips ANSI",
+              "a Line payload replaces earlier content"
+            ],
+            "acceptance": [
+              "Activity Row behaviour unchanged"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Model wiring",
+      "tasks": [
+        {
+          "id": "T5",
+          "beads": "miso-rn7.5",
+          "name": "Exceptions move to the Activity Row",
+          "depends_on": [],
+          "inputs": [
+            "status_text/activity_text/activity_visible in src/ui/realm/model.rs",
+            "US-5"
+          ],
+          "description": "activity_text() returns 'interrupted' or 'error: <sanitized>'; activity_visible() is true for Interrupted and Error; delete status_text(); refresh_status() stops carrying exception text.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/realm/model.rs", "src/ui/realm/model/tests.rs"]
+          },
+          "validation": {
+            "tests": [
+              "status_changes_on_submit_snapshot_interrupt_and_error asserts on the Activity Row",
+              "idle_status_is_blank updated for the new meaning",
+              "Activity Row hides after the next submit"
+            ],
+            "acceptance": [
+              "No interrupt/error text reaches Id::Status",
+              "cargo test passes"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "beads": "miso-rn7.6",
+          "name": "Mode Line row in layout",
+          "depends_on": ["T4"],
+          "inputs": [
+            "layout_metrics, layout_areas, composer_height, picker_status_height in src/ui/realm/model.rs",
+            "Id enum in src/ui/realm/types.rs"
+          ],
+          "description": "Add Id::ModeLine, MODE_LINE_HEIGHT = 1, LayoutMetrics.mode_line_height and LayoutAreas.mode_line after status. Include the height in the reserved sums. Mount the component beside Id::Status and draw it in view. A picker still replaces only areas.status.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "layout_areas_order_stream_composer_status updated: mode line is the last row",
+              "with a picker open the mode line stays visible",
+              "composer height cap accounts for the extra row in a small terminal"
+            ],
+            "acceptance": [
+              "All existing layout tests pass or are updated for the extra row"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "beads": "miso-rn7.7",
+          "name": "Status Bar wiring and git refresh",
+          "depends_on": ["T2", "T3", "T4", "T5"],
+          "inputs": [
+            "file-reference background search pattern at src/ui/realm/model.rs:1705",
+            "current_model_name()",
+            "selection_metadata.current_working_directory as probe root"
+          ],
+          "description": "Add git: Option<GitSnapshot> and git_probe: GitProbeState {Idle, Running, RunningQueued}; UiMsg::GitSnapshot(Option<GitSnapshot>); request_git_probe() at startup and when turn enters Idle/Interrupted/Error, spawning a thread that posts on background_tx with file_reference_git_timeout_ms. A None result keeps the previous snapshot. refresh_status() renders status_bar_line(current_model_name(), ...) and is also called on model changes and apply_theme.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/realm/types.rs",
+              "src/ui/realm/model.rs",
+              "src/ui/realm/model/tests.rs"
+            ]
+          },
+          "validation": {
+            "tests": [
+              "GitSnapshot message shows branch and diff in the status bar",
+              "a later None keeps the previous snapshot",
+              "model switch updates the bar",
+              "a second request while Running queues exactly one rerun, observed through an injected probe function"
+            ],
+            "acceptance": [
+              "Git never runs on the UI thread",
+              "Tests assert on rendered output, not private fields"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "beads": "miso-rn7.8",
+          "name": "Mode Line and Exit Confirmation wiring",
+          "depends_on": ["T2", "T6"],
+          "inputs": [
+            "interrupt() and last_interrupt in src/ui/realm/model.rs",
+            "ModeChanged handling and cycle_mode()",
+            "US-3, US-4"
+          ],
+          "description": "Replace last_interrupt with exit: ExitConfirmation (1.5s). The idle branch of interrupt() arms it or quits; submit and composer change disarm it. refresh_mode_line() runs on ModeChanged, arming, Tick expiry and apply_theme. Shift+Tab does not disarm.",
+          "files": {
+            "create": [],
+            "modify": ["src/ui/realm/model.rs", "src/ui/realm/model/tests.rs"]
+          },
+          "validation": {
+            "tests": [
+              "initial 'code mode (shift+tab to cycle)'",
+              "ModeChanged('plan') updates the line",
+              "Ctrl-C idle with empty composer shows the prompt; a second Ctrl-C quits",
+              "ticks past the window restore the mode line",
+              "typing disarms",
+              "Ctrl-C while streaming or with a non-empty composer does not arm"
+            ],
+            "acceptance": [
+              "last_interrupt removed",
+              "cargo test passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Docs",
+      "tasks": [
+        {
+          "id": "T9",
+          "beads": "miso-rn7.9",
+          "name": "Glossary and design note",
+          "depends_on": ["T7", "T8"],
+          "inputs": [
+            "src/ui/CONTEXT.md Status Row (:95), Activity Row (:91), layout rule (:158)"
+          ],
+          "description": "Replace Status Row with Status Bar and add Mode Line, Git Snapshot and Exit Confirmation in src/ui/CONTEXT.md. Update the layout rule and the Activity Row entry (it now carries interrupt/error). In design.md, record that the probe root reuses current_working_directory instead of a new workspace_root field.",
+          "files": {
+            "create": [],
+            "modify": [
+              "src/ui/CONTEXT.md",
+              "docs/specs/2026-10-07-status-bar/design.md"
+            ]
+          },
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "grep finds no 'Status Row' in docs or CONTEXT files",
+              "design.md matches the implementation"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

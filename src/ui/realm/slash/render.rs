@@ -20,7 +20,6 @@ pub struct PickerRow {
 /// without hard-coding the literal in two places.
 pub(crate) const PICKER_HIGHLIGHT_SYMBOL: &str = "> ";
 
-#[cfg(test)]
 pub fn picker_title(kind: PickerKind) -> &'static str {
     match kind {
         PickerKind::Commands => "Commands",
@@ -33,8 +32,46 @@ pub fn picker_title(kind: PickerKind) -> &'static str {
     }
 }
 
+/// The hint every Modal shows beside its title.
+const MODAL_CLOSE_HINT: &str = "Esc to close";
+
 pub fn picker_rows(picker: &PickerState) -> Vec<PickerRow> {
     picker.visible_items().into_iter().map(format_row).collect()
+}
+
+/// Draws a Modal: a title row with the close hint, then the picker body.
+pub fn render_modal(frame: &mut Frame<'_>, area: Rect, picker: &PickerState, theme: &UiTheme) {
+    if area.height == 0 {
+        return;
+    }
+    let title_area = Rect { height: 1, ..area };
+    let body_area = Rect {
+        y: area.y.saturating_add(1),
+        height: area.height - 1,
+        ..area
+    };
+
+    let mut left = vec![Span::styled(
+        picker_title(picker.kind()),
+        theme.primary_bold,
+    )];
+    if !picker.query().is_empty() {
+        left.push(Span::styled(
+            format!("  {}", sanitize_terminal_text(picker.query())),
+            theme.accent_bold,
+        ));
+    }
+    let used: usize = left.iter().map(Span::width).sum();
+    let gap = usize::from(area.width)
+        .saturating_sub(used + MODAL_CLOSE_HINT.len())
+        .max(1);
+    left.push(Span::raw(" ".repeat(gap)));
+    left.push(Span::styled(MODAL_CLOSE_HINT, theme.secondary));
+    frame.render_widget(Paragraph::new(Line::from(left)), title_area);
+
+    if body_area.height > 0 {
+        render_picker_inline(frame, body_area, picker, theme);
+    }
 }
 
 pub fn render_picker_inline(

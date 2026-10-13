@@ -281,12 +281,12 @@ behavior is pinned by `operational_limits_reject_zero_with_setting_name`,
 `config.toml`. `default_config_toml` (`:515-552`) fully populates `[tools.limits]` on first run;
 seeding a `[permissions]` section is an open question (see Open Questions).
 
-The slash-command pattern (`src/ui/realm/slash/registry.rs`, `dispatch.rs`, `picker.rs`):
-`BUILTIN_COMMANDS: [SlashCommand; 7]` (`registry.rs:3-53`: help, clear, quit, model, theme,
-mode, agents), a `SlashCommandId` enum (`:55-64`), an exhaustive `dispatch()` (`dispatch.rs:11-25`)
-returning `SlashOutcome { OpenPicker(PickerKind), NewSession, Quit }` (`:5-9`), applied by
-`Model::apply_slash_outcome` (`ui/realm/model.rs:2041-2053`). `registry_contains_all_v1_builtins`
-(`registry.rs:221-230`) asserts the exact name list. `PickerState` is a single-select,
+The slash-command pattern, after the Composer Submission refactor: built-ins are defined in
+`src/command/registry.rs` (`BUILTIN_COMMANDS`, `SlashCommandId`) and resolved by the Agent
+(`agent/command/submission.rs::builtin_for`, an exhaustive match) into a `Builtin`
+(`OpenPicker(UiPicker)`, `NewSession`, `Exit`, and `OpenPermissions`). The UI sends
+`Command::SubmitComposer` and acts on `AgentEvent::SubmissionAccepted` in
+`Model::finish_accepted_submission`. `registry_contains_all_v1_builtins` asserts the exact name list. `PickerState` is a single-select,
 type-to-filter list that closes on selection. `/permissions` needs richer interaction, so it is
 a dedicated panel. Precedents for a non-Picker panel: `QuestionPanel`
 (`components/question.rs:26`, mounted on demand at `model.rs:1180`, unmounted at `:1152`, with
@@ -323,7 +323,7 @@ more.
 | Child approval routing | `route_command`/`root_scoped_command`, `root_subagents.rs:151-244` | reuse (unchanged) | The UI sends an unscoped `AddSessionShellRules` plus the normal scoped `ToolApproval`; no routing change (D1) |
 | Config plumbing | `Config`→`ToolsConfig` (`src/config.rs:151-196`) → `MisoAgent` (`src/app.rs:162-264`) → `runtime_tools` (`loop_task.rs:149-191`) | modify | Add `permissions: PermissionsConfig`, read once, threaded as its own `MisoAgent` field (US-2) |
 | Shell parsing | none in the repo today | new | Allow-list lexing of word-only command sequences into segments (US-1, US-2, US-3, US-6) |
-| Slash command registration | `BUILTIN_COMMANDS`, `SlashOutcome`, `dispatch` (`src/ui/realm/slash/*`) | modify | 8th builtin `/permissions` opening a rule-management panel; not a `Picker` (US-5) |
+| Slash command registration | `BUILTIN_COMMANDS` (`src/command/registry.rs`), `builtin_for` (`src/agent/command/submission.rs`), `Builtin` (`agent/protocol.rs`) | modify | 8th builtin `/permissions` opening a rule-management panel; not a `Picker` (US-5) |
 | Approval panel | `ApprovalQueue`/`ApprovalSurface` (`approval_queue.rs`, `components/approval.rs`) | modify | Third action, owner-scoped via existing `scope()`; command clipping in `lines()` (US-3, US-4) |
 | Model-facing tool description | `src/agent/shell.rs:235` | modify | Must not claim universal approval once it's conditional (US-1) |
 | Mixed-batch test precedent | `generic_approval_batch_waits_for_all_gates_without_blocking_ready_work`, `tests/agent_loop/approvals.rs:188` | reuse (as a pattern) | Regression coverage for a batch mixing permitted and prompted calls (US-1, US-4, US-6) |
@@ -616,8 +616,9 @@ uses to hide "don't ask again", without a separate boolean.
   Approve and the new option stay enabled regardless of length, no scroll-to-unlock. No layout
   changes beyond these; the broader visual redesign is separate, in-flight work.
 - **`/permissions`**: `SlashCommandId::Permissions` becomes the 8th builtin
-  (`registry.rs`), dispatched (`dispatch.rs`) to a new `SlashOutcome::OpenPermissions`, not
-  `OpenPicker`. `registry_contains_all_v1_builtins` and the `[SlashCommand; 7]` array type update.
+  (`registry.rs`), resolved by `builtin_for` to a new `Builtin::OpenPermissions`, not
+  `OpenPicker`; the Agent acknowledges it like any other built-in and `finish_accepted_submission`
+  calls `Model::open_permissions`. `registry_contains_all_v1_builtins` and the resolver table update.
   A new `Id::Permissions` panel component, mounted and unmounted on demand like `QuestionPanel`
   (`model.rs:1180/1152`), renders three grouped sections (Session — editable; Config —
   read-only, annotated with the resolved `miso.toml` path; Default — read-only), with an

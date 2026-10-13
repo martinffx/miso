@@ -107,9 +107,9 @@ async fn resumed_session_id_is_reused_for_subsequent_provider_calls() {
 
     let _ = next_snapshot(&mut event_rx).await;
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("follow up"),
+            text: "follow up".into(),
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| session.turns().len() == 3).await;
@@ -174,9 +174,9 @@ async fn first_user_turn_persists_before_provider_completion() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -219,9 +219,9 @@ async fn streaming_deltas_do_not_write_on_every_token() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -274,9 +274,9 @@ async fn finalized_assistant_turn_persists() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -317,9 +317,9 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let _session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -399,9 +399,9 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("hello"),
+            text: "hello".into(),
         })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -457,9 +457,9 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("read"),
+            text: "read".into(),
         })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -518,9 +518,9 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("write repeatedly"),
+            text: "write repeatedly".into(),
         })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -575,9 +575,9 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
     ));
 
     cmd_tx
-        .send(Command::Enqueue {
+        .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            message: UserMessage::new("write repeatedly"),
+            text: "write repeatedly".into(),
         })
         .unwrap();
     let active = wait_for_snapshot(&mut event_rx, 500, |session| {

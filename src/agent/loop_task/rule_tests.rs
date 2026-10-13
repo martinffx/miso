@@ -186,7 +186,10 @@ async fn new_session_clears_live_session_rules() {
     harness.events_until(snapshot_with_rules(1)).await;
     assert!(permits(&permissions, &["make", "all"]));
 
-    harness.send(Command::NewSession);
+    harness.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "/clear".into(),
+    });
     let fresh = harness
         .events_until(
             |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.id() != id),
@@ -359,9 +362,9 @@ async fn add_and_remove_session_rule_while_streaming() {
             writer,
         },
     );
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("hello"),
+        text: ("hello").into(),
     });
     // The provider call is open and nothing has been streamed: the loop is mid-stream.
     let _stream = tokio::time::timeout(std::time::Duration::from_secs(3), streams.recv())
@@ -401,9 +404,9 @@ async fn root_with_running_child() -> (LoopHarness, ShellPermissions, uuid::Uuid
             writer,
         },
     );
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("delegate"),
+        text: ("delegate").into(),
     });
     let (child, _, _) = tokio::time::timeout(std::time::Duration::from_secs(3), launches.recv())
         .await
@@ -576,9 +579,9 @@ async fn waiting_on(calls: &[(&str, &str)], stream_done: bool) -> Waiting {
             writer,
         },
     );
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("go"),
+        text: ("go").into(),
     });
     let stream = tokio::time::timeout(std::time::Duration::from_secs(3), streams.recv())
         .await
@@ -869,9 +872,9 @@ async fn real_shell_batch(commands: &[&str]) -> (LoopHarness, tempfile::TempDir,
             writer,
         },
     );
-    harness.send(Command::Enqueue {
+    harness.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("go"),
+        text: ("go").into(),
     });
     let stream = tokio::time::timeout(std::time::Duration::from_secs(3), streams.recv())
         .await
@@ -1158,9 +1161,9 @@ async fn rule_change_auto_approves_across_sessions() {
             writer,
         },
     );
-    root.send(Command::Enqueue {
+    root.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("go"),
+        text: ("go").into(),
     });
     let root_stream = root_streams.recv().await.expect("root stream");
     call_events(&root_stream, &[("shell", "cargo test")]);
@@ -1284,16 +1287,19 @@ async fn new_session_isolates_rules() {
     root.events_until(snapshot_with_rules(1)).await;
     let first = root.id;
 
-    root.send(Command::NewSession);
+    root.send(Command::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "/clear".into(),
+    });
     root.events_until(
         |event| matches!(event, AgentEvent::SessionSnapshot(session) if session.id() != first),
     )
     .await;
 
     // A call in the new session is not covered by the old session's rule.
-    root.send(Command::Enqueue {
+    root.send(Command::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
-        message: UserMessage::new("go"),
+        text: ("go").into(),
     });
     let stream = tokio::time::timeout(std::time::Duration::from_secs(3), streams.recv())
         .await
