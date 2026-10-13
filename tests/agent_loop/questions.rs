@@ -1045,6 +1045,7 @@ async fn question_queue_coexists_with_approval_and_running_shell() {
         .send(Command::ToolApproval {
             tool_item_id: shell_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     agent.commands.send(Command::ExecuteApprovedTools).unwrap();

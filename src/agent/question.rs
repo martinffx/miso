@@ -255,15 +255,7 @@ fn check_length(text: &str, max: usize, field: &str) -> Result<(), ToolError> {
 }
 
 fn normalize_note(note: Option<String>) -> Result<Option<String>, ToolError> {
-    if note
-        .as_deref()
-        .is_some_and(|note| !crate::input_limits::input_fits(note))
-    {
-        return Err(invalid(crate::input_limits::INPUT_LIMIT_ERROR));
-    }
-    Ok(note
-        .map(|note| note.trim().to_owned())
-        .filter(|note| !note.is_empty()))
+    crate::agent::types::normalize_note(note).map_err(|err| invalid(&err.to_string()))
 }
 
 fn invalid(message: &str) -> ToolError {

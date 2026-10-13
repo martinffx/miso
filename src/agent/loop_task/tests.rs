@@ -1706,6 +1706,7 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
     harness.send(Command::ToolApproval {
         tool_item_id: shell_id,
         approved: true,
+        note: None,
     });
     harness.send(Command::ExecuteApprovedTools);
     tokio::time::timeout(std::time::Duration::from_secs(2), shell.entered.notified())
@@ -1765,6 +1766,7 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
         harness.send(Command::ToolApproval {
             tool_item_id: shell_id,
             approved: true,
+            note: None,
         });
         harness
             .events_until(|event| {

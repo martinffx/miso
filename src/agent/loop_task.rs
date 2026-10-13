@@ -18,7 +18,8 @@ use crate::agent::shell_permissions::{
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
-    CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
+    Approver, CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn, UserMessage,
+    UserTurnStatus,
 };
 use crate::agent::workspace_scope::ReadRoot;
 use crate::config::ToolLimits;
@@ -1481,17 +1482,18 @@ async fn decide_tool_calls(
     event_tx: &mpsc::Sender<AgentEvent>,
     call: &mut CallState,
     decisions: &[(ItemId, bool)],
+    by: &Approver,
 ) -> bool {
     let mut prepared_session = session.clone();
     let mut prepared_runtime = session_runtime.clone();
     for &(tool_item_id, approved) in decisions {
         let result = if approved {
-            prepared_session.approve_provider_tool(tool_item_id)
+            prepared_session.approve_provider_tool(tool_item_id, by.clone())
         } else {
             prepared_session.settle_provider_tool(
                 tool_item_id,
                 crate::tool::ToolResult::from_execution(
-                    Err(crate::tool::ToolError::denied("denied by user")),
+                    Err(crate::tool::ToolError::denied(by.denial_message())),
                     false,
                 ),
             )
@@ -1588,7 +1590,15 @@ async fn recheck_waiting_approvals(
     if now_permitted.is_empty() {
         return true;
     }
-    decide_tool_calls(session, session_runtime, event_tx, call, &now_permitted).await
+    decide_tool_calls(
+        session,
+        session_runtime,
+        event_tx,
+        call,
+        &now_permitted,
+        &Approver::Auto,
+    )
+    .await
 }
 
 /// Makes the live rule handle reflect `session`'s stored shell rules. Only the root loop holds a
@@ -2343,6 +2353,7 @@ async fn process_idle_command(
         Command::ToolApproval {
             tool_item_id,
             approved,
+            note,
         } => {
             let kept_open = decide_tool_calls(
                 session,
@@ -2350,6 +2361,7 @@ async fn process_idle_command(
                 event_tx,
                 call,
                 &[(tool_item_id, approved)],
+                &Approver::Manual { note },
             )
             .await;
             Ok(if kept_open {

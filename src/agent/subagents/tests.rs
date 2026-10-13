@@ -392,6 +392,7 @@ async fn only_owned_child_approval_commands_are_routed() {
             Command::ToolApproval {
                 tool_item_id: Uuid::new_v4(),
                 approved: true,
+                note: None,
             },
         )
         .await

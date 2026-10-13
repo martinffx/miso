@@ -454,6 +454,7 @@ async fn child_approval_still_routes_after_rules_added() {
         command: Box::new(Command::ToolApproval {
             tool_item_id: uuid::Uuid::new_v4(),
             approved: true,
+            note: None,
         }),
     });
     harness
@@ -720,6 +721,7 @@ async fn auto_approval_still_requires_execute() {
     waiting.harness.send(Command::ToolApproval {
         tool_item_id: rm_id,
         approved: false,
+        note: None,
     });
     waiting.harness.send(Command::ExecuteApprovedTools);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -957,6 +959,7 @@ async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
     harness.send(Command::ToolApproval {
         tool_item_id: batch.calls[0].tool_item_id,
         approved: false,
+        note: None,
     });
     harness.send(Command::ExecuteApprovedTools);
     let event = harness
@@ -1023,6 +1026,7 @@ async fn one_unmatched_segment_prompts_whole_call() {
     harness.send(Command::ToolApproval {
         tool_item_id: batch.calls[0].tool_item_id,
         approved: false,
+        note: None,
     });
     harness.send(Command::ExecuteApprovedTools);
     harness
@@ -1259,6 +1263,7 @@ async fn session_rule_removal_reaches_running_child() {
     child.send(Command::ToolApproval {
         tool_item_id: batch.calls[0].tool_item_id,
         approved: false,
+        note: None,
     });
     child.send(Command::ExecuteApprovedTools);
     child.send(Command::Shutdown);
@@ -1320,6 +1325,7 @@ async fn new_session_isolates_rules() {
     root.send(Command::ToolApproval {
         tool_item_id: batch.calls[0].tool_item_id,
         approved: false,
+        note: None,
     });
     root.send(Command::ExecuteApprovedTools);
     root.send(Command::Shutdown);

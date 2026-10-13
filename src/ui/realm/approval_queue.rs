@@ -306,6 +306,7 @@ impl ApprovalQueue {
         Some(self.scope(Command::ToolApproval {
             tool_item_id: call.tool_item_id,
             approved,
+            note: None,
         }))
     }
 
@@ -327,6 +328,7 @@ impl ApprovalQueue {
             self.scope(Command::ToolApproval {
                 tool_item_id: call.tool_item_id,
                 approved: true,
+                note: None,
             }),
         ])
     }
@@ -365,6 +367,7 @@ impl ApprovalQueue {
                         self.scope(Command::ToolApproval {
                             tool_item_id: call.tool_item_id,
                             approved: false,
+                            note: None,
                         })
                     })
                     .collect(),
@@ -444,6 +447,7 @@ mod tests {
                     command: Box::new(Command::ToolApproval {
                         tool_item_id: call_id,
                         approved: true,
+                        note: None,
                     }),
                 },
             ])
@@ -468,6 +472,7 @@ mod tests {
             Command::ToolApproval {
                 tool_item_id: call_id,
                 approved: true,
+                note: None,
             }
         );
     }
@@ -708,6 +713,7 @@ mod tests {
                 command: Box::new(Command::ToolApproval {
                     tool_item_id: call_id,
                     approved: true,
+                    note: None,
                 }),
             })
         );
@@ -718,6 +724,7 @@ mod tests {
                 command: Box::new(Command::ToolApproval {
                     tool_item_id: call_id,
                     approved: false,
+                    note: None,
                 }),
             })
         );
@@ -853,6 +860,7 @@ mod tests {
                 command: Box::new(Command::ToolApproval {
                     tool_item_id: first,
                     approved: false,
+                    note: None,
                 }),
             }])
         );

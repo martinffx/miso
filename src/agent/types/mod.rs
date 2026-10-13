@@ -9,6 +9,7 @@ use super::shell_permissions::{PermissionRule, ShellRules};
 
 mod assistant_turn;
 mod delegation;
+mod note;
 mod tool_item;
 mod user_turn;
 
@@ -18,6 +19,8 @@ pub use delegation::{
     AgentColor, AssignmentProvenance, DelegatedAssignment, DelegatedResultTurn, DelegationMetadata,
     ResultAttribution, ResultDeliveryState, RunOutcome,
 };
+pub(crate) use note::normalize_note;
+pub use note::{ApprovalNote, NoteError};
 
 pub(crate) use user_turn::Accumulation;
 pub use user_turn::{
@@ -31,7 +34,7 @@ pub use assistant_turn::{
     ResponseItem, TurnStatus,
 };
 
-pub use tool_item::{ToolItem, ToolItemStatus, ToolItemUpdateError, ToolKind};
+pub use tool_item::{Approver, ToolItem, ToolItemStatus, ToolItemUpdateError, ToolKind};
 pub(crate) use tool_item::{ToolItemLifecycle, ToolItemOrigin};
 
 /// Unique identifier for a session turn.
@@ -1051,9 +1054,13 @@ impl Session {
         Ok(())
     }
 
-    pub fn approve_provider_tool(&mut self, id: ItemId) -> Result<(), ToolItemUpdateError> {
+    pub fn approve_provider_tool(
+        &mut self,
+        id: ItemId,
+        by: Approver,
+    ) -> Result<(), ToolItemUpdateError> {
         let tool = self.provider_tool_item_mut(id)?;
-        tool.lifecycle = tool.lifecycle.approved()?;
+        tool.lifecycle = tool.lifecycle.approved(by)?;
         Ok(())
     }
 

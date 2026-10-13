@@ -336,6 +336,7 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
                 .send(Command::ToolApproval {
                     tool_item_id: call.tool_item_id,
                     approved: !deny_all && index != 1,
+                    note: None,
                 })
                 .unwrap();
         }
@@ -439,6 +440,7 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
         .send(Command::ToolApproval {
             tool_item_id: batch.calls[0].tool_item_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     agent.commands.send(Command::ExecuteApprovedTools).unwrap();

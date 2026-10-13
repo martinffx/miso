@@ -1921,7 +1921,8 @@ fn attributed_approvals_queue_route_and_restore_focus() {
             session_id: first,
             command: Box::new(Command::ToolApproval {
                 tool_item_id: item,
-                approved: true
+                approved: true,
+                note: None,
             })
         }]
     );
@@ -1950,6 +1951,7 @@ fn attributed_approvals_queue_route_and_restore_focus() {
             command: Box::new(Command::ToolApproval {
                 tool_item_id: item,
                 approved: false,
+                note: None,
             })
         }]
     );
@@ -2028,6 +2030,7 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
                     Command::ToolApproval {
                         tool_item_id,
                         approved,
+                        ..
                     } => {
                         assert!(!approved);
                         if tool_item_id == first {
@@ -2118,6 +2121,7 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
             command: Box::new(Command::ToolApproval {
                 tool_item_id: child_item,
                 approved: true,
+                note: None,
             })
         }]
     );
@@ -2183,6 +2187,7 @@ fn remember_on_a_child_approval_adds_rules_to_the_root_and_approves_for_the_chil
                 command: Box::new(Command::ToolApproval {
                     tool_item_id: item,
                     approved: true,
+                    note: None,
                 }),
             },
         ]
@@ -6450,6 +6455,7 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
             command: Box::new(Command::ToolApproval {
                 tool_item_id: first_id,
                 approved: true,
+                note: None,
             })
         }
     );

@@ -317,6 +317,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
         .send(Command::ToolApproval {
             tool_item_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
@@ -453,6 +454,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         .send(Command::ToolApproval {
             tool_item_id: batch.calls[0].tool_item_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     assert_eq!(
@@ -463,6 +465,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
         .send(Command::ToolApproval {
             tool_item_id: batch.calls[1].tool_item_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
@@ -556,6 +559,7 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
         .send(Command::ToolApproval {
             tool_item_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     wait_for_error(&mut agent.events, 500, |error| {
@@ -584,6 +588,7 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
         .send(Command::ToolApproval {
             tool_item_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     wait_for_snapshot(&mut agent.events, 500, |session| {
@@ -653,6 +658,7 @@ async fn shell_approval_requires_all_decisions_and_explicit_confirmation() {
             .send(Command::ToolApproval {
                 tool_item_id: call.tool_item_id,
                 approved: true,
+                note: None,
             })
             .unwrap();
         wait_for_snapshot(&mut agent.events, 500, |session| {
@@ -717,6 +723,7 @@ async fn shell_cancellation_revokes_pending_and_approved_authority() {
         .send(Command::ToolApproval {
             tool_item_id: batch.calls[0].tool_item_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     wait_for_snapshot(&mut agent.events, 500, |session| {
@@ -734,6 +741,7 @@ async fn shell_cancellation_revokes_pending_and_approved_authority() {
             .send(Command::ToolApproval {
                 tool_item_id: call.tool_item_id,
                 approved: true,
+                note: None,
             })
             .unwrap();
         wait_for_error(&mut agent.events, 500, |error| {
@@ -799,7 +807,9 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         });
         session.prepare_provider_tool(tool_item_id, gate).unwrap();
         if status != ToolItemStatus::AwaitingApproval {
-            session.approve_provider_tool(tool_item_id).unwrap();
+            session
+                .approve_provider_tool(tool_item_id, miso::agent::types::Approver::Auto)
+                .unwrap();
         }
         if status == ToolItemStatus::Running {
             session.start_provider_tool_item(tool_item_id).unwrap();
@@ -846,6 +856,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
             .send(Command::ToolApproval {
                 tool_item_id,
                 approved: true,
+                note: None,
             })
             .unwrap();
         wait_for_error(&mut agent.events, 500, |error| {
@@ -908,6 +919,7 @@ async fn shell_batch_continues_once_after_denial_failure_and_gated_success_settl
             .send(Command::ToolApproval {
                 tool_item_id: call.tool_item_id,
                 approved: index != 0,
+                note: None,
             })
             .unwrap();
     }
@@ -1054,6 +1066,7 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
         .send(Command::ToolApproval {
             tool_item_id,
             approved: false,
+            note: None,
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1157,6 +1170,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         .send(Command::ToolApproval {
             tool_item_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     cmd_tx.send(Command::ExecuteApprovedTools).unwrap();
@@ -1179,6 +1193,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         .send(Command::ToolApproval {
             tool_item_id,
             approved: true,
+            note: None,
         })
         .unwrap();
     wait_for_error(&mut event_rx, 500, |error| {

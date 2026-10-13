@@ -1,6 +1,6 @@
 //! Golden-fixture round-trip tests for on-disk `SessionRecord` JSON.
 //!
-//! These fixtures capture the `miso-session-v3` on-disk shape: every state the
+//! These fixtures capture the `miso-session-v4` on-disk shape: every state the
 //! derived `Serialize`/`Deserialize` on the domain types can produce. They
 //! are generated from real serialized values and reviewed by eye; a change to
 //! the shape must regenerate them and bump the format marker.
@@ -269,7 +269,7 @@ fn existing_golden_fixtures_still_round_trip() {
         assert!(record.session.shell_rules().is_empty());
         let json = serde_json::to_value(&record).expect("serializes");
         assert!(json["session"].get("permissions").is_none());
-        assert_eq!(json["format"], "miso-session-v3");
+        assert_eq!(json["format"], "miso-session-v4");
     }
 }
 

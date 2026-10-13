@@ -1,4 +1,4 @@
-use crate::agent::types::{ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
+use crate::agent::types::{ApprovalNote, ItemId, RestoredUserTurn, Session, TurnId, UserMessage};
 use crate::provider::types::ProviderError;
 use uuid::Uuid;
 
@@ -114,6 +114,7 @@ pub enum Command {
     ToolApproval {
         tool_item_id: ItemId,
         approved: bool,
+        note: Option<ApprovalNote>,
     },
     /// Start the approved calls after every call in the batch has a decision.
     ExecuteApprovedTools,
@@ -256,6 +257,7 @@ mod tests {
         let _ = Command::ToolApproval {
             tool_item_id: Uuid::nil(),
             approved: true,
+            note: None,
         };
         let _ = Command::ExecuteApprovedTools;
         let _ = Command::Cancel;

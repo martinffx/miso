@@ -264,6 +264,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
                 .send(Command::ToolApproval {
                     tool_item_id: batch.calls[0].tool_item_id,
                     approved: true,
+                    note: None,
                 })
                 .unwrap();
             commands.send(Command::ExecuteApprovedTools).unwrap();

@@ -1185,7 +1185,7 @@ fn successful_result_cannot_bypass_approval() {
 }
 
 #[test]
-fn an_explicit_denial_beats_an_approval_until_the_call_starts() {
+fn a_denial_is_refused_once_the_call_is_approved() {
     let mut session = Session::default();
     session.start_assistant_turn().unwrap();
     let gated = |session: &mut Session, call: &str| {
@@ -1206,19 +1206,22 @@ fn an_explicit_denial_beats_an_approval_until_the_call_starts() {
                 },
             )
             .unwrap();
-        session.approve_provider_tool(id).unwrap();
+        session.approve_provider_tool(id, Approver::Auto).unwrap();
         id
     };
     let denied = || crate::tool::ToolResult::Denied {
         message: "no".into(),
     };
 
-    // A permission rule approved it, then the user denied before it ran.
+    // A permission rule approved it first: a later denial is stale and changes nothing.
     let approved = gated(&mut session, "fc_a");
-    session.settle_provider_tool(approved, denied()).unwrap();
+    assert_eq!(
+        session.settle_provider_tool(approved, denied()),
+        Err(ToolItemUpdateError::InvalidToolStatus)
+    );
     assert_eq!(
         session.tool_item_status(approved),
-        Some(ToolItemStatus::Denied)
+        Some(ToolItemStatus::Approved)
     );
 
     // Once running, a denial is too late.
@@ -1711,7 +1714,9 @@ fn approving_a_shell_call_creates_a_durable_approved_state() {
         )
         .unwrap();
 
-    session.approve_provider_tool(tool_id).unwrap();
+    session
+        .approve_provider_tool(tool_id, Approver::Auto)
+        .unwrap();
 
     assert_eq!(
         session.tool_item_status(tool_id),
@@ -1749,7 +1754,9 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
             )
             .unwrap();
         if source_status != ToolItemStatus::AwaitingApproval {
-            session.approve_provider_tool(tool_id).unwrap();
+            session
+                .approve_provider_tool(tool_id, Approver::Auto)
+                .unwrap();
         }
         if source_status == ToolItemStatus::Running {
             session.start_provider_tool_item(tool_id).unwrap();
@@ -1836,8 +1843,12 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
             )
             .unwrap();
     }
-    session.approve_provider_tool(approved_id).unwrap();
-    session.approve_provider_tool(running_id).unwrap();
+    session
+        .approve_provider_tool(approved_id, Approver::Auto)
+        .unwrap();
+    session
+        .approve_provider_tool(running_id, Approver::Auto)
+        .unwrap();
     session.start_provider_tool_item(running_id).unwrap();
 
     assert!(session.interrupt_open_tool_items());

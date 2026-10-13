@@ -12,7 +12,7 @@ use uuid::Uuid;
 /// by an older miso and is not migrated (`SessionStoreError::UnsupportedFormat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SessionFormat {
-    #[serde(rename = "miso-session-v3")]
+    #[serde(rename = "miso-session-v4")]
     V3,
 }
 
@@ -478,7 +478,7 @@ struct FormatProbe {
 /// message; malformed JSON is a `Parse` error.
 fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
     let probe = serde_json::from_str::<FormatProbe>(contents)?;
-    if probe.format.as_deref() != Some("miso-session-v3") {
+    if probe.format.as_deref() != Some("miso-session-v4") {
         return Err(SessionStoreError::UnsupportedFormat {
             found: probe.format,
         });
