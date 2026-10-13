@@ -125,21 +125,17 @@ mod tests {
     use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
 
     #[test]
-    fn openai_profiles_include_gpt_5_5() {
+    fn openai_profiles_include_gpt_6_1_sol() {
         for provider in [OPENAI_OAUTH_PROVIDER, OPENAI_API_KEY_PROVIDER] {
-            let models = model_catalog(provider, "openai/gpt-5.5");
-            assert!(models.iter().any(|item| item.value == "openai/gpt-5.5"));
+            let models = model_catalog(provider, "openai/gpt-6.1-sol");
+            assert!(models.iter().any(|item| item.value == "openai/gpt-6.1-sol"));
         }
     }
 
     #[test]
-    fn openrouter_includes_kimi_k2_6() {
-        let models = model_catalog(OPENROUTER_PROVIDER, "moonshotai/kimi-k2.6");
-        assert!(
-            models
-                .iter()
-                .any(|item| item.value == "moonshotai/kimi-k2.6")
-        );
+    fn openrouter_includes_kimi_k3() {
+        let models = model_catalog(OPENROUTER_PROVIDER, "moonshotai/kimi-k3");
+        assert!(models.iter().any(|item| item.value == "moonshotai/kimi-k3"));
     }
 
     #[test]

@@ -6133,7 +6133,7 @@ fn model_selection_sends_set_model() {
 
     assert_eq!(
         rx.try_recv().unwrap(),
-        Command::SetModel("openai/gpt-5.5".to_string())
+        Command::SetModel("openai/gpt-5.6-luna".to_string())
     );
     // The picker listed the old model; the Status Bar now shows the pending one.
     let frame = frame_text(&mut model);
@@ -6141,7 +6141,7 @@ fn model_selection_sends_set_model() {
         !frame.contains("custom/model"),
         "PickerSelect must close the model picker"
     );
-    assert!(frame.contains("openai/gpt-5.5"));
+    assert!(frame.contains("openai/gpt-5.6-luna"));
 }
 
 #[test]
@@ -6336,7 +6336,7 @@ fn reopening_model_picker_before_snapshot_uses_pending_selection() {
         .find(|row| row.contains("[current]"))
         .expect("a current row is shown");
     assert!(
-        current_row.contains("openai/gpt-5.5"),
+        current_row.contains("openai/gpt-5.6-luna"),
         "the pending selection must be marked current before any snapshot arrives:\n{rows:?}"
     );
     assert!(
@@ -8033,7 +8033,7 @@ fn model_switch_updates_the_status_bar() {
     model.update(UiMsg::PickerMovePrevious);
     model.update(UiMsg::PickerSelect);
 
-    assert_eq!(status_text(&model), "openai/gpt-5.5  ⎇ main");
+    assert_eq!(status_text(&model), "openai/gpt-5.6-luna  ⎇ main");
 }
 
 #[test]

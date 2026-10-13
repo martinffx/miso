@@ -373,6 +373,27 @@ fn shared_request_builder_includes_reasoning_continuity_for_known_reasoning_mode
 }
 
 #[test]
+fn shared_request_builder_treats_gpt_6_as_a_reasoning_model() {
+    let request = build_request(
+        &projection("", Vec::new()),
+        &CallSettings {
+            model: "openai/gpt-6.1-sol".to_string(),
+            reasoning_effort: None,
+        },
+        test_policy(),
+    );
+
+    assert_eq!(
+        request.reasoning,
+        Some(ResponsesReasoning {
+            effort: None,
+            summary: Some("auto")
+        })
+    );
+    assert_eq!(request.include, vec!["reasoning.encrypted_content"]);
+}
+
+#[test]
 fn shared_request_builder_does_not_auto_enable_reasoning_when_policy_disables_it() {
     let request = build_request(
         &projection("", Vec::new()),

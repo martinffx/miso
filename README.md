@@ -50,7 +50,7 @@ Example:
 
 ```toml
 provider = "openai_oauth"
-model = "openai/gpt-5.5"
+model = "openai/gpt-6.1-sol"
 mode = "code"
 theme = "catppuccin"
 log_level = "info"
