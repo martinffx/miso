@@ -5,6 +5,8 @@ use std::time::SystemTime;
 use thiserror::Error;
 use uuid::Uuid;
 
+use super::shell_permissions::{PermissionRule, ShellRules};
+
 mod assistant_turn;
 mod delegation;
 mod tool_item;
@@ -198,7 +200,7 @@ pub enum Effort {
 impl Default for Session {
     fn default() -> Self {
         Self {
-            kind: SessionKind::Root,
+            kind: SessionKind::root(),
             id: Uuid::new_v4(),
             turns: Vec::new(),
             todos: Vec::new(),
@@ -294,7 +296,7 @@ impl Session {
 
     pub fn delegation(&self) -> Option<&DelegationMetadata> {
         match &self.kind {
-            SessionKind::Root => None,
+            SessionKind::Root { .. } => None,
             SessionKind::Delegated(metadata) => Some(metadata),
         }
     }
@@ -303,7 +305,7 @@ impl Session {
     /// settled child keeps its first outcome, and a root has none to settle.
     pub(crate) fn settle_delegation(&mut self, outcome: RunOutcome) -> Result<(), SettleError> {
         match &mut self.kind {
-            SessionKind::Root => Err(SettleError::NotDelegated),
+            SessionKind::Root { .. } => Err(SettleError::NotDelegated),
             SessionKind::Delegated(metadata) => Ok(metadata.settle(outcome)?),
         }
     }
@@ -480,6 +482,51 @@ impl Session {
         super::todo::validate_todos(&todos).map_err(SessionValidationError::InvalidTodos)?;
         self.todos = todos;
         Ok(())
+    }
+
+    /// The shell Permission Rules stored on this Session. Always empty for a Delegated Session.
+    pub(crate) fn shell_rules(&self) -> &ShellRules {
+        static NONE: ShellRules = ShellRules::none();
+        match &self.kind {
+            SessionKind::Root { shell } => shell,
+            SessionKind::Delegated(_) => &NONE,
+        }
+    }
+
+    /// Adds shell rules, skipping ones already present. Refused on a Delegated Session, and when
+    /// the result would exceed the bound; the stored rules are then untouched.
+    pub(crate) fn add_shell_rules(
+        &mut self,
+        rules: &[PermissionRule],
+    ) -> Result<(), SessionValidationError> {
+        let SessionKind::Root { shell } = &mut self.kind else {
+            return Err(Self::delegated_has_no_rules());
+        };
+        *shell = shell
+            .with_added(rules)
+            .map_err(|error| SessionValidationError::InvalidShellRules(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Removes exactly `rule`, returning whether it was stored. Refused on a Delegated Session.
+    pub(crate) fn remove_shell_rule(
+        &mut self,
+        rule: &PermissionRule,
+    ) -> Result<bool, SessionValidationError> {
+        let SessionKind::Root { shell } = &mut self.kind else {
+            return Err(Self::delegated_has_no_rules());
+        };
+        let Some(remaining) = shell.without(rule) else {
+            return Ok(false);
+        };
+        *shell = remaining;
+        Ok(true)
+    }
+
+    fn delegated_has_no_rules() -> SessionValidationError {
+        SessionValidationError::InvalidShellRules(
+            "a delegated session reads its delegating session's rules".into(),
+        )
     }
 
     pub fn pending_restorations(&self) -> &[RestoredUserTurn] {
@@ -1024,7 +1071,11 @@ impl Session {
             ToolStatus::Completed | ToolStatus::Interrupted => {
                 tool.status() == ToolItemStatus::Running
             }
-            ToolStatus::Denied => tool.status() == ToolItemStatus::AwaitingApproval,
+            // review-decision: Denied is accepted from Approved — a permission rule may approve a call before the user's denial arrives, and the denial wins until the call starts. Reconsider if rule-driven approvals go through the same command path as user decisions.
+            ToolStatus::Denied => matches!(
+                tool.status(),
+                ToolItemStatus::AwaitingApproval | ToolItemStatus::Approved
+            ),
             ToolStatus::Cancelled => tool.status() != ToolItemStatus::Running,
             ToolStatus::Failed => true,
         };
@@ -1605,6 +1656,8 @@ pub enum SessionValidationError {
     InvalidToolLifecycle,
     #[error("user-owned tool items must be completed read or skill results with a call ID")]
     InvalidUserToolItem,
+    #[error("invalid shell permission rules: {0}")]
+    InvalidShellRules(String),
 }
 
 #[cfg(test)]

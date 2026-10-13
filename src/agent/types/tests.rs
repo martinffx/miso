@@ -20,7 +20,7 @@ fn user_turn(status: UserTurnStatus) -> Turn {
 fn session_json_with_user_tool_item(tool_item: &ToolItem) -> serde_json::Value {
     let now = Utc::now();
     serde_json::json!({
-        "kind": "Root",
+        "kind": { "Root": {} },
         "id": Uuid::new_v4(),
         "todos": [],
         "turns": [{
@@ -241,7 +241,7 @@ fn create_pending_user_turn_creates_pending_user_turn() {
 fn session_serde_omits_runtime_settings() {
     let base = Utc::now();
     let session = Session {
-        kind: SessionKind::Root,
+        kind: SessionKind::root(),
         todos: Vec::new(),
         id: Uuid::new_v4(),
         turns: vec![
@@ -282,7 +282,7 @@ fn session_serde_omits_runtime_settings() {
 #[test]
 fn session_serde_accepts_records_without_runtime_settings() {
     let json = serde_json::json!({
-        "kind": "Root",
+        "kind": { "Root": {} },
         "id": Uuid::nil(),
         "turns": []
     });
@@ -317,7 +317,7 @@ fn session_kind_round_trips_every_variant() {
         },
         "Inspection".into(),
     )));
-    for kind in [SessionKind::Root, delegated] {
+    for kind in [SessionKind::root(), delegated] {
         let encoded = serde_json::to_value(&kind).unwrap();
         assert_eq!(
             serde_json::from_value::<SessionKind>(encoded).unwrap(),
@@ -325,8 +325,8 @@ fn session_kind_round_trips_every_variant() {
         );
     }
     assert_eq!(
-        serde_json::to_value(SessionKind::Root).unwrap(),
-        serde_json::json!("Root")
+        serde_json::to_value(SessionKind::root()).unwrap(),
+        serde_json::json!({ "Root": {} })
     );
 }
 
@@ -710,7 +710,7 @@ fn validate_accepts_multiple_submitting_user_turns() {
 fn user_turn_sidecar_defaults_when_deserializing_legacy_records() {
     let now = Utc::now();
     let session = Session::from_value_for_test(serde_json::json!({
-        "kind": "Root",
+        "kind": { "Root": {} },
         "id": Uuid::new_v4(),
         "turns": [{
             "User": {
@@ -1163,6 +1163,7 @@ fn successful_result_cannot_bypass_approval() {
                 )
                 .unwrap(),
                 approval: Some(crate::tool::ToolApproval {
+                    shell: None,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
                 }),
@@ -1181,6 +1182,52 @@ fn successful_result_cannot_bypass_approval() {
         Some(ToolItemStatus::AwaitingApproval)
     );
     assert_eq!(session.tool_item_output(tool_id), None);
+}
+
+#[test]
+fn an_explicit_denial_beats_an_approval_until_the_call_starts() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let gated = |session: &mut Session, call: &str| {
+        let id = session
+            .append_provider_tool_call(call, call, "shell", r#"{"command":"pwd"}"#)
+            .unwrap();
+        session
+            .prepare_provider_tool(
+                id,
+                crate::tool::GateRequest {
+                    arguments: serde_json::json!({"command":"pwd"}),
+                    approval: Some(crate::tool::ToolApproval {
+                        shell: None,
+                        title: "Run shell command".into(),
+                        details: serde_json::json!({}),
+                    }),
+                    exclusive_resource: None,
+                },
+            )
+            .unwrap();
+        session.approve_provider_tool(id).unwrap();
+        id
+    };
+    let denied = || crate::tool::ToolResult::Denied {
+        message: "no".into(),
+    };
+
+    // A permission rule approved it, then the user denied before it ran.
+    let approved = gated(&mut session, "fc_a");
+    session.settle_provider_tool(approved, denied()).unwrap();
+    assert_eq!(
+        session.tool_item_status(approved),
+        Some(ToolItemStatus::Denied)
+    );
+
+    // Once running, a denial is too late.
+    let running = gated(&mut session, "fc_b");
+    session.start_provider_tool_item(running).unwrap();
+    assert_eq!(
+        session.settle_provider_tool(running, denied()),
+        Err(ToolItemUpdateError::InvalidToolStatus)
+    );
 }
 
 #[test]
@@ -1655,6 +1702,7 @@ fn approving_a_shell_call_creates_a_durable_approved_state() {
                 )
                 .unwrap(),
                 approval: Some(crate::tool::ToolApproval {
+                    shell: None,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
                 }),
@@ -1692,6 +1740,7 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
                     )
                     .unwrap(),
                     approval: Some(crate::tool::ToolApproval {
+                        shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),
@@ -1778,6 +1827,7 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
                     )
                     .unwrap(),
                     approval: Some(crate::tool::ToolApproval {
+                        shell: None,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),
@@ -1807,4 +1857,138 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
         );
     }
     session.assert_round_trips_for_test();
+}
+
+fn shell_rule(text: &str) -> PermissionRule {
+    PermissionRule::try_from(text.to_owned()).expect("valid rule")
+}
+
+fn rule_texts(session: &Session) -> Vec<String> {
+    session
+        .shell_rules()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn delegated_session() -> Session {
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            Uuid::new_v4(),
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect the code".into(),
+            },
+            "Inspection".into(),
+        ),
+    )
+}
+
+#[test]
+fn legacy_session_without_permissions_deserializes_empty() {
+    let json = serde_json::to_string(&Session::default()).unwrap();
+    assert!(
+        !json.contains("permissions"),
+        "an empty rule set is omitted from the record: {json}"
+    );
+    let session = Session::from_json_for_test(&json).unwrap();
+    assert!(session.shell_rules().is_empty());
+}
+
+#[test]
+fn root_session_shell_rules_serialize_and_load() {
+    let mut session = Session::default();
+    session
+        .add_shell_rules(&[shell_rule("cargo test *"), shell_rule("make")])
+        .unwrap();
+
+    let json = serde_json::to_value(&session).unwrap();
+    assert_eq!(
+        json["kind"],
+        serde_json::json!({ "Root": { "shell": ["cargo test *", "make"] } })
+    );
+    let loaded = Session::from_value_for_test(json).unwrap();
+    assert_eq!(loaded, session);
+    assert_eq!(rule_texts(&loaded), ["cargo test *", "make"]);
+}
+
+#[test]
+fn root_transitions_add_and_remove_rules() {
+    let mut session = Session::default();
+    session
+        .add_shell_rules(&[shell_rule("ls *"), shell_rule("ls  *")])
+        .unwrap();
+    session.add_shell_rules(&[shell_rule("make")]).unwrap();
+    assert_eq!(rule_texts(&session), ["ls *", "make"]);
+
+    // Removal is exact: `make *` is not `make`.
+    assert!(!session.remove_shell_rule(&shell_rule("make *")).unwrap());
+    assert!(session.remove_shell_rule(&shell_rule("make")).unwrap());
+    assert_eq!(rule_texts(&session), ["ls *"]);
+
+    assert!(session.remove_shell_rule(&shell_rule("ls *")).unwrap());
+    assert!(session.shell_rules().is_empty());
+}
+
+#[test]
+fn add_shell_rules_over_the_bound_is_refused_and_changes_nothing() {
+    use crate::agent::shell_permissions::MAX_SESSION_PERMISSION_RULES;
+
+    let mut session = Session::default();
+    let full: Vec<_> = (0..MAX_SESSION_PERMISSION_RULES)
+        .map(|n| shell_rule(&format!("cmd{n}")))
+        .collect();
+    session.add_shell_rules(&full).unwrap();
+
+    let result = session.add_shell_rules(&[shell_rule("one-too-many")]);
+    assert!(matches!(
+        result,
+        Err(SessionValidationError::InvalidShellRules(_))
+    ));
+    assert_eq!(
+        session.shell_rules().iter().count(),
+        MAX_SESSION_PERMISSION_RULES
+    );
+    // A rule that is already present still fits.
+    session.add_shell_rules(&[shell_rule("cmd0")]).unwrap();
+}
+
+#[test]
+fn delegated_session_transitions_refuse_shell_rules() {
+    let mut child = delegated_session();
+    assert!(matches!(
+        child.add_shell_rules(&[shell_rule("ls *")]),
+        Err(SessionValidationError::InvalidShellRules(_))
+    ));
+    assert!(matches!(
+        child.remove_shell_rule(&shell_rule("ls *")),
+        Err(SessionValidationError::InvalidShellRules(_))
+    ));
+    assert!(child.shell_rules().is_empty());
+    child.assert_round_trips_for_test();
+}
+
+#[test]
+fn stored_shell_rules_that_do_not_load_are_dropped_not_fatal() {
+    use crate::agent::shell_permissions::MAX_SESSION_PERMISSION_RULES;
+
+    let mut value = serde_json::to_value(Session::default()).unwrap();
+    let too_many: Vec<String> = (0..=MAX_SESSION_PERMISSION_RULES)
+        .map(|n| format!("cmd{n}"))
+        .collect();
+    value["kind"] = serde_json::json!({ "Root": { "shell": too_many } });
+    let session = Session::from_value_for_test(value).expect("loads");
+    assert_eq!(
+        session.shell_rules().iter().count(),
+        MAX_SESSION_PERMISSION_RULES
+    );
+
+    let mut value = serde_json::to_value(Session::default()).unwrap();
+    value["kind"] = serde_json::json!({ "Root": { "shell": ["cargo * test", "make *"] } });
+    let session = Session::from_value_for_test(value).expect("loads");
+    assert_eq!(session.shell_rules().iter().count(), 1);
 }

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::TurnId;
+use crate::agent::shell_permissions::ShellRules;
 
 /// The assignment is authored by the delegating assistant, never by the human.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,13 +37,33 @@ pub enum AgentColor {
 /// `Option<DelegationMetadata>` at every call site, so treating a root as a
 /// child (or vice versa) is a compile error rather than a runtime `.expect()`
 /// panic or a `.is_some()` check that can drift out of sync with reality.
-/// Serialized externally tagged (`"Root"` or `{"Delegated":{..}}`) as a
+/// Serialized externally tagged (`{"Root":{..}}` or `{"Delegated":{..}}`) as a
 /// required field, so a child can never load as a root by omission.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+///
+/// Only a root Session holds shell Permission Rules: a Delegated Session reads its Delegating
+/// Session's rules live instead, so a child that carries rules cannot be constructed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum SessionKind {
-    #[default]
-    Root,
+    Root {
+        #[serde(default, skip_serializing_if = "ShellRules::is_empty")]
+        shell: ShellRules,
+    },
     Delegated(Box<DelegationMetadata>),
+}
+
+impl SessionKind {
+    /// A root with no shell rules.
+    pub(crate) fn root() -> Self {
+        Self::Root {
+            shell: ShellRules::default(),
+        }
+    }
+}
+
+impl Default for SessionKind {
+    fn default() -> Self {
+        Self::root()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

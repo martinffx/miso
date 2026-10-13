@@ -11,7 +11,7 @@ use crate::session_store::SessionStore;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct RootProvider(AtomicUsize, bool);
+pub(super) struct RootProvider(pub(super) AtomicUsize, pub(super) bool);
 impl Provider for RootProvider {
     async fn stream(
         &self,
@@ -50,7 +50,9 @@ impl Provider for RootProvider {
         Box::pin(futures::stream::iter(events))
     }
 }
-struct ChildProvider(mpsc::UnboundedSender<(uuid::Uuid, CallSettings, PromptProjection)>);
+pub(super) struct ChildProvider(
+    pub(super) mpsc::UnboundedSender<(uuid::Uuid, CallSettings, PromptProjection)>,
+);
 impl Provider for ChildProvider {
     async fn stream(
         &self,
@@ -188,6 +190,8 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                         limits: ToolLimits::default(),
                         admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
                         max_concurrent: 4,
+                        shell_rules:
+                            crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                     },
                     |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
                 )
@@ -221,6 +225,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             Some(children),
             None,
             Arc::default(),
+            crate::agent::shell_permissions::LoopRules::None,
         ));
         let busy_stream = if scenario.starts_with("busy") {
             commands
@@ -448,6 +453,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
                     limits: ToolLimits::default(),
                     admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
                     max_concurrent: 4,
+                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                 },
                 |_| async { Ok(Arc::new(UnusedProvider)) },
             )
@@ -495,6 +501,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         Some(children),
         None,
         Arc::default(),
+        crate::agent::shell_permissions::LoopRules::None,
     ));
     commands
         .send(Command::SubmitComposer {
@@ -681,6 +688,8 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                         limits: factory_limits.clone(),
                         admission: factory_admission.clone(),
                         max_concurrent: 4,
+                        shell_rules:
+                            crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                     },
                     move |_| {
                         let provider = child_provider.clone();
@@ -721,6 +730,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             Some(children),
             None,
             Arc::default(),
+            crate::agent::shell_permissions::LoopRules::None,
         ));
         if action == "cancel" {
             assert!(
@@ -893,6 +903,7 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
                 limits: factory_limits.clone(),
                 admission: factory_admission.clone(),
                 max_concurrent: 4,
+                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
             },
             |_: String| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
         )
@@ -966,6 +977,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
                     limits: ToolLimits::default(),
                     admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
                     max_concurrent: 4,
+                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                 },
                 |_: String| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
             )
@@ -1002,6 +1014,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         Some(children),
         None,
         Arc::default(),
+        crate::agent::shell_permissions::LoopRules::None,
     ));
     commands
         .send(Command::SubmitComposer {
@@ -1138,6 +1151,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
                     limits: ToolLimits::default(),
                     admission: factory_admission.clone(),
                     max_concurrent: 4,
+                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                 },
                 move |_| {
                     let provider = provider.clone();
@@ -1191,6 +1205,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         Some(children),
         None,
         Arc::default(),
+        crate::agent::shell_permissions::LoopRules::None,
     ));
     tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
         .await
@@ -1560,6 +1575,7 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
                     limits: ToolLimits::default(),
                     admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
                     max_concurrent: 1,
+                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                 },
                 |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
             )
@@ -1584,6 +1600,7 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
         Some(children),
         None,
         Arc::default(),
+        crate::agent::shell_permissions::LoopRules::None,
     )
     .await;
     assert!(matches!(result, Err(AgentError::Config(_))));

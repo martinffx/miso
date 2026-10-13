@@ -15,7 +15,12 @@ async fn configured_shell_limits_control_schema_gate_and_output() {
         shell_drain_timeout_ms: NonZeroUsize::new(500).unwrap(),
         ..Default::default()
     };
-    let tool = ShellTool::with_limits(root.path().to_path_buf(), "/bin/sh".into(), &limits);
+    let tool = ShellTool::with_permissions(
+        root.path().to_path_buf(),
+        "/bin/sh".into(),
+        &limits,
+        crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+    );
     assert_eq!(
         tool.definition().parameters["properties"]["timeout_ms"]["maximum"],
         2000
@@ -53,7 +58,12 @@ async fn configured_shell_default_timeout_terminates_the_command() {
         shell_drain_timeout_ms: NonZeroUsize::new(500).unwrap(),
         ..Default::default()
     };
-    let tool = ShellTool::with_limits(root.path().to_path_buf(), "/bin/sh".into(), &limits);
+    let tool = ShellTool::with_permissions(
+        root.path().to_path_buf(),
+        "/bin/sh".into(),
+        &limits,
+        crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+    );
     let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
     let task =
         tokio::spawn(async move { tool.execute(json!({"command":"sleep 10"}), context).await });
@@ -233,6 +243,13 @@ fn tool_definition_names_the_resolved_shell_and_workspace_behavior() {
             .get("maxLength")
             .is_none()
     );
+    // Some commands run without a prompt, so the description must not claim all of them need one.
+    let description = definition["description"].as_str().unwrap();
+    assert!(
+        !description.contains("Every command requires"),
+        "{description}"
+    );
+    assert!(description.contains("approval"), "{description}");
 }
 
 #[tokio::test]

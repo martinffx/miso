@@ -378,6 +378,7 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
             None,
             None,
             Arc::default(),
+            crate::agent::shell_permissions::LoopRules::None,
         );
         let _ = tokio::join!(run, forward_root_events(root_rx, output));
     });

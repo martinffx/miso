@@ -58,6 +58,7 @@ fn fixture(
         limits: ToolLimits::default(),
         admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
         max_concurrent: limit,
+        shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     };
     let (owner, events) =
         SubagentCoordinator::start_with(config, |_| async { Ok(Arc::new(Pending)) });
@@ -214,6 +215,7 @@ fn config(dir: &tempfile::TempDir) -> CoordinatorConfig {
         limits: ToolLimits::default(),
         admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
         max_concurrent: 1,
+        shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     }
 }
 #[tokio::test]
@@ -360,6 +362,21 @@ async fn only_owned_child_approval_commands_are_routed() {
                     text: "/clear".into(),
                 }
             )
+            .await
+            .is_err()
+    );
+    // Rule commands belong to the root Session, so a child is never a valid target.
+    let rule =
+        crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
+    assert!(
+        owner
+            .command(id, Command::AddSessionShellRules(vec![rule.clone()]))
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .command(id, Command::RemoveSessionShellRule(rule))
             .await
             .is_err()
     );

@@ -1,6 +1,7 @@
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, StartupSessionMode};
+use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
     Session,
@@ -72,6 +73,9 @@ pub(crate) struct CoordinatorConfig {
     pub limits: ToolLimits,
     pub admission: SharedAdmission,
     pub max_concurrent: usize,
+    /// Read access to the root's shell Permission Rules, handed to every child loop. Children
+    /// never receive the writer.
+    pub shell_rules: ShellPermissions,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, AgentError>>;
@@ -352,12 +356,13 @@ async fn coordinate<P, F, Fut>(
                     let store = config.store.clone();
                     let limits = config.limits.clone();
                     let admission = config.admission.clone();
+                    let shell_rules = config.shell_rules.clone();
                     let events = events.clone();
                     tasks.spawn(async move {
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
                             session, receipt, parent, settings, store, resolve, command_rx, reply,
-                            events, limits, admission,
+                            events, limits, admission, shell_rules,
                         )).catch_unwind().await;
                         (id, result.unwrap_or_else(|_| Some(Err(AgentError::Other("child task panicked".into())))))
                     });
@@ -415,6 +420,7 @@ async fn launch<P, F, Fut>(
     events: mpsc::UnboundedSender<ChildEvent>,
     limits: ToolLimits,
     admission: SharedAdmission,
+    shell_rules: ShellPermissions,
 ) -> Option<Result<Session, AgentError>>
 where
     P: Provider + Send + Sync + 'static,
@@ -469,7 +475,15 @@ where
     }
     let (event_tx, mut event_rx) = mpsc::channel(64);
     let task = crate::agent::loop_task::child_task(
-        commands, event_tx, provider, session, runtime, settings, limits, admission,
+        commands,
+        event_tx,
+        provider,
+        session,
+        runtime,
+        settings,
+        limits,
+        admission,
+        shell_rules,
     );
     tokio::pin!(task);
     // `SessionSnapshot` carries a full cloned Session and fires on every streamed

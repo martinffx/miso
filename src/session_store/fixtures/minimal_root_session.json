@@ -1,10 +1,12 @@
 {
-  "format": "miso-session-v2",
+  "format": "miso-session-v3",
   "branch": null,
   "created_at": "2023-11-14T22:13:20Z",
   "updated_at": "2023-11-14T22:13:20Z",
   "session": {
-    "kind": "Root",
+    "kind": {
+      "Root": {}
+    },
     "id": "00000000-0000-0000-0000-000000000001",
     "todos": [],
     "turns": []

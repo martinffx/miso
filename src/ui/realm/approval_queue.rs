@@ -19,6 +19,7 @@
 use std::collections::VecDeque;
 
 use crate::agent::protocol::{ApprovalBatch, ApprovalCall, ApprovalDecision, Command};
+use crate::agent::shell_permissions::PermissionRule;
 
 use super::types::Id;
 
@@ -38,6 +39,16 @@ pub(super) enum ApprovalOwner {
     Child(uuid::Uuid),
 }
 
+/// The rules offered by "don't ask again" for one call: the shell tool's own offer, already
+/// parsed, or nothing for any other tool.
+fn proposals_for(call: &ApprovalCall) -> Vec<PermissionRule> {
+    call.request
+        .shell
+        .as_ref()
+        .map(|shell| shell.offer.clone())
+        .unwrap_or_default()
+}
+
 /// An approval batch known to hold at least one call.
 ///
 /// Production never emits an empty one (`ToolCallAssembly::approval_batch`
@@ -45,19 +56,31 @@ pub(super) enum ApprovalOwner {
 /// vec![] })`), and the UI used to filter the same way by hand at every call
 /// site; this makes that invariant a type instead of a convention.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct NonEmptyBatch(ApprovalBatch);
+pub(super) struct NonEmptyBatch {
+    batch: ApprovalBatch,
+    /// One entry per call, in order; empty when that call offers no "don't ask again".
+    proposals: Vec<Vec<PermissionRule>>,
+}
 
 impl NonEmptyBatch {
     pub(super) fn new(batch: ApprovalBatch) -> Option<Self> {
-        (!batch.calls.is_empty()).then_some(Self(batch))
+        if batch.calls.is_empty() {
+            return None;
+        }
+        let proposals = batch.calls.iter().map(proposals_for).collect();
+        Some(Self { batch, proposals })
     }
 
     pub(super) fn calls(&self) -> &[ApprovalCall] {
-        &self.0.calls
+        &self.batch.calls
     }
 
     pub(super) fn as_batch(&self) -> &ApprovalBatch {
-        &self.0
+        &self.batch
+    }
+
+    fn proposals(&self) -> &[Vec<PermissionRule>] {
+        &self.proposals
     }
 }
 
@@ -132,6 +155,13 @@ impl ApprovalQueue {
 
     pub(super) fn owner(&self) -> Option<ApprovalOwner> {
         self.active.as_ref().map(|reviewing| reviewing.owner)
+    }
+
+    /// The rules each call of the shown batch offers for "don't ask again", by call index.
+    pub(super) fn proposals(&self) -> &[Vec<PermissionRule>] {
+        self.active
+            .as_ref()
+            .map_or(&[], |reviewing| reviewing.batch.proposals())
     }
 
     pub(super) fn batch(&self) -> Option<&ApprovalBatch> {
@@ -279,6 +309,28 @@ impl ApprovalQueue {
         }))
     }
 
+    /// The commands for "approve and don't ask again" on call `index`, in the order they must be
+    /// sent: the unscoped rule add (only the root Session stores rules, whichever agent is
+    /// being asked), then the ordinary owner-scoped approval, so a child's approval still
+    /// reaches the child. `None` when the call offers no rules or is already decided.
+    pub(super) fn remember_commands(&self, index: usize) -> Option<Vec<Command>> {
+        let call = self.calls().get(index)?;
+        if call.decision != ApprovalDecision::Awaiting {
+            return None;
+        }
+        let rules = self.proposals().get(index)?;
+        if rules.is_empty() {
+            return None;
+        }
+        Some(vec![
+            Command::AddSessionShellRules(rules.clone()),
+            self.scope(Command::ToolApproval {
+                tool_item_id: call.tool_item_id,
+                approved: true,
+            }),
+        ])
+    }
+
     /// The scoped `ExecuteApprovedTools` command, or `None` if it isn't
     /// currently valid to send one: already confirmed, no calls, or some
     /// call is still `Awaiting`.
@@ -330,6 +382,7 @@ mod tests {
             tool_item_id: id,
             name: "shell".into(),
             request: crate::tool::ToolApproval {
+                shell: None,
                 title: "t".into(),
                 details: serde_json::json!({}),
             },
@@ -349,6 +402,125 @@ mod tests {
             calls: vec![item(uuid::Uuid::new_v4(), ApprovalDecision::Approved)],
         })
         .unwrap()
+    }
+
+    fn rule(text: &str) -> PermissionRule {
+        PermissionRule::try_from(text.to_owned()).unwrap()
+    }
+
+    /// A shell call offering `offer`, or a call with no shell approval at all for `None`.
+    fn proposing(
+        id: uuid::Uuid,
+        offer: Option<&[&str]>,
+        decision: ApprovalDecision,
+    ) -> NonEmptyBatch {
+        let mut call = item(id, decision);
+        call.request.shell = offer.map(|offer| crate::tool::ShellApproval {
+            command: "cmd".into(),
+            offer: offer.iter().map(|text| rule(text)).collect(),
+        });
+        NonEmptyBatch::new(ApprovalBatch { calls: vec![call] }).unwrap()
+    }
+
+    #[test]
+    fn remember_sends_add_rules_then_owner_scoped_approval() {
+        let call_id = uuid::Uuid::new_v4();
+        let batch = proposing(
+            call_id,
+            Some(&["cargo publish *"]),
+            ApprovalDecision::Awaiting,
+        );
+
+        // A child's approval: the rules go to the root unscoped, the approval to the child.
+        let child = uuid::Uuid::new_v4();
+        let mut queue = ApprovalQueue::default();
+        queue.upsert(ApprovalOwner::Child(child), Some(batch.clone()));
+        assert_eq!(
+            queue.remember_commands(0),
+            Some(vec![
+                Command::AddSessionShellRules(vec![rule("cargo publish *")]),
+                Command::SessionCommand {
+                    session_id: child,
+                    command: Box::new(Command::ToolApproval {
+                        tool_item_id: call_id,
+                        approved: true,
+                    }),
+                },
+            ])
+        );
+
+        // The root's own approval is scoped to the root the same way.
+        let root = uuid::Uuid::new_v4();
+        let mut queue = ApprovalQueue::default();
+        queue.upsert(ApprovalOwner::Root(root), Some(batch.clone()));
+        let commands = queue.remember_commands(0).unwrap();
+        assert!(matches!(commands[0], Command::AddSessionShellRules(_)));
+        assert!(matches!(
+            &commands[1],
+            Command::SessionCommand { session_id, .. } if *session_id == root
+        ));
+
+        // Before any root session exists the batch is detached, so both are unscoped.
+        let mut queue = ApprovalQueue::default();
+        queue.upsert(ApprovalOwner::Detached, Some(batch));
+        assert_eq!(
+            queue.remember_commands(0).unwrap()[1],
+            Command::ToolApproval {
+                tool_item_id: call_id,
+                approved: true,
+            }
+        );
+    }
+
+    #[test]
+    fn remember_is_unavailable_without_usable_proposals_or_once_decided() {
+        let owner = ApprovalOwner::Root(uuid::Uuid::new_v4());
+        for offer in [None, Some(&[][..])] {
+            let mut queue = ApprovalQueue::default();
+            queue.upsert(
+                owner,
+                Some(proposing(
+                    uuid::Uuid::new_v4(),
+                    offer,
+                    ApprovalDecision::Awaiting,
+                )),
+            );
+            assert_eq!(queue.remember_commands(0), None, "{offer:?}");
+            assert_eq!(
+                queue.proposals(),
+                [Vec::<PermissionRule>::new()],
+                "{offer:?}"
+            );
+        }
+
+        let mut queue = ApprovalQueue::default();
+        queue.upsert(
+            owner,
+            Some(proposing(
+                uuid::Uuid::new_v4(),
+                Some(&["ls *"]),
+                ApprovalDecision::Approved,
+            )),
+        );
+        assert_eq!(queue.remember_commands(0), None, "an already decided call");
+        assert_eq!(queue.remember_commands(5), None, "no such call");
+    }
+
+    #[test]
+    fn proposals_are_the_calls_typed_offer() {
+        let mut queue = ApprovalQueue::default();
+        queue.upsert(
+            ApprovalOwner::Root(uuid::Uuid::new_v4()),
+            Some(proposing(
+                uuid::Uuid::new_v4(),
+                Some(&["make  build", "just *"]),
+                ApprovalDecision::Awaiting,
+            )),
+        );
+        assert_eq!(
+            queue.proposals(),
+            [vec![rule("make build"), rule("just *")]]
+        );
     }
 
     #[test]

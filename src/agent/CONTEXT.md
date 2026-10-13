@@ -136,6 +136,24 @@ _Avoid_: Shell session, background job.
 The immutable Agent-owned review data for approval-required calls emitted by one Provider response. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter. The batch forms after response assembly and after every invocation reaches its gate or settles. All decisions and an explicit execution command are required before approved calls become runnable.
 _Avoid_: Provider stream, permission policy.
 
+**Permission Rule**:
+A shell glob that lets a Shell Call skip approval when every segment of its canonical command matches a rule in the union of Default Permissions, Config, and Session Rules. A call with an unparseable command, or with even one unmatched segment, still prompts. Not a security boundary.
+_Avoid_: Allowlist, permission policy.
+
+**Default Permissions**:
+The built-in, fixed Permission Rules for routine read-only commands that have no flag able to run a program or write a file (ADR-0005; `git status` is the accepted exception, since git runs hooks named in the repository config).
+_Avoid_: Whitelist.
+
+**Workspace Guard**:
+The lexical check that a Shell Call naming a path outside the Workspace Root always prompts, whichever Permission Rule matches, and offers no "don't ask again". Not a sandbox: it does not follow symlinks or inspect flag values.
+
+**Read-only Workspace**:
+An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt.
+
+**Session Rules**:
+The Permission Rules stored on the root Session Record and read live by every Subagent Run of that Delegating Session. Only the root loop writes them, through Session transitions that refuse a Delegated Session.
+_Avoid_: Remembered approvals.
+
 **Tool Answer**:
 A user-authored or tool-produced response recorded on the matching Tool Item inside the current Assistant Turn.
 _Avoid_: Pending User Turn, steering input, standalone item.
@@ -182,7 +200,7 @@ _Avoid_: Turn, Item.
 
 ## Operational Rules
 
-- Subagent Runs inherit a launch-time settings snapshot and constrained tools, with fresh context and a non-human assignment. They share tool admission with the root but cannot delegate or use the interactive `question` tool.
+- Subagent Runs inherit a launch-time settings snapshot and constrained tools, with fresh context and a non-human assignment. They share tool admission with the root but cannot delegate or use the interactive `question` tool. The exception is shell Permission Rules: a Subagent Run reads its Delegating Session's Session Rules live, so a rule added or removed applies to its next Shell Call.
 - Persist terminal child outcomes before importing a Delegated Result Turn into the Delegating Session. Child identity deduplicates delivery; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
 - Completed and failed runs wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
@@ -209,9 +227,9 @@ _Avoid_: Turn, Item.
 - An approval decision commits in memory only after its Session Record is durably written. A persistence failure retains the previous decision and permits retry.
 - `Session` transitions refuse invalid states rather than relying on callers: a second `Pending User Turn`, a second active Assistant Turn, a Provider `call_id` already used anywhere in the Session, and an invalid Checklist are all rejected, and finalizing or interrupting an Assistant Turn settles its open Tool Items. Persistence has no write-time validation; a Session is validated once, when a Session Record is parsed into a `Session`.
 - Open Provider Tool Items are valid only inside an active Assistant Turn. Approval states require stored approval facts, regardless of tool name.
-- Tool execution uses one registry, gate, and terminal result. Calls without approval requirements can run during Provider streaming and batch review. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
+- Tool execution uses one registry, gate, and terminal result. Calls without approval requirements, including Shell Calls permitted by a Permission Rule, can run during Provider streaming and batch review. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and do not join Provider approval batches.
-- A Session Record carries top-level `format: "miso-session-v2"`; the per-Tool-Item `miso-tool-v1` marker and `Legacy` tool origin are gone. Older files are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format are skipped; corrupt files still fail strictly. Valid tool results remain usable without a registered implementation.
+- A Session Record carries top-level `format: "miso-session-v3"`; the per-Tool-Item `miso-tool-v1` marker and `Legacy` tool origin are gone. Older files are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d; v3 moved shell rules from a sibling `permissions` field into `kind: {"Root":{"shell":[..]}}`). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format are skipped; corrupt files still fail strictly. Valid tool results remain usable without a registered implementation.
 - A Session Record's `kind` (Root | Delegated) is required, replacing the optional `delegation` field, so a child record cannot load as a root. The redundant top-level `id` key was dropped.
 - `AgentEvent::SessionSnapshot` intentionally carries a full cloned `Session` for now. This keeps the Agent-to-UI boundary simple and deterministic; revisit delta or latest-value delivery only if measured streaming performance requires it.
 

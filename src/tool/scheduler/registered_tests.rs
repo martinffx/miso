@@ -28,6 +28,7 @@ impl Tool for Fixture {
         gate.exclusive_resource = args["resource"].as_str().map(PathBuf::from);
         if args["approval"] == true {
             gate.approval = Some(ToolApproval {
+                shell: None,
                 title: "Review".into(),
                 details: args.clone(),
             });

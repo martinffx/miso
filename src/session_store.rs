@@ -12,8 +12,8 @@ use uuid::Uuid;
 /// by an older miso and is not migrated (`SessionStoreError::UnsupportedFormat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SessionFormat {
-    #[serde(rename = "miso-session-v2")]
-    V2,
+    #[serde(rename = "miso-session-v3")]
+    V3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -33,7 +33,7 @@ impl SessionRecord {
         session: Session,
     ) -> Self {
         Self {
-            format: SessionFormat::V2,
+            format: SessionFormat::V3,
             branch,
             created_at,
             updated_at,
@@ -142,7 +142,7 @@ impl SessionStore {
             SessionKind::Delegated(metadata) => {
                 self.child_session_path(metadata.delegating_session_id, record.id())
             }
-            SessionKind::Root => self.session_path(record.id()),
+            SessionKind::Root { .. } => self.session_path(record.id()),
         }
     }
 
@@ -260,7 +260,7 @@ impl SessionStore {
     fn scan_roots(&self) -> Result<DirectoryScan, SessionStoreError> {
         let mut scan = Self::scan_directory(&self.project_dir(), false)?;
         scan.records
-            .retain(|record| matches!(record.session.kind(), SessionKind::Root));
+            .retain(|record| matches!(record.session.kind(), SessionKind::Root { .. }));
         Ok(scan)
     }
 
@@ -284,7 +284,7 @@ impl SessionStore {
                 SessionKind::Delegated(metadata) => {
                     metadata.delegating_session_id == delegating_session_id
                 }
-                SessionKind::Root => false,
+                SessionKind::Root { .. } => false,
             })
             .collect())
     }
@@ -478,7 +478,7 @@ struct FormatProbe {
 /// message; malformed JSON is a `Parse` error.
 fn parse_record(contents: &str) -> Result<SessionRecord, SessionStoreError> {
     let probe = serde_json::from_str::<FormatProbe>(contents)?;
-    if probe.format.as_deref() != Some("miso-session-v2") {
+    if probe.format.as_deref() != Some("miso-session-v3") {
         return Err(SessionStoreError::UnsupportedFormat {
             found: probe.format,
         });

@@ -12,6 +12,7 @@ fn generic_approval_and_terminal_result_preserve_domain_errors() {
         .unwrap();
     let mut request = GateRequest::new(json!({"resolved":true}));
     request.approval = Some(ToolApproval {
+        shell: None,
         title: "Review runtime action".into(),
         details: json!({"resource":"record"}),
     });
@@ -279,4 +280,32 @@ fn complete_tool_item_refuses_a_provider_call_that_was_never_prepared() {
         .complete_tool_item(id, UserMessage::new("done"))
         .unwrap();
     session.assert_round_trips_for_test();
+}
+
+#[test]
+fn approving_an_already_approved_call_is_a_noop() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("provider", "call", "runtime_action", "{}")
+        .unwrap();
+    let mut request = GateRequest::new(json!({"resolved": true}));
+    request.approval = Some(ToolApproval {
+        shell: None,
+        title: "Review runtime action".into(),
+        details: json!({"resource": "record"}),
+    });
+    session.prepare_provider_tool(id, request).unwrap();
+    session.approve_provider_tool(id).unwrap();
+    let approved = session.clone();
+
+    // A second approval (for example an automatic one that beat the explicit one) succeeds
+    // without changing anything.
+    session.approve_provider_tool(id).unwrap();
+    assert_eq!(session, approved);
+    session.assert_round_trips_for_test();
+
+    // It does not make a running or settled call approvable again.
+    session.start_provider_tool_item(id).unwrap();
+    assert!(session.approve_provider_tool(id).is_err());
 }

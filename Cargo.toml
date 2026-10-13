@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
-ratatui = { version = "0.30", features = ["scrolling-regions"] }
+ratatui = { version = "0.30", features = ["scrolling-regions", "unstable-rendered-line-info"] }
 tokio = { version = "1.44", features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 
 # Shared

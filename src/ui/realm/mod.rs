@@ -18,6 +18,6 @@ mod thinking_indicator;
 mod types;
 
 pub use agent_events::AgentEventReceiver;
-pub use model::{Model, StartupSelectionMetadata};
+pub use model::{Model, PermissionsOverview, StartupSelectionMetadata};
 pub use slash::ModeCatalogEntry;
 pub use types::AgentCommandSink;

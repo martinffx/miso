@@ -12,6 +12,7 @@ pub enum Id {
     Composer,
     Approval,
     Question,
+    Permissions,
     Stream,
     Status,
     ModeLine,
@@ -34,6 +35,13 @@ pub enum UiMsg {
     QuestionReply(crate::agent::protocol::QuestionResponse),
     ApprovalDecide(usize, bool),
     ApprovalConfirm,
+    /// Approve call `index` and remember the rules it proposes ("don't ask again").
+    ApprovalRemember(usize),
+    /// Add a rule to the root Session from the permissions panel.
+    PermissionsAdd(crate::agent::shell_permissions::PermissionRule),
+    /// Remove exactly this rule from the root Session.
+    PermissionsRemove(crate::agent::shell_permissions::PermissionRule),
+    PermissionsClose,
     ComposerChanged(usize),
     OpenPicker(PickerKind),
     /// Up at the first line of the draft.

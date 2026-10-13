@@ -136,6 +136,7 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
         .unwrap();
     let mut request = GateRequest::new(json!({}));
     request.approval = Some(ToolApproval {
+        shell: None,
         title: "approve".into(),
         details: json!({}),
     });
@@ -232,7 +233,7 @@ fn record_carries_the_format_marker_and_no_redundant_id() {
     let record = session_record(Utc::now());
     let value = serde_json::to_value(&record).unwrap();
 
-    assert_eq!(value["format"], "miso-session-v2");
+    assert_eq!(value["format"], "miso-session-v3");
     assert!(value.get("id").is_none());
     assert_eq!(value["session"]["id"], record.id().to_string());
 }
@@ -242,12 +243,12 @@ fn session_record_deserializes_legacy_user_turns_without_tool_items() {
     let now = Utc::now();
     let session_id = Uuid::new_v4();
     let record: SessionRecord = serde_json::from_value(serde_json::json!({
-        "format": "miso-session-v2",
+        "format": "miso-session-v3",
         "branch": null,
         "created_at": now,
         "updated_at": now,
         "session": {
-            "kind": "Root",
+            "kind": { "Root": {} },
             "id": session_id,
             "turns": [{
                 "User": {

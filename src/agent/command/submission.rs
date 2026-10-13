@@ -68,6 +68,7 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
         SlashCommandId::Theme => Builtin::OpenPicker(UiPicker::Themes),
         SlashCommandId::Mode => Builtin::OpenPicker(UiPicker::Modes),
         SlashCommandId::Agents => Builtin::OpenPicker(UiPicker::Agents),
+        SlashCommandId::Permissions => Builtin::OpenPermissions,
         SlashCommandId::Clear => Builtin::NewSession,
         SlashCommandId::Quit => Builtin::Exit,
     }
@@ -127,6 +128,7 @@ mod tests {
             ("/theme", OpenPicker(Themes)),
             ("/mode", OpenPicker(Modes)),
             ("/agents", OpenPicker(Agents)),
+            ("/permissions", OpenPermissions),
             ("/clear", NewSession),
             ("/quit", Exit),
             ("/exit", Exit),
@@ -137,7 +139,12 @@ mod tests {
 
     #[test]
     fn builtins_reject_trailing_arguments() {
-        for text in ["/help extra words", "/clear the cache", "/exit code 1"] {
+        for text in [
+            "/help extra words",
+            "/clear the cache",
+            "/exit code 1",
+            "/permissions list",
+        ] {
             assert!(
                 matches!(
                     resolve(text),

@@ -68,7 +68,20 @@ impl ToolCancellation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolApproval {
     pub title: String,
+    /// What the approval panel shows. Decisions never read it back: typed data goes in `shell`.
     pub details: Value,
+    /// Set by the shell tool: the command that was evaluated against the Permission Rules and
+    /// the rules "don't ask again" would add for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellApproval>,
+}
+
+/// The shell-specific part of a [`ToolApproval`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellApproval {
+    pub command: String,
+    /// Empty when no rule could help (the command could not be read, or it leaves the workspace).
+    pub offer: Vec<crate::agent::shell_permissions::PermissionRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -329,5 +342,30 @@ mod tests {
             runtime.progress.try_recv().unwrap().data.unwrap()["stdout"],
             "partial"
         );
+    }
+
+    #[test]
+    fn shell_approval_round_trips_and_is_omitted_when_absent() {
+        use crate::agent::shell_permissions::PermissionRule;
+
+        let plain = ToolApproval {
+            title: "Run".into(),
+            details: serde_json::json!({}),
+            shell: None,
+        };
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("shell").is_none());
+        assert_eq!(serde_json::from_value::<ToolApproval>(json).unwrap(), plain);
+
+        let shell = ToolApproval {
+            shell: Some(ShellApproval {
+                command: "cargo publish".into(),
+                offer: vec![PermissionRule::try_from("cargo publish".to_owned()).unwrap()],
+            }),
+            ..plain
+        };
+        let json = serde_json::to_value(&shell).unwrap();
+        assert_eq!(json["shell"]["offer"], serde_json::json!(["cargo publish"]));
+        assert_eq!(serde_json::from_value::<ToolApproval>(json).unwrap(), shell);
     }
 }

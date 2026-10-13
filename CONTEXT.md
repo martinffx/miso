@@ -66,12 +66,24 @@ The permission a Tool awaits after local validation and resolution. It opens onl
 _Avoid_: Preparation method, execution slot while waiting for approval.
 
 **Shell Tool**:
-The model-facing tool that requests an approved one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user.
+The model-facing tool that requests a one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user. A call needs user approval unless every segment of its command matches a Permission Rule.
 _Avoid_: Bash mode, interactive shell.
 
 **Approval Batch**:
 The immutable Agent-owned review record for approval-required calls from one Provider response. It retains tool-supplied review facts and decisions; Shell Calls include the canonical command, timeout, Workspace Root, and resolved interpreter.
 _Avoid_: UI execution state, permission policy.
+
+**Permission Rule**:
+A shell glob (literal words with an optional trailing `*`) that lets a Shell Call skip approval when it matches every pipeline/`;`/`&&`/`||` segment of the command. Rules come from three sources combined by union with no precedence: Default Permissions, user-authored Config, and Session Rules. Permission Rules only reduce prompts; they are not a security boundary.
+_Avoid_: Allowlist, permission policy, deny rule.
+
+**Default Permissions**:
+The built-in, fixed Permission Rules for routine read-only commands such as `ls`, `cat`, and `git status`.
+_Avoid_: Whitelist, safe commands.
+
+**Session Rules**:
+Permission Rules added by explicit "don't ask again" choices or `/permissions`, owned by the root Session and read live by its Subagent Runs. The user can remove them; Config and Default Permissions are read-only.
+_Avoid_: Remembered approvals, per-agent rules.
 
 **Turn**:
 The canonical ordered unit inside a Session.

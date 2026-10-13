@@ -1342,6 +1342,7 @@ fn provider_tool<'a>(
 
 fn shell_approval() -> crate::tool::ToolApproval {
     crate::tool::ToolApproval {
+        shell: None,
         title: "Run shell command".into(),
         details: serde_json::json!({}),
     }
@@ -1489,6 +1490,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let prompt_modes = PromptModeRegistry::built_in();
     let instruction_set = InstructionSet::default();
     let skills = crate::skills::SkillCatalog::default();
+    let rules = crate::agent::shell_permissions::LoopRules::None;
     enqueue_user_message(
         LoopEnv {
             catalog: None,
@@ -1498,6 +1500,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
             registry: &registry,
             tool_limits: &tool_limits,
             skills: &skills,
+            rules: &rules,
         },
         &mut session,
         &mut runtime,
@@ -1815,4 +1818,115 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
         assert_eq!(recovered.pending_restorations()[0].items, ["@context.txt"]);
         assert!(!recovered.has_ready_user_turn());
     }
+}
+
+#[tokio::test]
+async fn configured_shell_rules_reach_runtime_tools() {
+    use crate::agent::shell_permissions::{PermissionRule, ShellPermissions, ShellRules};
+    use crate::tool::ToolContext;
+
+    let root = tempfile::tempdir().unwrap();
+    let rules = ShellRules::try_from(vec![
+        PermissionRule::try_from("touch *".to_owned()).unwrap(),
+    ])
+    .unwrap();
+    let (permissions, _writer) = ShellPermissions::new(
+        rules,
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
+    let (registry, _questions) = runtime_tools(
+        root.path().to_path_buf(),
+        "/bin/sh".into(),
+        &ToolLimits::default(),
+        Arc::default(),
+        &[],
+        permissions,
+    )
+    .unwrap();
+    let lookup = |command: &str| {
+        registry
+            .lookup("shell", &serde_json::json!({ "command": command }), "build")
+            .expect("shell tool is registered")
+    };
+
+    // The configured rule skips the prompt and the command runs.
+    let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+    let permitted = lookup("touch made");
+    let task = tokio::spawn(async move {
+        permitted
+            .execute(serde_json::json!({"command": "touch made"}), context)
+            .await
+    });
+    let gate = runtime.requests.recv().await.unwrap();
+    assert!(gate.request.approval.is_none());
+    gate.decision.send(Ok(())).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(root.path().join("made").exists());
+
+    // A command no rule covers still prompts, offering a rule.
+    let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+    let prompted = lookup("rm made");
+    let task = tokio::spawn(async move {
+        prompted
+            .execute(serde_json::json!({"command": "rm made"}), context)
+            .await
+    });
+    let gate = runtime.requests.recv().await.unwrap();
+    let approval = gate.request.approval.as_ref().expect("prompts");
+    let shell = approval.shell.as_ref().expect("shell approval");
+    assert_eq!(shell.command, "rm made");
+    assert_eq!(
+        shell
+            .offer
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["rm made"]
+    );
+    gate.decision
+        .send(Err(crate::tool::ToolError::denied("no")))
+        .unwrap();
+    let _ = task.await.unwrap();
+    assert!(root.path().join("made").exists());
+}
+
+#[tokio::test]
+async fn configured_read_roots_reach_the_read_tool() {
+    use crate::agent::shell_permissions::ShellPermissions;
+    use crate::agent::workspace_scope::ReadRoot;
+    use crate::tool::ToolContext;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("notes.txt"), "from another repo").unwrap();
+    let root = ReadRoot::try_from(other.path().display().to_string()).unwrap();
+    let (registry, _questions) = runtime_tools(
+        workspace.path().to_path_buf(),
+        "/bin/sh".into(),
+        &ToolLimits::default(),
+        Arc::default(),
+        std::slice::from_ref(&root),
+        ShellPermissions::prompt_always(),
+    )
+    .unwrap();
+    let path = other.path().join("notes.txt").display().to_string();
+
+    let read = registry
+        .lookup("read", &serde_json::json!({ "path": path }), "build")
+        .expect("read tool");
+    let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+    let task = tokio::spawn(async move {
+        read.execute(serde_json::json!({"path": path}), context)
+            .await
+    });
+    runtime
+        .requests
+        .recv()
+        .await
+        .unwrap()
+        .decision
+        .send(Ok(()))
+        .unwrap();
+    assert_eq!(task.await.unwrap().unwrap().text, "1: from another repo");
 }

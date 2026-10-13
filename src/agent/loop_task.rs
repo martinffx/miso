@@ -12,11 +12,15 @@ mod root_subagents;
 mod scheduler_reducer;
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::shell::resolved_shell;
+use crate::agent::shell_permissions::{
+    LoopRules, PermissionRule, SessionRuleWriter, ShellPermissions, Verdict,
+};
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
     CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn, UserMessage, UserTurnStatus,
 };
+use crate::agent::workspace_scope::ReadRoot;
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
@@ -130,8 +134,14 @@ pub async fn agent_task_with_skills<P: Provider>(
     tool_limits: ToolLimits,
     skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<(), AgentError> {
-    let (registry, question_requests) =
-        runtime_tools(workspace_root, shell, &tool_limits, skills.clone())?;
+    let (registry, question_requests) = runtime_tools(
+        workspace_root,
+        shell,
+        &tool_limits,
+        skills.clone(),
+        &[],
+        ShellPermissions::prompt_always(),
+    )?;
     run_agent_loop(
         command_rx,
         event_tx,
@@ -149,6 +159,7 @@ pub async fn agent_task_with_skills<P: Provider>(
         None,
         Some(question_requests),
         skills,
+        LoopRules::None,
     )
     .await
     .map(|_| ())
@@ -159,6 +170,8 @@ pub(crate) fn runtime_tools(
     shell: PathBuf,
     tool_limits: &ToolLimits,
     skills: Arc<crate::skills::SkillCatalog>,
+    config_read_roots: &[ReadRoot],
+    shell_permissions: ShellPermissions,
 ) -> Result<(ToolRegistry, mpsc::Receiver<QuestionMessage>), AgentError> {
     let mut registry = ToolRegistry::default();
     registry
@@ -169,6 +182,11 @@ pub(crate) fn runtime_tools(
                 &skills
                     .read_roots()
                     .map(std::path::Path::to_path_buf)
+                    .chain(
+                        config_read_roots
+                            .iter()
+                            .map(|root| root.path().to_path_buf()),
+                    )
                     .collect::<Vec<_>>(),
             )
             .map_err(|e| AgentError::Config(format!("{e:?}")))?,
@@ -176,10 +194,11 @@ pub(crate) fn runtime_tools(
         .map_err(|e| AgentError::Config(e.to_string()))?;
     registry
         .register(Arc::new(
-            crate::agent::tools::shell::ShellTool::with_limits(
+            crate::agent::tools::shell::ShellTool::with_permissions(
                 workspace_root.clone(),
                 shell.clone(),
                 tool_limits,
+                shell_permissions,
             ),
         ))
         .map_err(|e| AgentError::Config(e.to_string()))?;
@@ -229,6 +248,7 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         None,
         None,
         Arc::default(),
+        crate::agent::shell_permissions::LoopRules::None,
     )
     .await
     .map(|_| ())
@@ -266,6 +286,7 @@ pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
         None,
         question_requests,
         Arc::default(),
+        crate::agent::shell_permissions::LoopRules::None,
     )
     .await
     .map(|_| ())
@@ -273,7 +294,7 @@ pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
 
 /// Production root runtime; legacy entry points retain their unscoped event contract.
 #[allow(clippy::too_many_arguments)]
-pub async fn agent_task_with_subagents_and_questions<P: Provider>(
+pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
@@ -289,10 +310,13 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
     tool_limits: ToolLimits,
     catalog: Arc<AgentCatalog>,
     max_children: usize,
+    shell_permissions: ShellPermissions,
+    rule_writer: SessionRuleWriter,
     question_requests: Option<mpsc::Receiver<QuestionMessage>>,
     skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<(), AgentError> {
     let admission = crate::tool::SharedAdmission::new(tool_limits.concurrent_tools);
+    let child_shell_rules = shell_permissions.clone();
     let store = session_runtime.store().clone();
     let child_catalog = catalog.clone();
     let child_limits = tool_limits.clone();
@@ -306,6 +330,7 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
                 limits: child_limits.clone(),
                 admission: child_admission.clone(),
                 max_concurrent: max_children,
+                shell_rules: child_shell_rules.clone(),
             },
             providers.clone(),
         )
@@ -337,6 +362,10 @@ pub async fn agent_task_with_subagents_and_questions<P: Provider>(
         Some(subagents),
         question_requests,
         skills,
+        LoopRules::Root {
+            reader: shell_permissions,
+            writer: rule_writer,
+        },
     );
     let (result, ()) = tokio::join!(run, forward_root_events(root_rx, event_tx));
     result.map(|_| ())
@@ -385,6 +414,7 @@ pub(crate) async fn child_task<P: Provider>(
     settings: crate::agent::definitions::ChildSettings,
     limits: ToolLimits,
     admission: crate::tool::SharedAdmission,
+    shell_rules: ShellPermissions,
 ) -> Result<Session, AgentError> {
     if session
         .delegation()
@@ -413,6 +443,7 @@ pub(crate) async fn child_task<P: Provider>(
         None,
         None,
         Arc::default(),
+        LoopRules::Child(shell_rules),
     )
     .await
 }
@@ -649,6 +680,7 @@ struct LoopEnv<'a> {
     tool_limits: &'a ToolLimits,
     /// Skill Catalog that resolves Composer submissions (empty for child loops).
     skills: &'a crate::skills::SkillCatalog,
+    rules: &'a LoopRules,
 }
 
 /// The model settings and prompt mode the next provider call will use; both
@@ -701,6 +733,8 @@ async fn run_agent_loop<P: Provider>(
     subagents: Option<RootSubagents>,
     question_requests: Option<mpsc::Receiver<QuestionMessage>>,
     skills: Arc<crate::skills::SkillCatalog>,
+    // Read access for every loop, write access for the root only.
+    rules: LoopRules,
 ) -> Result<Session, AgentError> {
     let catalog = agent_catalog.as_deref();
     let mut owned_session = initial_session;
@@ -709,7 +743,7 @@ async fn run_agent_loop<P: Provider>(
     // a `RootSubagents`, so `subagents` only makes sense in the `Root` role;
     // handing one to a delegated session is rejected here, not dropped.
     let mut role = match session.kind() {
-        SessionKind::Root => LoopRole::Root(subagents),
+        SessionKind::Root { .. } => LoopRole::Root(subagents),
         SessionKind::Delegated(_) if subagents.is_some() => {
             return Err(AgentError::Config(
                 "a delegated child session cannot own a subagent coordinator".into(),
@@ -732,6 +766,7 @@ async fn run_agent_loop<P: Provider>(
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
     session.replace_settings(initial_settings.clone());
+    activate_session_rules(&rules, session);
     let mut state = LoopState {
         work: WorkState::new(scheduler, has_user_turn_provider_start(session)),
         call: CallState::new(),
@@ -748,6 +783,7 @@ async fn run_agent_loop<P: Provider>(
         registry: &registry,
         tool_limits: &tool_limits,
         skills: &skills,
+        rules: &rules,
     };
 
     let result: Result<(), AgentError> = async {
@@ -785,6 +821,7 @@ async fn run_agent_loop<P: Provider>(
     }
 
     let mut displayed_batch = None;
+    let mut rule_watch = RuleWatch::new(env.rules.reader());
     let mut last_launch_generation: Option<LaunchGeneration> = None;
     loop {
         match role.root_subagents().map(RootSubagents::signal) {
@@ -843,7 +880,30 @@ async fn run_agent_loop<P: Provider>(
             };
             questions.deliver(permit);
         }
-        let batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
+        let mut batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
+        if displayed_batch.is_none() && batch.is_some() {
+            // Approvals cannot be decided while the response streams, so a rule added meanwhile
+            // has not reached these calls yet. Apply the current rules as the batch first appears.
+            if !recheck_waiting_approvals(
+                session,
+                &mut session_runtime,
+                &event_tx,
+                &mut state.call,
+                env.rules,
+            )
+            .await
+            {
+                shutdown_active_work(
+                    session,
+                    &mut session_runtime,
+                    &event_tx,
+                    &mut state.work,
+                )
+                .await?;
+                return Ok(());
+            }
+            batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
+        }
         if batch != displayed_batch {
             if !send_approval_batch(&event_tx, batch.clone()).await {
                 shutdown_active_work(
@@ -964,6 +1024,25 @@ async fn run_agent_loop<P: Provider>(
                 continue;
             }
 
+                    rules_changed = rule_watch.changed(), if rule_watch.is_active() => {
+                        if rules_changed
+                            && !recheck_waiting_approvals(
+                                session,
+                                &mut session_runtime,
+                                &event_tx,
+                                &mut state.call,
+                                env.rules,
+                            ).await
+                        {
+                            shutdown_active_work(
+                                session,
+                                &mut session_runtime,
+                                &event_tx,
+                                &mut state.work,
+                            ).await?;
+                            return Ok(());
+                        }
+                    }
                     message = questions.receive() => {
                         if let Some(message) = message { questions.register(session, message); }
                         else { questions.requests = None; }
@@ -1392,8 +1471,213 @@ async fn send_builtin_accepted(
         .is_ok()
 }
 
+/// Approves or denies tool calls in one prepared clone: persist, swap, snapshot, then
+/// republish the approval batch. An invalid decision or a failed persist reports an error and
+/// leaves the Session untouched; no decision in the set is applied alone. Returns false once the
+/// event channel is closed.
+async fn decide_tool_calls(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    call: &mut CallState,
+    decisions: &[(ItemId, bool)],
+) -> bool {
+    let mut prepared_session = session.clone();
+    let mut prepared_runtime = session_runtime.clone();
+    for &(tool_item_id, approved) in decisions {
+        let result = if approved {
+            prepared_session.approve_provider_tool(tool_item_id)
+        } else {
+            prepared_session.settle_provider_tool(
+                tool_item_id,
+                crate::tool::ToolResult::from_execution(
+                    Err(crate::tool::ToolError::denied("denied by user")),
+                    false,
+                ),
+            )
+        };
+        if let Err(err) = result {
+            return send_error(event_tx, map_tool_item_update_error(err)).await;
+        }
+    }
+    if persist_required(&mut prepared_runtime, &prepared_session, event_tx)
+        .await
+        .is_err()
+    {
+        return true;
+    }
+    *session = prepared_session;
+    *session_runtime = prepared_runtime;
+    if !send_snapshot(event_tx, session).await {
+        return false;
+    }
+    send_approval_batch(
+        event_tx,
+        call.tools().and_then(|calls| calls.approval_batch(session)),
+    )
+    .await
+}
+
+/// Wakes when the shell rules this loop reads change. A closed `watch` channel (the writer is
+/// gone) makes `changed()` return immediately forever, which would spin a biased `select!`, so
+/// the watch disables itself after the first such error.
+struct RuleWatch {
+    receiver:
+        Option<tokio::sync::watch::Receiver<Arc<crate::agent::shell_permissions::ShellRules>>>,
+}
+
+impl RuleWatch {
+    fn new(reader: Option<&ShellPermissions>) -> Self {
+        let receiver = reader.map(|reader| {
+            let mut receiver = reader.subscribe();
+            // Changes before this loop started are already reflected in what it reads.
+            receiver.borrow_and_update();
+            receiver
+        });
+        Self { receiver }
+    }
+
+    fn is_active(&self) -> bool {
+        self.receiver.is_some()
+    }
+
+    /// True when the rules changed; false when the writer is gone, after which this watch is
+    /// inactive and pends forever.
+    async fn changed(&mut self) -> bool {
+        let Some(receiver) = self.receiver.as_mut() else {
+            return std::future::pending().await;
+        };
+        if receiver.changed().await.is_ok() {
+            true
+        } else {
+            self.receiver = None;
+            false
+        }
+    }
+}
+
+/// Approves this loop's own waiting shell calls that the current rules now permit. It never
+/// starts them: starting stays an explicit `ExecuteApprovedTools`. Returns false once the event
+/// channel is closed.
+async fn recheck_waiting_approvals(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    call: &mut CallState,
+    rules: &LoopRules,
+) -> bool {
+    let Some(reader) = rules.reader() else {
+        return true;
+    };
+    let Some(batch) = call.tools().and_then(|calls| calls.approval_batch(session)) else {
+        return true;
+    };
+    let now_permitted: Vec<(ItemId, bool)> = batch
+        .calls
+        .iter()
+        .filter(|waiting| waiting.decision == ApprovalDecision::Awaiting)
+        .filter(|waiting| {
+            waiting
+                .request
+                .shell
+                .as_ref()
+                .is_some_and(|shell| reader.evaluate(&shell.command) == Verdict::Permitted)
+        })
+        .map(|waiting| (waiting.tool_item_id, true))
+        .collect();
+    if now_permitted.is_empty() {
+        return true;
+    }
+    decide_tool_calls(session, session_runtime, event_tx, call, &now_permitted).await
+}
+
+/// Makes the live rule handle reflect `session`'s stored shell rules. Only the root loop holds a
+/// writer, so a child loop (or a legacy loop with no rules) leaves the handle alone.
+fn activate_session_rules(rules: &LoopRules, session: &Session) {
+    if let Some(writer) = rules.writer() {
+        writer.replace(session.shell_rules().clone());
+    }
+}
+
+/// Switches the model for future provider calls. Returns false once the event channel is closed.
+async fn apply_set_model(
+    model: String,
+    mode: &mut ModeState,
+    session: &mut Session,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> bool {
+    mode.settings.model = model.clone();
+    session.set_model(model);
+    send_snapshot(event_tx, session).await
+}
+
+/// Switches the prompt mode for future provider calls; an unknown mode is reported as an error.
+/// Returns false once the event channel is closed.
+async fn apply_set_mode(
+    mode_id: String,
+    mode: &mut ModeState,
+    prompt_modes: &PromptModeRegistry,
+    session: &Session,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> bool {
+    match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
+        Ok(mode_id) => {
+            send_mode_changed(event_tx, mode_id).await && send_snapshot(event_tx, session).await
+        }
+        Err(err) => send_error(event_tx, err).await,
+    }
+}
+
+enum SessionRuleChange {
+    Add(Vec<PermissionRule>),
+    Remove(PermissionRule),
+}
+
+/// Applies a shell rule change to the root Session: clone, transition, persist, then swap and
+/// publish, the same order as a tool approval. A refused change or a failed persist reports an
+/// error and leaves both the Session and the live rules as they were. Returns false once the
+/// event channel is closed.
+async fn apply_session_rule_change(
+    rules: &LoopRules,
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    change: SessionRuleChange,
+) -> bool {
+    let Some(writer) = rules.writer() else {
+        return send_error(
+            event_tx,
+            AgentError::Other("shell permission rules are not available here".to_string()),
+        )
+        .await;
+    };
+    let mut prepared = session.clone();
+    let changed = match change {
+        SessionRuleChange::Add(added) => prepared
+            .add_shell_rules(&added)
+            .map(|()| prepared.shell_rules() != session.shell_rules()),
+        SessionRuleChange::Remove(rule) => prepared.remove_shell_rule(&rule),
+    };
+    match changed {
+        Err(error) => return send_error(event_tx, AgentError::Other(error.to_string())).await,
+        Ok(false) => return true,
+        Ok(true) => {}
+    }
+    let mut prepared_runtime = session_runtime.clone();
+    if persist_required(&mut prepared_runtime, &prepared, event_tx)
+        .await
+        .is_err()
+    {
+        return true;
+    }
+    *session = prepared;
+    *session_runtime = prepared_runtime;
+    writer.replace(session.shell_rules().clone());
+    send_snapshot(event_tx, session).await
+}
+
 fn child_command_allowed(session: &Session, command: &Command) -> bool {
-    matches!(session.kind(), SessionKind::Root)
+    matches!(session.kind(), SessionKind::Root { .. })
         || matches!(
             command,
             Command::Cancel
@@ -1425,7 +1709,7 @@ async fn prepare_activated_session(
     let LoopEnv {
         catalog, event_tx, ..
     } = env;
-    if matches!(session.kind(), SessionKind::Root) && !session.turns().is_empty() {
+    if matches!(session.kind(), SessionKind::Root { .. }) && !session.turns().is_empty() {
         for record in session_runtime
             .store()
             .children(session.id())
@@ -1778,7 +2062,7 @@ async fn wait_for_stream_start<P: Provider>(
                                     recovery: FreshSessionRecovery::StartupGap { continuation_start },
                                 };
                                 let open = begin_fresh_session(
-                                    role, session, session_runtime, event_tx, work, mode, fresh,
+                                    role, session, session_runtime, event_tx, work, mode, env.rules, fresh,
                                 ).await?;
                                 return Ok(if open { StartupAction::Aborted } else { StartupAction::Shutdown });
                             }
@@ -1830,28 +2114,24 @@ async fn wait_for_stream_start<P: Provider>(
                         return Ok(StartupAction::Aborted);
                     }
                     Some(Command::Shutdown) => return Ok(StartupAction::Shutdown),
+                    Some(Command::AddSessionShellRules(added)) => {
+                        if !apply_session_rule_change(env.rules, session, session_runtime, event_tx, SessionRuleChange::Add(added)).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                    }
+                    Some(Command::RemoveSessionShellRule(rule)) => {
+                        if !apply_session_rule_change(env.rules, session, session_runtime, event_tx, SessionRuleChange::Remove(rule)).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                    }
                     Some(Command::SetModel(model)) => {
-                        mode.settings.model = model.clone();
-                        session.set_model(model);
-                        if !send_snapshot(event_tx, session).await {
+                        if !apply_set_model(model, mode, session, event_tx).await {
                             return Ok(StartupAction::Shutdown);
                         }
                     }
                     Some(Command::SetMode(mode_id)) => {
-                        match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
-                            Ok(mode_id) => {
-                                if !send_mode_changed(event_tx, mode_id).await {
-                                    return Ok(StartupAction::Shutdown);
-                                }
-                                if !send_snapshot(event_tx, session).await {
-                                    return Ok(StartupAction::Shutdown);
-                                }
-                            }
-                            Err(err) => {
-                                if !send_error(event_tx, err).await {
-                                    return Ok(StartupAction::Shutdown);
-                                }
-                            }
+                        if !apply_set_mode(mode_id, mode, prompt_modes, session, event_tx).await {
+                            return Ok(StartupAction::Shutdown);
                         }
                     }
                     None => return Ok(StartupAction::Shutdown),
@@ -1902,6 +2182,7 @@ struct FreshSession {
 /// Replaces the Session for `/clear`: cancels and drains work, recovers and persists the
 /// old Session, then starts the new one and acknowledges the requester under the new root.
 /// Returns false when the UI event channel closed and the phase should shut down.
+#[allow(clippy::too_many_arguments)]
 async fn begin_fresh_session(
     role: &mut LoopRole,
     session: &mut Session,
@@ -1909,6 +2190,7 @@ async fn begin_fresh_session(
     event_tx: &mpsc::Sender<AgentEvent>,
     work: &mut WorkState,
     mode: &ModeState,
+    rules: &LoopRules,
     fresh: FreshSession,
 ) -> Result<bool, AgentError> {
     let FreshSession {
@@ -1944,6 +2226,7 @@ async fn begin_fresh_session(
     )
     .await?;
     *session = session_runtime.begin_new_session(mode.settings.clone());
+    activate_session_rules(rules, session);
     work.allow_startup_call = false;
     Ok(
         (!clears_approval_batch || send_approval_batch(event_tx, None).await)
@@ -1955,6 +2238,15 @@ async fn begin_fresh_session(
 enum IdleAction {
     Continue,
     Shutdown,
+}
+
+/// Keep serving commands while the event channel is open.
+fn idle_action(channel_open: bool) -> IdleAction {
+    if channel_open {
+        IdleAction::Continue
+    } else {
+        IdleAction::Shutdown
+    }
 }
 
 async fn process_idle_command(
@@ -2011,6 +2303,7 @@ async fn process_idle_command(
                         event_tx,
                         work,
                         mode,
+                        env.rules,
                         fresh,
                     )
                     .await?;
@@ -2051,45 +2344,19 @@ async fn process_idle_command(
             tool_item_id,
             approved,
         } => {
-            let mut prepared_session = session.clone();
-            let mut prepared_runtime = session_runtime.clone();
-            let result = if approved {
-                prepared_session.approve_provider_tool(tool_item_id)
-            } else {
-                prepared_session.settle_provider_tool(
-                    tool_item_id,
-                    crate::tool::ToolResult::from_execution(
-                        Err(crate::tool::ToolError::denied("denied by user")),
-                        false,
-                    ),
-                )
-            };
-            if let Err(err) = result {
-                if !send_error(event_tx, map_tool_item_update_error(err)).await {
-                    return Ok(IdleAction::Shutdown);
-                }
-                return Ok(IdleAction::Continue);
-            }
-            if persist_required(&mut prepared_runtime, &prepared_session, event_tx)
-                .await
-                .is_err()
-            {
-                return Ok(IdleAction::Continue);
-            }
-            *session = prepared_session;
-            *session_runtime = prepared_runtime;
-            if !send_snapshot(event_tx, session).await {
-                return Ok(IdleAction::Shutdown);
-            }
-            if !send_approval_batch(
+            let kept_open = decide_tool_calls(
+                session,
+                session_runtime,
                 event_tx,
-                call.tools().and_then(|calls| calls.approval_batch(session)),
+                call,
+                &[(tool_item_id, approved)],
             )
-            .await
-            {
-                return Ok(IdleAction::Shutdown);
-            }
-            Ok(IdleAction::Continue)
+            .await;
+            Ok(if kept_open {
+                IdleAction::Continue
+            } else {
+                IdleAction::Shutdown
+            })
         }
         Command::ExecuteApprovedTools => {
             let Some(tool_calls) = call.tools_mut() else {
@@ -2149,32 +2416,32 @@ async fn process_idle_command(
             Ok(IdleAction::Continue)
         }
         Command::Shutdown => Ok(IdleAction::Shutdown),
-        Command::SetModel(model) => {
-            mode.settings.model = model.clone();
-            session.set_model(model);
-            if !send_snapshot(event_tx, session).await {
-                return Ok(IdleAction::Shutdown);
-            }
-            Ok(IdleAction::Continue)
-        }
-        Command::SetMode(mode_id) => {
-            match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
-                Ok(mode_id) => {
-                    if !send_mode_changed(event_tx, mode_id).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                }
-                Err(err) => {
-                    if !send_error(event_tx, err).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                }
-            }
-            Ok(IdleAction::Continue)
-        }
+        Command::AddSessionShellRules(added) => Ok(idle_action(
+            apply_session_rule_change(
+                env.rules,
+                session,
+                session_runtime,
+                event_tx,
+                SessionRuleChange::Add(added),
+            )
+            .await,
+        )),
+        Command::RemoveSessionShellRule(rule) => Ok(idle_action(
+            apply_session_rule_change(
+                env.rules,
+                session,
+                session_runtime,
+                event_tx,
+                SessionRuleChange::Remove(rule),
+            )
+            .await,
+        )),
+        Command::SetModel(model) => Ok(idle_action(
+            apply_set_model(model, mode, session, event_tx).await,
+        )),
+        Command::SetMode(mode_id) => Ok(idle_action(
+            apply_set_mode(mode_id, mode, prompt_modes, session, event_tx).await,
+        )),
     }
 }
 
@@ -2182,6 +2449,17 @@ enum StreamCommandAction {
     Continue,
     DropStream,
     Shutdown { emit_snapshot: bool },
+}
+
+/// Keep streaming while the event channel is open; a closed channel has no one to snapshot to.
+fn stream_action(channel_open: bool) -> StreamCommandAction {
+    if channel_open {
+        StreamCommandAction::Continue
+    } else {
+        StreamCommandAction::Shutdown {
+            emit_snapshot: false,
+        }
+    }
 }
 
 async fn process_stream_command(
@@ -2249,6 +2527,7 @@ async fn process_stream_command(
                         event_tx,
                         work,
                         mode,
+                        env.rules,
                         fresh,
                     )
                     .await?;
@@ -2308,40 +2587,32 @@ async fn process_stream_command(
         Some(Command::Shutdown) => Ok(StreamCommandAction::Shutdown {
             emit_snapshot: true,
         }),
-        Some(Command::SetModel(model)) => {
-            mode.settings.model = model.clone();
-            session.set_model(model);
-            if !send_snapshot(event_tx, session).await {
-                return Ok(StreamCommandAction::Shutdown {
-                    emit_snapshot: false,
-                });
-            }
-            Ok(StreamCommandAction::Continue)
-        }
-        Some(Command::SetMode(mode_id)) => {
-            match set_active_mode(prompt_modes, &mut mode.active_id, mode_id) {
-                Ok(mode_id) => {
-                    if !send_mode_changed(event_tx, mode_id).await {
-                        return Ok(StreamCommandAction::Shutdown {
-                            emit_snapshot: false,
-                        });
-                    }
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(StreamCommandAction::Shutdown {
-                            emit_snapshot: false,
-                        });
-                    }
-                }
-                Err(err) => {
-                    if !send_error(event_tx, err).await {
-                        return Ok(StreamCommandAction::Shutdown {
-                            emit_snapshot: false,
-                        });
-                    }
-                }
-            }
-            Ok(StreamCommandAction::Continue)
-        }
+        Some(Command::AddSessionShellRules(added)) => Ok(stream_action(
+            apply_session_rule_change(
+                env.rules,
+                session,
+                session_runtime,
+                event_tx,
+                SessionRuleChange::Add(added),
+            )
+            .await,
+        )),
+        Some(Command::RemoveSessionShellRule(rule)) => Ok(stream_action(
+            apply_session_rule_change(
+                env.rules,
+                session,
+                session_runtime,
+                event_tx,
+                SessionRuleChange::Remove(rule),
+            )
+            .await,
+        )),
+        Some(Command::SetModel(model)) => Ok(stream_action(
+            apply_set_model(model, mode, session, event_tx).await,
+        )),
+        Some(Command::SetMode(mode_id)) => Ok(stream_action(
+            apply_set_mode(mode_id, mode, prompt_modes, session, event_tx).await,
+        )),
         None => Ok(StreamCommandAction::Shutdown {
             emit_snapshot: true,
         }),
@@ -3149,6 +3420,9 @@ mod child_tests;
 
 #[cfg(test)]
 mod root_subagent_tests;
+
+#[cfg(test)]
+mod rule_tests;
 
 #[cfg(test)]
 mod submission_tests;

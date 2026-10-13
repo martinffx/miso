@@ -439,7 +439,9 @@ impl AgentViews {
             .map(|view| {
                 let d = match view.session.kind() {
                     SessionKind::Delegated(metadata) => metadata,
-                    SessionKind::Root => unreachable!("filtered to delegated sessions above"),
+                    SessionKind::Root { .. } => {
+                        unreachable!("filtered to delegated sessions above")
+                    }
                 };
                 let description = if view.outcome().is_none() {
                     format!(

@@ -378,7 +378,7 @@ construction, validate and resolve arguments locally, then await
 approval, scheduler admission, and the Agent's durable execution checkpoint.
 Tools return a common result and may report bounded ephemeral progress.
 
-Every session record carries a top-level `format: "miso-session-v2"` marker.
+Every session record carries a top-level `format: "miso-session-v3"` marker.
 Miso is pre-v1, so session files from earlier versions (no marker, or an
 unsupported one) are deliberately not migrated, rewritten, or deleted. `--continue`
 skips unreadable root files with a logged warning and resumes the newest readable
@@ -419,6 +419,31 @@ A crash after a mutation commits but before its result is persisted can leave th
 Session showing a cancelled tool even though the file changed. A write cancelled
 before commit does not create or replace its target, but parent directories created
 while preparing the write may remain.
+
+## Shell Permission Rules
+
+A shell command skips the approval prompt when every command in it (split on `|`, `&&`, `||`, `;`)
+matches a rule. Rules come from three sources: built-in Defaults (`ls`, `pwd`, `cat`, `head`,
+`tail`, `wc`, `grep`, `which`, `echo`, `git status`, `git branch`), `[permissions] shell` in
+`miso.toml`, and Session rules added with "approve and don't ask again" (`R`) or `/permissions`.
+
+```toml
+[permissions]
+shell = ["cargo test *", "npm run *"]
+# Extra directories the agent may read, never write (absolute or "~/...").
+read_roots = ["~/code/other-repo"]
+```
+
+A rule is whitespace-separated words with an optional trailing `*` (any further arguments).
+"Approve and don't ask again" adds the exact command you were shown (for example `cargo test
+--lib`), never a wildcard; add a pattern such as `cargo test *` in `miso.toml` or `/permissions`.
+A rule or `read_roots` entry that no longer parses or exists is skipped with a warning in
+`miso.log` instead of stopping miso. `git status` is a Default although git can run hooks from
+the repository's own config, which the write and edit tools can change; see ADR-0005.
+A command that cannot be read fully, or that names a path outside the workspace, always prompts
+whatever rules exist. Read-only workspaces are reachable without a prompt only by the file-reading
+Defaults. This is a convenience filter that prevents mistakes, not a sandbox; see
+`docs/adr/0004-shell-permission-rules.md` and `docs/adr/0005-workspace-boundary-guard.md`.
 
 ## Session Checklist
 

@@ -544,6 +544,30 @@ impl UiHarness {
         std::iter::from_fn(|| self.commands_rx.try_recv().ok()).collect()
     }
 
+    /// Types `/permissions` and delivers the Agent's acceptance, the round trip that opens the
+    /// panel. The submission itself is the only command sent.
+    fn open_permissions(&mut self) {
+        self.send(UiMsg::SubmitComposer("/permissions".into()));
+        let sent = self.commands();
+        let [
+            Command::SubmitComposer {
+                submission_id,
+                text,
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("expected one SubmitComposer, got {sent:?}");
+        };
+        assert_eq!(text, "/permissions");
+        let submission_id = *submission_id;
+        self.send(UiMsg::Agent(AgentEvent::SubmissionAccepted {
+            submission_id,
+            accepted: crate::agent::protocol::AcceptedSubmission::Builtin(
+                crate::agent::protocol::Builtin::OpenPermissions,
+            ),
+        }));
+    }
+
     /// Renders one frame and returns it as plain text, one row per line.
     fn frame(&mut self) -> String {
         self.model.view().unwrap();
@@ -584,6 +608,7 @@ fn root_approval_interrupt_sends_session_scoped_cancel() {
                 tool_item_id: uuid::Uuid::new_v4(),
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "root call".into(),
                     details: serde_json::json!({}),
                 },
@@ -689,6 +714,7 @@ fn approval_confirmed_resets_when_owner_changes() {
             tool_item_id: item,
             name: "shell".into(),
             request: crate::tool::ToolApproval {
+                shell: None,
                 title: "t".into(),
                 details: serde_json::json!({}),
             },
@@ -744,6 +770,7 @@ fn approval_batch_arriving_before_any_root_session_still_surfaces() {
                 tool_item_id: uuid::Uuid::new_v4(),
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "early call".into(),
                     details: serde_json::json!({}),
                 },
@@ -877,6 +904,7 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
                 tool_item_id: uuid::Uuid::new_v4(),
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "Approval test".into(),
                     details: serde_json::json!({}),
                 },
@@ -1867,6 +1895,7 @@ fn attributed_approvals_queue_route_and_restore_focus() {
             tool_item_id: item,
             name: "shell".into(),
             request: crate::tool::ToolApproval {
+                shell: None,
                 title: "test".into(),
                 details: serde_json::json!({}),
             },
@@ -1950,6 +1979,7 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
                     tool_item_id: first,
                     name: "shell".into(),
                     request: crate::tool::ToolApproval {
+                        shell: None,
                         title: "first".into(),
                         details: serde_json::json!({}),
                     },
@@ -1959,6 +1989,7 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
                     tool_item_id: second,
                     name: "shell".into(),
                     request: crate::tool::ToolApproval {
+                        shell: None,
                         title: "second".into(),
                         details: serde_json::json!({}),
                     },
@@ -2038,6 +2069,7 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
                 tool_item_id: child_item,
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "child call".into(),
                     details: serde_json::json!({}),
                 },
@@ -2059,6 +2091,7 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
                 tool_item_id: root_item,
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "root call".into(),
                     details: serde_json::json!({}),
                 },
@@ -2097,6 +2130,222 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
         "{displaying_root}"
     );
     assert_eq!(harness.model.approval_calls()[0].tool_item_id, root_item);
+}
+
+fn proposing_batch(item: uuid::Uuid, propose: &[&str]) -> ApprovalBatch {
+    ApprovalBatch {
+        calls: vec![ApprovalCall {
+            tool_item_id: item,
+            name: "shell".into(),
+            request: crate::tool::ToolApproval {
+                shell: Some(crate::tool::ShellApproval {
+                    command: "cargo publish --dry-run".into(),
+                    offer: propose.iter().map(|text| permission_rule(text)).collect(),
+                }),
+                title: "Run shell command".into(),
+                details: serde_json::json!({
+                    "command": "cargo publish --dry-run",
+                    "timeout_ms": 1000,
+                    "workspace_root": "/workspace",
+                    "shell": "/bin/sh",
+                }),
+            },
+            decision: ApprovalDecision::Awaiting,
+        }],
+    }
+}
+
+#[test]
+fn remember_on_a_child_approval_adds_rules_to_the_root_and_approves_for_the_child() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let child = uuid::Uuid::new_v4();
+    let item = uuid::Uuid::new_v4();
+    harness.approval(child, Some(proposing_batch(item, &["cargo publish *"])));
+
+    let frame = harness.frame();
+    assert!(frame.contains("cargo publish *"), "{frame}");
+    assert!(frame.contains("don't ask again"), "{frame}");
+
+    // A real key press, routed to the focused approval surface.
+    harness.key(tuirealm::event::Key::Char('r'));
+    let rule =
+        crate::agent::shell_permissions::PermissionRule::try_from("cargo publish *".to_owned())
+            .unwrap();
+    assert_eq!(
+        harness.commands(),
+        vec![
+            // Unscoped: only the root Session stores rules, whichever agent was prompting.
+            Command::AddSessionShellRules(vec![rule]),
+            // Scoped: the approval still reaches the child through the existing routing.
+            Command::SessionCommand {
+                session_id: child,
+                command: Box::new(Command::ToolApproval {
+                    tool_item_id: item,
+                    approved: true,
+                }),
+            },
+        ]
+    );
+}
+
+#[test]
+fn rejected_command_approval_offers_no_remember() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let root = harness.root.unwrap();
+    harness.approval(root, Some(proposing_batch(uuid::Uuid::new_v4(), &[])));
+
+    let frame = harness.frame();
+    assert!(!frame.contains("don't ask again"), "{frame}");
+    harness.key(tuirealm::event::Key::Char('r'));
+    harness.send(UiMsg::ApprovalRemember(0));
+    assert!(harness.commands().is_empty());
+
+    // Plain approval is unaffected.
+    harness.send(UiMsg::ApprovalDecide(0, true));
+    assert_eq!(harness.commands().len(), 1);
+}
+
+fn permission_rule(text: &str) -> crate::agent::shell_permissions::PermissionRule {
+    crate::agent::shell_permissions::PermissionRule::try_from(text.to_owned()).unwrap()
+}
+
+fn session_with_rules(rules: &[&str]) -> Session {
+    let mut session = Session::default();
+    let rules: Vec<_> = rules.iter().map(|text| permission_rule(text)).collect();
+    session.add_shell_rules(&rules).unwrap();
+    session
+}
+
+fn harness_with_startup_rules() -> UiHarness {
+    let mut harness = UiHarness::new();
+    harness.model.selection_metadata.permissions = PermissionsOverview {
+        defaults: vec![permission_rule("ls *"), permission_rule("pwd")],
+        config: vec![permission_rule("cargo test *")],
+        config_path: std::path::PathBuf::from("/home/u/.config/miso/miso.toml"),
+        read_roots: vec![std::path::PathBuf::from("/home/u/code/other-repo")],
+    };
+    harness
+}
+
+#[test]
+fn permissions_command_opens_the_panel_with_startup_sources() {
+    let mut harness = harness_with_startup_rules();
+    harness.root(session_with_rules(&["make *"]));
+
+    harness.open_permissions();
+
+    assert!(harness.model.permissions_open);
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+    let frame = harness.frame();
+    for shown in [
+        "Session rules (editable)",
+        "make *",
+        "Config rules (read-only, from /home/u/.config/miso/miso.toml)",
+        "cargo test *",
+        "Default rules (read-only)",
+        "ls *",
+        "pwd",
+    ] {
+        assert!(frame.contains(shown), "{shown} missing from\n{frame}");
+    }
+    assert!(
+        harness.commands().is_empty(),
+        "opening the panel sends nothing beyond the submission"
+    );
+}
+
+#[test]
+fn panel_refreshes_on_root_snapshot() {
+    let mut harness = harness_with_startup_rules();
+    let root = harness.root(session_with_rules(&["make *"]));
+    harness.open_permissions();
+    assert!(harness.frame().contains("make *"));
+
+    // The agent applies a change and reports the root Session again.
+    let mut changed = session_with_rules(&["just build"]);
+    changed.set_id_for_test(root);
+    harness.send(UiMsg::Agent(AgentEvent::SessionSnapshot(changed)));
+    let frame = harness.frame();
+    assert!(frame.contains("just build"), "{frame}");
+    assert!(!frame.contains("make *"), "{frame}");
+
+    // A child's snapshot is not the root's rules and must not touch the panel.
+    let child = harness.child(root, session_with_rules(&[]));
+    let _ = child;
+    let frame = harness.frame();
+    assert!(frame.contains("just build"), "{frame}");
+}
+
+#[test]
+fn panel_add_and_remove_send_unscoped_root_commands() {
+    let mut harness = harness_with_startup_rules();
+    harness.root(session_with_rules(&["make *", "just build"]));
+    harness.open_permissions();
+
+    // Remove the second Session rule with real key presses.
+    harness.key(tuirealm::event::Key::Down);
+    harness.key(tuirealm::event::Key::Char('d'));
+    assert_eq!(
+        harness.commands(),
+        vec![Command::RemoveSessionShellRule(permission_rule(
+            "just build"
+        ))]
+    );
+
+    // Add one: typed text is parsed in the panel, then sent unscoped to the root.
+    harness.key(tuirealm::event::Key::Char('a'));
+    for ch in "npm run *".chars() {
+        harness.key(tuirealm::event::Key::Char(ch));
+    }
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(
+        harness.commands(),
+        vec![Command::AddSessionShellRules(vec![permission_rule(
+            "npm run *"
+        )])]
+    );
+}
+
+#[test]
+fn escape_closes_the_panel_and_returns_focus_to_the_composer() {
+    let mut harness = harness_with_startup_rules();
+    harness.root(Session::default());
+    harness.open_permissions();
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+
+    harness.key(tuirealm::event::Key::Esc);
+
+    assert!(!harness.model.permissions_open);
+    assert!(!harness.model.app.mounted(&Id::Permissions));
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    let frame = harness.frame();
+    assert!(!frame.contains("Session rules (editable)"), "{frame}");
+}
+
+#[test]
+fn an_approval_takes_the_frame_from_the_permissions_panel_and_gives_it_back() {
+    let mut harness = harness_with_startup_rules();
+    let root = harness.root(Session::default());
+    harness.open_permissions();
+
+    harness.approval(root, Some(proposing_batch(uuid::Uuid::new_v4(), &[])));
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert!(harness.frame().contains("Tool approval"));
+
+    harness.approval(root, None);
+    assert_eq!(harness.focus(), Some(Id::Permissions));
+    assert!(harness.frame().contains("Session rules (editable)"));
+}
+
+#[test]
+fn permissions_panel_is_available_while_streaming() {
+    let mut harness = harness_with_startup_rules();
+    harness.root(Session::default());
+    harness.model.turn = TurnSummary::Streaming;
+    harness.open_permissions();
+    assert!(harness.model.permissions_open);
 }
 
 #[test]
@@ -2589,6 +2838,7 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
                 tool_item_id: uuid::Uuid::new_v4(),
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "Run command".into(),
                     details: serde_json::json!({"command":"pwd"}),
                 },
@@ -4178,7 +4428,8 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
 
     assert_eq!(model.projection, before_projection);
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 13);
+    // One row per builtin command (8 with /permissions), the picker chrome and the Mode Line.
+    assert_eq!(terminal.last_height, 14);
     let buffer = &terminal.terminal.backend().buffer();
     let rendered = buffer
         .content()
@@ -4227,7 +4478,8 @@ fn picker_view_grows_status_area_height() {
     model.view().unwrap();
 
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 13);
+    // One row per builtin command (8 with /permissions), the picker chrome and the Mode Line.
+    assert_eq!(terminal.last_height, 14);
 }
 
 #[test]
@@ -4392,6 +4644,7 @@ fn startup_selection_metadata_is_stored_in_ui_model_state() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -4428,6 +4681,7 @@ fn model_catalog_includes_the_current_configured_model() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -5868,6 +6122,7 @@ fn model_selection_sends_set_model() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -6016,6 +6271,7 @@ fn model_picker_select_preserves_current_selection_by_default() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -6064,6 +6320,7 @@ fn reopening_model_picker_before_snapshot_uses_pending_selection() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -6112,6 +6369,7 @@ fn failed_model_send_does_not_set_pending_selection() {
             ],
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            permissions: Default::default(),
         },
     })
     .unwrap();
@@ -6169,13 +6427,13 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
                 ApprovalCall {
                     tool_item_id: first_id,
                     name: "shell".into(),
-request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
+request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
                     decision: ApprovalDecision::Awaiting,
                 },
                 ApprovalCall {
                     tool_item_id: second_id,
                     name: "shell".into(),
-request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
+request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
                     decision: ApprovalDecision::Awaiting,
                 },
             ],
@@ -6203,13 +6461,13 @@ request: crate::tool::ToolApproval { title: "Run shell command".into(), details:
                 ApprovalCall {
                     tool_item_id: first_id,
                     name: "shell".into(),
-request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
+request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
                     decision: ApprovalDecision::Approved,
                 },
                 ApprovalCall {
                     tool_item_id: second_id,
                     name: "shell".into(),
-request: crate::tool::ToolApproval { title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
+request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
                     decision: ApprovalDecision::Denied,
                 },
             ],
@@ -6254,6 +6512,7 @@ fn shell_approval_surface_renders_agent_context_and_warns_once() {
             tool_item_id,
             name: "shell".into(),
             request: crate::tool::ToolApproval {
+                shell: None,
                 title: "Run shell command".into(),
                 details: serde_json::json!({"command":"printf hello".to_string(),"timeout_ms":50,"workspace_root":"/agent-workspace".to_string(),"shell":"/bin/agent-shell".to_string()}),
             },
@@ -6569,6 +6828,7 @@ fn question_focus_preserves_composer_and_approval_decisions() {
             tool_item_id: uuid::Uuid::new_v4(),
             name: "shell".into(),
             request: crate::tool::ToolApproval {
+                shell: None,
                 title: "Run".into(),
                 details: serde_json::json!({}),
             },
@@ -7651,6 +7911,7 @@ fn history_intents_are_ignored_while_an_approval_is_active() {
                 tool_item_id: uuid::Uuid::new_v4(),
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "call".into(),
                     details: serde_json::json!({}),
                 },
@@ -8303,6 +8564,7 @@ fn ctrl_c_under_a_detached_approval_overlay_neither_arms_nor_quits() {
                 tool_item_id: uuid::Uuid::new_v4(),
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
+                    shell: None,
                     title: "early call".into(),
                     details: serde_json::json!({}),
                 },

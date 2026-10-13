@@ -8,14 +8,17 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::loop_task::agent_task_with_subagents_and_questions;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
+use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, Session};
+use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{Config, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::session_store::{SessionStore, SessionStoreError};
 use crate::ui::realm::{
-    AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, StartupSelectionMetadata,
+    AgentCommandSink, AgentEventReceiver, ModeCatalogEntry, Model, PermissionsOverview,
+    StartupSelectionMetadata,
 };
 use crate::ui::theme::UiTheme;
 
@@ -40,7 +43,11 @@ impl MisoApp {
             shell,
             catalog,
             auth_path,
+            config_path,
         } = inputs;
+        let read_roots = ReadRoot::resolve_all(&config.permissions.read_roots);
+        let config_shell_rules =
+            crate::agent::shell_permissions::ShellRules::lenient(config.permissions.shell.clone());
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
         } else {
@@ -65,6 +72,15 @@ impl MisoApp {
                     modes: mode_entries,
                     current_mode: config.mode.clone(),
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
+                    permissions: PermissionsOverview {
+                        defaults: crate::agent::shell_permissions::default_rules(),
+                        config: config_shell_rules.iter().cloned().collect(),
+                        config_path,
+                        read_roots: read_roots
+                            .iter()
+                            .map(|root| root.path().to_path_buf())
+                            .collect(),
+                    },
                 },
             },
             agent: MisoAgent::new(
@@ -78,6 +94,8 @@ impl MisoApp {
                 workspace_root,
                 shell,
                 config.tools.limits.clone(),
+                config_shell_rules,
+                read_roots.clone(),
                 catalog,
                 config.provider.to_string(),
                 auth_path,
@@ -131,6 +149,8 @@ pub struct MisoAppInputs<'a> {
     pub shell: PathBuf,
     pub catalog: Arc<AgentCatalog>,
     pub auth_path: PathBuf,
+    /// The `miso.toml` the config was read from, shown beside the Config permission rules.
+    pub config_path: PathBuf,
 }
 
 pub struct MisoUi {
@@ -171,6 +191,12 @@ pub struct MisoAgent {
     workspace_root: PathBuf,
     shell: PathBuf,
     tool_limits: ToolLimits,
+    /// Read handle on Default, Config and Session shell rules; cloned into the shell tool.
+    shell_permissions: ShellPermissions,
+    /// Read-only workspaces from config; the `read` tool may open files there.
+    read_roots: Vec<ReadRoot>,
+    /// The only write access to the Session rules; held by the root loop.
+    rule_writer: SessionRuleWriter,
     catalog: Arc<AgentCatalog>,
     provider_identity: String,
     auth_path: PathBuf,
@@ -193,6 +219,8 @@ impl MisoAgent {
         workspace_root: PathBuf,
         shell: PathBuf,
         tool_limits: ToolLimits,
+        config_shell_rules: ShellRules,
+        read_roots: Vec<ReadRoot>,
         catalog: Arc<AgentCatalog>,
         provider_identity: String,
         auth_path: PathBuf,
@@ -202,6 +230,11 @@ impl MisoAgent {
             SessionRuntime::start(session_store, startup_mode)
                 .map_err(map_session_runtime_error)?;
         initial_session.replace_settings(initial_settings.clone());
+        let (shell_permissions, rule_writer) = ShellPermissions::new(
+            config_shell_rules,
+            initial_session.shell_rules().clone(),
+            WorkspaceScope::new(workspace_root.clone()).with_read_roots(&read_roots),
+        );
         Ok(Self {
             provider,
             initial_settings,
@@ -214,6 +247,9 @@ impl MisoAgent {
             workspace_root,
             shell,
             tool_limits,
+            shell_permissions,
+            read_roots,
+            rule_writer,
             catalog,
             provider_identity,
             auth_path,
@@ -237,6 +273,8 @@ impl MisoAgent {
                 self.shell,
                 &self.tool_limits,
                 self.skills.clone(),
+                &self.read_roots,
+                self.shell_permissions.clone(),
             )?;
             let provider = Arc::new(self.provider);
             let providers =
@@ -257,6 +295,8 @@ impl MisoAgent {
                 self.tool_limits,
                 self.catalog,
                 self.max_children,
+                self.shell_permissions,
+                self.rule_writer,
                 Some(question_requests),
                 self.skills,
             )
@@ -387,6 +427,7 @@ mod tests {
             catalog: Arc::new(AgentCatalog::default()),
             auth_path: PathBuf::from("/unused/auth.json"),
             skills: Default::default(),
+            config_path: PathBuf::from("/unused/miso.toml"),
         })
         .unwrap();
         let root_id = app.agent.initial_session.id();
@@ -517,6 +558,7 @@ mod tests {
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),
             auth_path: PathBuf::from("/unused/auth.json"),
+            config_path: PathBuf::from("/unused/miso.toml"),
         })
         .unwrap();
 
@@ -572,6 +614,7 @@ mod tests {
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),
             auth_path: PathBuf::from("/unused/auth.json"),
+            config_path: PathBuf::from("/unused/miso.toml"),
         })
         .unwrap();
 
@@ -627,6 +670,7 @@ mod tests {
             shell: PathBuf::from("/bin/sh"),
             catalog: Arc::new(AgentCatalog::default()),
             auth_path: PathBuf::from("/unused/auth.json"),
+            config_path: PathBuf::from("/unused/miso.toml"),
         })
         .unwrap();
 
@@ -668,6 +712,8 @@ mod tests {
             PathBuf::from("/tmp/projects/miso"),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            ShellRules::default(),
+            Vec::new(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
@@ -703,6 +749,8 @@ mod tests {
             PathBuf::from("/tmp/projects/miso"),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            ShellRules::default(),
+            Vec::new(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
@@ -736,6 +784,8 @@ mod tests {
             PathBuf::from("/tmp/projects/miso"),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            ShellRules::default(),
+            Vec::new(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),
@@ -764,6 +814,8 @@ mod tests {
             workspace_root.clone(),
             PathBuf::from("/bin/sh"),
             ToolLimits::default(),
+            ShellRules::default(),
+            Vec::new(),
             Arc::new(AgentCatalog::default()),
             crate::config::OPENAI_API_KEY_PROVIDER.into(),
             PathBuf::from("/unused/auth.json"),

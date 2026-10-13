@@ -8,10 +8,11 @@ use crate::agent::shell::{
 };
 #[cfg(test)]
 use crate::agent::shell::{parse_shell_input, shell_tool_definition};
+use crate::agent::shell_permissions::{ShellPermissions, Verdict};
 use crate::config::ToolLimits;
 use crate::tool::{
-    GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-    ToolOutput, ToolScope,
+    GateRequest, ShellApproval, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility,
+    ToolError, ToolOutput, ToolScope,
 };
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use serde_json::{Value, json};
@@ -29,15 +30,16 @@ pub struct ShellTool {
     workspace_root: PathBuf,
     shell: PathBuf,
     limits: ToolLimits,
+    permissions: ShellPermissions,
 }
 
 impl ShellTool {
-    #[cfg(test)]
-    pub fn new(workspace_root: PathBuf, shell: PathBuf) -> Self {
-        Self::with_limits(workspace_root, shell, &ToolLimits::default())
-    }
-
-    pub fn with_limits(workspace_root: PathBuf, shell: PathBuf, limits: &ToolLimits) -> Self {
+    pub(crate) fn with_permissions(
+        workspace_root: PathBuf,
+        shell: PathBuf,
+        limits: &ToolLimits,
+        permissions: ShellPermissions,
+    ) -> Self {
         let definition = shell_tool_definition_with_limits(&authority_path_display(&shell), limits);
         Self {
             definition: ToolDefinition {
@@ -50,7 +52,30 @@ impl ShellTool {
             workspace_root,
             shell,
             limits: limits.clone(),
+            permissions,
         }
+    }
+
+    /// The approval to request for `input`, or `None` when the permissions let it skip approval.
+    /// A command that cannot be read fully, or that leaves the workspace, always prompts and
+    /// offers no rules.
+    fn approval_for(&self, input: &ShellInput) -> Option<ToolApproval> {
+        let Verdict::Prompt { offer } = self.permissions.evaluate(&input.command) else {
+            return None;
+        };
+        Some(ToolApproval {
+            title: "Run shell command".into(),
+            details: json!({
+                "command": input.command,
+                "timeout_ms": input.timeout_ms,
+                "workspace_root": authority_path_display(&self.workspace_root),
+                "shell": authority_path_display(&self.shell),
+            }),
+            shell: Some(ShellApproval {
+                command: input.command.clone(),
+                offer,
+            }),
+        })
     }
 }
 
@@ -69,15 +94,7 @@ impl Tool for ShellTool {
             |ShellParseError { code, message }| ToolError::failure(code.to_string(), message),
         )?;
         let mut gate = GateRequest::new(json!(input));
-        gate.approval = Some(ToolApproval {
-            title: "Run shell command".into(),
-            details: json!({
-                "command": input.command,
-                "timeout_ms": input.timeout_ms,
-                "workspace_root": authority_path_display(&self.workspace_root),
-                "shell": authority_path_display(&self.shell),
-            }),
-        });
+        gate.approval = self.approval_for(&input);
         context.permission(gate).await?;
         let notify = Arc::new(Notify::new());
         let (output, monitor) = shell_output_state_with_limits(Arc::clone(&notify), &self.limits);

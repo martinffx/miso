@@ -291,6 +291,7 @@ fn main() -> std::io::Result<()> {
             shell,
             catalog,
             auth_path,
+            config_path,
         }))
         .map_err(|e| {
             tracing::error!(error = %e, "application exited with error");
@@ -340,6 +341,7 @@ struct AppOpts {
     shell: std::path::PathBuf,
     catalog: std::sync::Arc<miso::agent::definitions::AgentCatalog>,
     auth_path: std::path::PathBuf,
+    config_path: std::path::PathBuf,
 }
 
 async fn run_app(opts: AppOpts) -> std::io::Result<()> {
@@ -356,6 +358,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         shell,
         catalog,
         auth_path,
+        config_path,
     } = opts;
     tracing::info!("main started");
     let theme = miso::ui::theme::resolve(&config.theme);
@@ -375,6 +378,7 @@ async fn run_app(opts: AppOpts) -> std::io::Result<()> {
         shell,
         catalog,
         auth_path,
+        config_path,
     })?;
     tracing::info!("app created, running");
     app.run().await?;

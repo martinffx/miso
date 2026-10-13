@@ -154,6 +154,18 @@ pub struct ToolsConfig {
     pub limits: ToolLimits,
 }
 
+/// User-configured Permission Rules, kept as text. They are resolved where the app is wired
+/// (`ShellRules::lenient`, `ReadRoot::resolve_all`), after logging has started, so a rule that
+/// does not parse or a directory that is gone is skipped with a warning in `miso.log`.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PermissionsConfig {
+    /// Shell globs that may skip the approval prompt, e.g. `"cargo test *"`.
+    pub shell: Vec<String>,
+    /// Extra directories the agent may read but not change, e.g. `"~/code/other-repo"`.
+    pub read_roots: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AgentsConfig {
@@ -193,6 +205,8 @@ pub struct Config {
     pub tools: ToolsConfig,
     #[serde(default)]
     pub agents: AgentsConfig,
+    #[serde(default)]
+    pub permissions: PermissionsConfig,
 }
 
 impl Default for Config {
@@ -207,6 +221,7 @@ impl Default for Config {
             file_reference_git_timeout_ms: default_file_reference_git_timeout_ms(),
             tools: ToolsConfig::default(),
             agents: AgentsConfig::default(),
+            permissions: PermissionsConfig::default(),
         }
     }
 }
