@@ -1245,12 +1245,16 @@ async fn production_forwarder_preserves_activation_and_late_child_ownership() {
     tx.send(AgentEvent::SessionSnapshot(first.clone()))
         .await
         .unwrap();
-    tx.send(AgentEvent::ApprovalBatch(None)).await.unwrap();
+    tx.send(AgentEvent::ModeChanged("code".into()))
+        .await
+        .unwrap();
     tx.send(AgentEvent::SessionSnapshot(second.clone()))
         .await
         .unwrap();
     tx.send(late.clone()).await.unwrap();
-    tx.send(AgentEvent::ApprovalBatch(None)).await.unwrap();
+    tx.send(AgentEvent::ModeChanged("code".into()))
+        .await
+        .unwrap();
     drop(tx);
     forward_root_events(rx, output).await;
     assert_eq!(

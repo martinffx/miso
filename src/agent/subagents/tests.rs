@@ -382,7 +382,7 @@ async fn only_owned_child_approval_commands_are_routed() {
     );
     assert!(
         owner
-            .command(Uuid::new_v4(), Command::ExecuteApprovedTools)
+            .command(Uuid::new_v4(), Command::Cancel)
             .await
             .is_err()
     );

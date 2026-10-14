@@ -275,6 +275,13 @@ impl AgentViews {
         }
     }
 
+    /// Every child's latest snapshot, in launch order.
+    pub(super) fn sessions(&self) -> impl Iterator<Item = &Session> {
+        let mut views: Vec<&ChildView> = self.children.values().collect();
+        views.sort_by_key(|view| view.launch_seq);
+        views.into_iter().map(|view| &view.session)
+    }
+
     pub(super) fn has_children(&self) -> bool {
         !self.children.is_empty()
     }

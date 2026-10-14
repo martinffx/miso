@@ -1,5 +1,6 @@
-use crate::agent::protocol::{AgentEvent, ApprovalBatch, ApprovalDecision};
+use crate::agent::protocol::AgentEvent;
 use crate::agent::shell_permissions::PermissionRule;
+use crate::ui::realm::prompts::ApprovalPrompt;
 use crate::ui::realm::text::{sanitize_terminal_text, wrapped_rows};
 use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::theme::{UiTheme, default_theme, resolve};
@@ -17,7 +18,7 @@ use tuirealm::state::{State, StateValue};
 pub const APPROVAL_SURFACE_ATTR: &str = "miso.approval.surface";
 pub const APPROVAL_THEME_ATTR: &str = "miso.approval.theme";
 /// JSON of `Vec<Vec<PermissionRule>>`: the rules each call offers for "don't ask again", already
-/// parsed by the approval queue, indexed like the batch's calls.
+/// parsed by the approval queue, indexed like the prompt's calls.
 pub const APPROVAL_PROPOSALS_ATTR: &str = "miso.approval.proposals";
 
 /// Lines of a command shown before the rest is folded behind "view all". Approving never waits
@@ -25,7 +26,7 @@ pub const APPROVAL_PROPOSALS_ATTR: &str = "miso.approval.proposals";
 const COMMAND_CLIP_LINES: usize = 12;
 
 pub struct ApprovalSurface {
-    data: Option<ApprovalBatch>,
+    data: Option<ApprovalPrompt>,
     proposals: Vec<Vec<PermissionRule>>,
     /// Calls whose full command the user chose to view, by tool item id.
     expanded: HashSet<uuid::Uuid>,
@@ -62,29 +63,23 @@ impl ApprovalSurface {
         }
     }
 
-    fn ready_to_confirm(&self) -> bool {
-        self.data.as_ref().is_some_and(|data| {
-            !data.calls.is_empty()
-                && data
-                    .calls
-                    .iter()
-                    .all(|call| call.decision != ApprovalDecision::Awaiting)
-        })
-    }
-
-    /// Whether the selected call can be approved with "don't ask again": it is still awaiting
-    /// a decision and offers at least one rule.
+    /// Whether the selected call can be approved with "don't ask again": it offers at least one
+    /// rule.
     fn can_remember(&self) -> bool {
-        !self.ready_to_confirm()
-            && self
-                .data
-                .as_ref()
-                .and_then(|data| data.calls.get(self.selected))
-                .is_some_and(|call| call.decision == ApprovalDecision::Awaiting)
+        self.data
+            .as_ref()
+            .is_some_and(|data| self.selected < data.calls.len())
             && self
                 .proposals
                 .get(self.selected)
                 .is_some_and(|rules| !rules.is_empty())
+    }
+
+    fn selected_id(&self) -> Option<uuid::Uuid> {
+        self.data
+            .as_ref()
+            .and_then(|data| data.calls.get(self.selected))
+            .map(|call| call.tool_item_id)
     }
 
     /// How many lines the selected call's command has, if it is a shell call.
@@ -141,7 +136,7 @@ impl ApprovalSurface {
             lines.push(Line::default());
         }
         lines.push(Line::styled(
-            "Review every tool call before approved calls start.",
+            "Each decision takes effect at once: approving starts the call.",
             self.theme.secondary,
         ));
         lines.push(Line::default());
@@ -149,13 +144,8 @@ impl ApprovalSurface {
         for (index, call) in data.calls.iter().enumerate() {
             let call_start = lines.len();
             let marker = if index == self.selected { ">" } else { " " };
-            let decision = match call.decision {
-                ApprovalDecision::Awaiting => "awaiting decision",
-                ApprovalDecision::Approved => "approved",
-                ApprovalDecision::Denied => "denied",
-            };
             lines.push(Line::styled(
-                format!("{marker} Call {}: {decision}", index + 1),
+                format!("{marker} Call {}: awaiting decision", index + 1),
                 if index == self.selected {
                     self.theme.accent_bold
                 } else {
@@ -241,20 +231,14 @@ impl ApprovalSurface {
         } else {
             " | V: view all"
         };
-        let footer = if self.ready_to_confirm() {
-            format!(
-                "Enter: confirm decisions and start approved calls{view} | PageUp/PageDown: scroll | Ctrl-C: cancel"
-            )
+        let remember = if self.can_remember() {
+            " | R: approve and don't ask again"
         } else {
-            let remember = if self.can_remember() {
-                " | R: approve and don't ask again"
-            } else {
-                ""
-            };
-            format!(
-                "Up/Down: select | A: approve | D: deny{remember}{view} | PageUp/PageDown: scroll | Ctrl-C: cancel"
-            )
+            ""
         };
+        let footer = format!(
+            "Up/Down: select | A: approve | D: deny{remember}{view} | PageUp/PageDown: scroll | Ctrl-C: cancel"
+        );
         Some(Rendering {
             body: lines,
             footer: Line::styled(footer, self.theme.secondary),
@@ -334,7 +318,7 @@ impl Component for ApprovalSurface {
         }
         if attr == Attribute::Custom(APPROVAL_SURFACE_ATTR)
             && let AttrValue::String(value) = value
-            && let Ok(data) = serde_json::from_str::<Option<ApprovalBatch>>(&value)
+            && let Ok(data) = serde_json::from_str::<Option<ApprovalPrompt>>(&value)
         {
             if let Some(data) = &data {
                 self.selected = self.selected.min(data.calls.len().saturating_sub(1));
@@ -394,12 +378,8 @@ impl AppComponent<UiMsg, AgentEvent> for ApprovalSurface {
                 self.scroll = self.scroll.saturating_add(5);
                 None
             }
-            Key::Char('a' | 'A') if !self.ready_to_confirm() => {
-                Some(UiMsg::ApprovalDecide(self.selected, true))
-            }
-            Key::Char('d' | 'D') if !self.ready_to_confirm() => {
-                Some(UiMsg::ApprovalDecide(self.selected, false))
-            }
+            Key::Char('a' | 'A') => Some(UiMsg::ApprovalDecide(self.selected_id()?, true)),
+            Key::Char('d' | 'D') => Some(UiMsg::ApprovalDecide(self.selected_id()?, false)),
             Key::Char('v' | 'V') if self.can_toggle_view() => {
                 if let Some(call) = self
                     .data
@@ -414,9 +394,8 @@ impl AppComponent<UiMsg, AgentEvent> for ApprovalSurface {
                 None
             }
             Key::Char('r' | 'R') if self.can_remember() => {
-                Some(UiMsg::ApprovalRemember(self.selected))
+                Some(UiMsg::ApprovalRemember(self.selected_id()?))
             }
-            Key::Enter if self.ready_to_confirm() => Some(UiMsg::ApprovalConfirm),
             _ => None,
         }
     }
@@ -435,21 +414,16 @@ mod tests {
         })
     }
 
-    fn surface(decision: ApprovalDecision) -> ApprovalSurface {
-        surface_with_command("printf 'hello'", decision)
-    }
-
-    fn surface_with_command(command: &str, decision: ApprovalDecision) -> ApprovalSurface {
+    fn surface_with_command(command: &str) -> ApprovalSurface {
         let mut surface = ApprovalSurface::new();
         surface.attr(
             Attribute::Custom(APPROVAL_SURFACE_ATTR),
             AttrValue::String(
-                serde_json::to_string(&ApprovalBatch {
-                    calls: vec![crate::agent::protocol::ApprovalCall {
+                serde_json::to_string(&ApprovalPrompt {
+                    calls: vec![crate::ui::realm::prompts::ApprovalCall {
                         tool_item_id: uuid::Uuid::nil(),
                         name: "shell".into(),
 request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":command.to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/zsh".to_string()}) },
-                        decision,
                     }],
                 })
                 .unwrap(),
@@ -459,16 +433,18 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
     }
 
     #[test]
-    fn approval_surface_routes_per_call_decisions_and_final_confirmation() {
-        let mut undecided = surface(ApprovalDecision::Awaiting);
+    fn approval_surface_routes_decisions_by_item_id() {
+        let mut surface = surface_with_command("printf 'hello'");
         assert_eq!(
-            undecided.on(&key(Key::Char('a'))),
-            Some(UiMsg::ApprovalDecide(0, true))
+            surface.on(&key(Key::Char('a'))),
+            Some(UiMsg::ApprovalDecide(uuid::Uuid::nil(), true))
         );
-        assert_eq!(undecided.on(&key(Key::Enter)), None);
-
-        let mut decided = surface(ApprovalDecision::Approved);
-        assert_eq!(decided.on(&key(Key::Enter)), Some(UiMsg::ApprovalConfirm));
+        assert_eq!(
+            surface.on(&key(Key::Char('d'))),
+            Some(UiMsg::ApprovalDecide(uuid::Uuid::nil(), false))
+        );
+        // Each decision takes effect on its own: there is no confirm step.
+        assert_eq!(surface.on(&key(Key::Enter)), None);
     }
 
     fn with_proposals(surface: &mut ApprovalSurface, rules: &[&str]) {
@@ -505,7 +481,7 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
 
     fn three_long_calls() -> ApprovalSurface {
         let calls: Vec<_> = (0..3)
-            .map(|n| crate::agent::protocol::ApprovalCall {
+            .map(|n| crate::ui::realm::prompts::ApprovalCall {
                 tool_item_id: uuid::Uuid::from_u128(n + 1),
                 name: "shell".into(),
                 request: crate::tool::ToolApproval {
@@ -518,13 +494,12 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
                         "shell": "/bin/zsh",
                     }),
                 },
-                decision: ApprovalDecision::Awaiting,
             })
             .collect();
         let mut surface = ApprovalSurface::new();
         surface.attr(
             Attribute::Custom(APPROVAL_SURFACE_ATTR),
-            AttrValue::String(serde_json::to_string(&ApprovalBatch { calls }).unwrap()),
+            AttrValue::String(serde_json::to_string(&ApprovalPrompt { calls }).unwrap()),
         );
         surface
     }
@@ -580,12 +555,15 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
         let scrolled = screen(&mut surface, 100, 24);
         let again = screen(&mut surface, 100, 24);
         assert_eq!(scrolled, again);
-        assert!(!scrolled.contains("Review every tool call"), "{scrolled}");
+        assert!(
+            !scrolled.contains("Each decision takes effect"),
+            "{scrolled}"
+        );
     }
 
     #[test]
     fn long_command_is_clipped_with_view_all() {
-        let mut long = surface_with_command(&numbered_command(40), ApprovalDecision::Awaiting);
+        let mut long = surface_with_command(&numbered_command(40));
         let clipped = rendered(&long);
         assert!(
             clipped.contains("line-1\n") || clipped.contains("echo line-1"),
@@ -609,27 +587,27 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
 
     #[test]
     fn approve_enabled_while_clipped() {
-        let mut long = surface_with_command(&numbered_command(40), ApprovalDecision::Awaiting);
+        let mut long = surface_with_command(&numbered_command(40));
         with_proposals(&mut long, &["echo *"]);
         // Nothing has to be expanded or scrolled before the decision is available.
         assert!(rendered(&long).contains("more lines"));
         assert_eq!(
             long.on(&key(Key::Char('a'))),
-            Some(UiMsg::ApprovalDecide(0, true))
+            Some(UiMsg::ApprovalDecide(uuid::Uuid::nil(), true))
         );
         assert_eq!(
             long.on(&key(Key::Char('d'))),
-            Some(UiMsg::ApprovalDecide(0, false))
+            Some(UiMsg::ApprovalDecide(uuid::Uuid::nil(), false))
         );
         assert_eq!(
             long.on(&key(Key::Char('r'))),
-            Some(UiMsg::ApprovalRemember(0))
+            Some(UiMsg::ApprovalRemember(uuid::Uuid::nil()))
         );
     }
 
     #[test]
     fn commands_within_the_threshold_are_not_clipped() {
-        let mut short = surface_with_command(&numbered_command(12), ApprovalDecision::Awaiting);
+        let mut short = surface_with_command(&numbered_command(12));
         let text = rendered(&short);
         assert!(text.contains("echo line-12"), "{text}");
         assert!(!text.contains("more lines"), "{text}");
@@ -640,7 +618,7 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
 
     #[test]
     fn view_all_is_remembered_per_call() {
-        let mut surface = surface_with_command(&numbered_command(30), ApprovalDecision::Awaiting);
+        let mut surface = surface_with_command(&numbered_command(30));
         let mut batch = surface.data.clone().unwrap();
         let mut second = batch.calls[0].clone();
         second.tool_item_id = uuid::Uuid::from_u128(2);
@@ -659,7 +637,7 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
 
     #[test]
     fn remember_action_hidden_without_proposals() {
-        let mut undecided = surface(ApprovalDecision::Awaiting);
+        let mut undecided = surface_with_command("printf 'hello'");
         assert_eq!(undecided.on(&key(Key::Char('r'))), None);
         let text = rendered(&undecided);
         assert!(!text.contains("don't ask again"), "{text}");
@@ -672,12 +650,12 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
 
     #[test]
     fn surface_receives_parsed_proposals() {
-        let mut undecided = surface(ApprovalDecision::Awaiting);
+        let mut undecided = surface_with_command("printf 'hello'");
         with_proposals(&mut undecided, &["cargo publish *", "git push"]);
 
         assert_eq!(
             undecided.on(&key(Key::Char('r'))),
-            Some(UiMsg::ApprovalRemember(0))
+            Some(UiMsg::ApprovalRemember(uuid::Uuid::nil()))
         );
         let text = rendered(&undecided);
         assert!(text.contains("cargo publish *"), "{text}");
@@ -690,16 +668,8 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
     }
 
     #[test]
-    fn remember_is_not_offered_once_the_call_is_decided() {
-        let mut decided = surface(ApprovalDecision::Approved);
-        with_proposals(&mut decided, &["cargo publish *"]);
-        assert_eq!(decided.on(&key(Key::Char('r'))), None);
-        assert!(!rendered(&decided).contains("don't ask again"));
-    }
-
-    #[test]
     fn approval_owner_is_visible_and_sanitized() {
-        let mut surface = surface(ApprovalDecision::Awaiting);
+        let mut surface = surface_with_command("printf 'hello'");
         surface.attr(
             Attribute::Custom("miso.approval.owner"),
             AttrValue::String("child \u{1b}[31mreviewer".into()),
@@ -716,7 +686,7 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
 
     #[test]
     fn runtime_approval_renders_sanitized_facts_without_shell_warning() {
-        let mut surface = surface(ApprovalDecision::Awaiting);
+        let mut surface = surface_with_command("printf 'hello'");
         let call = &mut surface.data.as_mut().unwrap().calls[0];
         call.name = "remote_action".into();
         call.request = crate::tool::ToolApproval {
@@ -738,7 +708,7 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
 
     #[test]
     fn approval_surface_includes_command_context_and_one_time_warning() {
-        let mut surface = surface(ApprovalDecision::Awaiting);
+        let mut surface = surface_with_command("printf 'hello'");
         let first_render = surface
             .lines()
             .into_iter()
@@ -761,7 +731,7 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
         assert!(second_render.contains("run unsandboxed"));
 
         let mut next_batch = surface.data.clone().unwrap();
-        next_batch.calls[0].decision = ApprovalDecision::Approved;
+        // A refreshed prompt with the same call keeps the warning consumed state.
         surface.attr(
             Attribute::Custom(APPROVAL_SURFACE_ATTR),
             AttrValue::String(serde_json::to_string(&next_batch).unwrap()),
@@ -779,7 +749,6 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
         );
         assert!(surface.lines().is_empty());
         next_batch.calls[0].tool_item_id = uuid::Uuid::new_v4();
-        next_batch.calls[0].decision = ApprovalDecision::Awaiting;
         surface.attr(
             Attribute::Custom(APPROVAL_SURFACE_ATTR),
             AttrValue::String(serde_json::to_string(&next_batch).unwrap()),

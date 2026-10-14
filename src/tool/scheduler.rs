@@ -575,6 +575,24 @@ impl Scheduler {
         }
     }
 
+    /// Refuses to start a call the Session no longer wants run: the tool sees a cancelled gate
+    /// and never executes. Returns false when the call is not waiting to start.
+    pub(crate) fn reject_started(&mut self, item_id: ItemId) -> bool {
+        let Some(state) = self.invocations.get_mut(&item_id) else {
+            return false;
+        };
+        match std::mem::replace(&mut state.stage, Stage::Cancelled) {
+            Stage::Starting { gate } => {
+                let _ = gate.decision.send(Err(ToolError::cancelled()));
+                true
+            }
+            other => {
+                state.stage = other;
+                false
+            }
+        }
+    }
+
     pub(crate) fn acknowledge_started(&mut self, item_id: ItemId) -> bool {
         let Some(state) = self.invocations.get_mut(&item_id) else {
             return self.cancelled;

@@ -454,6 +454,10 @@ struct UiHarness {
     // `SessionEvent`, matching `root_subagents.rs`) without the caller having
     // to repeat it on every call.
     root: Option<uuid::Uuid>,
+    /// The latest snapshot sent for each session, and the snapshot as it was before waiting
+    /// calls were added to it.
+    sessions: std::collections::HashMap<uuid::Uuid, Session>,
+    bases: std::collections::HashMap<uuid::Uuid, Session>,
 }
 
 impl UiHarness {
@@ -478,6 +482,8 @@ impl UiHarness {
             model,
             commands_rx: rx,
             root: None,
+            sessions: Default::default(),
+            bases: Default::default(),
         }
     }
 
@@ -513,6 +519,7 @@ impl UiHarness {
     fn root(&mut self, session: Session) -> uuid::Uuid {
         let id = session.id();
         self.root = Some(id);
+        self.sessions.insert(id, session.clone());
         self.send(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
         id
     }
@@ -521,21 +528,50 @@ impl UiHarness {
     /// sends it.
     fn child(&mut self, root: uuid::Uuid, session: Session) -> uuid::Uuid {
         let id = session.id();
+        self.sessions.insert(id, session.clone());
         self.send(scoped(root, id, AgentEvent::SessionSnapshot(session)));
         id
     }
 
-    /// An approval batch owned by `owner`. Mirrors production routing: the
-    /// root's own batch always arrives unscoped, a child's arrives wrapped in
-    /// a `SessionEvent` — including before any root session has been seen,
-    /// which only the root's own batch can race against (`model.rs`'s
-    /// `UiMsg::Agent(AgentEvent::ApprovalBatch(_))` arm).
-    fn approval(&mut self, owner: uuid::Uuid, batch: Option<ApprovalBatch>) {
+    /// Re-sends the snapshot of session `id` with a completed response whose `items` wait for
+    /// approval, the way the owning loop would. The root's snapshot arrives unscoped, a child's
+    /// wrapped in a `SessionEvent`.
+    fn waiting(&mut self, id: uuid::Uuid, items: Vec<Item>) {
+        let base = self
+            .bases
+            .entry(id)
+            .or_insert_with(|| self.sessions[&id].clone())
+            .clone();
+        let session = session_awaiting(base, items);
         match self.root {
-            Some(root) if owner != root => {
-                self.send(scoped(root, owner, AgentEvent::ApprovalBatch(batch)));
+            Some(root) if id != root => {
+                self.child(root, session);
             }
-            _ => self.send(UiMsg::Agent(AgentEvent::ApprovalBatch(batch))),
+            _ => {
+                self.root(session);
+            }
+        }
+    }
+
+    /// A new child session of the current root whose response waits on `items`.
+    fn waiting_child(&mut self, items: Vec<Item>) -> uuid::Uuid {
+        let root = self.root.unwrap();
+        let root_session = self.sessions[&root].clone();
+        let child = self.child(root, viewport_child(&root_session, "Reviewer"));
+        self.waiting(child, items);
+        child
+    }
+
+    /// Re-sends session `id` as it was before `waiting`, so nothing waits any more.
+    fn clear_waiting(&mut self, id: uuid::Uuid) {
+        let base = self.bases.remove(&id).unwrap();
+        match self.root {
+            Some(root) if id != root => {
+                self.child(root, base);
+            }
+            _ => {
+                self.root(base);
+            }
         }
     }
 
@@ -601,21 +637,7 @@ impl UiHarness {
 fn root_approval_interrupt_sends_session_scoped_cancel() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
-    harness.approval(
-        root,
-        Some(ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: uuid::Uuid::new_v4(),
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "root call".into(),
-                    details: serde_json::json!({}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        }),
-    );
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
 
     harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
 
@@ -704,86 +726,38 @@ fn viewport_orders_children_by_launch_not_picker_state() {
 }
 
 #[test]
-fn approval_confirmed_resets_when_owner_changes() {
+fn a_later_owner_waits_behind_the_first_and_advances_when_it_clears() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
-    let first_owner = uuid::Uuid::new_v4();
-    let second_owner = uuid::Uuid::new_v4();
-    let approved = |item| ApprovalBatch {
-        calls: vec![ApprovalCall {
-            tool_item_id: item,
-            name: "shell".into(),
-            request: crate::tool::ToolApproval {
-                shell: None,
-                title: "t".into(),
-                details: serde_json::json!({}),
-            },
-            decision: ApprovalDecision::Approved,
-        }],
-    };
+    let first = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "first")]);
+    let second = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "second")]);
 
-    harness.approval(first_owner, Some(approved(uuid::Uuid::new_v4())));
-    harness.send(UiMsg::ApprovalConfirm);
-    assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: first_owner,
-            command: Box::new(Command::ExecuteApprovedTools),
-        }]
-    );
-    // Confirming again for the same, still-current owner is a no-op.
-    harness.send(UiMsg::ApprovalConfirm);
-    assert!(harness.commands().is_empty());
+    // The first owner to have something waiting stays in front.
+    let frame = harness.frame();
+    assert!(frame.contains(&first.to_string()), "{frame}");
+    assert!(!frame.contains(&second.to_string()), "{frame}");
 
-    // Queue a second owner's batch behind the first: the front of the queue,
-    // and so the current owner, does not change yet.
-    harness.approval(second_owner, Some(approved(uuid::Uuid::new_v4())));
-    // Clearing the first owner's batch advances the queue: `second_owner`
-    // becomes current.
-    harness.approval(first_owner, None);
-
-    // If `confirmed` had not been reset on the owner change, this would be a
-    // silent no-op like the repeat confirm above; instead the new owner gets
-    // its own confirmation.
-    harness.send(UiMsg::ApprovalConfirm);
-    assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: second_owner,
-            command: Box::new(Command::ExecuteApprovedTools),
-        }]
-    );
+    // Once its calls are decided, the next owner's prompt is shown.
+    harness.clear_waiting(first);
+    let frame = harness.frame();
+    assert!(frame.contains(&second.to_string()), "{frame}");
 }
 
 #[test]
-fn approval_batch_arriving_before_any_root_session_still_surfaces() {
+fn an_approval_prompt_surfaces_from_the_first_root_snapshot() {
     let mut harness = UiHarness::new();
-    let owner = uuid::Uuid::new_v4();
-
-    // No `harness.root(..)` call has ever been made: this mirrors the race in
-    // `model.rs`'s `UiMsg::Agent(AgentEvent::ApprovalBatch(_))` handler where
-    // the root loop's own batch can arrive before its first `SessionSnapshot`.
-    harness.approval(
-        owner,
-        Some(ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: uuid::Uuid::new_v4(),
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "early call".into(),
-                    details: serde_json::json!({}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        }),
+    let root = Session::default();
+    harness.root(root.clone());
+    harness.waiting(
+        root.id(),
+        vec![simple_call(uuid::Uuid::new_v4(), "early call")],
     );
 
     assert_eq!(harness.focus(), Some(Id::Approval));
     let frame = harness.frame();
     assert!(
         frame.contains("Call 1: awaiting decision"),
-        "a batch with no root session yet must still surface:\n{frame}"
+        "a waiting call must surface:\n{frame}"
     );
 }
 
@@ -897,20 +871,9 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     let back_to_second = harness.frame();
     assert!(back_to_second.contains("Recovered child"));
 
-    harness.approval(
+    harness.waiting(
         root_id,
-        Some(ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: uuid::Uuid::new_v4(),
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "Approval test".into(),
-                    details: serde_json::json!({}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        }),
+        vec![simple_call(uuid::Uuid::new_v4(), "Approval test")],
     );
     assert_eq!(harness.focus(), Some(Id::Approval));
     harness.model.terminal.as_mut().unwrap().width = 40;
@@ -919,7 +882,7 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     // it once to prove that doesn't panic.
     harness.frame();
 
-    harness.approval(root_id, None);
+    harness.clear_waiting(root_id);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     // The inspector must still be showing the sibling selected before the
     // approval interlude, at the new terminal size. (A single word, since at
@@ -1038,6 +1001,42 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
     harness.key(Key::Esc);
     harness.frame();
     assert_eq!(harness.model.terminal.as_ref().unwrap().inserted, before);
+}
+
+/// A shell call waiting for approval, as a snapshot carries it.
+fn awaiting_item(
+    id: uuid::Uuid,
+    title: &str,
+    details: serde_json::Value,
+    shell: Option<crate::tool::ShellApproval>,
+) -> Item {
+    Item::Tool(
+        ToolItem::fixture_gated(
+            "shell",
+            "{}",
+            ToolItemStatus::AwaitingApproval,
+            serde_json::json!({}),
+            crate::tool::ToolApproval {
+                shell,
+                title: title.into(),
+                details,
+            },
+        )
+        .with_id(id),
+    )
+}
+
+fn simple_call(id: uuid::Uuid, title: &str) -> Item {
+    awaiting_item(id, title, serde_json::json!({}), None)
+}
+
+/// `session` with a completed response whose `items` wait for the user.
+fn session_awaiting(mut session: Session, items: Vec<Item>) -> Session {
+    session.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::AwaitingToolResponse,
+        items,
+    ));
+    session
 }
 
 fn viewport_child(root: &Session, name: &str) -> Session {
@@ -1887,34 +1886,16 @@ fn empty_agents_picker_does_not_open() {
 fn attributed_approvals_queue_route_and_restore_focus() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
-    let first = uuid::Uuid::new_v4();
-    let second = uuid::Uuid::new_v4();
     let item = uuid::Uuid::new_v4();
-    let batch = ApprovalBatch {
-        calls: vec![ApprovalCall {
-            tool_item_id: item,
-            name: "shell".into(),
-            request: crate::tool::ToolApproval {
-                shell: None,
-                title: "test".into(),
-                details: serde_json::json!({}),
-            },
-            decision: ApprovalDecision::Awaiting,
-        }],
-    };
+    let other_item = uuid::Uuid::new_v4();
     harness.model.app.active(&Id::Stream).unwrap();
-    for owner in [first, second] {
-        harness.approval(owner, Some(batch.clone()));
-    }
-    let third = uuid::Uuid::new_v4();
-    harness.approval(third, Some(batch.clone()));
-    // Cleared before ever becoming current: it must never reach the front.
-    harness.approval(third, None);
+    let first = harness.waiting_child(vec![simple_call(item, "test")]);
+    let second = harness.waiting_child(vec![simple_call(other_item, "test")]);
 
     let frame = harness.frame();
     assert!(frame.contains(&first.to_string()), "{frame}");
 
-    harness.send(UiMsg::ApprovalDecide(0, true));
+    harness.send(UiMsg::ApprovalDecide(item, true));
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {
@@ -1926,43 +1907,33 @@ fn attributed_approvals_queue_route_and_restore_focus() {
             })
         }]
     );
-    harness.send(UiMsg::ApprovalConfirm);
-    assert!(harness.commands().is_empty());
-    let mut decided = batch.clone();
-    decided.calls[0].decision = ApprovalDecision::Approved;
-    harness.approval(first, Some(decided));
-    harness.send(UiMsg::ApprovalConfirm);
-    assert_eq!(
-        harness.commands(),
-        vec![Command::SessionCommand {
-            session_id: first,
-            command: Box::new(Command::ExecuteApprovedTools)
-        }]
-    );
-    harness.approval(first, None);
-    // Esc/Ctrl-C on a queued child's approval denies its Awaiting calls rather
-    // than cancelling the child outright; execution still requires the
-    // explicit ApprovalConfirm step.
+    // The decision takes effect on its own: there is no confirm step, and the sent decision is
+    // hidden until a snapshot reflects it, so the next owner's prompt is shown at once.
+    let frame = harness.frame();
+    assert!(frame.contains(&second.to_string()), "{frame}");
+    harness.clear_waiting(first);
+
+    // Esc/Ctrl-C on a queued child's approval denies its waiting calls rather
+    // than cancelling the child outright.
     harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {
             session_id: second,
             command: Box::new(Command::ToolApproval {
-                tool_item_id: item,
+                tool_item_id: other_item,
                 approved: false,
                 note: None,
             })
         }]
     );
-    // A stale clearing under the wrong root must be ignored.
+    // A stale snapshot under the wrong root must be ignored.
     harness.send(scoped(
         uuid::Uuid::new_v4(),
         second,
-        AgentEvent::ApprovalBatch(None),
+        AgentEvent::SessionSnapshot(Session::default()),
     ));
-    assert!(harness.model.approval_active());
-    harness.approval(second, None);
+    harness.clear_waiting(second);
     assert_eq!(harness.focus(), Some(Id::Stream));
 }
 
@@ -1970,36 +1941,12 @@ fn attributed_approvals_queue_route_and_restore_focus() {
 fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
-    let child = uuid::Uuid::new_v4();
     let first = uuid::Uuid::new_v4();
     let second = uuid::Uuid::new_v4();
-    harness.approval(
-        child,
-        Some(ApprovalBatch {
-            calls: vec![
-                ApprovalCall {
-                    tool_item_id: first,
-                    name: "shell".into(),
-                    request: crate::tool::ToolApproval {
-                        shell: None,
-                        title: "first".into(),
-                        details: serde_json::json!({}),
-                    },
-                    decision: ApprovalDecision::Awaiting,
-                },
-                ApprovalCall {
-                    tool_item_id: second,
-                    name: "shell".into(),
-                    request: crate::tool::ToolApproval {
-                        shell: None,
-                        title: "second".into(),
-                        details: serde_json::json!({}),
-                    },
-                    decision: ApprovalDecision::Awaiting,
-                },
-            ],
-        }),
-    );
+    let child = harness.waiting_child(vec![
+        simple_call(first, "first"),
+        simple_call(second, "second"),
+    ]);
     let displaying_child = harness.frame();
     assert!(
         displaying_child.contains(&child.to_string()),
@@ -2048,62 +1995,29 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
         }
     }
     assert_eq!(denied, [true, true]);
-    // The child was never stopped: its batch (still Awaiting locally, pending
-    // the agent's echo) remains active, not cleared as it would be on Cancel.
-    assert!(harness.model.approval_active());
-    let still_displaying_child = harness.frame();
-    assert!(
-        still_displaying_child.contains(&child.to_string()),
-        "{still_displaying_child}"
-    );
+    // Both denials are in flight: the prompt waits for the child's snapshot to reflect them
+    // and is not cleared as it would be on Cancel.
+    harness.clear_waiting(child);
+    assert!(!harness.model.approval_active());
 }
 
 #[test]
-fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting() {
+fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
     let mut harness = UiHarness::new();
     let root_id = harness.root(Session::default());
-    let child = uuid::Uuid::new_v4();
     let child_item = uuid::Uuid::new_v4();
     let root_item = uuid::Uuid::new_v4();
-    harness.approval(
-        child,
-        Some(ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: child_item,
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "child call".into(),
-                    details: serde_json::json!({}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        }),
-    );
+    let child = harness.waiting_child(vec![simple_call(child_item, "child call")]);
     let displaying_child = harness.frame();
     assert!(
         displaying_child.contains(&child.to_string()),
         "{displaying_child}"
     );
 
-    // The root's own batch arrives, unscoped, while the child's is displayed.
-    harness.approval(
-        root_id,
-        Some(ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: root_item,
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "root call".into(),
-                    details: serde_json::json!({}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        }),
-    );
+    // The root's own call starts waiting while the child's prompt is displayed.
+    harness.waiting(root_id, vec![simple_call(root_item, "root call")]);
 
-    // The child's batch must still be the one displayed and targeted: the
+    // The child's prompt must still be the one displayed and targeted: the
     // root's arrival must not silently retarget decisions to the child, nor
     // overwrite the display while still routing to the child's session.
     let still_displaying_child = harness.frame();
@@ -2113,7 +2027,7 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
     );
     assert_eq!(harness.model.approval_calls()[0].tool_item_id, child_item);
 
-    harness.send(UiMsg::ApprovalDecide(0, true));
+    harness.send(UiMsg::ApprovalDecide(child_item, true));
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {
@@ -2126,8 +2040,8 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
         }]
     );
 
-    // Once the child's batch clears, the root's queued batch becomes current.
-    harness.approval(child, None);
+    // Once the child's call is decided, the root's queued prompt becomes current.
+    harness.clear_waiting(child);
     let displaying_root = harness.frame();
     assert!(
         displaying_root.contains(&root_id.to_string()),
@@ -2136,36 +2050,29 @@ fn root_approval_batch_queues_behind_a_displayed_child_batch_without_misrouting(
     assert_eq!(harness.model.approval_calls()[0].tool_item_id, root_item);
 }
 
-fn proposing_batch(item: uuid::Uuid, propose: &[&str]) -> ApprovalBatch {
-    ApprovalBatch {
-        calls: vec![ApprovalCall {
-            tool_item_id: item,
-            name: "shell".into(),
-            request: crate::tool::ToolApproval {
-                shell: Some(crate::tool::ShellApproval {
-                    command: "cargo publish --dry-run".into(),
-                    offer: propose.iter().map(|text| permission_rule(text)).collect(),
-                }),
-                title: "Run shell command".into(),
-                details: serde_json::json!({
-                    "command": "cargo publish --dry-run",
-                    "timeout_ms": 1000,
-                    "workspace_root": "/workspace",
-                    "shell": "/bin/sh",
-                }),
-            },
-            decision: ApprovalDecision::Awaiting,
-        }],
-    }
+fn proposing_batch(item: uuid::Uuid, propose: &[&str]) -> Vec<Item> {
+    vec![awaiting_item(
+        item,
+        "Run shell command",
+        serde_json::json!({
+            "command": "cargo publish --dry-run",
+            "timeout_ms": 1000,
+            "workspace_root": "/workspace",
+            "shell": "/bin/sh",
+        }),
+        Some(crate::tool::ShellApproval {
+            command: "cargo publish --dry-run".into(),
+            offer: propose.iter().map(|text| permission_rule(text)).collect(),
+        }),
+    )]
 }
 
 #[test]
 fn remember_on_a_child_approval_adds_rules_to_the_root_and_approves_for_the_child() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
-    let child = uuid::Uuid::new_v4();
     let item = uuid::Uuid::new_v4();
-    harness.approval(child, Some(proposing_batch(item, &["cargo publish *"])));
+    let child = harness.waiting_child(proposing_batch(item, &["cargo publish *"]));
 
     let frame = harness.frame();
     assert!(frame.contains("cargo publish *"), "{frame}");
@@ -2199,16 +2106,17 @@ fn rejected_command_approval_offers_no_remember() {
     let mut harness = UiHarness::new();
     harness.root(Session::default());
     let root = harness.root.unwrap();
-    harness.approval(root, Some(proposing_batch(uuid::Uuid::new_v4(), &[])));
+    let item = uuid::Uuid::new_v4();
+    harness.waiting(root, proposing_batch(item, &[]));
 
     let frame = harness.frame();
     assert!(!frame.contains("don't ask again"), "{frame}");
     harness.key(tuirealm::event::Key::Char('r'));
-    harness.send(UiMsg::ApprovalRemember(0));
+    harness.send(UiMsg::ApprovalRemember(item));
     assert!(harness.commands().is_empty());
 
     // Plain approval is unaffected.
-    harness.send(UiMsg::ApprovalDecide(0, true));
+    harness.send(UiMsg::ApprovalDecide(item, true));
     assert_eq!(harness.commands().len(), 1);
 }
 
@@ -2335,11 +2243,11 @@ fn an_approval_takes_the_frame_from_the_permissions_panel_and_gives_it_back() {
     let root = harness.root(Session::default());
     harness.open_permissions();
 
-    harness.approval(root, Some(proposing_batch(uuid::Uuid::new_v4(), &[])));
+    harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     assert_eq!(harness.focus(), Some(Id::Approval));
     assert!(harness.frame().contains("Tool approval"));
 
-    harness.approval(root, None);
+    harness.clear_waiting(root);
     assert_eq!(harness.focus(), Some(Id::Permissions));
     assert!(harness.frame().contains("Session rules (editable)"));
 }
@@ -2837,23 +2745,22 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     // takes over the whole frame while active (see `rendered_todos`'s doc
     // comment), but nothing resets the view when the approval ends, so the
     // collapsed state is observable right after clearing it.
-    let approval_batch = || {
-        UiMsg::Agent(AgentEvent::ApprovalBatch(Some(ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: uuid::Uuid::new_v4(),
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "Run command".into(),
-                    details: serde_json::json!({"command":"pwd"}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        })))
+    let base = session.clone();
+    let waiting = || {
+        UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
+            base.clone(),
+            vec![awaiting_item(
+                uuid::Uuid::new_v4(),
+                "Run command",
+                serde_json::json!({"command":"pwd"}),
+                None,
+            )],
+        )))
     };
-    model.update(approval_batch());
+    let cleared = || UiMsg::Agent(AgentEvent::SessionSnapshot(base.clone()));
+    model.update(waiting());
     assert_eq!(model.app.focus(), Some(&Id::Approval));
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+    model.update(cleared());
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(
         !rendered_todos(&mut model)[0].contains("Full"),
@@ -2861,9 +2768,9 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     );
 
     // Compact now: a toggle sent during an approval must be ignored.
-    model.update(approval_batch());
+    model.update(waiting());
     model.update(UiMsg::ToggleTodos);
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+    model.update(cleared());
     assert!(
         !rendered_todos(&mut model)[0].contains("Full"),
         "ToggleTodos must be ignored while approval is active"
@@ -6396,56 +6303,31 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let first_id = uuid::Uuid::new_v4();
     let second_id = uuid::Uuid::new_v4();
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(assistant_turn_with_items(
-        TurnStatus::AwaitingToolResponse,
+    let session = session_awaiting(
+        Session::default(),
         vec![
-            Item::Tool(
-                ToolItem::fixture(
-                    "shell",
-                    r#"{"command":"printf first","timeout_ms":50}"#,
-                    ToolItemStatus::AwaitingApproval,
-                    None,
-                )
-                .with_id(first_id),
+            awaiting_item(
+                first_id,
+                "Run shell command",
+                serde_json::json!({"command":"printf first","timeout_ms":50,"workspace_root":"/workspace","shell":"/bin/sh"}),
+                None,
             ),
-            Item::Tool(
-                ToolItem::fixture(
-                    "shell",
-                    r#"{"command":"printf second"}"#,
-                    ToolItemStatus::AwaitingApproval,
-                    None,
-                )
-                .with_id(second_id),
+            awaiting_item(
+                second_id,
+                "Run shell command",
+                serde_json::json!({"command":"printf second","timeout_ms":120_000,"workspace_root":"/workspace","shell":"/bin/sh"}),
+                None,
             ),
         ],
-    ));
+    );
     let mut model = Model::<RealmTerminal>::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
     )
     .unwrap();
 
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
-        ApprovalBatch {
-            calls: vec![
-                ApprovalCall {
-                    tool_item_id: first_id,
-                    name: "shell".into(),
-request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
-                    decision: ApprovalDecision::Awaiting,
-                },
-                ApprovalCall {
-                    tool_item_id: second_id,
-                    name: "shell".into(),
-request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
-                    decision: ApprovalDecision::Awaiting,
-                },
-            ],
-        },
-    ))));
     model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
-    model.update(UiMsg::ApprovalDecide(0, true));
+    model.update(UiMsg::ApprovalDecide(first_id, true));
 
     assert_eq!(model.app.focus(), Some(&Id::Approval));
     assert_eq!(
@@ -6461,31 +6343,19 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
     );
     assert!(rx.try_recv().is_err());
 
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
-        ApprovalBatch {
-            calls: vec![
-                ApprovalCall {
-                    tool_item_id: first_id,
-                    name: "shell".into(),
-request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":"printf first".to_string(),"timeout_ms":50,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
-                    decision: ApprovalDecision::Approved,
-                },
-                ApprovalCall {
-                    tool_item_id: second_id,
-                    name: "shell".into(),
-request: crate::tool::ToolApproval { shell: None, title: "Run shell command".into(), details: serde_json::json!({"command":"printf second".to_string(),"timeout_ms":120_000,"workspace_root":"/workspace".to_string(),"shell":"/bin/sh".to_string()}) },
-                    decision: ApprovalDecision::Denied,
-                },
-            ],
-        },
-    ))));
-    model.update(UiMsg::ApprovalConfirm);
-
+    // Each decision takes effect on its own: the decided call leaves the prompt at once and
+    // the next one is shown, with no confirm step.
+    assert_eq!(model.approval_calls()[0].tool_item_id, second_id);
+    model.update(UiMsg::ApprovalDecide(second_id, false));
     assert_eq!(
         rx.try_recv().unwrap(),
         Command::SessionCommand {
             session_id: session.id(),
-            command: Box::new(Command::ExecuteApprovedTools)
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: second_id,
+                approved: false,
+                note: None,
+            })
         }
     );
     assert!(rx.try_recv().is_err());
@@ -6495,49 +6365,40 @@ request: crate::tool::ToolApproval { shell: None, title: "Run shell command".int
 fn shell_approval_surface_renders_agent_context_and_warns_once() {
     let terminal = TestBackendTerminal::new(80, 24);
     let tool_item_id = uuid::Uuid::new_v4();
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(assistant_turn_with_items(
-        TurnStatus::AwaitingToolResponse,
-        vec![Item::Tool(
-            ToolItem::fixture(
-                "shell",
-                r#"{"command":"printf hello","timeout_ms":50}"#,
-                ToolItemStatus::AwaitingApproval,
+    let base = Session::default();
+    let waiting = |id| {
+        session_awaiting(
+            base.clone(),
+            vec![awaiting_item(
+                id,
+                "Run shell command",
+                serde_json::json!({"command":"printf hello","timeout_ms":50,"workspace_root":"/agent-workspace","shell":"/bin/agent-shell"}),
                 None,
-            )
-            .with_id(tool_item_id),
-        )],
-    ));
+            )],
+        )
+    };
+    let session = waiting(tool_item_id);
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
 
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    let batch = ApprovalBatch {
-        calls: vec![ApprovalCall {
-            tool_item_id,
-            name: "shell".into(),
-            request: crate::tool::ToolApproval {
-                shell: None,
-                title: "Run shell command".into(),
-                details: serde_json::json!({"command":"printf hello".to_string(),"timeout_ms":50,"workspace_root":"/agent-workspace".to_string(),"shell":"/bin/agent-shell".to_string()}),
-            },
-            decision: ApprovalDecision::Awaiting,
-        }],
+    let screen = |model: &mut Model<TestBackendTerminal>| {
+        model.view().unwrap();
+        model
+            .terminal
+            .as_ref()
+            .unwrap()
+            .terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
     };
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(batch.clone()))));
-    model.view().unwrap();
-    let first_render = model
-        .terminal
-        .as_ref()
-        .unwrap()
-        .terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect::<String>();
+
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+    let first_render = screen(&mut model);
     assert!(first_render.contains("printf hello"));
     assert!(first_render.contains("Timeout: 50 ms"));
     assert!(first_render.contains("Workspace Root: /agent-workspace"));
@@ -6546,36 +6407,15 @@ fn shell_approval_surface_renders_agent_context_and_warns_once() {
 
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
     model.update(UiMsg::Tick);
-    model.view().unwrap();
-    let second_render = model
-        .terminal
-        .as_ref()
-        .unwrap()
-        .terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect::<String>();
+    let second_render = screen(&mut model);
     assert!(second_render.contains("run unsandboxed"));
 
-    let mut next_batch = batch;
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
-    next_batch.calls[0].tool_item_id = uuid::Uuid::new_v4();
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(next_batch))));
-    model.view().unwrap();
-    let later_batch_render = model
-        .terminal
-        .as_ref()
-        .unwrap()
-        .terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect::<String>();
+    // Once the prompt goes away the warning counts as shown, so a later prompt omits it.
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(base.clone())));
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(waiting(
+        uuid::Uuid::new_v4(),
+    ))));
+    let later_batch_render = screen(&mut model);
     assert!(!later_batch_render.contains("run unsandboxed"));
 }
 
@@ -6829,26 +6669,19 @@ fn question_focus_preserves_composer_and_approval_decisions() {
         scrolled,
         "ToggleTodos, PageTodos, and the question's own PageDown must not affect the todo view while a question is active"
     );
-    let batch = ApprovalBatch {
-        calls: vec![ApprovalCall {
-            tool_item_id: uuid::Uuid::new_v4(),
-            name: "shell".into(),
-            request: crate::tool::ToolApproval {
-                shell: None,
-                title: "Run".into(),
-                details: serde_json::json!({}),
-            },
-            decision: ApprovalDecision::Approved,
-        }],
-    };
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(batch.clone()))));
+    let base = model.latest_session.clone().unwrap_or_default();
+    let waiting_id = uuid::Uuid::new_v4();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
+        base.clone(),
+        vec![simple_call(waiting_id, "Run")],
+    ))));
     assert_eq!(model.app.focus(), Some(&Id::Question));
     model.update(UiMsg::Agent(AgentEvent::Question(
         QuestionEvent::Completed { id },
     )));
     assert_eq!(model.app.focus(), Some(&Id::Approval));
-    assert_eq!(model.approval_calls(), batch.calls.as_slice());
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(None)));
+    assert_eq!(model.approval_calls()[0].tool_item_id, waiting_id);
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(base)));
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert_eq!(model.composer_text(), "x");
 }
@@ -7910,21 +7743,7 @@ fn history_intents_are_ignored_while_an_approval_is_active() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     submit_and_accept(&mut harness.model, &mut harness.commands_rx, "earlier");
-    harness.approval(
-        root,
-        Some(ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: uuid::Uuid::new_v4(),
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "call".into(),
-                    details: serde_json::json!({}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        }),
-    );
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "call")]);
 
     harness.send(UiMsg::HistoryOlder);
 
@@ -8561,22 +8380,11 @@ fn rows_never_exceed_the_terminal_with_a_picker_open() {
 }
 
 #[test]
-fn ctrl_c_under_a_detached_approval_overlay_neither_arms_nor_quits() {
+fn ctrl_c_under_an_approval_overlay_neither_arms_nor_quits() {
     let mut model = idle_model();
-    // No session snapshot yet, so the batch is Detached and Ctrl-C has nothing to cancel.
-    model.update(UiMsg::Agent(AgentEvent::ApprovalBatch(Some(
-        ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: uuid::Uuid::new_v4(),
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "early call".into(),
-                    details: serde_json::json!({}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        },
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
+        Session::default(),
+        vec![simple_call(uuid::Uuid::new_v4(), "early call")],
     ))));
 
     model.update(ctrl_c());

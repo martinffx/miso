@@ -434,10 +434,8 @@ impl HoldTool {
     }
 
     /// Makes the tool approval-gated: `permission()` then blocks (before
-    /// `entered` fires) until the loop has both marked the call approved
-    /// (`Command::ToolApproval`) and released it (`Command::ExecuteApprovedTools`),
-    /// so a test can hold a call in "approved but not started" by withholding
-    /// the latter.
+    /// `entered` fires) until the loop has approved the call
+    /// (`Command::ToolApproval`) or a permission rule has.
     pub(super) fn approval(mut self, approval: ToolApproval) -> Self {
         self.approval = Some(approval);
         self

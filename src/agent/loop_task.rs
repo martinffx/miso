@@ -4,8 +4,7 @@ use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
-    AcceptedSubmission, AgentError, AgentEvent, ApprovalBatch, ApprovalCall, ApprovalDecision,
-    Builtin, Command, SubmissionId,
+    AcceptedSubmission, AgentError, AgentEvent, Builtin, Command, SubmissionId,
 };
 use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
 mod root_subagents;
@@ -600,15 +599,6 @@ impl CallState {
         }
     }
 
-    fn tools_mut(&mut self) -> Option<&mut ToolCallAssembly> {
-        match &mut self.phase {
-            CallPhase::Idle => None,
-            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools, .. } => {
-                Some(tools)
-            }
-        }
-    }
-
     fn start_stream(
         &mut self,
         stream: Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
@@ -821,7 +811,7 @@ async fn run_agent_loop<P: Provider>(
         return Ok(());
     }
 
-    let mut displayed_batch = None;
+    let mut had_awaiting = false;
     let mut rule_watch = RuleWatch::new(env.rules.reader());
     let mut last_launch_generation: Option<LaunchGeneration> = None;
     loop {
@@ -881,15 +871,16 @@ async fn run_agent_loop<P: Provider>(
             };
             questions.deliver(permit);
         }
-        let mut batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
-        if displayed_batch.is_none() && batch.is_some() {
+        let awaiting = !session.awaiting_approvals().is_empty();
+        if awaiting && !had_awaiting {
             // Approvals cannot be decided while the response streams, so a rule added meanwhile
-            // has not reached these calls yet. Apply the current rules as the batch first appears.
+            // has not reached these calls yet. Apply the current rules as the calls first appear.
             if !recheck_waiting_approvals(
                 session,
                 &mut session_runtime,
                 &event_tx,
                 &mut state.call,
+                &mut state.work,
                 env.rules,
             )
             .await
@@ -903,24 +894,11 @@ async fn run_agent_loop<P: Provider>(
                 .await?;
                 return Ok(());
             }
-            batch = state.call.tools().and_then(|calls| calls.approval_batch(session));
         }
-        if batch != displayed_batch {
-            if !send_approval_batch(&event_tx, batch.clone()).await {
-                shutdown_active_work(
-                    session,
-                    &mut session_runtime,
-                    &event_tx,
-                    &mut state.work,
-                )
-                .await?;
-                return Ok(());
-            }
-            displayed_batch = batch;
-        }
+        had_awaiting = awaiting;
         if state.work.allow_startup_call
             && !questions.has_events()
-            && displayed_batch.is_none()
+            && session.awaiting_approvals().is_empty()
             && !state.call.is_streaming()
             && !session.is_in_flight()
             && can_start_provider_call(session)
@@ -1032,6 +1010,7 @@ async fn run_agent_loop<P: Provider>(
                                 &mut session_runtime,
                                 &event_tx,
                                 &mut state.call,
+                                &mut state.work,
                                 env.rules,
                             ).await
                         {
@@ -1472,21 +1451,31 @@ async fn send_builtin_accepted(
         .is_ok()
 }
 
-/// Approves or denies tool calls in one prepared clone: persist, swap, snapshot, then
-/// republish the approval batch. An invalid decision or a failed persist reports an error and
-/// leaves the Session untouched; no decision in the set is applied alone. Returns false once the
-/// event channel is closed.
+/// Approves or denies waiting tool calls in one prepared clone: persist, commit, release each
+/// decision to the scheduler (an approved call starts at once, a denied one never runs), then
+/// snapshot. A decision for a call that is not waiting is a no-op. An invalid decision or a
+/// failed persist reports an error and leaves the Session untouched and nothing released.
+/// Returns false once the event channel is closed.
 async fn decide_tool_calls(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     call: &mut CallState,
+    work: &mut WorkState,
     decisions: &[(ItemId, bool)],
     by: &Approver,
 ) -> bool {
+    let waiting: Vec<(ItemId, bool)> = decisions
+        .iter()
+        .copied()
+        .filter(|(id, _)| session.tool_item_status(*id) == Some(ToolItemStatus::AwaitingApproval))
+        .collect();
+    if waiting.is_empty() {
+        return true;
+    }
     let mut prepared_session = session.clone();
     let mut prepared_runtime = session_runtime.clone();
-    for &(tool_item_id, approved) in decisions {
+    for &(tool_item_id, approved) in &waiting {
         let result = if approved {
             prepared_session.approve_provider_tool(tool_item_id, by.clone())
         } else {
@@ -1510,14 +1499,38 @@ async fn decide_tool_calls(
     }
     *session = prepared_session;
     *session_runtime = prepared_runtime;
-    if !send_snapshot(event_tx, session).await {
+    for &(tool_item_id, approved) in &waiting {
+        work.scheduler.release_approval(tool_item_id, approved);
+    }
+    if after_settle(session, work, call) {
+        persist_boundary(session_runtime, session, event_tx).await;
+    }
+    send_snapshot(event_tx, session).await
+}
+
+/// Reopens the loop after a call settled by any path (finished, denied): continues the turn when
+/// every call from the response has a result, or interrupts it when a queued User Turn is
+/// waiting or an interrupt was deferred until the tools settled. Reads Session state only.
+/// Returns whether the Session changed and needs saving.
+fn after_settle(session: &mut Session, work: &mut WorkState, call: &mut CallState) -> bool {
+    if session.has_open_tool_item() {
         return false;
     }
-    send_approval_batch(
-        event_tx,
-        call.tools().and_then(|calls| calls.approval_batch(session)),
-    )
-    .await
+    if call.interrupt_pending() {
+        call.clear_interrupt();
+        session.interrupt_assistant_turn();
+        work.allow_startup_call = session.has_ready_user_turn();
+        return true;
+    }
+    if session.has_ready_user_turn() {
+        session.interrupt_assistant_turn();
+        work.allow_startup_call = true;
+        return true;
+    }
+    if session.has_assistant_continuation_ready() {
+        work.allow_startup_call = true;
+    }
+    false
 }
 
 /// Wakes when the shell rules this loop reads change. A closed `watch` channel (the writer is
@@ -1558,34 +1571,29 @@ impl RuleWatch {
     }
 }
 
-/// Approves this loop's own waiting shell calls that the current rules now permit. It never
-/// starts them: starting stays an explicit `ExecuteApprovedTools`. Returns false once the event
-/// channel is closed.
+/// Approves this loop's own waiting shell calls that the current rules now permit, which also
+/// starts them. Does nothing while the response still streams (no call is waiting then).
+/// Returns false once the event channel is closed.
 async fn recheck_waiting_approvals(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     call: &mut CallState,
+    work: &mut WorkState,
     rules: &LoopRules,
 ) -> bool {
     let Some(reader) = rules.reader() else {
         return true;
     };
-    let Some(batch) = call.tools().and_then(|calls| calls.approval_batch(session)) else {
-        return true;
-    };
-    let now_permitted: Vec<(ItemId, bool)> = batch
-        .calls
-        .iter()
-        .filter(|waiting| waiting.decision == ApprovalDecision::Awaiting)
-        .filter(|waiting| {
-            waiting
-                .request
-                .shell
-                .as_ref()
+    let now_permitted: Vec<(ItemId, bool)> = session
+        .awaiting_approvals()
+        .into_iter()
+        .filter(|tool| {
+            tool.approval()
+                .and_then(|approval| approval.shell.as_ref())
                 .is_some_and(|shell| reader.evaluate(&shell.command) == Verdict::Permitted)
         })
-        .map(|waiting| (waiting.tool_item_id, true))
+        .map(|tool| (tool.id(), true))
         .collect();
     if now_permitted.is_empty() {
         return true;
@@ -1595,6 +1603,7 @@ async fn recheck_waiting_approvals(
         session_runtime,
         event_tx,
         call,
+        work,
         &now_permitted,
         &Approver::Auto,
     )
@@ -1693,7 +1702,6 @@ fn child_command_allowed(session: &Session, command: &Command) -> bool {
             Command::Cancel
                 | Command::Shutdown
                 | Command::ToolApproval { .. }
-                | Command::ExecuteApprovedTools
                 | Command::ToolResponse { .. }
         )
 }
@@ -2081,11 +2089,7 @@ async fn wait_for_stream_start<P: Provider>(
                     Some(Command::AcknowledgeRestoration { session_id, turn_ids }) => {
                         acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids).await;
                     }
-                    Some(
-                        Command::ToolResponse { .. }
-                        | Command::ToolApproval { .. }
-                        | Command::ExecuteApprovedTools,
-                    ) => {
+                    Some(Command::ToolResponse { .. } | Command::ToolApproval { .. }) => {
                         if !send_error(
                             event_tx,
                             AgentError::Other(
@@ -2211,7 +2215,6 @@ async fn begin_fresh_session(
     signal_child_cancellation(role.root_subagents_mut())?;
     cancel_and_drain_scheduler(session, session_runtime, event_tx, work).await?;
     let persist_always = matches!(recovery, FreshSessionRecovery::Stream);
-    let clears_approval_batch = matches!(recovery, FreshSessionRecovery::Idle);
     match recovery {
         FreshSessionRecovery::StartupGap {
             continuation_start: false,
@@ -2238,11 +2241,8 @@ async fn begin_fresh_session(
     *session = session_runtime.begin_new_session(mode.settings.clone());
     activate_session_rules(rules, session);
     work.allow_startup_call = false;
-    Ok(
-        (!clears_approval_batch || send_approval_batch(event_tx, None).await)
-            && send_snapshot(event_tx, session).await
-            && send_builtin_accepted(event_tx, requester, Builtin::NewSession).await,
-    )
+    Ok(send_snapshot(event_tx, session).await
+        && send_builtin_accepted(event_tx, requester, Builtin::NewSession).await)
 }
 
 enum IdleAction {
@@ -2360,6 +2360,7 @@ async fn process_idle_command(
                 session_runtime,
                 event_tx,
                 call,
+                work,
                 &[(tool_item_id, approved)],
                 &Approver::Manual { note },
             )
@@ -2369,40 +2370,6 @@ async fn process_idle_command(
             } else {
                 IdleAction::Shutdown
             })
-        }
-        Command::ExecuteApprovedTools => {
-            let Some(tool_calls) = call.tools_mut() else {
-                if !send_error(event_tx, AgentError::Other("no approval batch".to_string())).await {
-                    return Ok(IdleAction::Shutdown);
-                }
-                return Ok(IdleAction::Continue);
-            };
-            match tool_calls.execute_approved(session, &mut work.scheduler) {
-                Ok(()) => {
-                    if !send_approval_batch(event_tx, None).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                    for invocation in tool_calls.take_admissible() {
-                        work.scheduler.admit(invocation);
-                    }
-                    persist_boundary(session_runtime, session, event_tx).await;
-                    if session.has_ready_user_turn() && !session.has_open_tool_item() {
-                        session.interrupt_assistant_turn();
-                        work.allow_startup_call = true;
-                    } else if session.has_assistant_continuation_ready() {
-                        work.allow_startup_call = true;
-                    }
-                    if !send_snapshot(event_tx, session).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                }
-                Err(error) => {
-                    if !send_error(event_tx, AgentError::Other(error)).await {
-                        return Ok(IdleAction::Shutdown);
-                    }
-                }
-            }
-            Ok(IdleAction::Continue)
         }
         Command::Cancel => {
             session.revert_child_results();
@@ -2419,9 +2386,6 @@ async fn process_idle_command(
                 work.allow_startup_call = session.has_ready_user_turn();
                 persist_boundary(session_runtime, session, event_tx).await;
                 if !send_snapshot(event_tx, session).await {
-                    return Ok(IdleAction::Shutdown);
-                }
-                if !send_approval_batch(event_tx, None).await {
                     return Ok(IdleAction::Shutdown);
                 }
             }
@@ -2554,11 +2518,7 @@ async fn process_stream_command(
             }
             Ok(StreamCommandAction::Continue)
         }
-        Some(
-            Command::ToolResponse { .. }
-            | Command::ToolApproval { .. }
-            | Command::ExecuteApprovedTools,
-        ) => {
+        Some(Command::ToolResponse { .. } | Command::ToolApproval { .. }) => {
             if !send_error(
                 event_tx,
                 AgentError::Other("tool responses require a paused assistant turn".to_string()),
@@ -2867,9 +2827,6 @@ async fn handle_stream_event(
             if !send_snapshot(event_tx, session).await {
                 return Ok(StreamEventAction::Shutdown);
             }
-            if !send_approval_batch(event_tx, tool_calls.approval_batch(session)).await {
-                return Ok(StreamEventAction::Shutdown);
-            }
             Ok(StreamEventAction::DropStream {
                 interrupt_after_tools_settle,
             })
@@ -2950,8 +2907,6 @@ struct ToolCallAssembly {
     ready: Vec<ToolInvocation>,
     terminal_update: bool,
     overflowed: bool,
-    response_done: bool,
-    executed: bool,
 }
 
 impl ToolCallAssembly {
@@ -2974,8 +2929,6 @@ impl ToolCallAssembly {
             ready: Vec::new(),
             terminal_update: false,
             overflowed: false,
-            response_done: false,
-            executed: false,
         }
     }
     fn has_calls(&self) -> bool {
@@ -3134,74 +3087,10 @@ impl ToolCallAssembly {
     fn take_admissible(&mut self) -> Vec<ToolInvocation> {
         std::mem::take(&mut self.ready)
     }
-    fn execute_approved(
-        &mut self,
-        session: &Session,
-        scheduler: &mut Scheduler,
-    ) -> Result<(), String> {
-        let batch = self
-            .approval_batch(session)
-            .ok_or_else(|| "no approval batch awaits execution".to_string())?;
-        if batch
-            .calls
-            .iter()
-            .any(|call| call.decision == ApprovalDecision::Awaiting)
-        {
-            return Err("every tool call must be approved or denied before execution".into());
-        }
-        for call in batch.calls {
-            scheduler.release_approval(
-                call.tool_item_id,
-                call.decision == ApprovalDecision::Approved,
-            );
-        }
-        self.executed = true;
-        Ok(())
-    }
-    fn approval_batch(&self, session: &Session) -> Option<ApprovalBatch> {
-        if !self.response_done
-            || self.executed
-            || self.item_ids.values().any(|id| {
-                session.provider_tool_item(*id).is_some_and(|tool| {
-                    tool.status() == ToolItemStatus::Pending && tool.canonical_arguments().is_none()
-                })
-            })
-        {
-            return None;
-        }
-        let mut calls = self
-            .item_ids
-            .iter()
-            .filter_map(|(provider_id, id)| {
-                let tool = session.provider_tool_item(*id)?;
-                let request = tool.approval()?.clone();
-                let decision = match tool.status() {
-                    ToolItemStatus::AwaitingApproval => ApprovalDecision::Awaiting,
-                    ToolItemStatus::Approved => ApprovalDecision::Approved,
-                    ToolItemStatus::Denied => ApprovalDecision::Denied,
-                    _ => return None,
-                };
-                Some((
-                    self.sequences[provider_id],
-                    ApprovalCall {
-                        tool_item_id: *id,
-                        name: tool.name().to_string(),
-                        request,
-                        decision,
-                    },
-                ))
-            })
-            .collect::<Vec<_>>();
-        calls.sort_unstable_by_key(|(sequence, _)| *sequence);
-        (!calls.is_empty()).then(|| ApprovalBatch {
-            calls: calls.into_iter().map(|(_, call)| call).collect(),
-        })
-    }
     fn take_terminal_update(&mut self) -> bool {
         std::mem::take(&mut self.terminal_update)
     }
     fn fail_incomplete(&mut self, session: &mut Session) {
-        self.response_done = true;
         for (provider_id, id) in self.item_ids.clone() {
             if self.completed.insert(provider_id) {
                 self.fail(
@@ -3339,16 +3228,6 @@ async fn acknowledge_restorations(
         )
         .await;
     }
-}
-
-async fn send_approval_batch(
-    event_tx: &mpsc::Sender<AgentEvent>,
-    batch: Option<ApprovalBatch>,
-) -> bool {
-    event_tx
-        .send(AgentEvent::ApprovalBatch(batch))
-        .await
-        .is_ok()
 }
 
 async fn send_mode_changed(event_tx: &mpsc::Sender<AgentEvent>, mode_id: String) -> bool {

@@ -65,27 +65,6 @@ pub enum PreparationFailureReason {
 pub type FileReferenceFailure = PreparationFailure;
 pub type FileReferenceFailureReason = PreparationFailureReason;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalDecision {
-    Awaiting,
-    Approved,
-    Denied,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ApprovalCall {
-    pub tool_item_id: ItemId,
-    pub name: String,
-    pub request: crate::tool::ToolApproval,
-    pub decision: ApprovalDecision,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ApprovalBatch {
-    pub calls: Vec<ApprovalCall>,
-}
-
 /// Commands sent from the UI to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -110,14 +89,13 @@ pub enum Command {
         tool_item_id: ItemId,
         response: UserMessage,
     },
-    /// Decide one shell call in the current approval batch.
+    /// Decide one waiting call: approving starts it, denying settles it. The optional note is
+    /// delivered to the model.
     ToolApproval {
         tool_item_id: ItemId,
         approved: bool,
         note: Option<ApprovalNote>,
     },
-    /// Start the approved calls after every call in the batch has a decision.
-    ExecuteApprovedTools,
     /// Abort the in-flight model call.
     Cancel,
     /// Persist state and shut the agent down gracefully.
@@ -197,8 +175,6 @@ pub enum AgentEvent {
         tool_item_id: ItemId,
         progress: crate::tool::context::ToolProgress,
     },
-    /// Immutable Agent-owned facts for the current tool approval batch.
-    ApprovalBatch(Option<ApprovalBatch>),
     /// The active runtime prompt Mode changed for future provider calls.
     ModeChanged(String),
     /// The submission was accepted: input was durably stored, or a built-in ran.
@@ -259,7 +235,6 @@ mod tests {
             approved: true,
             note: None,
         };
-        let _ = Command::ExecuteApprovedTools;
         let _ = Command::Cancel;
         let _ = Command::Shutdown;
         let _ = Command::SetModel("gpt-test".to_string());
@@ -337,18 +312,6 @@ mod tests {
             }],
             failures: vec![],
         };
-        let _ = AgentEvent::ApprovalBatch(Some(ApprovalBatch {
-            calls: vec![ApprovalCall {
-                tool_item_id: Uuid::nil(),
-                name: "shell".into(),
-                request: crate::tool::ToolApproval {
-                    shell: None,
-                    title: "Run shell".into(),
-                    details: serde_json::json!({"command":"pwd","timeout_ms":120000,"workspace_root":"/workspace","shell":"/bin/sh"}),
-                },
-                decision: ApprovalDecision::Awaiting,
-            }],
-        }));
         let _ = AgentEvent::Error(AgentError::Other("test".to_string()));
     }
 

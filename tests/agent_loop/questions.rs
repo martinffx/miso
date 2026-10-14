@@ -1029,7 +1029,11 @@ async fn question_queue_coexists_with_approval_and_running_shell() {
                 AgentEvent::Question(QuestionEvent::Presented { id, .. }) => {
                     assert!(question.replace(id).is_none());
                 }
-                AgentEvent::ApprovalBatch(Some(batch)) => shell = Some(batch.calls[0].tool_item_id),
+                AgentEvent::SessionSnapshot(session) => {
+                    if let Some(waiting) = WaitingApprovals::from_session(&session) {
+                        shell = Some(waiting.calls[0].tool_item_id);
+                    }
+                }
                 AgentEvent::Error(error) => panic!("{error}"),
                 _ => {}
             }
@@ -1048,7 +1052,6 @@ async fn question_queue_coexists_with_approval_and_running_shell() {
             note: None,
         })
         .unwrap();
-    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
     let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
         s.tool_item_status(shell_id) == Some(ToolItemStatus::Completed)
     })

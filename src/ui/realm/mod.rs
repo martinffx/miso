@@ -9,6 +9,7 @@ mod git_command;
 mod git_probe;
 mod model;
 mod projection;
+mod prompts;
 mod question;
 mod question_state;
 mod slash;

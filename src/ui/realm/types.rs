@@ -33,10 +33,10 @@ pub enum UiMsg {
     PageTodos(bool),
     SubmitComposer(String),
     QuestionReply(crate::agent::protocol::QuestionResponse),
-    ApprovalDecide(usize, bool),
-    ApprovalConfirm,
-    /// Approve call `index` and remember the rules it proposes ("don't ask again").
-    ApprovalRemember(usize),
+    /// Approve or deny the waiting call; the decision takes effect at once.
+    ApprovalDecide(crate::agent::types::ItemId, bool),
+    /// Approve the call and remember the rules it proposes ("don't ask again").
+    ApprovalRemember(crate::agent::types::ItemId),
     /// Add a rule to the root Session from the permissions panel.
     PermissionsAdd(crate::agent::shell_permissions::PermissionRule),
     /// Remove exactly this rule from the root Session.

@@ -1,43 +1,16 @@
-//! Which agent (the root session, a child, or — briefly, before any root
-//! session has ever been seen — nobody yet) owns the batch of tool calls
-//! currently shown to the user for approval, and which other owners' batches
-//! are waiting behind it.
-//!
-//! This module owns only the *state* and the pure decisions derived from
-//! it: [`ApprovalQueue::upsert`] folds a new batch into the queue and
-//! reports what changed; [`ApprovalQueue::command_for`],
-//! [`ApprovalQueue::confirm_command`] and [`ApprovalQueue::interrupt_action`]
-//! build the `Command` a decision requires, without sending it. `Model`
-//! (`model.rs`) owns every side effect that follows: mounting `tuirealm`
-//! app attributes, moving focus, resetting `todo_view`, requesting a
-//! redraw, and actually sending a command over the agent channel. In
-//! particular, `Reviewing::confirmed` is only ever flipped to `true` by
-//! `Model`, and only after `Command::ExecuteApprovedTools` has actually been
-//! sent successfully — a confirm that failed to send must not be mistaken
-//! for one that went through.
+//! The approval prompt currently shown to the user: which session owns it and the calls it
+//! lists. Which prompt is shown, and in what order owners queue, is decided by
+//! [`super::prompts`] from session snapshots; this module only holds the shown one and builds
+//! the `Command`s its decisions require, without sending them. `Model` (`model.rs`) owns every
+//! side effect that follows: mounting `tuirealm` app attributes, moving focus, requesting a
+//! redraw, and sending a command over the agent channel.
 
-use std::collections::VecDeque;
-
-use crate::agent::protocol::{ApprovalBatch, ApprovalCall, ApprovalDecision, Command};
+use crate::agent::protocol::Command;
 use crate::agent::shell_permissions::PermissionRule;
+use crate::agent::types::ItemId;
 
+use super::prompts::{ApprovalCall, ApprovalPrompt, Owner};
 use super::types::Id;
-
-/// Where an approval batch came from.
-///
-/// `Detached` is the one variant that isn't an active session: it is the
-/// batch the root loop's own (always-unscoped) `AgentEvent::ApprovalBatch`
-/// carries when it wins the race against the UI's first root
-/// `SessionSnapshot` — there is no session id yet to attribute it to. It is
-/// treated as "no real owner" everywhere an owner matters: a command built
-/// for it is sent unscoped (matching production's own unscoped batch), and
-/// `Ctrl-C`/`Esc` fall through rather than cancelling or denying anything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ApprovalOwner {
-    Detached,
-    Root(uuid::Uuid),
-    Child(uuid::Uuid),
-}
 
 /// The rules offered by "don't ask again" for one call: the shell tool's own offer, already
 /// parsed, or nothing for any other tool.
@@ -49,137 +22,79 @@ fn proposals_for(call: &ApprovalCall) -> Vec<PermissionRule> {
         .unwrap_or_default()
 }
 
-/// An approval batch known to hold at least one call.
-///
-/// Production never emits an empty one (`ToolCallAssembly::approval_batch`
-/// in `loop_task.rs` returns `None` rather than `Some(ApprovalBatch { calls:
-/// vec![] })`), and the UI used to filter the same way by hand at every call
-/// site; this makes that invariant a type instead of a convention.
+/// The prompt shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct NonEmptyBatch {
-    batch: ApprovalBatch,
+struct Showing {
+    owner: Owner,
+    prompt: ApprovalPrompt,
     /// One entry per call, in order; empty when that call offers no "don't ask again".
     proposals: Vec<Vec<PermissionRule>>,
 }
 
-impl NonEmptyBatch {
-    pub(super) fn new(batch: ApprovalBatch) -> Option<Self> {
-        if batch.calls.is_empty() {
-            return None;
-        }
-        let proposals = batch.calls.iter().map(proposals_for).collect();
-        Some(Self { batch, proposals })
-    }
-
-    pub(super) fn calls(&self) -> &[ApprovalCall] {
-        &self.batch.calls
-    }
-
-    pub(super) fn as_batch(&self) -> &ApprovalBatch {
-        &self.batch
-    }
-
-    fn proposals(&self) -> &[Vec<PermissionRule>] {
-        &self.proposals
-    }
-}
-
-/// The batch currently shown to the user.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Reviewing {
-    owner: ApprovalOwner,
-    batch: NonEmptyBatch,
-    confirmed: bool,
-}
-
-/// What changed as a result of an [`ApprovalQueue::upsert`] call, so `Model`
-/// doesn't have to re-derive it from before/after state itself.
+/// What changed as a result of [`ApprovalQueue::show`], so `Model` doesn't have to re-derive it
+/// from before/after state itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct Transition {
-    /// The active (shown) owner differs from before this call — covers
-    /// idle-to-active, active-to-idle and active-to-a-different-owner.
-    /// Drives resetting the `Approval` surface attribute.
+    /// The shown owner differs from before this call — covers idle-to-active, active-to-idle and
+    /// active-to-a-different-owner. Drives resetting the `Approval` surface attribute.
     pub(super) owner_changed: bool,
-    /// The queue went from idle to active in this call specifically (as
-    /// opposed to staying active while its owner changed). Drives resetting
-    /// `todo_view` and capturing the focus to return to once the queue
-    /// drains back to idle.
+    /// The queue went from idle to active in this call specifically. Drives resetting
+    /// `todo_view` and capturing the focus to return to once the prompt goes away.
     pub(super) became_active: bool,
 }
 
-/// What `Ctrl-C`/`Esc` should do about the active batch.
+/// What `Ctrl-C`/`Esc` should do about the shown prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum InterruptAction {
-    /// Idle, or the active batch is [`ApprovalOwner::Detached`] — there is
-    /// no session to cancel or deny against yet.
+    /// Nothing is shown.
     None,
-    /// The active batch is the root's own: interrupting stops the run.
+    /// The shown prompt is the root's own: interrupting stops the run.
     Cancel(Command),
-    /// The active batch is a child's: deny every still-`Awaiting` call
-    /// instead of cancelling the child. One command per call; execution
-    /// still requires the explicit `ExecuteApprovedTools` confirm.
+    /// The shown prompt is a child's: deny every waiting call instead of cancelling the child.
+    /// One command per call; each denial settles its call at once.
     DenyAwaiting(Vec<Command>),
 }
 
-/// Which agents have a batch queued, and in what order: `active` is shown,
-/// `waiting` is FIFO behind it. An owner appears at most once across both.
 #[derive(Debug, Default)]
 pub(super) struct ApprovalQueue {
-    active: Option<Reviewing>,
-    waiting: VecDeque<(ApprovalOwner, NonEmptyBatch)>,
-    /// Where to send focus once the queue drains back to idle. Lives on the
-    /// queue rather than on `Reviewing` because it must survive the exact
-    /// `upsert` call that removes the last `Reviewing`: whoever calls
-    /// [`ApprovalQueue::take_return_focus`] right after that call still
-    /// needs to read it, even though `active` is already `None` by then.
+    showing: Option<Showing>,
+    /// Where to send focus once the prompt goes away. Lives here rather than on `Showing`
+    /// because it must survive the exact `show` call that removes the prompt: whoever calls
+    /// [`ApprovalQueue::take_return_focus`] right after that call still needs to read it.
     return_focus: Option<Id>,
 }
 
 impl ApprovalQueue {
-    /// Drops every queued batch and the return focus, e.g. on `/clear`.
+    /// Drops the shown prompt and the return focus, e.g. on `/clear`.
     pub(super) fn clear(&mut self) {
-        self.active = None;
-        self.waiting.clear();
+        self.showing = None;
         self.return_focus = None;
     }
 
     pub(super) fn is_active(&self) -> bool {
-        self.active.is_some()
+        self.showing.is_some()
     }
 
+    #[cfg(test)]
     pub(super) fn calls(&self) -> &[ApprovalCall] {
-        self.active
+        self.showing
             .as_ref()
-            .map_or(&[], |reviewing| reviewing.batch.calls())
+            .map_or(&[], |showing| &showing.prompt.calls)
     }
 
-    pub(super) fn owner(&self) -> Option<ApprovalOwner> {
-        self.active.as_ref().map(|reviewing| reviewing.owner)
+    pub(super) fn owner(&self) -> Option<Owner> {
+        self.showing.as_ref().map(|showing| showing.owner)
     }
 
-    /// The rules each call of the shown batch offers for "don't ask again", by call index.
+    /// The rules each call of the shown prompt offers for "don't ask again", by call index.
     pub(super) fn proposals(&self) -> &[Vec<PermissionRule>] {
-        self.active
+        self.showing
             .as_ref()
-            .map_or(&[], |reviewing| reviewing.batch.proposals())
+            .map_or(&[], |showing| &showing.proposals)
     }
 
-    pub(super) fn batch(&self) -> Option<&ApprovalBatch> {
-        self.active
-            .as_ref()
-            .map(|reviewing| reviewing.batch.as_batch())
-    }
-
-    pub(super) fn confirmed(&self) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|reviewing| reviewing.confirmed)
-    }
-
-    pub(super) fn set_confirmed(&mut self, confirmed: bool) {
-        if let Some(active) = self.active.as_mut() {
-            active.confirmed = confirmed;
-        }
+    pub(super) fn prompt(&self) -> Option<&ApprovalPrompt> {
+        self.showing.as_ref().map(|showing| &showing.prompt)
     }
 
     pub(super) fn set_return_focus(&mut self, id: Option<Id>) {
@@ -190,119 +105,47 @@ impl ApprovalQueue {
         self.return_focus.take()
     }
 
-    /// Inserts, updates in place, or removes (`batch: None`) `owner`'s
-    /// entry, then re-derives which entry is active. Matches production's
-    /// former single-`VecDeque`, front-is-current behavior: the front
-    /// becomes (or stays) active, everything else waits.
-    ///
-    /// One case is special: a real owner (`Root`/`Child`) arriving while
-    /// `Detached` is active always takes over outright, never deferring to
-    /// `waiting`. `Detached` only exists because no root session existed
-    /// yet to queue *into* — it was never really "ahead of" anything, so a
-    /// real owner's batch simply becomes current, exactly as it did back
-    /// when this was a bypass straight to the current-batch field.
-    pub(super) fn upsert(
-        &mut self,
-        owner: ApprovalOwner,
-        batch: Option<NonEmptyBatch>,
-    ) -> Transition {
+    /// Replaces the shown prompt (`None` hides it) and reports what changed.
+    pub(super) fn show(&mut self, next: Option<(Owner, ApprovalPrompt)>) -> Transition {
         let was_active = self.is_active();
         let previous_owner = self.owner();
-
-        let active_is_stale_detached = owner != ApprovalOwner::Detached
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|reviewing| reviewing.owner == ApprovalOwner::Detached);
-
-        if active_is_stale_detached {
-            self.active = batch.map(|batch| Reviewing {
-                owner,
-                batch,
-                confirmed: false,
-            });
-        } else if self
-            .active
-            .as_ref()
-            .is_some_and(|reviewing| reviewing.owner == owner)
-        {
-            match batch {
-                Some(batch) => {
-                    let has_awaiting = batch
-                        .calls()
-                        .iter()
-                        .any(|call| call.decision == ApprovalDecision::Awaiting);
-                    let active = self.active.as_mut().expect("checked by the guard above");
-                    active.batch = batch;
-                    if has_awaiting {
-                        active.confirmed = false;
-                    }
-                }
-                None => self.promote_next(),
-            }
-        } else if let Some(index) = self.waiting.iter().position(|(id, _)| *id == owner) {
-            match batch {
-                Some(batch) => self.waiting[index].1 = batch,
-                None => {
-                    self.waiting.remove(index);
-                }
-            }
-        } else if let Some(batch) = batch {
-            if self.active.is_some() {
-                self.waiting.push_back((owner, batch));
-            } else {
-                self.active = Some(Reviewing {
-                    owner,
-                    batch,
-                    confirmed: false,
-                });
-            }
-        }
-
+        self.showing = next.map(|(owner, prompt)| Showing {
+            owner,
+            proposals: prompt.calls.iter().map(proposals_for).collect(),
+            prompt,
+        });
         Transition {
             owner_changed: previous_owner != self.owner(),
             became_active: !was_active && self.is_active(),
         }
     }
 
-    /// Drops the active entry and, if anything is waiting, promotes its
-    /// front to a fresh `Reviewing` (`confirmed` starts `false`).
-    fn promote_next(&mut self) {
-        self.active = self.waiting.pop_front().map(|(owner, batch)| Reviewing {
-            owner,
-            batch,
-            confirmed: false,
-        });
-    }
-
-    /// Wraps `command` for the active owner: unscoped for `Detached` (there
-    /// is no session id to scope to — matches production's unscoped root
-    /// batch in that race), `SessionCommand` for `Root`/`Child`.
+    /// Wraps `command` for the shown owner so it reaches that session's loop.
     fn scope(&self, command: Command) -> Command {
         match self.owner() {
-            Some(ApprovalOwner::Root(session_id)) | Some(ApprovalOwner::Child(session_id)) => {
+            Some(Owner::Root(session_id)) | Some(Owner::Child(session_id)) => {
                 Command::SessionCommand {
                     session_id,
                     command: Box::new(command),
                 }
             }
-            Some(ApprovalOwner::Detached) | None => command,
+            None => command,
         }
     }
 
-    /// The scoped command to move call `index` to `decision`
-    /// (`Approved`/`Denied`), or `None` if there is no such call, it has
-    /// already been decided, or `decision` is `Awaiting` (not an action).
-    pub(super) fn command_for(&self, index: usize, decision: ApprovalDecision) -> Option<Command> {
-        let approved = match decision {
-            ApprovalDecision::Approved => true,
-            ApprovalDecision::Denied => false,
-            ApprovalDecision::Awaiting => return None,
-        };
-        let call = self.calls().get(index)?;
-        if call.decision != ApprovalDecision::Awaiting {
-            return None;
-        }
+    fn call(&self, id: ItemId) -> Option<(usize, &ApprovalCall)> {
+        self.showing
+            .as_ref()?
+            .prompt
+            .calls
+            .iter()
+            .enumerate()
+            .find(|(_, call)| call.tool_item_id == id)
+    }
+
+    /// The scoped command to approve or deny call `id`, or `None` if it is not shown.
+    pub(super) fn command_for(&self, id: ItemId, approved: bool) -> Option<Command> {
+        let (_, call) = self.call(id)?;
         Some(self.scope(Command::ToolApproval {
             tool_item_id: call.tool_item_id,
             approved,
@@ -310,15 +153,12 @@ impl ApprovalQueue {
         }))
     }
 
-    /// The commands for "approve and don't ask again" on call `index`, in the order they must be
+    /// The commands for "approve and don't ask again" on call `id`, in the order they must be
     /// sent: the unscoped rule add (only the root Session stores rules, whichever agent is
     /// being asked), then the ordinary owner-scoped approval, so a child's approval still
-    /// reaches the child. `None` when the call offers no rules or is already decided.
-    pub(super) fn remember_commands(&self, index: usize) -> Option<Vec<Command>> {
-        let call = self.calls().get(index)?;
-        if call.decision != ApprovalDecision::Awaiting {
-            return None;
-        }
+    /// reaches the child. `None` when the call offers no rules or is not shown.
+    pub(super) fn remember_commands(&self, id: ItemId) -> Option<Vec<Command>> {
+        let (index, call) = self.call(id)?;
         let rules = self.proposals().get(index)?;
         if rules.is_empty() {
             return None;
@@ -333,36 +173,18 @@ impl ApprovalQueue {
         ])
     }
 
-    /// The scoped `ExecuteApprovedTools` command, or `None` if it isn't
-    /// currently valid to send one: already confirmed, no calls, or some
-    /// call is still `Awaiting`.
-    pub(super) fn confirm_command(&self) -> Option<Command> {
-        let calls = self.calls();
-        if self.confirmed()
-            || calls.is_empty()
-            || calls
-                .iter()
-                .any(|call| call.decision == ApprovalDecision::Awaiting)
-        {
-            return None;
-        }
-        Some(self.scope(Command::ExecuteApprovedTools))
-    }
-
     /// See [`InterruptAction`].
     pub(super) fn interrupt_action(&self) -> InterruptAction {
-        let Some(active) = self.active.as_ref() else {
+        let Some(showing) = self.showing.as_ref() else {
             return InterruptAction::None;
         };
-        match active.owner {
-            ApprovalOwner::Detached => InterruptAction::None,
-            ApprovalOwner::Root(_) => InterruptAction::Cancel(self.scope(Command::Cancel)),
-            ApprovalOwner::Child(_) => InterruptAction::DenyAwaiting(
-                active
-                    .batch
-                    .calls()
+        match showing.owner {
+            Owner::Root(_) => InterruptAction::Cancel(self.scope(Command::Cancel)),
+            Owner::Child(_) => InterruptAction::DenyAwaiting(
+                showing
+                    .prompt
+                    .calls
                     .iter()
-                    .filter(|call| call.decision == ApprovalDecision::Awaiting)
                     .map(|call| {
                         self.scope(Command::ToolApproval {
                             tool_item_id: call.tool_item_id,
@@ -380,7 +202,7 @@ impl ApprovalQueue {
 mod tests {
     use super::*;
 
-    fn item(id: uuid::Uuid, decision: ApprovalDecision) -> ApprovalCall {
+    fn item(id: ItemId) -> ApprovalCall {
         ApprovalCall {
             tool_item_id: id,
             name: "shell".into(),
@@ -389,22 +211,13 @@ mod tests {
                 title: "t".into(),
                 details: serde_json::json!({}),
             },
-            decision,
         }
     }
 
-    fn awaiting_batch() -> NonEmptyBatch {
-        NonEmptyBatch::new(ApprovalBatch {
-            calls: vec![item(uuid::Uuid::new_v4(), ApprovalDecision::Awaiting)],
-        })
-        .unwrap()
-    }
-
-    fn decided_batch() -> NonEmptyBatch {
-        NonEmptyBatch::new(ApprovalBatch {
-            calls: vec![item(uuid::Uuid::new_v4(), ApprovalDecision::Approved)],
-        })
-        .unwrap()
+    fn prompt() -> ApprovalPrompt {
+        ApprovalPrompt {
+            calls: vec![item(uuid::Uuid::new_v4())],
+        }
     }
 
     fn rule(text: &str) -> PermissionRule {
@@ -412,34 +225,109 @@ mod tests {
     }
 
     /// A shell call offering `offer`, or a call with no shell approval at all for `None`.
-    fn proposing(
-        id: uuid::Uuid,
-        offer: Option<&[&str]>,
-        decision: ApprovalDecision,
-    ) -> NonEmptyBatch {
-        let mut call = item(id, decision);
+    fn proposing(id: ItemId, offer: Option<&[&str]>) -> ApprovalPrompt {
+        let mut call = item(id);
         call.request.shell = offer.map(|offer| crate::tool::ShellApproval {
             command: "cmd".into(),
             offer: offer.iter().map(|text| rule(text)).collect(),
         });
-        NonEmptyBatch::new(ApprovalBatch { calls: vec![call] }).unwrap()
+        ApprovalPrompt { calls: vec![call] }
+    }
+
+    #[test]
+    fn showing_a_prompt_while_idle_becomes_active() {
+        let mut queue = ApprovalQueue::default();
+        let owner = Owner::Root(uuid::Uuid::new_v4());
+
+        let transition = queue.show(Some((owner, prompt())));
+
+        assert!(transition.owner_changed);
+        assert!(transition.became_active);
+        assert_eq!(queue.owner(), Some(owner));
+        assert_eq!(queue.calls().len(), 1);
+    }
+
+    #[test]
+    fn showing_a_new_prompt_for_the_same_owner_is_not_an_owner_change() {
+        let mut queue = ApprovalQueue::default();
+        let owner = Owner::Root(uuid::Uuid::new_v4());
+        queue.show(Some((owner, prompt())));
+
+        let transition = queue.show(Some((owner, prompt())));
+
+        assert!(!transition.owner_changed);
+        assert!(!transition.became_active);
+    }
+
+    #[test]
+    fn showing_a_different_owner_changes_owner_without_becoming_active() {
+        let mut queue = ApprovalQueue::default();
+        queue.show(Some((Owner::Root(uuid::Uuid::new_v4()), prompt())));
+
+        let transition = queue.show(Some((Owner::Child(uuid::Uuid::new_v4()), prompt())));
+
+        assert!(transition.owner_changed);
+        assert!(!transition.became_active);
+    }
+
+    #[test]
+    fn hiding_the_prompt_goes_idle_and_keeps_the_return_focus_readable() {
+        let mut queue = ApprovalQueue::default();
+        queue.show(Some((Owner::Root(uuid::Uuid::new_v4()), prompt())));
+        queue.set_return_focus(Some(Id::Composer));
+
+        let transition = queue.show(None);
+
+        assert!(transition.owner_changed);
+        assert!(!queue.is_active());
+        assert_eq!(queue.take_return_focus(), Some(Id::Composer));
+        assert_eq!(queue.take_return_focus(), None);
+    }
+
+    #[test]
+    fn command_for_a_shown_call_scopes_to_the_owner() {
+        let id = uuid::Uuid::new_v4();
+        let owner = uuid::Uuid::new_v4();
+        let mut queue = ApprovalQueue::default();
+        queue.show(Some((
+            Owner::Child(owner),
+            ApprovalPrompt {
+                calls: vec![item(id)],
+            },
+        )));
+
+        assert_eq!(
+            queue.command_for(id, false),
+            Some(Command::SessionCommand {
+                session_id: owner,
+                command: Box::new(Command::ToolApproval {
+                    tool_item_id: id,
+                    approved: false,
+                    note: None,
+                }),
+            })
+        );
+    }
+
+    #[test]
+    fn command_for_a_call_that_is_not_shown_is_none() {
+        let mut queue = ApprovalQueue::default();
+        assert_eq!(queue.command_for(uuid::Uuid::new_v4(), true), None);
+        queue.show(Some((Owner::Root(uuid::Uuid::new_v4()), prompt())));
+        assert_eq!(queue.command_for(uuid::Uuid::new_v4(), true), None);
     }
 
     #[test]
     fn remember_sends_add_rules_then_owner_scoped_approval() {
         let call_id = uuid::Uuid::new_v4();
-        let batch = proposing(
-            call_id,
-            Some(&["cargo publish *"]),
-            ApprovalDecision::Awaiting,
-        );
+        let offered = proposing(call_id, Some(&["cargo publish *"]));
 
         // A child's approval: the rules go to the root unscoped, the approval to the child.
         let child = uuid::Uuid::new_v4();
         let mut queue = ApprovalQueue::default();
-        queue.upsert(ApprovalOwner::Child(child), Some(batch.clone()));
+        queue.show(Some((Owner::Child(child), offered.clone())));
         assert_eq!(
-            queue.remember_commands(0),
+            queue.remember_commands(call_id),
             Some(vec![
                 Command::AddSessionShellRules(vec![rule("cargo publish *")]),
                 Command::SessionCommand {
@@ -456,41 +344,23 @@ mod tests {
         // The root's own approval is scoped to the root the same way.
         let root = uuid::Uuid::new_v4();
         let mut queue = ApprovalQueue::default();
-        queue.upsert(ApprovalOwner::Root(root), Some(batch.clone()));
-        let commands = queue.remember_commands(0).unwrap();
+        queue.show(Some((Owner::Root(root), offered)));
+        let commands = queue.remember_commands(call_id).unwrap();
         assert!(matches!(commands[0], Command::AddSessionShellRules(_)));
         assert!(matches!(
             &commands[1],
             Command::SessionCommand { session_id, .. } if *session_id == root
         ));
-
-        // Before any root session exists the batch is detached, so both are unscoped.
-        let mut queue = ApprovalQueue::default();
-        queue.upsert(ApprovalOwner::Detached, Some(batch));
-        assert_eq!(
-            queue.remember_commands(0).unwrap()[1],
-            Command::ToolApproval {
-                tool_item_id: call_id,
-                approved: true,
-                note: None,
-            }
-        );
     }
 
     #[test]
-    fn remember_is_unavailable_without_usable_proposals_or_once_decided() {
-        let owner = ApprovalOwner::Root(uuid::Uuid::new_v4());
+    fn remember_is_unavailable_without_usable_proposals_or_for_an_unknown_call() {
+        let owner = Owner::Root(uuid::Uuid::new_v4());
         for offer in [None, Some(&[][..])] {
+            let id = uuid::Uuid::new_v4();
             let mut queue = ApprovalQueue::default();
-            queue.upsert(
-                owner,
-                Some(proposing(
-                    uuid::Uuid::new_v4(),
-                    offer,
-                    ApprovalDecision::Awaiting,
-                )),
-            );
-            assert_eq!(queue.remember_commands(0), None, "{offer:?}");
+            queue.show(Some((owner, proposing(id, offer))));
+            assert_eq!(queue.remember_commands(id), None, "{offer:?}");
             assert_eq!(
                 queue.proposals(),
                 [Vec::<PermissionRule>::new()],
@@ -499,311 +369,24 @@ mod tests {
         }
 
         let mut queue = ApprovalQueue::default();
-        queue.upsert(
+        queue.show(Some((
             owner,
-            Some(proposing(
-                uuid::Uuid::new_v4(),
-                Some(&["ls *"]),
-                ApprovalDecision::Approved,
-            )),
-        );
-        assert_eq!(queue.remember_commands(0), None, "an already decided call");
-        assert_eq!(queue.remember_commands(5), None, "no such call");
+            proposing(uuid::Uuid::new_v4(), Some(&["ls *"])),
+        )));
+        assert_eq!(queue.remember_commands(uuid::Uuid::new_v4()), None);
     }
 
     #[test]
     fn proposals_are_the_calls_typed_offer() {
         let mut queue = ApprovalQueue::default();
-        queue.upsert(
-            ApprovalOwner::Root(uuid::Uuid::new_v4()),
-            Some(proposing(
-                uuid::Uuid::new_v4(),
-                Some(&["make  build", "just *"]),
-                ApprovalDecision::Awaiting,
-            )),
-        );
+        queue.show(Some((
+            Owner::Root(uuid::Uuid::new_v4()),
+            proposing(uuid::Uuid::new_v4(), Some(&["git status *", "git *"])),
+        )));
         assert_eq!(
             queue.proposals(),
-            [vec![rule("make build"), rule("just *")]]
+            [vec![rule("git status *"), rule("git *")]]
         );
-    }
-
-    #[test]
-    fn non_empty_batch_rejects_empty_calls() {
-        assert!(NonEmptyBatch::new(ApprovalBatch { calls: Vec::new() }).is_none());
-    }
-
-    #[test]
-    fn upsert_new_owner_while_idle_becomes_active() {
-        let mut queue = ApprovalQueue::default();
-        let owner = ApprovalOwner::Root(uuid::Uuid::new_v4());
-
-        let transition = queue.upsert(owner, Some(awaiting_batch()));
-
-        assert_eq!(
-            transition,
-            Transition {
-                owner_changed: true,
-                became_active: true,
-            }
-        );
-        assert!(queue.is_active());
-        assert_eq!(queue.owner(), Some(owner));
-    }
-
-    #[test]
-    fn upsert_same_owner_new_batch_while_active_stays_active_without_owner_change() {
-        let mut queue = ApprovalQueue::default();
-        let owner = ApprovalOwner::Child(uuid::Uuid::new_v4());
-        queue.upsert(owner, Some(awaiting_batch()));
-        queue.set_confirmed(true);
-
-        let transition = queue.upsert(owner, Some(decided_batch()));
-
-        assert_eq!(
-            transition,
-            Transition {
-                owner_changed: false,
-                became_active: false,
-            }
-        );
-        assert_eq!(queue.owner(), Some(owner));
-        // No `Awaiting` call remains, so the in-place update must not have
-        // reset `confirmed` (only a batch that still has an `Awaiting` call
-        // does that).
-        assert!(queue.confirmed());
-    }
-
-    #[test]
-    fn upsert_same_owner_batch_with_awaiting_resets_confirmed() {
-        let mut queue = ApprovalQueue::default();
-        let owner = ApprovalOwner::Child(uuid::Uuid::new_v4());
-        queue.upsert(owner, Some(decided_batch()));
-        queue.set_confirmed(true);
-
-        queue.upsert(owner, Some(awaiting_batch()));
-
-        assert!(!queue.confirmed());
-    }
-
-    #[test]
-    fn upsert_different_owner_while_active_waits_behind_it() {
-        let mut queue = ApprovalQueue::default();
-        let first = ApprovalOwner::Child(uuid::Uuid::new_v4());
-        let second = ApprovalOwner::Root(uuid::Uuid::new_v4());
-        queue.upsert(first, Some(awaiting_batch()));
-
-        let transition = queue.upsert(second, Some(awaiting_batch()));
-
-        assert_eq!(
-            transition,
-            Transition {
-                owner_changed: false,
-                became_active: false,
-            }
-        );
-        assert_eq!(
-            queue.owner(),
-            Some(first),
-            "the active owner must not change"
-        );
-    }
-
-    #[test]
-    fn upsert_clearing_active_owner_promotes_the_next_waiting_owner() {
-        let mut queue = ApprovalQueue::default();
-        let first = ApprovalOwner::Child(uuid::Uuid::new_v4());
-        let second = ApprovalOwner::Root(uuid::Uuid::new_v4());
-        queue.upsert(first, Some(awaiting_batch()));
-        queue.upsert(second, Some(awaiting_batch()));
-        queue.set_confirmed(true);
-
-        let transition = queue.upsert(first, None);
-
-        assert_eq!(
-            transition,
-            Transition {
-                owner_changed: true,
-                became_active: false,
-            }
-        );
-        assert_eq!(queue.owner(), Some(second));
-        // A freshly promoted entry starts unconfirmed.
-        assert!(!queue.confirmed());
-    }
-
-    #[test]
-    fn upsert_clearing_the_last_owner_goes_idle() {
-        let mut queue = ApprovalQueue::default();
-        let owner = ApprovalOwner::Root(uuid::Uuid::new_v4());
-        queue.upsert(owner, Some(awaiting_batch()));
-
-        let transition = queue.upsert(owner, None);
-
-        assert_eq!(
-            transition,
-            Transition {
-                owner_changed: true,
-                became_active: false,
-            }
-        );
-        assert!(!queue.is_active());
-    }
-
-    #[test]
-    fn upsert_clearing_a_waiting_owner_does_not_disturb_the_active_one() {
-        let mut queue = ApprovalQueue::default();
-        let first = ApprovalOwner::Child(uuid::Uuid::new_v4());
-        let second = ApprovalOwner::Child(uuid::Uuid::new_v4());
-        queue.upsert(first, Some(awaiting_batch()));
-        queue.upsert(second, Some(awaiting_batch()));
-
-        let transition = queue.upsert(second, None);
-
-        assert_eq!(
-            transition,
-            Transition {
-                owner_changed: false,
-                became_active: false,
-            }
-        );
-        assert_eq!(queue.owner(), Some(first));
-    }
-
-    #[test]
-    fn upsert_real_owner_takes_over_a_detached_active_entry_outright() {
-        let mut queue = ApprovalQueue::default();
-        queue.upsert(ApprovalOwner::Detached, Some(awaiting_batch()));
-        let root = ApprovalOwner::Root(uuid::Uuid::new_v4());
-
-        let transition = queue.upsert(root, Some(decided_batch()));
-
-        assert_eq!(
-            transition,
-            Transition {
-                owner_changed: true,
-                // It was already active (via `Detached`); taking over is
-                // not an idle-to-active transition.
-                became_active: false,
-            }
-        );
-        assert_eq!(queue.owner(), Some(root));
-        assert!(
-            queue.waiting.is_empty(),
-            "must not be deferred behind Detached"
-        );
-    }
-
-    #[test]
-    fn command_for_awaiting_call_scopes_to_owner() {
-        let mut queue = ApprovalQueue::default();
-        let session_id = uuid::Uuid::new_v4();
-        let call_id = uuid::Uuid::new_v4();
-        queue.upsert(
-            ApprovalOwner::Child(session_id),
-            NonEmptyBatch::new(ApprovalBatch {
-                calls: vec![item(call_id, ApprovalDecision::Awaiting)],
-            }),
-        );
-
-        assert_eq!(
-            queue.command_for(0, ApprovalDecision::Approved),
-            Some(Command::SessionCommand {
-                session_id,
-                command: Box::new(Command::ToolApproval {
-                    tool_item_id: call_id,
-                    approved: true,
-                    note: None,
-                }),
-            })
-        );
-        assert_eq!(
-            queue.command_for(0, ApprovalDecision::Denied),
-            Some(Command::SessionCommand {
-                session_id,
-                command: Box::new(Command::ToolApproval {
-                    tool_item_id: call_id,
-                    approved: false,
-                    note: None,
-                }),
-            })
-        );
-    }
-
-    #[test]
-    fn command_for_already_decided_call_is_none() {
-        let mut queue = ApprovalQueue::default();
-        queue.upsert(
-            ApprovalOwner::Root(uuid::Uuid::new_v4()),
-            Some(decided_batch()),
-        );
-
-        assert_eq!(queue.command_for(0, ApprovalDecision::Approved), None);
-    }
-
-    #[test]
-    fn command_for_awaiting_decision_is_none() {
-        let mut queue = ApprovalQueue::default();
-        queue.upsert(
-            ApprovalOwner::Root(uuid::Uuid::new_v4()),
-            Some(awaiting_batch()),
-        );
-
-        assert_eq!(queue.command_for(0, ApprovalDecision::Awaiting), None);
-    }
-
-    #[test]
-    fn command_for_missing_index_is_none() {
-        let mut queue = ApprovalQueue::default();
-        queue.upsert(
-            ApprovalOwner::Root(uuid::Uuid::new_v4()),
-            Some(awaiting_batch()),
-        );
-
-        assert_eq!(queue.command_for(5, ApprovalDecision::Approved), None);
-    }
-
-    #[test]
-    fn confirm_command_scopes_execute_approved_tools_when_fully_decided() {
-        let mut queue = ApprovalQueue::default();
-        let session_id = uuid::Uuid::new_v4();
-        queue.upsert(ApprovalOwner::Child(session_id), Some(decided_batch()));
-
-        assert_eq!(
-            queue.confirm_command(),
-            Some(Command::SessionCommand {
-                session_id,
-                command: Box::new(Command::ExecuteApprovedTools),
-            })
-        );
-    }
-
-    #[test]
-    fn confirm_command_is_none_while_a_call_is_awaiting() {
-        let mut queue = ApprovalQueue::default();
-        queue.upsert(
-            ApprovalOwner::Root(uuid::Uuid::new_v4()),
-            Some(awaiting_batch()),
-        );
-
-        assert_eq!(queue.confirm_command(), None);
-    }
-
-    #[test]
-    fn confirm_command_is_none_once_already_confirmed() {
-        let mut queue = ApprovalQueue::default();
-        queue.upsert(
-            ApprovalOwner::Root(uuid::Uuid::new_v4()),
-            Some(decided_batch()),
-        );
-        queue.set_confirmed(true);
-
-        assert_eq!(queue.confirm_command(), None);
-    }
-
-    #[test]
-    fn confirm_command_is_none_while_idle() {
-        assert_eq!(ApprovalQueue::default().confirm_command(), None);
     }
 
     #[test]
@@ -815,54 +398,47 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_action_is_none_for_a_detached_batch() {
-        let mut queue = ApprovalQueue::default();
-        queue.upsert(ApprovalOwner::Detached, Some(awaiting_batch()));
-
-        assert_eq!(queue.interrupt_action(), InterruptAction::None);
-    }
-
-    #[test]
     fn interrupt_action_cancels_the_root_owner_scoped() {
+        let root = uuid::Uuid::new_v4();
         let mut queue = ApprovalQueue::default();
-        let root_id = uuid::Uuid::new_v4();
-        queue.upsert(ApprovalOwner::Root(root_id), Some(awaiting_batch()));
+        queue.show(Some((Owner::Root(root), prompt())));
 
         assert_eq!(
             queue.interrupt_action(),
             InterruptAction::Cancel(Command::SessionCommand {
-                session_id: root_id,
+                session_id: root,
                 command: Box::new(Command::Cancel),
             })
         );
     }
 
     #[test]
-    fn interrupt_action_denies_every_awaiting_call_for_a_child_owner() {
+    fn interrupt_action_denies_every_waiting_call_for_a_child_owner() {
+        let child = uuid::Uuid::new_v4();
+        let ids = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
         let mut queue = ApprovalQueue::default();
-        let session_id = uuid::Uuid::new_v4();
-        let first = uuid::Uuid::new_v4();
-        let second = uuid::Uuid::new_v4();
-        queue.upsert(
-            ApprovalOwner::Child(session_id),
-            NonEmptyBatch::new(ApprovalBatch {
-                calls: vec![
-                    item(first, ApprovalDecision::Awaiting),
-                    item(second, ApprovalDecision::Approved),
-                ],
-            }),
-        );
+        queue.show(Some((
+            Owner::Child(child),
+            ApprovalPrompt {
+                calls: ids.iter().map(|id| item(*id)).collect(),
+            },
+        )));
 
+        let InterruptAction::DenyAwaiting(commands) = queue.interrupt_action() else {
+            panic!("a child prompt denies its calls");
+        };
         assert_eq!(
-            queue.interrupt_action(),
-            InterruptAction::DenyAwaiting(vec![Command::SessionCommand {
-                session_id,
-                command: Box::new(Command::ToolApproval {
-                    tool_item_id: first,
-                    approved: false,
-                    note: None,
-                }),
-            }])
+            commands,
+            ids.iter()
+                .map(|id| Command::SessionCommand {
+                    session_id: child,
+                    command: Box::new(Command::ToolApproval {
+                        tool_item_id: *id,
+                        approved: false,
+                        note: None,
+                    }),
+                })
+                .collect::<Vec<_>>()
         );
     }
 }

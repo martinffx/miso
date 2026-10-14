@@ -1698,17 +1698,19 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
     })
     .unwrap();
     harness
-        .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionSnapshot(session)
+                if !session.awaiting_approvals().is_empty())
+        })
         .await;
 
-    // Approve and start the shell call, then submit input whose file read is
+    // Approving starts the shell call; then submit input whose file read is
     // still running (held) when the shell call settles.
     harness.send(Command::ToolApproval {
         tool_item_id: shell_id,
         approved: true,
         note: None,
     });
-    harness.send(Command::ExecuteApprovedTools);
     tokio::time::timeout(std::time::Duration::from_secs(2), shell.entered.notified())
         .await
         .unwrap();
@@ -1757,23 +1759,14 @@ async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approv
         })
         .unwrap();
         harness
-            .events_until(|event| matches!(event, AgentEvent::ApprovalBatch(Some(_))))
-            .await;
-
-        // Approve the shell call but never send `ExecuteApprovedTools`, so it
-        // stays approved-but-not-started, then submit input whose file read is
-        // still running (held).
-        harness.send(Command::ToolApproval {
-            tool_item_id: shell_id,
-            approved: true,
-            note: None,
-        });
-        harness
             .events_until(|event| {
                 matches!(event, AgentEvent::SessionSnapshot(session)
-                    if session.tool_item_status(shell_id) == Some(ToolItemStatus::Approved))
+                    if !session.awaiting_approvals().is_empty())
             })
             .await;
+
+        // Leave the shell call waiting for a decision, then submit input whose
+        // file read is still running (held).
         harness.send(Command::SubmitComposer {
             submission_id: uuid::Uuid::new_v4(),
             text: "@context.txt".into(),

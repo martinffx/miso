@@ -603,6 +603,29 @@ impl Session {
         self.awaiting_assistant_turn().is_some() && !self.has_open_tool_item()
     }
 
+    /// The calls waiting on the user's approval, in call order. Empty until the response is
+    /// complete (the open turn is `AwaitingToolResponse`) and every call in it has been prepared,
+    /// so the user never decides on a partial picture.
+    pub fn awaiting_approvals(&self) -> Vec<&ToolItem> {
+        let Some(turn) = self.awaiting_assistant_turn() else {
+            return Vec::new();
+        };
+        let tools = || {
+            turn.items.iter().filter_map(|item| match item {
+                Item::Tool(tool) if tool.origin.is_provider() => Some(tool),
+                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            })
+        };
+        if tools().any(|tool| {
+            tool.status() == ToolItemStatus::Pending && tool.canonical_arguments().is_none()
+        }) {
+            return Vec::new();
+        }
+        tools()
+            .filter(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
+            .collect()
+    }
+
     pub fn has_open_tool_item(&self) -> bool {
         self.open_assistant_turn()
             .map(|assistant| {

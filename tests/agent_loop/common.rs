@@ -4,7 +4,7 @@ use futures::StreamExt;
 use futures::stream;
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
-use miso::agent::protocol::{AgentError, AgentEvent, ApprovalBatch, Command};
+use miso::agent::protocol::{AgentError, AgentEvent, Command};
 use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{
@@ -462,11 +462,7 @@ pub(crate) async fn wait_for_snapshot(
                     return session;
                 }
             }
-            Ok(Some(
-                AgentEvent::ApprovalBatch(_)
-                | AgentEvent::ToolProgress { .. }
-                | AgentEvent::Question(_),
-            )) => {}
+            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
@@ -627,7 +623,6 @@ pub(crate) async fn wait_for_shell_output(
                 }
             }
             Ok(Some(AgentEvent::SessionSnapshot(_)))
-            | Ok(Some(AgentEvent::ApprovalBatch(_)))
             | Ok(Some(
                 AgentEvent::ModeChanged(_)
                 | AgentEvent::Question(_)
@@ -648,15 +643,45 @@ pub(crate) async fn wait_for_shell_output(
     }
 }
 
+/// A call waiting for the user's decision, as a snapshot shows it.
+pub(crate) struct WaitingCall {
+    pub(crate) tool_item_id: miso::agent::types::ItemId,
+    pub(crate) request: miso::tool::ToolApproval,
+}
+
+/// The calls a snapshot offers for approval.
+pub(crate) struct WaitingApprovals {
+    pub(crate) calls: Vec<WaitingCall>,
+}
+
+impl WaitingApprovals {
+    pub(crate) fn from_session(session: &Session) -> Option<Self> {
+        let calls: Vec<WaitingCall> = session
+            .awaiting_approvals()
+            .into_iter()
+            .filter_map(|tool| {
+                Some(WaitingCall {
+                    tool_item_id: tool.id(),
+                    request: tool.approval()?.clone(),
+                })
+            })
+            .collect();
+        (!calls.is_empty()).then_some(Self { calls })
+    }
+}
+
+/// Waits for a snapshot whose response is complete with calls waiting for approval.
 pub(crate) async fn wait_for_approval_batch(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
-) -> ApprovalBatch {
+) -> WaitingApprovals {
     loop {
         match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
-            Ok(Some(AgentEvent::ApprovalBatch(Some(batch)))) => return batch,
-            Ok(Some(AgentEvent::SessionSnapshot(_)))
-            | Ok(Some(AgentEvent::ApprovalBatch(None)))
-            | Ok(Some(
+            Ok(Some(AgentEvent::SessionSnapshot(session))) => {
+                if let Some(waiting) = WaitingApprovals::from_session(&session) {
+                    return waiting;
+                }
+            }
+            Ok(Some(
                 AgentEvent::ModeChanged(_)
                 | AgentEvent::Question(_)
                 | AgentEvent::ToolProgress { .. },
@@ -670,8 +695,8 @@ pub(crate) async fn wait_for_approval_batch(
             Ok(Some(AgentEvent::SessionEvent { .. })) => {
                 panic!("unexpected scoped event from legacy runner")
             }
-            Ok(None) => panic!("event channel closed before approval batch"),
-            Err(_) => panic!("timed out waiting for approval batch"),
+            Ok(None) => panic!("event channel closed before approvals were waiting"),
+            Err(_) => panic!("timed out waiting for approvals"),
         }
     }
 }
@@ -682,11 +707,7 @@ pub(crate) async fn next_snapshot(
     loop {
         match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
             Ok(Some(AgentEvent::SessionSnapshot(session))) => return session,
-            Ok(Some(
-                AgentEvent::ApprovalBatch(_)
-                | AgentEvent::ToolProgress { .. }
-                | AgentEvent::Question(_),
-            )) => {}
+            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(mode_id))) => {
                 panic!("unexpected mode change before snapshot: {mode_id}")
             }
@@ -724,11 +745,7 @@ pub(crate) async fn wait_for_error(
                 }
             }
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
-            Ok(Some(
-                AgentEvent::ApprovalBatch(_)
-                | AgentEvent::ToolProgress { .. }
-                | AgentEvent::Question(_),
-            )) => {}
+            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
@@ -763,11 +780,7 @@ pub(crate) async fn wait_for_mode_changed(
                 | AgentEvent::UserTurnsRestored { .. }
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
-            Ok(Some(
-                AgentEvent::ApprovalBatch(_)
-                | AgentEvent::ToolProgress { .. }
-                | AgentEvent::Question(_),
-            )) => {}
+            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(Some(AgentEvent::SessionEvent { .. })) => {
                 panic!("unexpected scoped event from legacy runner")
@@ -805,7 +818,6 @@ pub(crate) async fn wait_for_submission_accepted(
                 panic!("unexpected scoped event from legacy runner")
             }
             Ok(None) => panic!("event channel closed before submission acceptance"),
-            Ok(Some(AgentEvent::ApprovalBatch(_))) => {}
             Err(_) => panic!("timed out waiting for submission acceptance"),
         }
     }
@@ -834,11 +846,7 @@ pub(crate) async fn wait_for_error_and_snapshot(
                     matching_session = Some(session);
                 }
             }
-            Ok(Some(
-                AgentEvent::ApprovalBatch(_)
-                | AgentEvent::ToolProgress { .. }
-                | AgentEvent::Question(_),
-            )) => {}
+            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }

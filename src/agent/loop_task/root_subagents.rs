@@ -153,12 +153,8 @@ pub(super) fn root_scoped_command(
     owner: uuid::Uuid,
     command: Command,
 ) -> Option<Command> {
-    (root == owner
-        && matches!(
-            command,
-            Command::Cancel | Command::ToolApproval { .. } | Command::ExecuteApprovedTools
-        ))
-    .then_some(command)
+    (root == owner && matches!(command, Command::Cancel | Command::ToolApproval { .. }))
+        .then_some(command)
 }
 
 pub(super) fn signal_child_cancellation(

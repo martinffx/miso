@@ -185,7 +185,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
 }
 
 #[tokio::test]
-async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work() {
+async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own() {
     use miso::tool::{
         GateRequest, Tool, ToolApproval, ToolContext, ToolDefinition, ToolEligibility, ToolError,
         ToolOutput, ToolRegistry, ToolScope,
@@ -317,10 +317,12 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(
-                !matches!(event, AgentEvent::ApprovalBatch(Some(_))),
-                "batch formed before the last gate"
-            );
+            if let AgentEvent::SessionSnapshot(session) = &event {
+                assert!(
+                    WaitingApprovals::from_session(session).is_none(),
+                    "approvals offered before the last gate"
+                );
+            }
             if matches!(event, AgentEvent::ToolProgress { progress, .. } if progress.text == "ready work started")
             {
                 break;
@@ -340,40 +342,21 @@ async fn generic_approval_batch_waits_for_all_gates_without_blocking_ready_work(
                 })
                 .unwrap();
         }
+        // Each decision took effect on its own: denied calls are settled, approved ones are
+        // queued behind the running call (one slot), so nothing else has executed yet.
         wait_for_snapshot(&mut events, 5000, |session| {
-            batch.calls.iter().all(|call| {
-                matches!(
-                    session.tool_item_status(call.tool_item_id),
-                    Some(ToolItemStatus::Approved | ToolItemStatus::Denied)
-                )
+            batch.calls.iter().enumerate().all(|(index, call)| {
+                let status = session.tool_item_status(call.tool_item_id);
+                if !deny_all && index != 1 {
+                    status == Some(ToolItemStatus::Approved)
+                } else {
+                    status == Some(ToolItemStatus::Denied)
+                }
             })
         })
         .await;
         assert_eq!(*executions.lock().unwrap(), [3]);
         finish_ready.notify_one();
-        wait_for_snapshot(&mut events, 5000, |session| {
-            provider_tool_items(&session.turns()[1]).iter().any(|tool| {
-                tool.call_id() == "call_3" && tool.status() == ToolItemStatus::Completed
-            })
-        })
-        .await;
-        let early_continuation =
-            tokio::time::timeout(std::time::Duration::from_millis(100), async {
-                while let Some(event) = events.recv().await {
-                    if let AgentEvent::SessionSnapshot(session) = event
-                        && session.turns().get(1).and_then(assistant_turn_status)
-                            == Some(TurnStatus::Finalized)
-                    {
-                        return;
-                    }
-                }
-            })
-            .await;
-        assert!(
-            early_continuation.is_err(),
-            "continuation bypassed explicit batch confirmation"
-        );
-        commands.send(Command::ExecuteApprovedTools).unwrap();
         let finished = wait_for_snapshot(&mut events, 5000, |session| {
             session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
         })
@@ -443,7 +426,6 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
             note: None,
         })
         .unwrap();
-    agent.commands.send(Command::ExecuteApprovedTools).unwrap();
     let first = wait_for_snapshot(&mut agent.events, 5000, |session| {
         session.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
     })

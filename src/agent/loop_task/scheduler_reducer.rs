@@ -108,17 +108,21 @@ pub(super) async fn handle_scheduler_event(
             Ok(true)
         }
         Some(SchedulerEvent::Started { item_id, .. }) => {
-            if matches!(
+            if !matches!(
                 session.tool_item_status(item_id),
                 Some(ToolItemStatus::Pending | ToolItemStatus::Approved)
             ) {
-                session
-                    .start_provider_tool_item(item_id)
-                    .map_err(map_tool_item_update_error)?;
-                persist_required(session_runtime, session, event_tx).await?;
-                if emit_snapshot && !send_snapshot(event_tx, session).await {
-                    return Ok(false);
-                }
+                // The Session no longer wants this call run (it was cancelled or interrupted
+                // while it waited to start): refuse the start instead of running the tool.
+                work.scheduler.reject_started(item_id);
+                return Ok(true);
+            }
+            session
+                .start_provider_tool_item(item_id)
+                .map_err(map_tool_item_update_error)?;
+            persist_required(session_runtime, session, event_tx).await?;
+            if emit_snapshot && !send_snapshot(event_tx, session).await {
+                return Ok(false);
             }
             if !work.scheduler.acknowledge_started(item_id) {
                 return Err(AgentError::Other(
