@@ -36,7 +36,7 @@ Who has the problem: anyone approving tool calls or answering questions in the t
   - Approving a waiting call makes it `Approved(Manual { note })` and starts it. There is no `ExecuteApprovedTools`.
   - Denying a waiting call settles it `Denied`.
 - **US-2 (must)** As a user answering a model's questions, a question waits in the session and my answer settles it.
-  - `Asked(request) -> Answered(answers) | Declined`, or `-> Withdrawn` when the turn is interrupted. A question never runs.
+  - `Asked -> Answered(result)` (a decline is an answered result), or `-> Withdrawn` when the turn is interrupted. A question never runs.
   - The model receives the same result JSON as today.
   - An invalid reply leaves the question `Asked` and sends a one-off `Failed` notification.
 - **US-3 (must)** As a user, prompts reflect the session and nothing else.
@@ -58,7 +58,7 @@ Continuation is not a story of its own: it means every call from a response has 
 
 - No C dependencies; Rust with tuirealm/ratatui, as today.
 - ADR-0003: parse at the boundary, impossible states unrepresentable, tests at component boundaries, soft ~800 production lines per file.
-- Alpha software. The persisted format changes to `miso-session-v3`, v2 sessions are unsupported, the golden fixtures are regenerated, and there is no migration.
+- Alpha software. The persisted format changes to `miso-session-v4` (v3 already carries shell rules on the root), older sessions are unsupported, the golden fixtures are regenerated, and there is no migration.
 - Text from the model (question text, options, commands) is untrusted and sanitized before display, as today.
 - Only the root session can ask questions (`ToolScope::RootOnly`); children can still need approvals.
 
@@ -76,7 +76,7 @@ Continuation is not a story of its own: it means every call from a response has 
 | Question validation | `QuestionRequest::validated`, `normalize`, `normalize_note` (`agent/question.rs:138-267`); the request is already persisted as `ToolItem.input` | reuse | US-2, US-4 |
 | Resume | `recover_open_tool_response_turns` cancels or interrupts open items; nothing is re-prompted (`types/mod.rs:1324`) | reuse | US-7 |
 | UI inputs | `ApprovalQueue`, `question_event`, `QuestionState`; child snapshots in `AgentViews` (`ui/realm/agents.rs:153`) | modify | US-3 |
-| Persistence | `miso-session-v2`, exact-match check, golden fixtures (`session_store.rs:13, 481`) | modify: v3 | US-1, US-2 |
+| Persistence | `miso-session-v3`, exact-match check, golden fixtures (`session_store.rs:13, 481`) | modify: v4 | US-1, US-2 |
 
 **Regression net.** About 21 loop and integration tests, 3 scheduler tests, about 12 domain tests, 3 persistence tests and about 15 UI tests depend on the barrier or on the batch; the question tests assert `QuestionEvent` sequences. They move to commands-in, snapshots-out assertions.
 
@@ -89,20 +89,20 @@ Continuation is not a story of its own: it means every call from a response has 
 
 ### Domain (`src/agent/types`, pure)
 
-`ToolItem.lifecycle` is `Exec(..) | Question(..)`. A question shares the tool item's call header (provider item id, call id, name, input) but has its own states.
+`ToolItem.lifecycle` is `ToolLifecycle::Exec(ToolItemLifecycle) | Question(QuestionLifecycle)`. A question shares the tool item's call header (provider item id, call id, name, input) but has its own states. Every call starts as `Exec(Pending)`; a valid completed `question` call becomes `Question(Asked)`, an invalid one settles `Exec -> Settled(Failed)`.
 
-- Every transition is a method on the lifecycle: `prepared`, `approved(by)`, `denied(note)`, `started`, `settled` for `Exec`; `answered(reply)`, `declined`, `withdrawn` for `Question`.
-- The question's request is parsed once, when the call completes. `answered(reply)` reuses `normalize` against the stored request.
-- Session accessors the UI calls: `awaiting_approvals()` (only when the open turn is `AwaitingToolResponse`) and `asked_question()`. `has_open_tool_item` counts both kinds.
+- Every transition is a method on the lifecycle: `prepared`, `approved(by)`, `started`, `settled(result)` for `Exec`; `asked` moves an unprepared call to `Question`, and `settled(result)` answers (a completed result) or withdraws (cancelled or interrupted) an asked question.
+- The question's request is derived from `ToolItem.input` (`question_request()`), not stored twice; `answer` reuses `normalize` against it.
+- Session accessors the UI calls: `awaiting_approvals()` (only when the open turn is `AwaitingToolResponse` and every call in it is prepared) and `asked_question()` (first asked question, only once no approval is left). `has_open_tool_item` counts both kinds. `withdraw_asked_questions()` ends waiting questions when a response overflows.
 
 ### Agent loop (the IO edge)
 
 - A completed `question` call is validated and recorded as `Asked`. It is never admitted to the scheduler.
-- Scheduler `Prepared`: a call with an approval becomes `AwaitingApproval`; a call without one becomes `Approved(Auto)` and starts.
-- `ToolApproval { approved, note }`: approve gives `Approved(Manual { note })` and `release_approval(id, true)`; deny gives `Denied` with the note and `release_approval(id, false)`.
+- Scheduler `Prepared`: a call with an approval becomes `AwaitingApproval`; a call without one stays `Pending` with its canonical arguments and starts.
+- `ToolApproval { approved, note }`: a decision for a call that is not `AwaitingApproval` is a no-op. Otherwise approve gives `Approved(Manual { note })` and deny gives `Denied` with the note. The order is transition, persist, commit, `release_approval`, snapshot, so a failed save releases nothing. One `after_settle()` then restarts or interrupts the turn from session state.
 - Rule recheck gives `Approved(Auto)` and a release.
 - `QuestionResponse`: a valid reply settles the question, then the loop persists and sends a snapshot. An invalid reply sends `QuestionEvent::Failed` and leaves the question `Asked`.
-- Deleted: `ExecuteApprovedTools`, `executed`, `approval_batch`, `send_approval_batch`, `displayed_batch`, `QuestionService`, `QuestionClient` and `QuestionTool::execute`. The question schema stays registered so the model still sees the tool.
+- Deleted: `ExecuteApprovedTools`, `executed`, `approval_batch`, `send_approval_batch`, `displayed_batch`, `QuestionService`, `QuestionClient` and the question tool's behavior. `QuestionTool` stays registered as a definition only (schema, eligibility, root-only scope); its `execute` refuses. A scheduler `Started` for a call the session no longer wants run is rejected instead of acknowledged.
 
 ### Persistence and projection
 
@@ -111,7 +111,7 @@ The new states are serialised directly. Each call still projects to a call/outpu
 ### UI (a pure derivation plus local state)
 
 - `prompts(root, children) -> Vec<(Owner, Prompt)>` is a pure function over the root snapshot and each child snapshot in `AgentViews`.
-- `ApprovalQueue` becomes `PromptOrder`: the first-seen order of owners, plus an in-flight overlay keyed by `ItemId` that hides a decision already sent until a snapshot reflects it.
+- `PromptOrder` (in `prompts.rs`) holds the first-seen order of owners, plus an in-flight overlay keyed by `ItemId` that hides a decision already sent until a snapshot reflects it (and is cleared when the agent reports an error). `ApprovalQueue` shrinks to the approval prompt being shown and the commands its decisions build. A question's own reply state stays in the question panel's state.
 - The panels are unchanged except that the approval panel drops its confirm step. `SessionCommand` scoping of commands is unchanged.
 
 ### Seams and tests
@@ -150,23 +150,25 @@ Command::QuestionResponse(QuestionResponse)                                     
 ## Data Model
 
 ```rust
-enum ToolLifecycle { Exec(ExecLifecycle), Question(QuestionLifecycle) }
+enum ToolLifecycle { Exec(ToolItemLifecycle), Question(QuestionLifecycle) }
 
-enum ExecLifecycle {
-    Pending,
+enum ToolItemLifecycle {
+    Pending(ToolPreparation),
     AwaitingApproval(ToolGate),   // { arguments, approval }
-    Approved(Approval),           // Approval { arguments, approval: Option<ToolApproval>, by: Approver }
-    Running(Approval),
-    Settled(Settlement),          // Settlement { result, approval: Option<Approval> }
+    Approved(Approval),           // Approval { gate, by: Approver }
+    Running(Admitted),            // Admitted: Ungated(ToolPreparation) | Approved(Approval)
+    Settled(Settlement),          // Settlement { result, clearance }
 }
+enum Clearance { Ungated(ToolPreparation), Approved(Approval), Denied(ToolGate), Unanswered(ToolGate) }
 enum Approver { Auto, Manual { note: Option<ApprovalNote> } }
 
-enum QuestionLifecycle { Asked(QuestionRequest), Answered(QuestionResult), Declined, Withdrawn }
+enum QuestionLifecycle { Asked, Answered(ToolResult), Withdrawn(ToolResult) }
 ```
 
-- The approval facts travel `Approved -> Running -> Settled`, so the note survives until the result is built. A call that was never gated has no `ToolApproval`, which `Option` makes explicit.
-- `Session::validate` enforces what the types cannot: `Denied` needs a gate, a provider call that is `Running` or `Completed` needs canonical arguments, and a `Question` lifecycle is allowed only for the `question` tool.
-- Format `miso-session-v3`. The golden fixtures are regenerated; there is no migration.
+- The approval facts travel `Approved -> Running -> Settled`, so the note survives until the result is built. `Clearance` keeps the gate of a denied call and of a call cancelled while it waited, and makes a `Manual` approval of a never-gated call unconstructable.
+- A decline is an `Answered` result (`QuestionResult` already encodes it); `Withdrawn` holds the interrupted result the model reads.
+- `Session::validate` enforces what the types cannot: a `Denied` result needs a `Denied` clearance, a provider `Exec` call that is `Running` or `Completed` needs canonical arguments, and a `Question` lifecycle is allowed only for the provider's `question` tool.
+- Format `miso-session-v4`. The golden fixtures are regenerated; there is no migration.
 - The UI's order and in-flight overlay are in-memory only.
 
 ## Trade-offs
@@ -184,12 +186,12 @@ enum QuestionLifecycle { Asked(QuestionRequest), Answered(QuestionResult), Decli
 - There is no batch review for approvals: each decision is final and runs or denies that call at once.
 - Approved calls start while the user is still answering their siblings from the same response. Previously nothing in a batch ran until the user confirmed.
 - Calls approved by a rule start at once.
-- v2 sessions are unsupported.
+- Sessions written in earlier formats are unsupported.
 - `question` is a special case in the call assembly.
 - The shared panel (tabs, Review, note editor) is deferred to its own spec.
 
 ## Open Questions
 
 None blocking.
-- Whether the in-flight overlay and first-seen order live in `PromptOrder` or in the model is a planning decision.
+- Resolved in planning: the in-flight overlay and first-seen order live in `PromptOrder`.
 - A "N more commands already allowed" line now costs little, since it is the count of `Approved(Auto)` calls in the same turn. The shared-panel spec can include it if wanted.

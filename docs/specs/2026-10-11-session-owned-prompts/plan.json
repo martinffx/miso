@@ -2,6 +2,7 @@
   "feature": "session-owned-prompts",
   "spec": "docs/specs/2026-10-11-session-owned-prompts/design.md",
   "goal": "The session holds what is waiting on the user: approving a call starts it, a question never runs, and the UI derives its prompts from session snapshots.",
+  "outcome": "Implemented. Deviations are recorded in design.md: the format is miso-session-v4 (v3 already existed), Settlement carries a Clearance enum, QuestionLifecycle is Asked | Answered | Withdrawn, the UI work of T3 and T4 landed together without a transitional confirm step, and ApprovalQueue remains as the shown-prompt holder beside PromptOrder.",
   "preserved_behavior": [
     "The model receives the same QuestionResult JSON as today",
     "Esc on a root prompt cancels the turn",
