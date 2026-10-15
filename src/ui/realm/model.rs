@@ -1756,13 +1756,18 @@ impl<T: MisoTerminal> Model<T> {
             }
             event => {
                 let is_snapshot = matches!(event, AgentEvent::SessionSnapshot(_));
+                let is_error = matches!(event, AgentEvent::Error(_));
                 match self.agents.apply_child(owner, event) {
                     ChildChange::Ignored => {}
                     ChildChange::Updated { .. } => {
                         if is_snapshot {
                             self.refresh_agent_picker();
                         }
-                        if is_snapshot {
+                        if is_error {
+                            // A decision the child rejected leaves its call waiting; offer it again.
+                            self.prompt_order.forget_in_flight();
+                        }
+                        if is_snapshot || is_error {
                             self.refresh_prompts();
                         }
                         self.redraw = true;

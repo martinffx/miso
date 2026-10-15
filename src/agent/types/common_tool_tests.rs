@@ -317,3 +317,41 @@ fn approving_an_already_approved_call_is_a_noop() {
     session.start_provider_tool_item(id).unwrap();
     assert!(session.approve_provider_tool(id, Approver::Auto).is_err());
 }
+
+/// A session with one provider `question` call, as JSON whose `lifecycle` the caller replaces.
+fn question_session_json_with_lifecycle(lifecycle: serde_json::Value) -> serde_json::Value {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    session
+        .append_provider_tool_call("p", "c", "question", "{}")
+        .unwrap();
+    let mut value = serde_json::to_value(&session).unwrap();
+    value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = lifecycle;
+    value
+}
+
+#[test]
+fn a_question_result_that_contradicts_its_lifecycle_is_rejected_at_parse() {
+    let completed = json!({"status": "completed", "output": {"text": "ok"}});
+    let failed = json!({"status": "failed", "code": "x", "message": "y"});
+    let interrupted = json!({"status": "interrupted"});
+    for lifecycle in [
+        json!({"Question": {"Answered": failed}}),
+        json!({"Question": {"Answered": interrupted}}),
+        json!({"Question": {"Withdrawn": completed}}),
+    ] {
+        let value = question_session_json_with_lifecycle(lifecycle.clone());
+        assert!(
+            Session::from_value_for_test(value).is_err(),
+            "{lifecycle} was accepted"
+        );
+    }
+    for lifecycle in [
+        json!({"Question": "Asked"}),
+        json!({"Question": {"Answered": completed}}),
+        json!({"Question": {"Withdrawn": interrupted}}),
+    ] {
+        Session::from_value_for_test(question_session_json_with_lifecycle(lifecycle.clone()))
+            .unwrap_or_else(|error| panic!("{lifecycle} was rejected: {error}"));
+    }
+}

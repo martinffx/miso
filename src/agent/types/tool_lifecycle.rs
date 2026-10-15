@@ -27,6 +27,22 @@ impl QuestionLifecycle {
         }
     }
 
+    /// An answer is a completed result and a withdrawal a cancelled or interrupted one; derived
+    /// deserialization cannot express the pairing, so `Session::validate` checks it.
+    fn result_agrees(&self) -> bool {
+        use crate::tool::ToolStatus;
+        match self {
+            Self::Asked => true,
+            Self::Answered(result) => result.status() == ToolStatus::Completed,
+            Self::Withdrawn(result) => {
+                matches!(
+                    result.status(),
+                    ToolStatus::Cancelled | ToolStatus::Interrupted
+                )
+            }
+        }
+    }
+
     fn result(&self) -> Option<&crate::tool::ToolResult> {
         match self {
             Self::Asked => None,
@@ -118,6 +134,13 @@ impl ToolLifecycle {
 
     pub(super) fn denial_disagrees_with_clearance(&self) -> bool {
         matches!(self, Self::Exec(lifecycle) if lifecycle.denial_disagrees_with_clearance())
+    }
+
+    pub(super) fn question_result_agrees(&self) -> bool {
+        match self {
+            Self::Exec(_) => true,
+            Self::Question(lifecycle) => lifecycle.result_agrees(),
+        }
     }
 
     pub(super) fn is_open(&self) -> bool {

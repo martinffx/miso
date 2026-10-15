@@ -2002,6 +2002,31 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
 }
 
 #[test]
+fn a_child_error_offers_the_rejected_decision_again() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    let child = harness.waiting_child(vec![simple_call(item, "child call")]);
+    let root = harness.root.unwrap();
+
+    // The decision is sent, so the call is hidden until a snapshot reflects it.
+    harness.send(UiMsg::ApprovalDecide(item, true));
+    assert_eq!(harness.commands().len(), 1);
+    assert!(!harness.model.approval_active());
+
+    // The child rejects it (for example it could not save): the call still waits, so it returns.
+    harness.send(scoped(
+        root,
+        child,
+        AgentEvent::Error(crate::agent::protocol::AgentError::Other(
+            "session persistence failed".into(),
+        )),
+    ));
+    assert!(harness.model.approval_active());
+    assert_eq!(harness.model.approval_calls()[0].tool_item_id, item);
+}
+
+#[test]
 fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
     let mut harness = UiHarness::new();
     let root_id = harness.root(Session::default());
