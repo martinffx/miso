@@ -99,11 +99,15 @@ fn init_tracing(config: &miso::config::Config) {
 
     let env_filter = EnvFilter::new(&log_level);
 
+    let log_path = miso::config::log_path();
+    if let Some(dir) = log_path.parent() {
+        std::fs::create_dir_all(dir).expect("Failed to create log directory");
+    }
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open("miso.log")
-        .expect("Failed to open miso.log");
+        .open(&log_path)
+        .unwrap_or_else(|e| panic!("Failed to open {}: {e}", log_path.display()));
     let (non_blocking, guard) = tracing_appender::non_blocking(file);
 
     TRACING_GUARD

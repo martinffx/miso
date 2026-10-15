@@ -298,10 +298,12 @@ impl Config {
         // Checked against the raw TOML table, before the strongly typed
         // `ProviderKind` parse below, since "openai" is no longer one of
         // its valid values and would otherwise fail as an unsupported
-        // provider instead of triggering this migration.
+        // provider without saying what replaced it.
         if is_legacy_openai_provider(&table) {
-            write_default_config(path)?;
-            return Self::load_from(path);
+            return Err(ConfigError::Validation(
+                "provider 'openai' has been renamed; use 'openai_oauth' (subscription login) or 'openai_api_key' (OPENAI_API_KEY) instead"
+                    .to_string(),
+            ));
         }
         let mut config = Self::parse_table(
             path,
@@ -518,7 +520,7 @@ fn reject_removed_keys(table: &toml::Table) -> Result<(), ConfigError> {
 /// Detected against the raw TOML table rather than the typed `Config`,
 /// since `ProviderKind` only accepts today's three supported provider
 /// strings and would otherwise reject "openai" as unsupported instead of
-/// triggering this migration.
+/// explaining the rename.
 fn is_legacy_openai_provider(table: &toml::Table) -> bool {
     matches!(
         table.get("provider"),
@@ -597,6 +599,24 @@ fn config_path_from(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> 
         .unwrap_or_else(|| PathBuf::from(".config"))
         .join("miso")
         .join("miso.toml")
+}
+
+/// Log file location: `$XDG_STATE_HOME/miso/miso.log`, else
+/// `~/.local/state/miso/miso.log`, so launching from a repository never
+/// leaves a log file inside it.
+pub fn log_path() -> PathBuf {
+    log_path_from(
+        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+fn log_path_from(xdg_state_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    xdg_state_home
+        .or_else(|| home.map(|home| home.join(".local").join("state")))
+        .unwrap_or_else(|| PathBuf::from(".local/state"))
+        .join("miso")
+        .join("miso.log")
 }
 
 #[derive(Debug)]
