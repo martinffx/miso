@@ -16,6 +16,10 @@ feature request erodes that.
 - **Terminal only.** Miso is a TUI. There is no GUI, and none is planned.
 - **Keyboard first.** Every feature must be reachable from the keyboard in the
   terminal.
+- **Claude Code's interface is the reference.** The UI follows its inline style: a
+  Composer at the bottom, with everything else in native scrollback.
+- **Borrow selectively.** Good ideas from other harnesses are welcome when they pass
+  the rules in this ADR; they are adapted, not imported wholesale.
 - **Minimal built-in tools.** The set is `read`, `write`, `edit`, `shell`, `skill`,
   `todo`, `question` (plus `spawn_agent` and `stop_agent` for the root). A new tool
   must be essential and impossible to express as a skill or a subagent.
