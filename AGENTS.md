@@ -101,6 +101,7 @@ Miso supports user-configurable color themes via a TOML config file.
 
 - `default` — Cyan accent, clean borders (used when no config exists)
 - `catppuccin` — Catppuccin Mocha palette with lavender accents
+- `dracula`, `gruvbox`, `solarized`
 
 ### Example Config
 

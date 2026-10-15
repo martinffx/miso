@@ -61,8 +61,8 @@ cargo test
 
 Miso supports user-configurable color themes.
 
-- Config file: `~/.config/miso/config.toml`
-- Available themes: `default`, `catppuccin`
+- Config file: `~/.config/miso/miso.toml`
+- Available themes: `default`, `catppuccin`, `dracula`, `gruvbox`, `solarized`
 - Theme system: `src/ui/theme.rs` with global `OnceLock<UiTheme>`
 - Components: `Panel`, `Badge`, `Button`, `Spinner` in `src/ui/components/`
 
