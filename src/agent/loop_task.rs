@@ -4,9 +4,9 @@ use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
-    AcceptedSubmission, AgentError, AgentEvent, Builtin, Command, SubmissionId,
+    AcceptedSubmission, AgentError, AgentEvent, Builtin, Command, QuestionEvent, QuestionResponse,
+    SubmissionId,
 };
-use crate::agent::question::{QuestionClient, QuestionMessage, QuestionService};
 mod root_subagents;
 mod scheduler_reducer;
 use crate::agent::session_runtime::SessionRuntime;
@@ -134,7 +134,7 @@ pub async fn agent_task_with_skills<P: Provider>(
     tool_limits: ToolLimits,
     skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<(), AgentError> {
-    let (registry, question_requests) = runtime_tools(
+    let registry = runtime_tools(
         workspace_root,
         shell,
         &tool_limits,
@@ -157,7 +157,6 @@ pub async fn agent_task_with_skills<P: Provider>(
         None,
         None,
         None,
-        Some(question_requests),
         skills,
         LoopRules::None,
     )
@@ -172,7 +171,7 @@ pub(crate) fn runtime_tools(
     skills: Arc<crate::skills::SkillCatalog>,
     config_read_roots: &[ReadRoot],
     shell_permissions: ShellPermissions,
-) -> Result<(ToolRegistry, mpsc::Receiver<QuestionMessage>), AgentError> {
+) -> Result<ToolRegistry, AgentError> {
     let mut registry = ToolRegistry::default();
     registry
         .register_all(
@@ -208,13 +207,10 @@ pub(crate) fn runtime_tools(
     registry
         .register(Arc::new(crate::agent::tools::todo::TodoTool::default()))
         .map_err(|e| AgentError::Config(e.to_string()))?;
-    let (question_client, question_requests) = QuestionClient::channel();
     registry
-        .register(Arc::new(crate::agent::tools::question::QuestionTool::new(
-            question_client,
-        )))
+        .register(Arc::new(crate::agent::tools::question::QuestionTool::new()))
         .map_err(|error| AgentError::Config(error.to_string()))?;
-    Ok((registry, question_requests))
+    Ok(registry)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -246,45 +242,6 @@ pub async fn agent_task_with_modes_and_tools<P: Provider>(
         None,
         None,
         None,
-        None,
-        Arc::default(),
-        crate::agent::shell_permissions::LoopRules::None,
-    )
-    .await
-    .map(|_| ())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
-    command_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<AgentEvent>,
-    provider: P,
-    initial_settings: CallSettings,
-    initial_session: Session,
-    session_runtime: SessionRuntime,
-    prompt_modes: PromptModeRegistry,
-    initial_mode_id: String,
-    instruction_set: InstructionSet,
-    registry: Arc<ToolRegistry>,
-    tool_limits: ToolLimits,
-    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
-) -> Result<(), AgentError> {
-    run_agent_loop(
-        command_rx,
-        event_tx,
-        provider,
-        initial_settings,
-        initial_session,
-        session_runtime,
-        prompt_modes,
-        initial_mode_id,
-        instruction_set,
-        registry,
-        tool_limits,
-        None,
-        None,
-        None,
-        question_requests,
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
     )
@@ -294,7 +251,7 @@ pub async fn agent_task_with_modes_and_question_tools<P: Provider>(
 
 /// Production root runtime; legacy entry points retain their unscoped event contract.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
+pub(crate) async fn agent_task_with_subagents<P: Provider>(
     command_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<AgentEvent>,
     provider: P,
@@ -312,7 +269,6 @@ pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
     max_children: usize,
     shell_permissions: ShellPermissions,
     rule_writer: SessionRuleWriter,
-    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
     skills: Arc<crate::skills::SkillCatalog>,
 ) -> Result<(), AgentError> {
     let admission = crate::tool::SharedAdmission::new(tool_limits.concurrent_tools);
@@ -360,7 +316,6 @@ pub(crate) async fn agent_task_with_subagents_and_questions<P: Provider>(
         Some(admission),
         Some(catalog),
         Some(subagents),
-        question_requests,
         skills,
         LoopRules::Root {
             reader: shell_permissions,
@@ -439,7 +394,6 @@ pub(crate) async fn child_task<P: Provider>(
         Arc::new(settings.tools),
         limits,
         Some(admission),
-        None,
         None,
         None,
         Arc::default(),
@@ -722,7 +676,6 @@ async fn run_agent_loop<P: Provider>(
     shared_admission: Option<crate::tool::SharedAdmission>,
     agent_catalog: Option<Arc<AgentCatalog>>,
     subagents: Option<RootSubagents>,
-    question_requests: Option<mpsc::Receiver<QuestionMessage>>,
     skills: Arc<crate::skills::SkillCatalog>,
     // Read access for every loop, write access for the root only.
     rules: LoopRules,
@@ -744,8 +697,6 @@ async fn run_agent_loop<P: Provider>(
             provider_failure: None,
         }),
     };
-    let mut owned_questions = QuestionService::new(question_requests);
-    let questions = &mut owned_questions;
     let finished = async {
     if prompt_modes.get(&initial_mode_id).is_none() {
         return Err(AgentError::Config(format!(
@@ -864,13 +815,6 @@ async fn run_agent_loop<P: Provider>(
             && !session.has_active_assistant_turn() && !state.work.allow_startup_call {
             break;
         }
-        questions.reconcile(session);
-        while questions.has_events() {
-            let Ok(permit) = event_tx.try_reserve() else {
-                break;
-            };
-            questions.deliver(permit);
-        }
         let awaiting = !session.awaiting_approvals().is_empty();
         if awaiting && !had_awaiting {
             // Approvals cannot be decided while the response streams, so a rule added meanwhile
@@ -897,8 +841,8 @@ async fn run_agent_loop<P: Provider>(
         }
         had_awaiting = awaiting;
         if state.work.allow_startup_call
-            && !questions.has_events()
             && session.awaiting_approvals().is_empty()
+            && session.asked_question().is_none()
             && !state.call.is_streaming()
             && !session.is_in_flight()
             && can_start_provider_call(session)
@@ -911,7 +855,6 @@ async fn run_agent_loop<P: Provider>(
                 &mut session_runtime,
                 &mut command_rx,
                 &mut state,
-                questions,
             )
             .await?
             {
@@ -969,10 +912,6 @@ async fn run_agent_loop<P: Provider>(
                             ).await?;
                             return Ok(());
                         };
-                        if let Command::QuestionResponse(response) = cmd {
-                            questions.respond(response);
-                            continue;
-                        }
                         match process_idle_command(
                 &mut role,
                 env,
@@ -1022,13 +961,6 @@ async fn run_agent_loop<P: Provider>(
                             ).await?;
                             return Ok(());
                         }
-                    }
-                    message = questions.receive() => {
-                        if let Some(message) = message { questions.register(session, message); }
-                        else { questions.requests = None; }
-                    }
-                    permit = event_tx.reserve(), if questions.has_events() => {
-                        if let Ok(permit) = permit { questions.deliver(permit); }
                     }
                     scheduler_event = state.work.scheduler.next_event() => {
                         if !handle_scheduler_event(
@@ -1082,15 +1014,6 @@ async fn run_agent_loop<P: Provider>(
                 }
                 continue;
             }
-                message = questions.receive() => {
-                    if let Some(message) = message { questions.register(session, message); }
-                    else { questions.requests = None; }
-                    continue;
-                }
-                permit = event_tx.reserve(), if questions.has_events() => {
-                    if let Ok(permit) = permit { questions.deliver(permit); }
-                    continue;
-                }
                 cmd = command_rx.recv() => cmd,
             };
             let cmd = match cmd {
@@ -1106,10 +1029,6 @@ async fn run_agent_loop<P: Provider>(
                     return Ok(());
                 }
             };
-            if let Command::QuestionResponse(response) = cmd {
-                questions.respond(response);
-                continue;
-            }
             match process_idle_command(
                 &mut role,
                 env,
@@ -1150,10 +1069,6 @@ async fn run_agent_loop<P: Provider>(
                 return Ok(());
             }
             cmd = command_rx.recv() => {
-                if let Some(Command::QuestionResponse(response)) = cmd {
-                    questions.respond(response);
-                    continue;
-                }
                 if cmd.as_ref().is_some_and(|command| matches!(command, Command::Cancel)
                     || matches!(command, Command::SessionCommand { session_id, command } if *session_id == session.id() && matches!(**command, Command::Cancel))) {
                     state.call.cancel_stream();
@@ -1224,13 +1139,6 @@ async fn run_agent_loop<P: Provider>(
                 continue;
             }
 
-            message = questions.receive() => {
-                if let Some(message) = message { questions.register(session, message); }
-                else { questions.requests = None; }
-            }
-            permit = event_tx.reserve(), if questions.has_events() => {
-                if let Ok(permit) = permit { questions.deliver(permit); }
-            }
             scheduler_event = state.work.scheduler.next_event(), if !state.work.scheduler.is_idle() => {
                 if !handle_scheduler_event(
                     session,
@@ -1311,7 +1219,6 @@ async fn run_agent_loop<P: Provider>(
     }
     result.and(cleanup)
     }.await;
-    questions.finish(session, &finished, &event_tx).await;
     finished.map(|_| owned_session)
 }
 
@@ -1502,6 +1409,66 @@ async fn decide_tool_calls(
     for &(tool_item_id, approved) in &waiting {
         work.scheduler.release_approval(tool_item_id, approved);
     }
+    if after_settle(session, work, call) {
+        persist_boundary(session_runtime, session, event_tx).await;
+    }
+    send_snapshot(event_tx, session).await
+}
+
+async fn send_question_failed(
+    event_tx: &mpsc::Sender<AgentEvent>,
+    id: crate::agent::protocol::QuestionId,
+    message: impl Into<String>,
+) -> bool {
+    event_tx
+        .send(AgentEvent::Question(QuestionEvent::Failed {
+            id,
+            error: AgentError::Other(message.into()),
+        }))
+        .await
+        .is_ok()
+}
+
+/// Settles the waiting question from the user's reply: validate, persist, commit, continue, then
+/// snapshot. A reply for a question that is not waiting, or one that fails validation or cannot
+/// be saved, reports `QuestionEvent::Failed` and leaves the question waiting. Returns false once
+/// the event channel is closed.
+async fn answer_question(
+    session: &mut Session,
+    session_runtime: &mut SessionRuntime,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    call: &mut CallState,
+    work: &mut WorkState,
+    response: QuestionResponse,
+) -> bool {
+    let QuestionResponse { id, reply } = response;
+    let waiting = (id.session_id == session.id())
+        .then(|| session.asked_question())
+        .flatten()
+        .filter(|(item, _)| *item == id.tool_item_id);
+    let Some((_, request)) = waiting else {
+        return send_question_failed(event_tx, id, "that question is not waiting").await;
+    };
+    let result = match request.normalize(reply) {
+        Ok(result) => result,
+        Err(error) => return send_question_failed(event_tx, id, error.to_string()).await,
+    };
+    let mut prepared_session = session.clone();
+    let mut prepared_runtime = session_runtime.clone();
+    if prepared_session
+        .settle_provider_tool(id.tool_item_id, result.into_tool_result())
+        .is_err()
+    {
+        return send_question_failed(event_tx, id, "that question is not waiting").await;
+    }
+    if persist_required(&mut prepared_runtime, &prepared_session, event_tx)
+        .await
+        .is_err()
+    {
+        return send_question_failed(event_tx, id, "the answer could not be saved").await;
+    }
+    *session = prepared_session;
+    *session_runtime = prepared_runtime;
     if after_settle(session, work, call) {
         persist_boundary(session_runtime, session, event_tx).await;
     }
@@ -2001,7 +1968,6 @@ async fn wait_for_stream_start<P: Provider>(
     session_runtime: &mut SessionRuntime,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
     state: &mut LoopState,
-    questions: &mut QuestionService,
 ) -> Result<StartupAction, AgentError> {
     let LoopEnv {
         event_tx,
@@ -2053,9 +2019,6 @@ async fn wait_for_stream_start<P: Provider>(
         tokio::select! {
             biased;
             _ = event_tx.closed() => return Ok(StartupAction::Shutdown),
-            permit = event_tx.reserve(), if questions.has_events() => {
-                if let Ok(permit) = permit { questions.deliver(permit); }
-            }
             cmd = command_rx.recv() => {
                 let cmd = match cmd {
                     Some(command) => match route_command(role.root_subagents_mut(), session.id(), command, event_tx).await {
@@ -2068,7 +2031,11 @@ async fn wait_for_stream_start<P: Provider>(
                 }
                 match cmd {
                     Some(Command::SessionCommand { .. }) => continue,
-                    Some(Command::QuestionResponse(response)) => { questions.respond(response); }
+                    Some(Command::QuestionResponse(response)) => {
+                        if !send_question_failed(event_tx, response.id, "that question is not waiting").await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                    }
                     Some(Command::SubmitComposer { submission_id, text }) => {
                         match handle_submission(env, session, session_runtime, work, submission_id, &text).await? {
                             SubmissionOutcome::Handled => {}
@@ -2282,8 +2249,11 @@ async fn process_idle_command(
     }
     match cmd {
         Command::SessionCommand { .. } => Ok(IdleAction::Continue),
-        // The main loop routes these to the question service before dispatch.
-        Command::QuestionResponse(_) => Ok(IdleAction::Continue),
+        Command::QuestionResponse(response) => {
+            let kept_open =
+                answer_question(session, session_runtime, event_tx, call, work, response).await;
+            Ok(idle_action(kept_open))
+        }
         Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -2469,8 +2439,6 @@ async fn process_stream_command(
     }
     match cmd {
         Some(Command::SessionCommand { .. }) => Ok(StreamCommandAction::Continue),
-        // The main loop routes these to the question service before dispatch.
-        Some(Command::QuestionResponse(_)) => Ok(StreamCommandAction::Continue),
         Some(Command::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -2515,6 +2483,15 @@ async fn process_stream_command(
                         }
                     });
                 }
+            }
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::QuestionResponse(response)) => {
+            // A question is only offered once the response is complete.
+            if !send_question_failed(event_tx, response.id, "that question is not waiting").await {
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
             }
             Ok(StreamCommandAction::Continue)
         }
@@ -2801,6 +2778,9 @@ async fn handle_stream_event(
             }
             if overflowed {
                 let _ = session.await_tool_response();
+                // The turn ends once its executable calls settle; a question that is still
+                // waiting is withdrawn rather than offered.
+                session.withdraw_asked_questions();
                 if session.has_open_tool_item() {
                     interrupt_after_tools_settle = true;
                     work.allow_startup_call = false;
@@ -3056,6 +3036,26 @@ impl ToolCallAssembly {
         let name = session.provider_tool_item(id).unwrap().name().to_string();
         if !self.allowed_tool_names.contains(&name) {
             self.fail(session, id, "unknown_tool", "tool is unknown or ineligible");
+            return Ok(());
+        }
+        if session
+            .provider_tool_item(id)
+            .is_some_and(|tool| tool.kind() == crate::agent::types::ToolKind::Question)
+        {
+            // A question never runs: a valid request waits in the session for the user's
+            // answer, an invalid one fails the call.
+            match crate::agent::question::parse_request(&arguments) {
+                Ok(_) => {
+                    let _ = session.ask_provider_question(id);
+                }
+                Err(error) => {
+                    let _ = session.settle_provider_tool(
+                        id,
+                        crate::tool::ToolResult::from_execution(Err(error), false),
+                    );
+                }
+            }
+            self.terminal_update = true;
             return Ok(());
         }
         let result = serde_json::from_str(&arguments)

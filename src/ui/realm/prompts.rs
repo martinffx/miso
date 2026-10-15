@@ -32,9 +32,17 @@ pub(crate) struct ApprovalPrompt {
     pub calls: Vec<ApprovalCall>,
 }
 
+/// A question waiting for the user's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QuestionPrompt {
+    pub id: crate::agent::protocol::QuestionId,
+    pub request: crate::agent::question::ValidatedQuestionRequest,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Prompt {
     Approval(ApprovalPrompt),
+    Question(QuestionPrompt),
 }
 
 fn approval_prompt(session: &Session) -> Option<ApprovalPrompt> {
@@ -52,7 +60,19 @@ fn approval_prompt(session: &Session) -> Option<ApprovalPrompt> {
     (!calls.is_empty()).then_some(ApprovalPrompt { calls })
 }
 
-/// The prompts the snapshots hold: the root's first, then each child's in the order given.
+fn question_prompt(session: &Session) -> Option<QuestionPrompt> {
+    let (tool_item_id, request) = session.asked_question()?;
+    Some(QuestionPrompt {
+        id: crate::agent::protocol::QuestionId {
+            session_id: session.id(),
+            tool_item_id,
+        },
+        request,
+    })
+}
+
+/// The prompts the snapshots hold: the root's first, then each child's in the order given. A
+/// session shows its approvals first and its question once none are left.
 pub(crate) fn prompts<'a>(
     root: &Session,
     children: impl IntoIterator<Item = &'a Session>,
@@ -64,7 +84,10 @@ pub(crate) fn prompts<'a>(
                 .map(|child| (Owner::Child(child.id()), child)),
         )
         .filter_map(|(owner, session)| {
-            approval_prompt(session).map(|prompt| (owner, Prompt::Approval(prompt)))
+            approval_prompt(session)
+                .map(Prompt::Approval)
+                .or_else(|| question_prompt(session).map(Prompt::Question))
+                .map(|prompt| (owner, prompt))
         })
         .collect()
 }
@@ -93,22 +116,30 @@ impl PromptOrder {
         self.in_flight.clear();
     }
 
-    /// Orders `prompts` by first appearance and hides calls whose decision is in flight.
+    /// Orders `prompts` by first appearance and hides calls whose decision is in flight. A
+    /// question's own reply state is tracked by the question panel, so it passes through.
     pub(crate) fn arrange(&mut self, prompts: Vec<(Owner, Prompt)>) -> Vec<(Owner, Prompt)> {
         let waiting: HashSet<ItemId> = prompts
             .iter()
-            .flat_map(|(_, Prompt::Approval(prompt))| prompt.calls.iter())
+            .filter_map(|(_, prompt)| match prompt {
+                Prompt::Approval(prompt) => Some(prompt),
+                Prompt::Question(_) => None,
+            })
+            .flat_map(|prompt| prompt.calls.iter())
             .map(|call| call.tool_item_id)
             .collect();
         self.in_flight.retain(|id| waiting.contains(id));
 
         let mut visible: Vec<(Owner, Prompt)> = prompts
             .into_iter()
-            .filter_map(|(owner, Prompt::Approval(mut prompt))| {
-                prompt
-                    .calls
-                    .retain(|call| !self.in_flight.contains(&call.tool_item_id));
-                (!prompt.calls.is_empty()).then_some((owner, Prompt::Approval(prompt)))
+            .filter_map(|(owner, prompt)| match prompt {
+                Prompt::Approval(mut prompt) => {
+                    prompt
+                        .calls
+                        .retain(|call| !self.in_flight.contains(&call.tool_item_id));
+                    (!prompt.calls.is_empty()).then_some((owner, Prompt::Approval(prompt)))
+                }
+                question @ Prompt::Question(_) => Some((owner, question)),
             })
             .collect();
 
@@ -166,11 +197,12 @@ mod tests {
     fn call_ids(prompts: &[(Owner, Prompt)]) -> Vec<(Owner, Vec<ItemId>)> {
         prompts
             .iter()
-            .map(|(owner, Prompt::Approval(prompt))| {
-                (
+            .map(|(owner, prompt)| match prompt {
+                Prompt::Approval(prompt) => (
                     *owner,
                     prompt.calls.iter().map(|call| call.tool_item_id).collect(),
-                )
+                ),
+                Prompt::Question(prompt) => (*owner, vec![prompt.id.tool_item_id]),
             })
             .collect()
     }

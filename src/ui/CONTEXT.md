@@ -54,7 +54,7 @@ Updates are coalesced at the next draw and cleared on settlement or Session chan
 Stored common results render without requiring a registered implementation.
 _Avoid_: Tool result, Session output.
 
-The Approval surface renders the Agent-owned Approval Batch. Literal command tabs display as spaces and the label discloses that transformation; the UI does not alter the canonical command used for execution.
+The Approval surface renders the calls a Session snapshot shows as waiting, one decision at a time; each decision takes effect on its own. Literal command tabs display as spaces and the label discloses that transformation; the UI does not alter the canonical command used for execution.
 
 **AnswerBlock**:
 The rendered assistant conclusion shown as plain prose after any preceding ItemCards.
@@ -171,7 +171,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
 - Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the picker (Ctrl+N never does); Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
-- Approval overlays retain immutable Session ownership and restore the previous view. Queue simultaneous batches; decisions do not bypass explicit execution.
+- Approval overlays retain immutable Session ownership and restore the previous view. Queue simultaneous prompts in the order owners first had something waiting; each decision takes effect on its own.
 
 - Retain submitted Composer text and block edits, paste, picker replacement, and duplicate submission until its matching acceptance. Send failure or correlated submission failure preserves text and unlocks editing.
 - Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.

@@ -1,4 +1,4 @@
-use super::tool_item::ToolPreparation;
+use super::tool_item::{ToolItemLifecycle, ToolPreparation};
 use super::*;
 use chrono::Duration;
 
@@ -151,7 +151,7 @@ fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
             // a user-owned snapshot, for the same reason `output = None`
             // used to be: `is_user_context_result` requires a settled
             // `Completed` result.
-            _ => tool.lifecycle = ToolItemLifecycle::pending(),
+            _ => tool.lifecycle = ToolLifecycle::pending(),
         }
         assert_eq!(
             session.attach_user_turn_snapshots(turn, vec![tool]),
@@ -541,7 +541,7 @@ fn snapshot_attachment_leaves_turn_unchanged_when_any_snapshot_is_invalid() {
     // A still-open lifecycle (no result yet) is invalid for a user-owned
     // snapshot, the same as the pre-lifecycle `output = None` it replaces:
     // `is_user_context_result` requires a settled `Completed` result.
-    invalid.lifecycle = ToolItemLifecycle::pending();
+    invalid.lifecycle = ToolLifecycle::pending();
 
     let result =
         session.attach_user_turn_snapshots(turn_id, vec![user_read_tool_item("read_1"), invalid]);
@@ -857,7 +857,7 @@ fn validate_rejects_invalid_user_owned_tool_items() {
     };
     let still_open = {
         let mut tool = user_read_tool_item("user_read_1");
-        tool.lifecycle = ToolItemLifecycle::pending();
+        tool.lifecycle = ToolLifecycle::pending();
         tool
     };
     let failed = {
@@ -868,7 +868,8 @@ fn validate_rejects_invalid_user_owned_tool_items() {
                 ToolItemStatus::Failed,
                 "boom".into(),
             )),
-        );
+        )
+        .into();
         tool
     };
     // Provider-origin items are legal values, but the placement rule rejects
@@ -1099,7 +1100,7 @@ fn complete_tool_item_updates_matching_output_and_status() {
         unreachable!()
     };
     prepared.lifecycle =
-        ToolItemLifecycle::Pending(ToolPreparation::Prepared(serde_json::json!({})));
+        ToolItemLifecycle::Pending(ToolPreparation::Prepared(serde_json::json!({}))).into();
     let mut session = Session {
         turns: vec![assistant_turn(TurnStatus::AwaitingToolResponse, vec![tool])],
         ..Session::default()
@@ -2058,4 +2059,103 @@ fn awaiting_approvals_waits_for_the_whole_response_to_be_prepared() {
         .map(|t| t.id())
         .collect();
     assert_eq!(ids, vec![second]);
+}
+
+const QUESTION_INPUT: &str =
+    r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Yes"}]}]}"#;
+
+fn session_asking(input: &str) -> (Session, ItemId) {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let id = session
+        .append_provider_tool_call("fc_q", "call_q", "question", input)
+        .unwrap();
+    session.ask_provider_question(id).unwrap();
+    (session, id)
+}
+
+#[test]
+fn an_asked_question_is_offered_once_the_response_is_complete() {
+    let (mut session, id) = session_asking(QUESTION_INPUT);
+
+    // It is open and in progress, but nothing is offered while the response streams.
+    assert_eq!(session.tool_item_status(id), Some(ToolItemStatus::Running));
+    assert!(session.has_open_tool_item());
+    assert!(session.asked_question().is_none());
+
+    assert!(session.await_tool_response());
+    let (asked, request) = session.asked_question().expect("the question is offered");
+    assert_eq!(asked, id);
+    assert_eq!(request.questions[0].id, "q");
+}
+
+#[test]
+fn approvals_are_offered_before_a_question() {
+    let (mut session, question) = session_asking(QUESTION_INPUT);
+    let shell = session
+        .append_provider_tool_call("fc_s", "call_s", "shell", r#"{"command":"pwd"}"#)
+        .unwrap();
+    session
+        .prepare_provider_tool(shell, gate_request())
+        .unwrap();
+    assert!(session.await_tool_response());
+
+    assert!(session.asked_question().is_none());
+    assert_eq!(session.awaiting_approvals().len(), 1);
+
+    session
+        .approve_provider_tool(shell, Approver::Auto)
+        .unwrap();
+    assert_eq!(session.asked_question().map(|(id, _)| id), Some(question));
+}
+
+#[test]
+fn answering_settles_the_question_and_interrupting_withdraws_it() {
+    let (mut answered, id) = session_asking(QUESTION_INPUT);
+    assert!(answered.await_tool_response());
+    answered
+        .settle_provider_tool(
+            id,
+            crate::tool::ToolResult::Completed {
+                output: crate::tool::ToolOutput::from("answer"),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        answered.tool_item_status(id),
+        Some(ToolItemStatus::Completed)
+    );
+    assert!(answered.asked_question().is_none());
+    assert!(!answered.has_open_tool_item());
+
+    let (mut withdrawn, id) = session_asking(QUESTION_INPUT);
+    assert!(withdrawn.await_tool_response());
+    withdrawn.interrupt_assistant_turn();
+    assert_eq!(
+        withdrawn.tool_item_status(id),
+        Some(ToolItemStatus::Interrupted)
+    );
+    assert!(withdrawn.asked_question().is_none());
+}
+
+#[test]
+fn only_a_question_call_can_be_asked_and_a_stored_one_must_be_a_question() {
+    let mut session = Session::default();
+    session.start_assistant_turn().unwrap();
+    let shell = session
+        .append_provider_tool_call("fc_s", "call_s", "shell", "{}")
+        .unwrap();
+    assert!(session.ask_provider_question(shell).is_err());
+
+    // A Question lifecycle on another tool is rejected when a stored session is parsed.
+    let (mut stored, id) = session_asking(QUESTION_INPUT);
+    let Some(Turn::Assistant(turn)) = stored.turns.last_mut() else {
+        unreachable!()
+    };
+    let Item::Tool(tool) = &mut turn.items[0] else {
+        unreachable!()
+    };
+    assert_eq!(tool.id, id);
+    tool.name = "shell".into();
+    assert!(stored.validate().is_err());
 }

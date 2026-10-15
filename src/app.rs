@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::loop_task::agent_task_with_subagents_and_questions;
+use crate::agent::loop_task::agent_task_with_subagents;
 use crate::agent::protocol::{AgentError, AgentEvent, Command};
 use crate::agent::session_runtime::{SessionRuntime, SessionRuntimeError, StartupSessionMode};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
@@ -268,7 +268,7 @@ impl MisoAgent {
         event_tx: tokio::sync::mpsc::Sender<AgentEvent>,
     ) -> JoinHandle<Result<(), AgentError>> {
         tokio::spawn(async move {
-            let (registry, question_requests) = crate::agent::loop_task::runtime_tools(
+            let registry = crate::agent::loop_task::runtime_tools(
                 self.workspace_root,
                 self.shell,
                 &self.tool_limits,
@@ -279,7 +279,7 @@ impl MisoAgent {
             let provider = Arc::new(self.provider);
             let providers =
                 ProviderPool::new(&self.provider_identity, provider.clone(), self.auth_path);
-            agent_task_with_subagents_and_questions(
+            agent_task_with_subagents(
                 command_rx,
                 event_tx,
                 provider,
@@ -297,7 +297,6 @@ impl MisoAgent {
                 self.max_children,
                 self.shell_permissions,
                 self.rule_writer,
-                Some(question_requests),
                 self.skills,
             )
             .await
@@ -460,26 +459,24 @@ mod tests {
             let mut delivered = false;
             let mut question_completed = false;
             while let Some(event) = event_rx.recv().await {
-                if let AgentEvent::SessionEvent { session_id, event, .. } = &event
-                    && let AgentEvent::Question(question) = event.as_ref() {
-                        assert_eq!(*session_id, root_id);
-                        match question {
-                            crate::agent::protocol::QuestionEvent::Presented { id, .. } => {
-                                command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
-                                    id: *id,
-                                    reply: crate::agent::question::QuestionReply::Declined {},
-                                })).unwrap();
-                            }
-                            crate::agent::protocol::QuestionEvent::Completed { .. } => question_completed = true,
-                            other => panic!("unexpected question event: {other:?}"),
-                        }
-                }
                 if let AgentEvent::SessionEvent { session_id, event, .. } = event
                     && let AgentEvent::SessionSnapshot(session) = *event {
                     if session_id != root_id && session.delegation().is_some_and(|d| d.is_settled()) {
                         completed_children.insert(session_id);
                     }
                     if session_id == root_id {
+                        // The root's question waits in its snapshot; decline it once, then see
+                        // it settled.
+                        if let Some((tool_item_id, _)) = session.asked_question() {
+                            command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
+                                id: crate::agent::protocol::QuestionId { session_id: root_id, tool_item_id },
+                                reply: crate::agent::question::QuestionReply::Declined {},
+                            })).unwrap();
+                        }
+                        question_completed |= session.turns().iter().any(|turn| matches!(turn,
+                            Turn::Assistant(turn) if turn.items().iter().any(|item| matches!(item,
+                                crate::agent::types::Item::Tool(tool)
+                                    if tool.name() == "question" && tool.status() == crate::agent::types::ToolItemStatus::Completed))));
                         let results = session.turns().iter().filter(|turn| matches!(turn,
                             Turn::DelegatedResult(turn) if turn.attribution().delivery == ResultDeliveryState::Accepted)).count();
                         let continued = session.turns().iter().any(|turn| matches!(turn,

@@ -40,12 +40,12 @@ fn skill_results_round_trip_without_an_installed_package() {
         "id":Uuid::new_v4(), "name":"skill",
         "origin":{"kind":"user_context", "call_id":"skill_1"},
         "input":"{\"name\":\"review\"}",
-        "lifecycle":{"Settled":{
+        "lifecycle":{"Exec":{"Settled":{
             "result":{"status":"completed", "output":{
                 "text":"Stored instructions", "data":{"name":"review", "base_directory":"/deleted/skills/review", "arguments":"@src"}
             }},
             "clearance":{"Ungated":"Unprepared"}
-        }}
+        }}}
     }]);
     let record: SessionRecord = serde_json::from_value(value).unwrap();
     store.write(&record).unwrap();

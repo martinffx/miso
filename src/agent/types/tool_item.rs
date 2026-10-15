@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::tool_lifecycle::ToolLifecycle;
 use super::{ApprovalNote, ItemId};
 
 /// A tool call's provider-assigned correlation id (`provider_item_id` on
@@ -345,6 +346,11 @@ impl ToolItemLifecycle {
         )))
     }
 
+    /// True for a call that has not been prepared by the scheduler yet.
+    pub(super) fn is_unprepared(&self) -> bool {
+        matches!(self, Self::Pending(ToolPreparation::Unprepared))
+    }
+
     /// A completed call that was never gated, as the user-context snapshots
     /// (`read`/`skill`) attached ahead of a provider round trip are.
     pub(crate) fn completed_snapshot(output: crate::tool::ToolOutput) -> Self {
@@ -366,7 +372,7 @@ impl ToolItemLifecycle {
         }
     }
 
-    fn settled_status(result: &crate::tool::ToolResult) -> ToolItemStatus {
+    pub(super) fn settled_status(result: &crate::tool::ToolResult) -> ToolItemStatus {
         match result.status() {
             crate::tool::ToolStatus::Completed => ToolItemStatus::Completed,
             crate::tool::ToolStatus::Failed => ToolItemStatus::Failed,
@@ -415,7 +421,7 @@ impl ToolItemLifecycle {
     }
 
     /// The note the user attached when approving the call, if any.
-    fn approval_note(&self) -> Option<&ApprovalNote> {
+    pub(super) fn approval_note(&self) -> Option<&ApprovalNote> {
         match self {
             Self::Approved(approval) | Self::Running(Admitted::Approved(approval)) => {
                 approval.note()
@@ -574,7 +580,7 @@ pub struct ToolItem {
     pub(crate) id: ItemId,
     pub(crate) origin: ToolItemOrigin,
     pub(crate) name: String,
-    pub(crate) lifecycle: ToolItemLifecycle,
+    pub(crate) lifecycle: ToolLifecycle,
     pub(crate) input: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_sha256: Option<String>,
@@ -618,13 +624,28 @@ impl ToolItem {
     /// `Running`/`Completed`/`Interrupted` needs canonical arguments, and a
     /// `Denied` result needs a `Denied` clearance.
     pub(super) fn lifecycle_agrees_with_origin(&self) -> bool {
-        let needs_arguments = self.origin.is_provider()
+        // A question lifecycle belongs to the provider's `question` call alone.
+        if self.lifecycle.is_question()
+            && (self.kind() != ToolKind::Question || !self.origin.is_provider())
+        {
+            return false;
+        }
+        let needs_arguments = !self.lifecycle.is_question()
+            && self.origin.is_provider()
             && matches!(
                 self.status(),
                 ToolItemStatus::Running | ToolItemStatus::Completed | ToolItemStatus::Interrupted
             )
             && self.canonical_arguments().is_none();
         !needs_arguments && !self.lifecycle.denial_disagrees_with_clearance()
+    }
+
+    /// The request of a `question` call, parsed from its input and validated against the
+    /// current limits.
+    pub(crate) fn question_request(
+        &self,
+    ) -> Option<crate::agent::question::ValidatedQuestionRequest> {
+        crate::agent::question::parse_request(&self.input).ok()
     }
 
     pub(super) fn cancel(&mut self) {
@@ -759,7 +780,7 @@ impl ToolItem {
                 format!("call_fixture_{id}"),
             ),
             name: name.into(),
-            lifecycle: ToolItemLifecycle::fixture_lifecycle(status, output),
+            lifecycle: ToolItemLifecycle::fixture_lifecycle(status, output).into(),
             input: input.into(),
             source_sha256: None,
         }
@@ -792,7 +813,18 @@ impl ToolItem {
                 ToolItemLifecycle::Approved(Approval::new(gate, Approver::Auto))
             }
             other => panic!("fixture_gated needs a gated status, got {other:?}"),
-        };
+        }
+        .into();
+        item
+    }
+
+    /// A `question` call waiting for the user's answer.
+    pub(crate) fn fixture_asked(input: impl Into<String>) -> Self {
+        let mut item = Self::fixture("question", input, ToolItemStatus::Pending, None);
+        item.lifecycle = item
+            .lifecycle
+            .asked()
+            .expect("an unprepared call can be asked");
         item
     }
 
@@ -805,7 +837,10 @@ impl ToolItem {
     ) -> Self {
         let gate = ToolGate::new(arguments, approval);
         let approved = || Approval::new(gate.clone(), Approver::Auto);
-        self.lifecycle = match self.lifecycle {
+        let ToolLifecycle::Exec(lifecycle) = self.lifecycle else {
+            panic!("with_gate applies to executable calls");
+        };
+        self.lifecycle = match lifecycle {
             ToolItemLifecycle::Pending(_) => {
                 ToolItemLifecycle::Pending(ToolPreparation::Gated(gate.clone()))
             }
@@ -822,7 +857,8 @@ impl ToolItem {
             gated @ (ToolItemLifecycle::AwaitingApproval(_) | ToolItemLifecycle::Approved(_)) => {
                 gated
             }
-        };
+        }
+        .into();
         self
     }
 
@@ -841,11 +877,11 @@ impl ToolItem {
         if self.origin.is_provider()
             && matches!(
                 self.lifecycle,
-                ToolItemLifecycle::Pending(ToolPreparation::Unprepared)
+                ToolLifecycle::Exec(ToolItemLifecycle::Pending(ToolPreparation::Unprepared))
             )
         {
             self.lifecycle =
-                ToolItemLifecycle::Pending(ToolPreparation::Prepared(serde_json::json!({})));
+                ToolItemLifecycle::Pending(ToolPreparation::Prepared(serde_json::json!({}))).into();
         }
         self.lifecycle = self
             .lifecycle
@@ -987,7 +1023,7 @@ mod tests {
             assert_eq!(lifecycle.approval_note(), Some(&note("go ahead")));
         }
         let mut item = ToolItem::fixture("shell", "{}", ToolItemStatus::Pending, None);
-        item.lifecycle = settled;
+        item.lifecycle = settled.into();
         assert_eq!(item.model_output().unwrap(), "done\n\nUser note: go ahead");
     }
 
@@ -1002,7 +1038,7 @@ mod tests {
                 .settled(completed())
                 .unwrap();
             let mut item = ToolItem::fixture("shell", "{}", ToolItemStatus::Pending, None);
-            item.lifecycle = settled;
+            item.lifecycle = settled.into();
             assert_eq!(item.model_output().unwrap(), "done");
         }
     }

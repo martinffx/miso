@@ -231,7 +231,6 @@ impl LoopHarness {
             None,
             Some(catalog),
             Some(children),
-            None,
             skills,
             rules,
         ));

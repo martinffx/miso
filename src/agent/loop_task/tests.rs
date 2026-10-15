@@ -1830,7 +1830,7 @@ async fn configured_shell_rules_reach_runtime_tools() {
         ShellRules::default(),
         crate::agent::workspace_scope::WorkspaceScope::for_tests(),
     );
-    let (registry, _questions) = runtime_tools(
+    let registry = runtime_tools(
         root.path().to_path_buf(),
         "/bin/sh".into(),
         &ToolLimits::default(),
@@ -1896,7 +1896,7 @@ async fn configured_read_roots_reach_the_read_tool() {
     let other = tempfile::tempdir().unwrap();
     std::fs::write(other.path().join("notes.txt"), "from another repo").unwrap();
     let root = ReadRoot::try_from(other.path().display().to_string()).unwrap();
-    let (registry, _questions) = runtime_tools(
+    let registry = runtime_tools(
         workspace.path().to_path_buf(),
         "/bin/sh".into(),
         &ToolLimits::default(),

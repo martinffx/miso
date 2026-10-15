@@ -1,9 +1,12 @@
+//! Questions wait in the session: the agent records a completed `question` call as asked, the
+//! user's reply settles it, and every assertion here reads commands in and snapshots out.
 use crate::common::*;
 use chrono::Utc;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{AgentEvent, Command};
+use miso::agent::protocol::{AgentEvent, Command, QuestionEvent, QuestionId, QuestionResponse};
+use miso::agent::question::QuestionReply;
 use miso::agent::session_runtime::StartupSessionMode;
-use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus};
+use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus};
 use miso::config::ToolLimits;
 use miso::instructions::InstructionSet;
 use miso::prompt::{PromptMode, PromptModeRegistry};
@@ -13,6 +16,8 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::Notify;
 use uuid::Uuid;
+
+type Events = tokio::sync::mpsc::Receiver<AgentEvent>;
 
 fn question_calls(count: usize, hanging: bool) -> StreamScript {
     let mut events = Vec::new();
@@ -35,27 +40,84 @@ fn question_calls(count: usize, hanging: bool) -> StreamScript {
     }
 }
 
-async fn next_question_event(
-    events: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
-) -> miso::agent::protocol::QuestionEvent {
+fn done() -> StreamScript {
+    StreamScript::Finite(vec![ProviderEvent::Done {
+        stop_reason: StopReason::EndTurn,
+    }])
+}
+
+fn submit(agent: &ShellTestAgent, text: &str) {
+    agent
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: text.into(),
+        })
+        .unwrap();
+}
+
+fn decline(id: QuestionId) -> Command {
+    Command::QuestionResponse(QuestionResponse {
+        id,
+        reply: QuestionReply::Declined {},
+    })
+}
+
+/// Waits for a snapshot whose completed response holds a question waiting for the user.
+async fn wait_for_question(events: &mut Events) -> (QuestionId, Session) {
+    let session = wait_for_snapshot(events, 5000, |s| s.asked_question().is_some()).await;
+    let (tool_item_id, _) = session.asked_question().unwrap();
+    (
+        QuestionId {
+            session_id: session.id(),
+            tool_item_id,
+        },
+        session,
+    )
+}
+
+/// Waits for the notification that a reply could not be applied.
+async fn next_question_failure(events: &mut Events) -> QuestionId {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             match events.recv().await {
-                Some(AgentEvent::Question(event)) => return event,
+                Some(AgentEvent::Question(QuestionEvent::Failed { id, .. })) => return id,
                 Some(AgentEvent::Error(error)) => panic!("unexpected agent error: {error}"),
                 Some(_) => {}
-                None => panic!("agent disconnected before question event"),
+                None => panic!("agent disconnected before the question failure"),
             }
         }
     })
     .await
-    .expect("question event timed out")
+    .expect("question failure timed out")
+}
+
+fn saved_status(store: &miso::session_store::SessionStore, id: QuestionId) -> ToolItemStatus {
+    store
+        .read(id.session_id)
+        .unwrap()
+        .session
+        .tool_item_status(id.tool_item_id)
+        .unwrap()
+}
+
+fn question_output(prompt: &[PromptTurn], call_id: &str) -> serde_json::Value {
+    let outputs: Vec<_> = prompt
+        .iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::ToolOutput {
+                call_id: actual,
+                output,
+            } if actual == call_id => Some(output),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs.len(), 1, "{call_id}");
+    serde_json::from_str(outputs[0]).unwrap()
 }
 
 #[tokio::test]
-async fn question_queues_correlates_and_continues_after_durable_answers() {
-    use miso::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
-    use miso::agent::question::QuestionReply;
+async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let mut agent = ShellTestAgent::start(
@@ -72,22 +134,32 @@ async fn question_queues_correlates_and_continues_after_durable_answers() {
             ]),
         ],
     );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask".into(),
-        })
-        .unwrap();
-    let QuestionEvent::Presented { id: first, .. } = next_question_event(&mut agent.events).await
-    else {
-        panic!("expected question")
-    };
-    // Neither a mismatched Session nor malformed coverage can consume the waiter.
+    submit(&agent, "ask");
+    let (first, waiting) = wait_for_question(&mut agent.events).await;
+    // Both calls wait in the session; the user is offered them one at a time, in call order.
+    let tools = provider_tool_items(&waiting.turns()[1]);
+    assert_eq!(tools[0].id(), first.tool_item_id);
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool.status() == ToolItemStatus::Running)
+    );
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+
+    // Neither a mismatched Session, a call that is not the offered question, nor malformed
+    // coverage can settle it.
+    let second_item = tools[1].id();
     for response in [
         QuestionResponse {
             id: QuestionId {
                 session_id: Uuid::new_v4(),
+                ..first
+            },
+            reply: QuestionReply::Declined {},
+        },
+        QuestionResponse {
+            id: QuestionId {
+                tool_item_id: second_item,
                 ..first
             },
             reply: QuestionReply::Declined {},
@@ -104,21 +176,18 @@ async fn question_queues_correlates_and_continues_after_durable_answers() {
             .commands
             .send(Command::QuestionResponse(response))
             .unwrap();
-        assert!(
-            matches!(next_question_event(&mut agent.events).await, QuestionEvent::Failed { id: actual, .. } if actual == id)
-        );
+        assert_eq!(next_question_failure(&mut agent.events).await, id);
     }
-    agent
-        .commands
-        .send(Command::QuestionResponse(QuestionResponse {
-            id: first,
-            reply: QuestionReply::Declined {},
-        }))
-        .unwrap();
+
+    // Declining the first settles only it; the second is offered next.
+    agent.commands.send(decline(first)).unwrap();
+    let (second, after_first) = wait_for_question(&mut agent.events).await;
+    assert_ne!(second, first);
     assert_eq!(
-        next_question_event(&mut agent.events).await,
-        QuestionEvent::Completed { id: first }
+        after_first.tool_item_status(first.tool_item_id),
+        Some(ToolItemStatus::Completed)
     );
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     let saved = store.read(first.session_id).unwrap().session;
     assert_eq!(
         saved
@@ -133,39 +202,39 @@ async fn question_queues_correlates_and_continues_after_durable_answers() {
             .unwrap(),
         &serde_json::json!({"outcome":"declined"})
     );
-    let QuestionEvent::Presented { id: second, .. } = next_question_event(&mut agent.events).await
-    else {
-        panic!("expected next question")
-    };
-    assert_ne!(first, second);
+
+    // Answering the last open question continues the response exactly once.
     agent
         .commands
         .send(Command::QuestionResponse(QuestionResponse {
-            id: first,
-            reply: QuestionReply::Declined {},
+            id: second,
+            reply: serde_json::from_value(serde_json::json!({"outcome":"answered", "answers": {
+                "q":{"kind":"option", "option_index":0, "note":" keep café "}
+            }}))
+            .unwrap(),
         }))
         .unwrap();
-    assert!(
-        matches!(next_question_event(&mut agent.events).await, QuestionEvent::Failed { id, .. } if id == first)
-    );
-    agent.commands.send(Command::QuestionResponse(QuestionResponse { id: second, reply: serde_json::from_value(serde_json::json!({"outcome":"answered", "answers":{"q":{"kind":"option", "option_index":0, "note":" keep "}}})).unwrap() })).unwrap();
-    assert_eq!(
-        next_question_event(&mut agent.events).await,
-        QuestionEvent::Completed { id: second }
-    );
-    let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
-        !s.is_in_flight() && s.turns().len() == 2 && !s.has_open_tool_item()
+    wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
     })
     .await;
-    assert_eq!(finished.turns().len(), 2);
-    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
+    let prompts = agent.observations.prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(
+        question_output(&prompts[1], "call_question_0"),
+        serde_json::json!({"outcome":"declined"})
+    );
+    assert_eq!(
+        question_output(&prompts[1], "call_question_1"),
+        serde_json::json!({"outcome":"answered", "answers": {
+            "q":{"kind":"option", "option_index":0, "label":"Rust", "note":"keep café"}
+        }})
+    );
     agent.shutdown().await;
 }
 
 #[tokio::test]
-async fn question_reply_is_processed_while_provider_stream_remains_open() {
-    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
-    use miso::agent::question::QuestionReply;
+async fn a_reply_while_the_response_is_still_streaming_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let mut agent = ShellTestAgent::start(
@@ -174,93 +243,69 @@ async fn question_reply_is_processed_while_provider_stream_remains_open() {
         StartupSessionMode::New,
         vec![question_calls(1, true)],
     );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask".into(),
-        })
-        .unwrap();
-    let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
-        panic!("expected question")
+    submit(&agent, "ask");
+    // The call is recorded as waiting, but nothing is offered until the response is complete.
+    let session = wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.turns()
+            .iter()
+            .flat_map(provider_tool_items)
+            .any(|tool| tool.name() == "question" && tool.status() == ToolItemStatus::Running)
+    })
+    .await;
+    assert!(session.asked_question().is_none());
+    let id = QuestionId {
+        session_id: session.id(),
+        tool_item_id: provider_tool_items(&session.turns()[1])[0].id(),
     };
-    agent
-        .commands
-        .send(Command::QuestionResponse(QuestionResponse {
-            id,
-            reply: QuestionReply::Declined {},
-        }))
-        .unwrap();
-    assert_eq!(
-        next_question_event(&mut agent.events).await,
-        QuestionEvent::Completed { id }
-    );
+    agent.commands.send(decline(id)).unwrap();
+    assert_eq!(next_question_failure(&mut agent.events).await, id);
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     agent.shutdown().await;
 }
 
 #[tokio::test]
-async fn question_runtime_cancellation_withdraws_without_declining() {
-    use miso::agent::protocol::QuestionEvent;
+async fn interrupting_withdraws_a_waiting_question_without_declining_it() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let mut agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
-        vec![question_calls(2, true)],
+        vec![question_calls(2, false)],
     );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask".into(),
-        })
-        .unwrap();
-    let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
-        panic!("expected question")
-    };
+    submit(&agent, "ask");
+    let (id, _) = wait_for_question(&mut agent.events).await;
     agent.commands.send(Command::Cancel).unwrap();
+    let stopped = wait_for_snapshot(&mut agent.events, 5000, |s| {
+        !s.has_open_tool_item() && s.asked_question().is_none()
+    })
+    .await;
     assert_eq!(
-        next_question_event(&mut agent.events).await,
-        QuestionEvent::Withdrawn { id }
-    );
-    let saved = store.read(id.session_id).unwrap().session;
-    assert_eq!(
-        saved.tool_item_status(id.tool_item_id),
+        stopped.tool_item_status(id.tool_item_id),
         Some(ToolItemStatus::Interrupted)
     );
+    assert_eq!(saved_status(&store, id), ToolItemStatus::Interrupted);
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+
+    // A late reply cannot revive it.
+    agent.commands.send(decline(id)).unwrap();
+    assert_eq!(next_question_failure(&mut agent.events).await, id);
     agent.shutdown().await;
 }
 
 #[tokio::test]
-async fn question_persistence_retries_before_acknowledging_and_continuing_once() {
-    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
+async fn a_failed_save_leaves_the_question_waiting_and_a_retry_settles_it() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let mut agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
-        vec![
-            question_calls(1, false),
-            StreamScript::Finite(vec![ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            }]),
-        ],
+        vec![question_calls(1, false), done()],
     );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask".into(),
-        })
-        .unwrap();
-    let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
-        panic!("expected question")
-    };
-    // Block only the session store so the completed answer must remain in memory.
+    submit(&agent, "ask");
+    let (id, _) = wait_for_question(&mut agent.events).await;
+    // Block only the session store so the answer cannot be saved.
     let directory = store
         .session_path(id.session_id)
         .parent()
@@ -269,114 +314,49 @@ async fn question_persistence_retries_before_acknowledging_and_continuing_once()
     let backup = directory.with_extension("backup");
     fs::rename(&directory, &backup).unwrap();
     fs::write(&directory, "unavailable").unwrap();
-    let expected = serde_json::json!({"outcome":"answered", "answers": {
-        "q":{"kind":"option", "option_index":0, "label":"Rust", "note":"keep café"}
-    }});
-    agent
-        .commands
-        .send(Command::QuestionResponse(QuestionResponse {
-            id,
-            reply: serde_json::from_value(serde_json::json!({"outcome":"answered", "answers": {
-                "q":{"kind":"option", "option_index":0, "note":" keep café "}
-            }}))
-            .unwrap(),
-        }))
-        .unwrap();
+    agent.commands.send(decline(id)).unwrap();
+    let mut saw_error = false;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             match agent.events.recv().await.expect("agent disconnected") {
                 AgentEvent::Error(error) => {
                     assert!(error.to_string().contains("session persistence failed"));
+                    saw_error = true;
+                }
+                AgentEvent::Question(QuestionEvent::Failed { id: failed, .. }) => {
+                    assert_eq!(failed, id);
                     break;
                 }
-                AgentEvent::Question(event) => panic!("question settled before saving: {event:?}"),
                 _ => {}
             }
         }
     })
     .await
     .unwrap();
-    // Wait through a retry and check that no success or repeated error is published.
-    let while_blocked =
-        tokio::time::timeout(std::time::Duration::from_millis(1100), agent.events.recv()).await;
-    let retained = !agent.task.is_finished();
-    let calls_before_recovery = agent.observations.prompts.lock().unwrap().len();
+    assert!(saw_error);
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+
+    // With the store back, the same question is still waiting and the retry settles it.
     fs::remove_file(&directory).unwrap();
     fs::rename(&backup, &directory).unwrap();
-    assert!(
-        while_blocked.is_err(),
-        "unexpected event while save was blocked: {while_blocked:?}"
-    );
-    assert!(retained, "agent discarded the completed answer");
-    assert_eq!(calls_before_recovery, 1);
-    assert_eq!(
-        next_question_event(&mut agent.events).await,
-        QuestionEvent::Completed { id }
-    );
-    let saved = store.read(id.session_id).unwrap().session;
-    assert_eq!(
-        saved
-            .provider_tool_item(id.tool_item_id)
-            .unwrap()
-            .result()
-            .unwrap()
-            .output()
-            .unwrap()
-            .data
-            .as_deref(),
-        Some(&expected)
-    );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match agent.events.recv().await.expect("agent disconnected") {
-                AgentEvent::SessionSnapshot(session)
-                    if session.turns().get(1).and_then(assistant_turn_status)
-                        == Some(TurnStatus::Finalized) =>
-                {
-                    break;
-                }
-                AgentEvent::Question(event) => panic!("duplicate question event: {event:?}"),
-                AgentEvent::Error(error) => panic!("unexpected error: {error}"),
-                _ => {}
-            }
-        }
+    assert_eq!(saved_status(&store, id), ToolItemStatus::Running);
+    agent.commands.send(decline(id)).unwrap();
+    wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
     })
-    .await
-    .unwrap();
+    .await;
+    assert_eq!(saved_status(&store, id), ToolItemStatus::Completed);
     let prompts = agent.observations.prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 2);
-    let outputs: Vec<_> = prompts[1]
-        .iter()
-        .filter_map(|turn| match turn {
-            PromptTurn::ToolOutput { call_id, output } if call_id == "call_question_0" => {
-                Some(output)
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(outputs.len(), 1);
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(outputs[0]).unwrap(),
-        expected
+        question_output(&prompts[1], "call_question_0"),
+        serde_json::json!({"outcome":"declined"})
     );
-    agent.commands.send(Command::Shutdown).unwrap();
-    while let Some(event) =
-        tokio::time::timeout(std::time::Duration::from_secs(5), agent.events.recv())
-            .await
-            .unwrap()
-    {
-        assert!(
-            !matches!(event, AgentEvent::Question(_)),
-            "question reopened or completed twice"
-        );
-    }
-    agent.task.await.unwrap().unwrap();
+    agent.shutdown().await;
 }
 
 #[tokio::test]
-async fn question_progresses_with_one_slot_and_exhausted_capacity() {
-    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
-    use miso::agent::question::QuestionReply;
+async fn questions_progress_with_one_slot_and_exhausted_capacity() {
     for concurrent_tools in [1, 2] {
         let root = tempfile::tempdir().unwrap();
         let store = session_store(root.path());
@@ -384,41 +364,18 @@ async fn question_progresses_with_one_slot_and_exhausted_capacity() {
             &store,
             root.path(),
             StartupSessionMode::New,
-            vec![
-                question_calls(3, false),
-                StreamScript::Finite(vec![ProviderEvent::Done {
-                    stop_reason: StopReason::EndTurn,
-                }]),
-            ],
+            vec![question_calls(3, false), done()],
             ToolLimits {
                 concurrent_tools: NonZeroUsize::new(concurrent_tools).unwrap(),
                 ..ToolLimits::default()
             },
         );
-        agent
-            .commands
-            .send(Command::SubmitComposer {
-                submission_id: Uuid::new_v4(),
-                text: "ask".into(),
-            })
-            .unwrap();
+        submit(&agent, "ask");
+        // A waiting question never holds a tool slot, so all three are answerable in turn.
         for _ in 0..3 {
-            let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
-            else {
-                panic!("expected question")
-            };
+            let (id, _) = wait_for_question(&mut agent.events).await;
             assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
-            agent
-                .commands
-                .send(Command::QuestionResponse(QuestionResponse {
-                    id,
-                    reply: QuestionReply::Declined {},
-                }))
-                .unwrap();
-            assert_eq!(
-                next_question_event(&mut agent.events).await,
-                QuestionEvent::Completed { id }
-            );
+            agent.commands.send(decline(id)).unwrap();
         }
         wait_for_snapshot(&mut agent.events, 5000, |s| {
             !s.is_in_flight() && s.turns().len() == 2
@@ -430,77 +387,7 @@ async fn question_progresses_with_one_slot_and_exhausted_capacity() {
 }
 
 #[tokio::test]
-async fn question_does_not_block_independent_tools_or_provider_events() {
-    use miso::agent::protocol::QuestionEvent;
-    let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("context.txt"), "context").unwrap();
-    let store = session_store(root.path());
-    let StreamScript::Hanging(mut events) = question_calls(1, true) else {
-        unreachable!()
-    };
-    events.extend([
-        ProviderEvent::ToolCallStarted {
-            item_id: "read_1".into(),
-            call_id: "call_read_1".into(),
-            name: "read".into(),
-        },
-        ProviderEvent::ToolCallArgumentsDone {
-            item_id: "read_1".into(),
-            arguments: serde_json::json!({"path":"context.txt"}).to_string(),
-        },
-        ProviderEvent::TextDelta("still streaming".into()),
-    ]);
-    let mut agent = ShellTestAgent::start_with_limits(
-        &store,
-        root.path(),
-        StartupSessionMode::New,
-        vec![StreamScript::Hanging(events)],
-        ToolLimits {
-            concurrent_tools: NonZeroUsize::new(2).unwrap(),
-            ..ToolLimits::default()
-        },
-    );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask".into(),
-        })
-        .unwrap();
-    let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
-        panic!("expected question")
-    };
-    let mut saved = store.read(id.session_id).unwrap().session;
-    if !saved
-        .turns()
-        .iter()
-        .flat_map(provider_tool_items)
-        .any(|tool| tool.name() == "read" && tool.status() == ToolItemStatus::Completed)
-    {
-        saved = wait_for_snapshot(&mut agent.events, 5000, |s| {
-            s.turns()
-                .iter()
-                .flat_map(provider_tool_items)
-                .any(|tool| tool.name() == "read" && tool.status() == ToolItemStatus::Completed)
-        })
-        .await;
-    }
-    assert_eq!(
-        saved.tool_item_status(id.tool_item_id),
-        Some(ToolItemStatus::Running)
-    );
-    assert!(
-        serde_json::to_string(&saved)
-            .unwrap()
-            .contains("still streaming")
-    );
-    agent.shutdown().await;
-}
-
-#[tokio::test]
-async fn question_new_session_withdraws_and_rejects_late_replies() {
-    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
-    use miso::agent::question::QuestionReply;
+async fn a_new_session_withdraws_the_question_and_rejects_late_replies() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let replacement = finalized_session("other", "done");
@@ -511,54 +398,21 @@ async fn question_new_session_withdraws_and_rejects_late_replies() {
         &store,
         root.path(),
         StartupSessionMode::New,
-        vec![question_calls(2, true)],
+        vec![question_calls(2, false)],
     );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask".into(),
-        })
-        .unwrap();
-    let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
-        panic!("expected question")
-    };
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "/clear".into(),
-        })
-        .unwrap();
-    assert_eq!(
-        next_question_event(&mut agent.events).await,
-        QuestionEvent::Withdrawn { id }
-    );
-    agent
-        .commands
-        .send(Command::QuestionResponse(QuestionResponse {
-            id,
-            reply: QuestionReply::Declined {},
-        }))
-        .unwrap();
-    assert!(
-        matches!(next_question_event(&mut agent.events).await, QuestionEvent::Failed { id: actual, .. } if actual == id)
-    );
-    assert_eq!(
-        store
-            .read(id.session_id)
-            .unwrap()
-            .session
-            .tool_item_status(id.tool_item_id),
-        Some(ToolItemStatus::Interrupted)
-    );
+    submit(&agent, "ask");
+    let (id, _) = wait_for_question(&mut agent.events).await;
+    submit(&agent, "/clear");
+    wait_for_snapshot(&mut agent.events, 5000, |s| s.id() != id.session_id).await;
+    agent.commands.send(decline(id)).unwrap();
+    assert_eq!(next_question_failure(&mut agent.events).await, id);
+    assert_eq!(saved_status(&store, id), ToolItemStatus::Interrupted);
     assert_eq!(store.read(replacement.id()).unwrap().session, replacement);
     agent.shutdown().await;
 }
 
 #[tokio::test]
-async fn question_shutdown_and_channel_closure_release_all_calls() {
-    use miso::agent::protocol::QuestionEvent;
+async fn shutdown_and_channel_closure_release_waiting_questions() {
     for closure in ["shutdown", "commands", "events"] {
         let root = tempfile::tempdir().unwrap();
         let store = session_store(root.path());
@@ -566,29 +420,14 @@ async fn question_shutdown_and_channel_closure_release_all_calls() {
             &store,
             root.path(),
             StartupSessionMode::New,
-            vec![question_calls(2, true)],
+            vec![question_calls(2, false)],
         );
-        agent
-            .commands
-            .send(Command::SubmitComposer {
-                submission_id: Uuid::new_v4(),
-                text: "ask".into(),
-            })
-            .unwrap();
-        let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
-        else {
-            panic!("expected question")
-        };
+        submit(&agent, "ask");
+        let (id, _) = wait_for_question(&mut agent.events).await;
         match closure {
             "shutdown" => agent.commands.send(Command::Shutdown).unwrap(),
             "commands" => drop(agent.commands),
             _ => agent.events.close(),
-        }
-        if closure != "events" {
-            assert_eq!(
-                next_question_event(&mut agent.events).await,
-                QuestionEvent::Withdrawn { id }
-            );
         }
         tokio::time::timeout(std::time::Duration::from_secs(5), agent.task)
             .await
@@ -598,15 +437,15 @@ async fn question_shutdown_and_channel_closure_release_all_calls() {
         let saved = store.read(id.session_id).unwrap().session;
         assert_eq!(
             saved.tool_item_status(id.tool_item_id),
-            Some(ToolItemStatus::Interrupted)
+            Some(ToolItemStatus::Interrupted),
+            "{closure}"
         );
-        assert!(!saved.has_open_tool_item());
+        assert!(!saved.has_open_tool_item(), "{closure}");
     }
 }
 
 #[tokio::test]
-async fn question_provider_failure_withdraws_the_live_questionnaire() {
-    use miso::agent::protocol::QuestionEvent;
+async fn a_provider_failure_withdraws_the_waiting_questions() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let release = Arc::new(Notify::new());
@@ -623,41 +462,41 @@ async fn question_provider_failure_withdraws_the_live_questionnaire() {
             ProviderEvent::Error(ProviderError::Internal("provider failed".into())),
         )],
     );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask".into(),
-        })
-        .unwrap();
-    let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
-        panic!("expected question")
-    };
+    submit(&agent, "ask");
+    let waiting = wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.turns()
+            .iter()
+            .flat_map(provider_tool_items)
+            .filter(|tool| tool.name() == "question" && tool.status() == ToolItemStatus::Running)
+            .count()
+            == 2
+    })
+    .await;
+    let ids: Vec<_> = provider_tool_items(&waiting.turns()[1])
+        .iter()
+        .map(|tool| tool.id())
+        .collect();
     release.notify_one();
     let mut failed = false;
-    loop {
-        match tokio::time::timeout(std::time::Duration::from_secs(5), agent.events.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
-            AgentEvent::Error(_) => failed = true,
-            AgentEvent::Question(event) => {
-                assert_eq!(event, QuestionEvent::Withdrawn { id });
-                break;
+    let mut withdrawn = false;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !(failed && withdrawn) {
+            match agent.events.recv().await.unwrap() {
+                AgentEvent::Error(_) => failed = true,
+                AgentEvent::SessionSnapshot(session) => {
+                    withdrawn |= ids.iter().all(|id| {
+                        session.tool_item_status(*id) == Some(ToolItemStatus::Interrupted)
+                    });
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
+    })
+    .await
+    .unwrap();
     assert!(failed);
-    assert_eq!(
-        store
-            .read(id.session_id)
-            .unwrap()
-            .session
-            .tool_item_status(id.tool_item_id),
-        Some(ToolItemStatus::Interrupted)
-    );
+    let saved = store.read(waiting.id()).unwrap().session;
+    assert!(!saved.has_open_tool_item());
     agent.shutdown().await;
 }
 
@@ -675,13 +514,7 @@ async fn question_respects_common_argument_limits() {
             ..ToolLimits::default()
         },
     );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask".into(),
-        })
-        .unwrap();
+    submit(&agent, "ask");
     let snapshot = wait_for_snapshot(&mut agent.events, 5000, |session| {
         session
             .turns()
@@ -701,62 +534,92 @@ async fn question_respects_common_argument_limits() {
 }
 
 #[tokio::test]
+async fn a_malformed_question_call_fails_and_is_never_asked() {
+    let root = tempfile::tempdir().unwrap();
+    let store = session_store(root.path());
+    let call = |arguments: &str| {
+        vec![
+            ProviderEvent::ToolCallStarted {
+                item_id: "bad".into(),
+                call_id: "call_bad".into(),
+                name: "question".into(),
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "bad".into(),
+                arguments: arguments.into(),
+            },
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]
+    };
+    for arguments in [
+        r#"{"questions":[]}"#,
+        r#"{"questions":[{"id":"q","question":" ","options":[{"label":"Yes"}]}]}"#,
+        r#"{"questions":42}"#,
+        "not json",
+    ] {
+        let mut agent = ShellTestAgent::start(
+            &store,
+            root.path(),
+            StartupSessionMode::New,
+            vec![StreamScript::Finite(call(arguments)), done()],
+        );
+        submit(&agent, "ask");
+        let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
+            s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
+        })
+        .await;
+        let tool = &provider_tool_items(&finished.turns()[1])[0];
+        assert_eq!(tool.status(), ToolItemStatus::Failed, "{arguments}");
+        assert_eq!(tool.result().unwrap().code(), Some("invalid_arguments"));
+        assert!(finished.asked_question().is_none());
+        agent.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn question_supports_injected_custom_registry_in_custom_mode() {
-    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
-    use miso::agent::question::{QuestionClient, QuestionReply};
     use miso::agent::tools::question::QuestionTool;
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let (runtime, session) = start_runtime(store, StartupSessionMode::New);
-    let (client, requests) = QuestionClient::channel();
     let mut registry = miso::tool::ToolRegistry::default();
-    registry
-        .register(Arc::new(QuestionTool::new(client)))
-        .unwrap();
+    registry.register(Arc::new(QuestionTool::new())).unwrap();
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut events) = tokio::sync::mpsc::channel(64);
     let observations = ProviderObservations::default();
-    let task = tokio::spawn(
-        miso::agent::loop_task::agent_task_with_modes_and_question_tools(
-            command_rx,
-            event_tx,
-            ScriptedProvider::new(vec![question_calls(1, true)], observations.clone()),
-            CallSettings::default(),
-            session,
-            runtime,
-            PromptModeRegistry::with_configured(vec![
-                PromptMode::new("custom", "Custom", "custom instructions").unwrap(),
-            ]),
-            "custom".into(),
-            InstructionSet::default(),
-            Arc::new(registry),
-            ToolLimits::default(),
-            Some(requests),
-        ),
-    );
+    let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
+        command_rx,
+        event_tx,
+        ScriptedProvider::new(vec![question_calls(1, false), done()], observations.clone()),
+        CallSettings::default(),
+        session,
+        runtime,
+        PromptModeRegistry::with_configured(vec![
+            PromptMode::new("custom", "Custom", "custom instructions").unwrap(),
+        ]),
+        "custom".into(),
+        InstructionSet::default(),
+        Arc::new(registry),
+        ToolLimits::default(),
+    ));
     commands
         .send(Command::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "ask".into(),
         })
         .unwrap();
-    let QuestionEvent::Presented { id, .. } = next_question_event(&mut events).await else {
-        panic!("expected question")
-    };
+    let (id, _) = wait_for_question(&mut events).await;
     assert_eq!(
         observations.tool_names.lock().unwrap().as_slice(),
         &[vec!["question"]]
     );
-    commands
-        .send(Command::QuestionResponse(QuestionResponse {
-            id,
-            reply: QuestionReply::Declined {},
-        }))
-        .unwrap();
-    assert_eq!(
-        next_question_event(&mut events).await,
-        QuestionEvent::Completed { id }
-    );
+    commands.send(decline(id)).unwrap();
+    wait_for_snapshot(&mut events, 5000, |s| {
+        s.tool_item_status(id.tool_item_id) == Some(ToolItemStatus::Completed)
+    })
+    .await;
     commands.send(Command::Shutdown).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), task)
         .await
@@ -766,8 +629,7 @@ async fn question_supports_injected_custom_registry_in_custom_mode() {
 }
 
 #[tokio::test]
-async fn question_complete_results_continue_once_and_replay_without_registration() {
-    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
+async fn answered_questions_continue_once_and_replay_without_registration() {
     for declined in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let store = session_store(root.path());
@@ -821,17 +683,8 @@ async fn question_complete_results_continue_once_and_replay_without_registration
                 ]),
             ],
         );
-        agent
-            .commands
-            .send(Command::SubmitComposer {
-                submission_id: Uuid::new_v4(),
-                text: "ask".into(),
-            })
-            .unwrap();
-        let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
-        else {
-            panic!("missing question")
-        };
+        submit(&agent, "ask");
+        let (id, _) = wait_for_question(&mut agent.events).await;
         agent
             .commands
             .send(Command::QuestionResponse(QuestionResponse {
@@ -839,10 +692,6 @@ async fn question_complete_results_continue_once_and_replay_without_registration
                 reply: serde_json::from_value(reply).unwrap(),
             }))
             .unwrap();
-        assert_eq!(
-            next_question_event(&mut agent.events).await,
-            QuestionEvent::Completed { id }
-        );
         let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
             s.turns().get(1).and_then(assistant_turn_status) == Some(TurnStatus::Finalized)
         })
@@ -850,20 +699,7 @@ async fn question_complete_results_continue_once_and_replay_without_registration
         assert_eq!(finished.turns().len(), 2);
         let prompts = agent.observations.prompts.lock().unwrap().clone();
         assert_eq!(prompts.len(), 2);
-        let outputs: Vec<_> = prompts[1]
-            .iter()
-            .filter_map(|turn| match turn {
-                PromptTurn::ToolOutput { call_id, output } if call_id == "question_call" => {
-                    Some(output)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(outputs[0]).unwrap(),
-            expected
-        );
+        assert_eq!(question_output(&prompts[1], "question_call"), expected);
         let saved = store.read(id.session_id).unwrap().session;
         let output = saved
             .provider_tool_item(id.tool_item_id)
@@ -876,6 +712,7 @@ async fn question_complete_results_continue_once_and_replay_without_registration
         assert_eq!(output.data.as_deref(), Some(&expected));
         agent.shutdown().await;
 
+        // A later run replays the stored result with no `question` tool registered.
         let (runtime, recovered) =
             start_runtime(store.clone(), StartupSessionMode::Resume(id.session_id));
         let observations = ProviderObservations::default();
@@ -884,12 +721,7 @@ async fn question_complete_results_continue_once_and_replay_without_registration
         let task = tokio::spawn(miso::agent::loop_task::agent_task_with_modes_and_tools(
             command_rx,
             event_tx,
-            ScriptedProvider::new(
-                vec![StreamScript::Finite(vec![ProviderEvent::Done {
-                    stop_reason: StopReason::EndTurn,
-                }])],
-                observations.clone(),
-            ),
+            ScriptedProvider::new(vec![done()], observations.clone()),
             CallSettings::default(),
             recovered,
             runtime,
@@ -911,70 +743,41 @@ async fn question_complete_results_continue_once_and_replay_without_registration
         .await;
         assert!(observations.tool_names.lock().unwrap()[0].is_empty());
         let replay = observations.prompts.lock().unwrap()[0].clone();
-        assert!(replay.iter().any(|turn| matches!(turn, PromptTurn::ToolOutput { call_id, output } if call_id == "question_call" && serde_json::from_str::<serde_json::Value>(output).unwrap() == expected)));
+        assert_eq!(question_output(&replay, "question_call"), expected);
         commands.send(Command::Shutdown).unwrap();
-        while let Some(event) = events.recv().await {
-            assert!(!matches!(event, AgentEvent::Question(_)));
-        }
+        while events.recv().await.is_some() {}
         task.await.unwrap().unwrap();
     }
 }
 
 #[tokio::test]
-async fn question_crash_recovery_interrupts_without_reopening() {
-    use miso::agent::protocol::QuestionEvent;
+async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let mut agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
-        vec![question_calls(1, true)],
+        vec![question_calls(1, false)],
     );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask".into(),
-        })
-        .unwrap();
-    let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await else {
-        panic!("missing question")
-    };
-    assert_eq!(
-        store
-            .read(id.session_id)
-            .unwrap()
-            .session
-            .tool_item_status(id.tool_item_id),
-        Some(ToolItemStatus::Running)
-    );
+    submit(&agent, "ask");
+    let (id, _) = wait_for_question(&mut agent.events).await;
+    assert_eq!(saved_status(&store, id), ToolItemStatus::Running);
     agent.task.abort();
     assert!(agent.task.await.unwrap_err().is_cancelled());
+
     let mut resumed = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::Resume(id.session_id),
         vec![],
     );
-    let recovered = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match resumed.events.recv().await.unwrap() {
-                AgentEvent::Question(_) => panic!("reopened a recovered questionnaire"),
-                AgentEvent::SessionSnapshot(session)
-                    if session.tool_item_status(id.tool_item_id)
-                        == Some(ToolItemStatus::Interrupted) =>
-                {
-                    break session;
-                }
-                AgentEvent::Error(error) => panic!("recovery failed: {error}"),
-                _ => {}
-            }
-        }
+    let recovered = wait_for_snapshot(&mut resumed.events, 5000, |s| {
+        s.tool_item_status(id.tool_item_id) == Some(ToolItemStatus::Interrupted)
     })
-    .await
-    .unwrap();
+    .await;
     assert!(!recovered.has_open_tool_item());
+    assert!(recovered.asked_question().is_none());
     assert_eq!(store.read(id.session_id).unwrap().session, recovered);
     resumed.commands.send(Command::Shutdown).unwrap();
     while let Some(event) =
@@ -982,68 +785,39 @@ async fn question_crash_recovery_interrupts_without_reopening() {
             .await
             .unwrap()
     {
-        assert!(
-            !matches!(event, AgentEvent::Question(_)),
-            "reopened a recovered questionnaire"
-        );
+        if let AgentEvent::SessionSnapshot(session) = event {
+            assert!(
+                session.asked_question().is_none(),
+                "reopened a recovered question"
+            );
+        }
     }
     resumed.task.await.unwrap().unwrap();
     assert!(resumed.observations.prompts.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn question_queue_coexists_with_approval_and_running_shell() {
-    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
+async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
-    let StreamScript::Hanging(mut script) = question_calls(2, true) else {
+    let StreamScript::Finite(mut script) = question_calls(2, false) else {
         unreachable!()
     };
     let StreamScript::Finite(shell) = shell_calls(&[("shell", "printf independent")]) else {
         unreachable!()
     };
+    script.pop();
     script.extend(shell);
     let mut agent = ShellTestAgent::start(
         &store,
         root.path(),
         StartupSessionMode::New,
-        vec![
-            StreamScript::Finite(script),
-            StreamScript::Finite(vec![ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            }]),
-        ],
+        vec![StreamScript::Finite(script), done()],
     );
-    agent
-        .commands
-        .send(Command::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "ask and run".into(),
-        })
-        .unwrap();
-    let (first, shell_id) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let mut question = None;
-        let mut shell = None;
-        loop {
-            match agent.events.recv().await.unwrap() {
-                AgentEvent::Question(QuestionEvent::Presented { id, .. }) => {
-                    assert!(question.replace(id).is_none());
-                }
-                AgentEvent::SessionSnapshot(session) => {
-                    if let Some(waiting) = WaitingApprovals::from_session(&session) {
-                        shell = Some(waiting.calls[0].tool_item_id);
-                    }
-                }
-                AgentEvent::Error(error) => panic!("{error}"),
-                _ => {}
-            }
-            if let (Some(question), Some(shell)) = (question, shell) {
-                break (question, shell);
-            }
-        }
-    })
-    .await
-    .unwrap();
+    submit(&agent, "ask and run");
+    // The shell call needs a decision first; the questions are not offered until it is made.
+    let waiting = wait_for_approval_batch(&mut agent.events).await;
+    let shell_id = waiting.calls[0].tool_item_id;
     agent
         .commands
         .send(Command::ToolApproval {
@@ -1056,31 +830,23 @@ async fn question_queue_coexists_with_approval_and_running_shell() {
         s.tool_item_status(shell_id) == Some(ToolItemStatus::Completed)
     })
     .await;
-    assert_eq!(
-        snapshot.tool_item_status(first.tool_item_id),
-        Some(ToolItemStatus::Running)
-    );
+    // The shell call ran to completion while the questions still wait.
+    assert!(snapshot.awaiting_approvals().is_empty());
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
-    let mut current = first;
+    // That same snapshot now offers the first question.
+    let (tool_item_id, _) = snapshot
+        .asked_question()
+        .expect("the first question is offered");
+    let mut current = QuestionId {
+        session_id: snapshot.id(),
+        tool_item_id,
+    };
     for index in 0..2 {
-        agent
-            .commands
-            .send(Command::QuestionResponse(QuestionResponse {
-                id: current,
-                reply: miso::agent::question::QuestionReply::Declined {},
-            }))
-            .unwrap();
-        assert_eq!(
-            next_question_event(&mut agent.events).await,
-            QuestionEvent::Completed { id: current }
-        );
+        agent.commands.send(decline(current)).unwrap();
         if index == 0 {
-            let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
-            else {
-                panic!("missing queued question")
-            };
-            assert_ne!(id, first);
-            current = id;
+            let (next, _) = wait_for_question(&mut agent.events).await;
+            assert_ne!(next, current);
+            current = next;
         }
     }
     let finished = wait_for_snapshot(&mut agent.events, 5000, |s| {
@@ -1093,8 +859,7 @@ async fn question_queue_coexists_with_approval_and_running_shell() {
 }
 
 #[tokio::test]
-async fn question_reply_and_cancellation_race_release_waiters() {
-    use miso::agent::protocol::{QuestionEvent, QuestionResponse};
+async fn a_reply_and_a_cancellation_in_either_order_leave_nothing_waiting() {
     for cancel_first in [true, false] {
         let root = tempfile::tempdir().unwrap();
         let store = session_store(root.path());
@@ -1102,23 +867,11 @@ async fn question_reply_and_cancellation_race_release_waiters() {
             &store,
             root.path(),
             StartupSessionMode::New,
-            vec![question_calls(2, true)],
+            vec![question_calls(2, false)],
         );
-        agent
-            .commands
-            .send(Command::SubmitComposer {
-                submission_id: Uuid::new_v4(),
-                text: "ask".into(),
-            })
-            .unwrap();
-        let QuestionEvent::Presented { id, .. } = next_question_event(&mut agent.events).await
-        else {
-            panic!("missing question")
-        };
-        let reply = Command::QuestionResponse(QuestionResponse {
-            id,
-            reply: miso::agent::question::QuestionReply::Declined {},
-        });
+        submit(&agent, "ask");
+        let (id, _) = wait_for_question(&mut agent.events).await;
+        let reply = decline(id);
         let commands = if cancel_first {
             [Command::Cancel, reply]
         } else {
@@ -1144,4 +897,45 @@ async fn question_reply_and_cancellation_race_release_waiters() {
         assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
         agent.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn an_overflowed_response_with_only_a_question_is_interrupted() {
+    let root = tempfile::tempdir().unwrap();
+    let store = session_store(root.path());
+    let mut agent = ShellTestAgent::start_with_limits(
+        &store,
+        root.path(),
+        StartupSessionMode::New,
+        vec![question_calls(2, false)],
+        ToolLimits {
+            calls_per_turn: NonZeroUsize::new(1).unwrap(),
+            ..ToolLimits::default()
+        },
+    );
+    submit(&agent, "ask");
+    // The call over the limit is reported as an error; the question that fit is withdrawn.
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match agent.events.recv().await.unwrap() {
+                AgentEvent::SessionSnapshot(session)
+                    if session.turns().get(1).and_then(assistant_turn_status)
+                        == Some(TurnStatus::Interrupted) =>
+                {
+                    break session;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // The question that fit was withdrawn rather than offered, and the turn ended.
+    assert!(stopped.asked_question().is_none());
+    assert!(!stopped.has_open_tool_item());
+    assert_eq!(
+        provider_tool_items(&stopped.turns()[1])[0].status(),
+        ToolItemStatus::Interrupted
+    );
+    agent.shutdown().await;
 }

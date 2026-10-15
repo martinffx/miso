@@ -18,22 +18,11 @@ pub struct QuestionResponse {
     pub reply: crate::agent::question::QuestionReply,
 }
 
+/// One-off question notifications. What is waiting is read from the session snapshot; this only
+/// reports a reply that could not be applied, which leaves the question waiting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuestionEvent {
-    Presented {
-        id: QuestionId,
-        request: crate::agent::question::ValidatedQuestionRequest,
-    },
-    Completed {
-        id: QuestionId,
-    },
-    Withdrawn {
-        id: QuestionId,
-    },
-    Failed {
-        id: QuestionId,
-        error: AgentError,
-    },
+    Failed { id: QuestionId, error: AgentError },
 }
 
 /// A concise user-context preparation failure safe to send to the UI.

@@ -1,10 +1,6 @@
-use super::protocol::{AgentError, AgentEvent, QuestionEvent, QuestionId, QuestionResponse};
-use super::types::{Session, ToolItemStatus};
-use crate::tool::{ToolContext, ToolError};
+use crate::tool::ToolError;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet, VecDeque};
-use tokio::sync::{mpsc, oneshot};
-use uuid::Uuid;
+use std::collections::{BTreeMap, HashSet};
 
 pub const MAX_QUESTIONS: usize = 10;
 pub const MAX_OPTIONS: usize = 10;
@@ -12,51 +8,6 @@ pub const MAX_QUESTION_CHARS: usize = 2_000;
 pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_DESCRIPTION_CHARS: usize = 500;
 pub const MAX_ID_HEADER_CHARS: usize = 64;
-
-#[derive(Clone)]
-pub struct QuestionClient {
-    requests: mpsc::Sender<QuestionMessage>,
-}
-
-pub struct QuestionMessage {
-    pub(crate) item_id: Uuid,
-    pub(crate) request: ValidatedQuestionRequest,
-    pub(crate) reply: oneshot::Sender<Result<QuestionResult, ToolError>>,
-}
-
-impl QuestionClient {
-    pub fn channel() -> (Self, mpsc::Receiver<QuestionMessage>) {
-        let (requests, receiver) = mpsc::channel(1);
-        (Self { requests }, receiver)
-    }
-
-    pub(crate) async fn ask(
-        &self,
-        request: ValidatedQuestionRequest,
-        context: &ToolContext,
-    ) -> Result<QuestionResult, ToolError> {
-        let (reply, response) = oneshot::channel();
-        let message = QuestionMessage {
-            item_id: context.item_id,
-            request,
-            reply,
-        };
-        tokio::select! {
-            biased;
-            _ = context.cancelled() => return Err(ToolError::cancelled()),
-            sent = self.requests.send(message) => sent.map_err(|_| unavailable())?,
-        }
-        tokio::select! {
-            biased;
-            _ = context.cancelled() => Err(ToolError::cancelled()),
-            result = response => result.map_err(|_| unavailable())?,
-        }
-    }
-}
-
-fn unavailable() -> ToolError {
-    ToolError::failure("runtime_unavailable", "question interaction is unavailable")
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -192,6 +143,26 @@ impl QuestionRequest {
     }
 }
 
+/// Parses and validates the arguments of a `question` call.
+pub(crate) fn parse_request(arguments: &str) -> Result<ValidatedQuestionRequest, ToolError> {
+    let request: QuestionRequest =
+        serde_json::from_str(arguments).map_err(|error| invalid(&error.to_string()))?;
+    request.validated()
+}
+
+impl QuestionResult {
+    /// What the model reads for this answer: the result as structured data.
+    pub(crate) fn into_tool_result(self) -> crate::tool::ToolResult {
+        crate::tool::ToolResult::from_execution(
+            Ok(crate::tool::ToolOutput {
+                data: Some(Box::new(serde_json::json!(self))),
+                ..crate::tool::ToolOutput::default()
+            }),
+            true,
+        )
+    }
+}
+
 /// A `QuestionRequest` that passed live input limits. Stored history keeps the
 /// lenient `QuestionRequest`; only fresh requests are wrapped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,174 +231,6 @@ fn normalize_note(note: Option<String>) -> Result<Option<String>, ToolError> {
 
 fn invalid(message: &str) -> ToolError {
     ToolError::failure("invalid_arguments", message)
-}
-
-struct PendingQuestion {
-    id: QuestionId,
-    request: ValidatedQuestionRequest,
-    reply: Option<oneshot::Sender<Result<QuestionResult, ToolError>>>,
-    presented: bool,
-}
-
-/// Agent-owned waiters outlive submission until the common persistence path settles the call.
-pub(crate) struct QuestionService {
-    pub(crate) requests: Option<mpsc::Receiver<QuestionMessage>>,
-    pending: VecDeque<PendingQuestion>,
-    events: VecDeque<QuestionEvent>,
-}
-
-impl QuestionService {
-    pub(crate) fn new(requests: Option<mpsc::Receiver<QuestionMessage>>) -> Self {
-        Self {
-            requests,
-            pending: VecDeque::new(),
-            events: VecDeque::new(),
-        }
-    }
-
-    pub(crate) async fn receive(&mut self) -> Option<QuestionMessage> {
-        match &mut self.requests {
-            Some(requests) => requests.recv().await,
-            None => std::future::pending().await,
-        }
-    }
-
-    pub(crate) fn register(&mut self, session: &Session, message: QuestionMessage) {
-        if message.reply.is_closed() {
-            return;
-        }
-        let id = QuestionId {
-            session_id: session.id(),
-            tool_item_id: message.item_id,
-        };
-        if session.tool_item_status(message.item_id) != Some(ToolItemStatus::Running)
-            || self.pending.iter().any(|pending| pending.id == id)
-        {
-            let _ = message.reply.send(Err(unavailable()));
-            return;
-        }
-        self.pending.push_back(PendingQuestion {
-            id,
-            request: message.request,
-            reply: Some(message.reply),
-            presented: false,
-        });
-        self.present_next();
-    }
-
-    fn present_next(&mut self) {
-        if let Some(pending) = self.pending.front()
-            && !pending.presented
-            && !self.events.iter().any(
-                |event| matches!(event, QuestionEvent::Presented { id, .. } if *id == pending.id),
-            )
-        {
-            self.events.push_back(QuestionEvent::Presented {
-                id: pending.id,
-                request: pending.request.clone(),
-            });
-        }
-    }
-
-    pub(crate) fn respond(&mut self, response: QuestionResponse) {
-        let id = response.id;
-        let result = self.submit(response);
-        if let Err(error) = result {
-            self.events.push_back(QuestionEvent::Failed {
-                id,
-                error: AgentError::Other(error.to_string()),
-            });
-        }
-    }
-
-    fn submit(&mut self, response: QuestionResponse) -> Result<(), ToolError> {
-        let pending = self
-            .pending
-            .front_mut()
-            .filter(|pending| pending.id == response.id && pending.presented)
-            .ok_or_else(unavailable)?;
-        if pending
-            .reply
-            .as_ref()
-            .is_none_or(oneshot::Sender::is_closed)
-        {
-            return Err(unavailable());
-        }
-        let result = pending.request.normalize(response.reply)?;
-        if let Some(reply) = pending.reply.take() {
-            reply.send(Ok(result)).map_err(|_| unavailable())?;
-        }
-        Ok(())
-    }
-
-    /// Called only after a successful Agent iteration, including its required writes.
-    pub(crate) fn reconcile(&mut self, session: &Session) {
-        self.pending.retain(|pending| {
-            let status = (pending.id.session_id == session.id())
-                .then(|| session.tool_item_status(pending.id.tool_item_id))
-                .flatten();
-            if status == Some(ToolItemStatus::Running) {
-                return true;
-            }
-            self.events.retain(
-                |event| !matches!(event, QuestionEvent::Presented { id, .. } if *id == pending.id),
-            );
-            if pending.presented {
-                self.events
-                    .push_back(if status == Some(ToolItemStatus::Completed) {
-                        QuestionEvent::Completed { id: pending.id }
-                    } else {
-                        QuestionEvent::Withdrawn { id: pending.id }
-                    });
-            }
-            false
-        });
-        self.present_next();
-    }
-
-    pub(crate) fn has_events(&self) -> bool {
-        !self.events.is_empty()
-    }
-
-    pub(crate) fn deliver(&mut self, permit: mpsc::Permit<'_, AgentEvent>) {
-        if let Some(event) = self.events.pop_front() {
-            if let QuestionEvent::Presented { id, .. } = &event
-                && let Some(pending) = self.pending.front_mut().filter(|pending| pending.id == *id)
-            {
-                pending.presented = true;
-            }
-            permit.send(AgentEvent::Question(event));
-        }
-    }
-
-    pub(crate) async fn finish(
-        &mut self,
-        session: &Session,
-        result: &Result<(), AgentError>,
-        events: &mpsc::Sender<AgentEvent>,
-    ) {
-        if let Err(error) = result {
-            self.events.clear();
-            for pending in &self.pending {
-                if pending.presented {
-                    self.events.push_back(QuestionEvent::Failed {
-                        id: pending.id,
-                        error: error.clone(),
-                    });
-                }
-            }
-        } else {
-            self.reconcile(session);
-        }
-        self.pending.clear();
-        self.requests.take();
-        while self.has_events() {
-            match events.reserve().await {
-                Ok(permit) => self.deliver(permit),
-                Err(_) => break,
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -603,135 +406,5 @@ mod tests {
             .unwrap()["answers"]["scope"]["note"],
             "alternative"
         );
-    }
-    fn running_question(
-        session: &mut Session,
-        name: &str,
-    ) -> (
-        QuestionMessage,
-        oneshot::Receiver<Result<QuestionResult, ToolError>>,
-    ) {
-        let request = request();
-        let item_id = session
-            .append_provider_tool_call(
-                name,
-                name,
-                "question",
-                serde_json::to_string(&request).unwrap(),
-            )
-            .unwrap();
-        session
-            .prepare_provider_tool(
-                item_id,
-                crate::tool::GateRequest::new(serde_json::to_value(&request).unwrap()),
-            )
-            .unwrap();
-        session.start_provider_tool_item(item_id).unwrap();
-        let (reply, receiver) = oneshot::channel();
-        (
-            QuestionMessage {
-                item_id,
-                request: request.validated().unwrap(),
-                reply,
-            },
-            receiver,
-        )
-    }
-
-    #[tokio::test]
-    async fn question_service_presents_arrival_order_and_settles_each_reply_once() {
-        let mut session = Session::default();
-        session.start_assistant_turn().unwrap();
-        let (first, mut first_reply) = running_question(&mut session, "first");
-        let (second, mut second_reply) = running_question(&mut session, "second");
-        let first_id = QuestionId {
-            session_id: session.id(),
-            tool_item_id: first.item_id,
-        };
-        let second_id = QuestionId {
-            session_id: session.id(),
-            tool_item_id: second.item_id,
-        };
-        let mut service = QuestionService::new(None);
-        let (events, mut receiver) = mpsc::channel(4);
-        // Arrival order intentionally differs from Tool Item order.
-        service.register(&session, second);
-        service.register(&session, first);
-        assert_eq!(service.pending.len(), 2);
-        service.deliver(events.reserve().await.unwrap());
-        assert!(
-            matches!(receiver.recv().await, Some(AgentEvent::Question(QuestionEvent::Presented { id, .. })) if id == second_id)
-        );
-        assert!(!service.has_events());
-        service.respond(QuestionResponse {
-            id: first_id,
-            reply: QuestionReply::Declined {},
-        });
-        assert!(first_reply.try_recv().is_err());
-        assert!(second_reply.try_recv().is_err());
-        service.deliver(events.reserve().await.unwrap());
-        assert!(
-            matches!(receiver.recv().await, Some(AgentEvent::Question(QuestionEvent::Failed { id, .. })) if id == first_id)
-        );
-        service.respond(QuestionResponse {
-            id: second_id,
-            reply: QuestionReply::Declined {},
-        });
-        assert_eq!(
-            second_reply.await.unwrap().unwrap(),
-            QuestionResult::Declined {}
-        );
-        service.respond(QuestionResponse {
-            id: second_id,
-            reply: QuestionReply::Declined {},
-        });
-        service.deliver(events.reserve().await.unwrap());
-        assert!(
-            matches!(receiver.recv().await, Some(AgentEvent::Question(QuestionEvent::Failed { id, .. })) if id == second_id)
-        );
-        // Answer delivery alone cannot present the next questionnaire.
-        service.reconcile(&session);
-        assert!(!service.has_events());
-        session
-            .settle_provider_tool(
-                second_id.tool_item_id,
-                crate::tool::ToolResult::from_execution(
-                    Ok(crate::tool::ToolOutput::default()),
-                    true,
-                ),
-            )
-            .unwrap();
-        service.reconcile(&session);
-        service.deliver(events.reserve().await.unwrap());
-        assert_eq!(
-            receiver.recv().await,
-            Some(AgentEvent::Question(QuestionEvent::Completed {
-                id: second_id
-            }))
-        );
-        service.deliver(events.reserve().await.unwrap());
-        assert!(
-            matches!(receiver.recv().await, Some(AgentEvent::Question(QuestionEvent::Presented { id, .. })) if id == first_id)
-        );
-    }
-
-    #[tokio::test]
-    async fn question_service_cancellation_removes_undelivered_presentations() {
-        let mut session = Session::default();
-        session.start_assistant_turn().unwrap();
-        let (message, reply) = running_question(&mut session, "first");
-        let mut service = QuestionService::new(None);
-        let (events, _receiver) = mpsc::channel(1);
-        events
-            .try_send(AgentEvent::SessionSnapshot(session.clone()))
-            .unwrap();
-        service.register(&session, message);
-        assert!(events.try_reserve().is_err());
-        assert!(service.has_events());
-        session.interrupt_open_tool_items();
-        service.reconcile(&session);
-        assert!(!service.has_events());
-        assert!(service.pending.is_empty());
-        assert!(reply.await.is_err());
     }
 }

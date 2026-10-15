@@ -45,15 +45,17 @@
               },
               "name": "read",
               "lifecycle": {
-                "Settled": {
-                  "result": {
-                    "status": "completed",
-                    "output": {
-                      "text": "file contents"
+                "Exec": {
+                  "Settled": {
+                    "result": {
+                      "status": "completed",
+                      "output": {
+                        "text": "file contents"
+                      }
+                    },
+                    "clearance": {
+                      "Ungated": "Unprepared"
                     }
-                  },
-                  "clearance": {
-                    "Ungated": "Unprepared"
                   }
                 }
               },
@@ -68,15 +70,17 @@
               },
               "name": "skill",
               "lifecycle": {
-                "Settled": {
-                  "result": {
-                    "status": "completed",
-                    "output": {
-                      "text": "Stored instructions"
+                "Exec": {
+                  "Settled": {
+                    "result": {
+                      "status": "completed",
+                      "output": {
+                        "text": "Stored instructions"
+                      }
+                    },
+                    "clearance": {
+                      "Ungated": "Unprepared"
                     }
-                  },
-                  "clearance": {
-                    "Ungated": "Unprepared"
                   }
                 }
               },
@@ -127,20 +131,22 @@
                 },
                 "name": "shell",
                 "lifecycle": {
-                  "Running": {
-                    "Approved": {
-                      "gate": {
-                        "arguments": {
-                          "command": "cargo test agents_sort"
-                        },
-                        "approval": {
-                          "title": "Run shell command",
-                          "details": {
+                  "Exec": {
+                    "Running": {
+                      "Approved": {
+                        "gate": {
+                          "arguments": {
                             "command": "cargo test agents_sort"
+                          },
+                          "approval": {
+                            "title": "Run shell command",
+                            "details": {
+                              "command": "cargo test agents_sort"
+                            }
                           }
-                        }
-                      },
-                      "by": "Auto"
+                        },
+                        "by": "Auto"
+                      }
                     }
                   }
                 },
@@ -157,7 +163,9 @@
                 },
                 "name": "shell",
                 "lifecycle": {
-                  "Pending": "Unprepared"
+                  "Exec": {
+                    "Pending": "Unprepared"
+                  }
                 },
                 "input": "{\"command\":\"cargo test agents_sort_again\"}"
               }
@@ -172,14 +180,16 @@
                 },
                 "name": "shell",
                 "lifecycle": {
-                  "AwaitingApproval": {
-                    "arguments": {
-                      "command": "rm -rf target"
-                    },
-                    "approval": {
-                      "title": "Run shell command",
-                      "details": {
+                  "Exec": {
+                    "AwaitingApproval": {
+                      "arguments": {
                         "command": "rm -rf target"
+                      },
+                      "approval": {
+                        "title": "Run shell command",
+                        "details": {
+                          "command": "rm -rf target"
+                        }
                       }
                     }
                   }
@@ -197,22 +207,39 @@
                 },
                 "name": "shell",
                 "lifecycle": {
-                  "Approved": {
-                    "gate": {
-                      "arguments": {
-                        "command": "cargo clean"
-                      },
-                      "approval": {
-                        "title": "Run shell command",
-                        "details": {
+                  "Exec": {
+                    "Approved": {
+                      "gate": {
+                        "arguments": {
                           "command": "cargo clean"
+                        },
+                        "approval": {
+                          "title": "Run shell command",
+                          "details": {
+                            "command": "cargo clean"
+                          }
                         }
-                      }
-                    },
-                    "by": "Auto"
+                      },
+                      "by": "Auto"
+                    }
                   }
                 },
                 "input": "{\"command\":\"cargo clean\"}"
+              }
+            },
+            {
+              "Tool": {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "origin": {
+                  "kind": "provider",
+                  "provider_item_id": "fc_question_1",
+                  "call_id": "call_question_1"
+                },
+                "name": "question",
+                "lifecycle": {
+                  "Question": "Asked"
+                },
+                "input": "{\"questions\":[{\"id\":\"q\",\"question\":\"Choose?\",\"options\":[{\"label\":\"Rust\"}]}]}"
               }
             }
           ],
@@ -240,29 +267,31 @@
                 },
                 "name": "shell",
                 "lifecycle": {
-                  "Settled": {
-                    "result": {
-                      "status": "completed",
-                      "output": {
-                        "text": "/workspace"
-                      }
-                    },
-                    "clearance": {
-                      "Approved": {
-                        "gate": {
-                          "arguments": {
-                            "command": "pwd"
-                          },
-                          "approval": {
-                            "title": "Run shell command",
-                            "details": {
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "completed",
+                        "output": {
+                          "text": "/workspace"
+                        }
+                      },
+                      "clearance": {
+                        "Approved": {
+                          "gate": {
+                            "arguments": {
                               "command": "pwd"
+                            },
+                            "approval": {
+                              "title": "Run shell command",
+                              "details": {
+                                "command": "pwd"
+                              }
                             }
-                          }
-                        },
-                        "by": {
-                          "Manual": {
-                            "note": "approved after checking the diff"
+                          },
+                          "by": {
+                            "Manual": {
+                              "note": "approved after checking the diff"
+                            }
                           }
                         }
                       }
@@ -282,17 +311,19 @@
                 },
                 "name": "read",
                 "lifecycle": {
-                  "Settled": {
-                    "result": {
-                      "status": "completed",
-                      "output": {
-                        "text": "pub mod agent;"
-                      }
-                    },
-                    "clearance": {
-                      "Ungated": {
-                        "Prepared": {
-                          "path": "src/lib.rs"
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "completed",
+                        "output": {
+                          "text": "pub mod agent;"
+                        }
+                      },
+                      "clearance": {
+                        "Ungated": {
+                          "Prepared": {
+                            "path": "src/lib.rs"
+                          }
                         }
                       }
                     }
@@ -312,18 +343,20 @@
                 },
                 "name": "write",
                 "lifecycle": {
-                  "Settled": {
-                    "result": {
-                      "status": "completed",
-                      "output": {
-                        "text": "wrote 2 lines"
-                      }
-                    },
-                    "clearance": {
-                      "Ungated": {
-                        "Prepared": {
-                          "content": "pub mod agent;\npub mod tool;\n",
-                          "path": "src/lib.rs"
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "completed",
+                        "output": {
+                          "text": "wrote 2 lines"
+                        }
+                      },
+                      "clearance": {
+                        "Ungated": {
+                          "Prepared": {
+                            "content": "pub mod agent;\npub mod tool;\n",
+                            "path": "src/lib.rs"
+                          }
                         }
                       }
                     }
@@ -342,19 +375,21 @@
                 },
                 "name": "edit",
                 "lifecycle": {
-                  "Settled": {
-                    "result": {
-                      "status": "completed",
-                      "output": {
-                        "text": "applied edit"
-                      }
-                    },
-                    "clearance": {
-                      "Ungated": {
-                        "Prepared": {
-                          "new_string": "agent2",
-                          "old_string": "agent",
-                          "path": "src/lib.rs"
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "completed",
+                        "output": {
+                          "text": "applied edit"
+                        }
+                      },
+                      "clearance": {
+                        "Ungated": {
+                          "Prepared": {
+                            "new_string": "agent2",
+                            "old_string": "agent",
+                            "path": "src/lib.rs"
+                          }
                         }
                       }
                     }
@@ -373,23 +408,50 @@
                 },
                 "name": "skill",
                 "lifecycle": {
-                  "Settled": {
-                    "result": {
-                      "status": "completed",
-                      "output": {
-                        "text": "Stored instructions"
-                      }
-                    },
-                    "clearance": {
-                      "Ungated": {
-                        "Prepared": {
-                          "name": "review"
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "completed",
+                        "output": {
+                          "text": "Stored instructions"
+                        }
+                      },
+                      "clearance": {
+                        "Ungated": {
+                          "Prepared": {
+                            "name": "review"
+                          }
                         }
                       }
                     }
                   }
                 },
                 "input": "{\"name\":\"review\"}"
+              }
+            },
+            {
+              "Tool": {
+                "id": "00000000-0000-0000-0000-0000000000a2",
+                "origin": {
+                  "kind": "provider",
+                  "provider_item_id": "fc_question_2",
+                  "call_id": "call_question_2"
+                },
+                "name": "question",
+                "lifecycle": {
+                  "Question": {
+                    "Answered": {
+                      "status": "completed",
+                      "output": {
+                        "text": "",
+                        "data": {
+                          "outcome": "declined"
+                        }
+                      }
+                    }
+                  }
+                },
+                "input": "{\"questions\":[{\"id\":\"q\",\"question\":\"Choose?\",\"options\":[{\"label\":\"Rust\"}]}]}"
               }
             }
           ],
@@ -415,14 +477,16 @@
                 },
                 "name": "shell",
                 "lifecycle": {
-                  "Settled": {
-                    "result": {
-                      "status": "failed",
-                      "code": "test_failure",
-                      "message": "exit status 1"
-                    },
-                    "clearance": {
-                      "Ungated": "Unprepared"
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "failed",
+                        "code": "test_failure",
+                        "message": "exit status 1"
+                      },
+                      "clearance": {
+                        "Ungated": "Unprepared"
+                      }
                     }
                   }
                 },
@@ -439,20 +503,22 @@
                 },
                 "name": "shell",
                 "lifecycle": {
-                  "Settled": {
-                    "result": {
-                      "status": "denied",
-                      "message": "not authorized"
-                    },
-                    "clearance": {
-                      "Denied": {
-                        "arguments": {
-                          "command": "rm -rf /"
-                        },
-                        "approval": {
-                          "title": "Run shell command",
-                          "details": {
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "denied",
+                        "message": "not authorized"
+                      },
+                      "clearance": {
+                        "Denied": {
+                          "arguments": {
                             "command": "rm -rf /"
+                          },
+                          "approval": {
+                            "title": "Run shell command",
+                            "details": {
+                              "command": "rm -rf /"
+                            }
                           }
                         }
                       }
@@ -472,27 +538,29 @@
                 },
                 "name": "shell",
                 "lifecycle": {
-                  "Settled": {
-                    "result": {
-                      "status": "interrupted",
-                      "output": {
-                        "text": "partial output"
-                      }
-                    },
-                    "clearance": {
-                      "Approved": {
-                        "gate": {
-                          "arguments": {
-                            "command": "sleep 100"
-                          },
-                          "approval": {
-                            "title": "Run shell command",
-                            "details": {
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "interrupted",
+                        "output": {
+                          "text": "partial output"
+                        }
+                      },
+                      "clearance": {
+                        "Approved": {
+                          "gate": {
+                            "arguments": {
                               "command": "sleep 100"
+                            },
+                            "approval": {
+                              "title": "Run shell command",
+                              "details": {
+                                "command": "sleep 100"
+                              }
                             }
-                          }
-                        },
-                        "by": "Auto"
+                          },
+                          "by": "Auto"
+                        }
                       }
                     }
                   }
@@ -510,19 +578,43 @@
                 },
                 "name": "shell",
                 "lifecycle": {
-                  "Settled": {
-                    "result": {
-                      "status": "cancelled",
-                      "output": {
-                        "text": "cancelled before start"
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "cancelled",
+                        "output": {
+                          "text": "cancelled before start"
+                        }
+                      },
+                      "clearance": {
+                        "Ungated": "Unprepared"
                       }
-                    },
-                    "clearance": {
-                      "Ungated": "Unprepared"
                     }
                   }
                 },
                 "input": "{\"command\":\"echo hi\"}"
+              }
+            },
+            {
+              "Tool": {
+                "id": "00000000-0000-0000-0000-0000000000a3",
+                "origin": {
+                  "kind": "provider",
+                  "provider_item_id": "fc_question_3",
+                  "call_id": "call_question_3"
+                },
+                "name": "question",
+                "lifecycle": {
+                  "Question": {
+                    "Withdrawn": {
+                      "status": "interrupted",
+                      "output": {
+                        "text": "partial output"
+                      }
+                    }
+                  }
+                },
+                "input": "{\"questions\":[{\"id\":\"q\",\"question\":\"Choose?\",\"options\":[{\"label\":\"Rust\"}]}]}"
               }
             }
           ],

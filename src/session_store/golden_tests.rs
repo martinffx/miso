@@ -95,7 +95,7 @@ fn root_session_with_turns_round_trips() {
     };
     assert_eq!(streaming.status(), TurnStatus::Streaming);
     assert_eq!(streaming.ended_at(), None);
-    assert_eq!(streaming.items().len(), 6);
+    assert_eq!(streaming.items().len(), 7);
     assert!(matches!(streaming.items()[0], Item::Response(_)));
     assert!(matches!(streaming.items()[1], Item::Reasoning(_)));
     let Item::Tool(running_shell) = &streaming.items()[2] else {
@@ -162,7 +162,10 @@ fn root_session_with_turns_round_trips() {
             Item::Response(_) | Item::Reasoning(_) => None,
         })
         .collect();
-    assert_eq!(tool_names, vec!["shell", "read", "write", "edit", "skill"]);
+    assert_eq!(
+        tool_names,
+        vec!["shell", "read", "write", "edit", "skill", "question"]
+    );
     for item in finalized.items() {
         if let Item::Tool(tool) = item {
             assert_eq!(tool.status(), ToolItemStatus::Completed);
@@ -193,6 +196,7 @@ fn root_session_with_turns_round_trips() {
             ToolItemStatus::Denied,
             ToolItemStatus::Interrupted,
             ToolItemStatus::Cancelled,
+            ToolItemStatus::Interrupted,
         ]
     );
     let Item::Tool(cancelled) = &interrupted.items()[3] else {
@@ -200,6 +204,31 @@ fn root_session_with_turns_round_trips() {
     };
     assert_eq!(cancelled.provider_item_id(), Some("fc_shell_cancelled"));
     assert_eq!(cancelled.call_id(), "call_shell_cancelled");
+
+    // The question lifecycles: a call waiting for the user (open turn), one the user answered
+    // and one an interrupt withdrew. A question is never prepared, run or approved.
+    let Item::Tool(withdrawn) = &interrupted.items()[4] else {
+        panic!("expected the withdrawn question last");
+    };
+    assert_eq!(withdrawn.name(), "question");
+    assert_eq!(withdrawn.status(), ToolItemStatus::Interrupted);
+    let Item::Tool(asked) = &streaming.items()[6] else {
+        panic!("expected the waiting question last in the streaming turn");
+    };
+    assert_eq!(asked.status(), ToolItemStatus::Running);
+    assert!(asked.result().is_none());
+    assert!(asked.question_request().is_some());
+    let Turn::Assistant(finalized_turn) = &turns[2] else {
+        panic!("turn 2 must be an assistant turn");
+    };
+    let Item::Tool(answered) = finalized_turn.items().last().unwrap() else {
+        panic!("expected the answered question last");
+    };
+    assert_eq!(answered.status(), ToolItemStatus::Completed);
+    assert_eq!(
+        answered.result().unwrap().output().unwrap().data.as_deref(),
+        Some(&serde_json::json!({"outcome":"declined"}))
+    );
 
     // Turn 4: a DelegatedResult turn, never root assistant speech.
     let Turn::DelegatedResult(delegated) = &turns[4] else {

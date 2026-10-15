@@ -1,4 +1,4 @@
-use super::tool_item::{Admitted, ToolPreparation};
+use super::tool_item::{Admitted, ToolItemLifecycle, ToolPreparation};
 use super::*;
 use crate::tool::{GateRequest, ToolApproval, ToolError, ToolResult};
 use serde_json::json;
@@ -71,7 +71,7 @@ fn session_json_with_lifecycle(lifecycle: serde_json::Value) -> serde_json::Valu
         .append_provider_tool_call("p", "c", "runtime", "{}")
         .unwrap();
     let mut value = serde_json::to_value(&session).unwrap();
-    value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = lifecycle;
+    value["turns"][0]["Assistant"]["items"][0]["Tool"]["lifecycle"] = json!({"Exec": lifecycle});
     value
 }
 
@@ -154,7 +154,8 @@ fn session_violating_provider_arguments_rule() -> Session {
         unreachable!()
     };
     assert_eq!(tool.id, id);
-    tool.lifecycle = ToolItemLifecycle::Running(Admitted::Ungated(ToolPreparation::Unprepared));
+    tool.lifecycle =
+        ToolItemLifecycle::Running(Admitted::Ungated(ToolPreparation::Unprepared)).into();
     session
 }
 
@@ -170,7 +171,7 @@ fn session_violating_denied_gate_rule() -> Session {
     let Item::Tool(tool) = &mut assistant.items[0] else {
         unreachable!()
     };
-    tool.lifecycle = ToolItemLifecycle::ungated_denial_for_test();
+    tool.lifecycle = ToolItemLifecycle::ungated_denial_for_test().into();
     session
 }
 

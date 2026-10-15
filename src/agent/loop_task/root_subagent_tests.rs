@@ -223,7 +223,6 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             None,
             Some(catalog),
             Some(children),
-            None,
             Arc::default(),
             crate::agent::shell_permissions::LoopRules::None,
         ));
@@ -499,7 +498,6 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         None,
         Some(Arc::new(AgentCatalog::default())),
         Some(children),
-        None,
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
     ));
@@ -728,7 +726,6 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             Some(admission),
             Some(catalog),
             Some(children),
-            None,
             Arc::default(),
             crate::agent::shell_permissions::LoopRules::None,
         ));
@@ -1012,7 +1009,6 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         None,
         Some(Arc::new(AgentCatalog::default())),
         Some(children),
-        None,
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
     ));
@@ -1203,7 +1199,6 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         Some(admission),
         Some(catalog),
         Some(children),
-        None,
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
     ));
@@ -1602,7 +1597,6 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
         None,
         Some(catalog),
         Some(children),
-        None,
         Arc::default(),
         crate::agent::shell_permissions::LoopRules::None,
     )

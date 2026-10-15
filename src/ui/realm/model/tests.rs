@@ -6552,20 +6552,62 @@ fn generic_progress_is_coalesced_and_ignored_after_settlement() {
 
     assert!(!model.shell_output.contains_key(&tool_id));
 }
+/// A `question` call waiting for the user's answer.
+fn asked_item(tool_item_id: uuid::Uuid) -> Item {
+    let input = serde_json::json!({"questions":[{"id":"a","question":"Choose language", "options":[{"label":"Rust"}]}]}).to_string();
+    Item::Tool(ToolItem::fixture_asked(input).with_id(tool_item_id))
+}
+
+/// Shows a question the way the agent does: a root snapshot whose completed response holds a
+/// `question` call waiting for the user.
 fn present_question<T: MisoTerminal>(model: &mut Model<T>) -> crate::agent::protocol::QuestionId {
+    let base = model.latest_session.clone().unwrap_or_default();
+    let tool_item_id = uuid::Uuid::new_v4();
+    let session = session_awaiting(base, vec![asked_item(tool_item_id)]);
     let id = crate::agent::protocol::QuestionId {
-        session_id: model
-            .latest_session
-            .as_ref()
-            .map_or(uuid::Uuid::nil(), Session::id),
-        tool_item_id: uuid::Uuid::new_v4(),
+        session_id: session.id(),
+        tool_item_id,
     };
-    let request: crate::agent::question::QuestionRequest = serde_json::from_value(serde_json::json!({"questions":[{"id":"a","question":"Choose language", "options":[{"label":"Rust"}]}]})).unwrap();
-    let request = request.validated().unwrap();
-    model.update(UiMsg::Agent(AgentEvent::Question(
-        crate::agent::protocol::QuestionEvent::Presented { id, request },
-    )));
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
     id
+}
+
+/// The snapshot that follows the user's answer: the question call is completed.
+fn complete_question<T: MisoTerminal>(
+    model: &mut Model<T>,
+    id: crate::agent::protocol::QuestionId,
+) {
+    settle_question(
+        model,
+        id,
+        crate::tool::ToolResult::Completed {
+            output: crate::tool::ToolOutput::from("answered"),
+        },
+    );
+}
+
+/// The snapshot that follows an interrupt: the question call is withdrawn.
+fn withdraw_question<T: MisoTerminal>(
+    model: &mut Model<T>,
+    id: crate::agent::protocol::QuestionId,
+) {
+    settle_question(
+        model,
+        id,
+        crate::tool::ToolResult::from_execution(Err(crate::tool::ToolError::cancelled()), true),
+    );
+}
+
+fn settle_question<T: MisoTerminal>(
+    model: &mut Model<T>,
+    id: crate::agent::protocol::QuestionId,
+    result: crate::tool::ToolResult,
+) {
+    let mut session = model.latest_session.clone().unwrap();
+    session
+        .settle_provider_tool(id.tool_item_id, result)
+        .unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
 }
 
 fn question_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
@@ -6602,11 +6644,7 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
     let frame = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Question));
     assert!(frame.contains("Choose language"), "{frame}");
-    harness.send(scoped(
-        root_id,
-        root_id,
-        AgentEvent::Question(QuestionEvent::Completed { id }),
-    ));
+    complete_question(&mut harness.model, id);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness.frame();
     assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
@@ -6643,7 +6681,6 @@ fn closing_picker_preserves_question_focus_and_resets_cursor() {
 
 #[test]
 fn question_focus_preserves_composer_and_approval_decisions() {
-    use crate::agent::protocol::QuestionEvent;
     let mut model = Model::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
             screen_height: Some(24),
@@ -6658,6 +6695,7 @@ fn question_focus_preserves_composer_and_approval_decisions() {
     assert!(scrolled[0].contains("Full"), "{scrolled:?}");
 
     send_key(&mut model, tuirealm::event::Key::Char('x'));
+    let base = model.latest_session.clone().unwrap_or_default();
     let id = present_question(&mut model);
     assert_eq!(model.app.focus(), Some(&Id::Question));
     assert_eq!(model.composer_text(), "x");
@@ -6669,19 +6707,21 @@ fn question_focus_preserves_composer_and_approval_decisions() {
         scrolled,
         "ToggleTodos, PageTodos, and the question's own PageDown must not affect the todo view while a question is active"
     );
-    let base = model.latest_session.clone().unwrap_or_default();
+    // A call needing approval joins the response that holds the question: approvals come first.
     let waiting_id = uuid::Uuid::new_v4();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
         base.clone(),
-        vec![simple_call(waiting_id, "Run")],
+        vec![asked_item(id.tool_item_id), simple_call(waiting_id, "Run")],
     ))));
-    assert_eq!(model.app.focus(), Some(&Id::Question));
-    model.update(UiMsg::Agent(AgentEvent::Question(
-        QuestionEvent::Completed { id },
-    )));
     assert_eq!(model.app.focus(), Some(&Id::Approval));
     assert_eq!(model.approval_calls()[0].tool_item_id, waiting_id);
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(base)));
+    // Once nothing is left to approve, the question is next.
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
+        base,
+        vec![asked_item(id.tool_item_id)],
+    ))));
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+    complete_question(&mut model, id);
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert_eq!(model.composer_text(), "x");
 }
@@ -6727,9 +6767,10 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
         tool_item_id: uuid::Uuid::new_v4(),
         ..id
     };
-    model.update(UiMsg::Agent(AgentEvent::Question(
-        QuestionEvent::Completed { id: stale },
-    )));
+    // A snapshot that still shows the question keeps its panel.
+    let _ = stale;
+    let current = model.latest_session.clone().unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(current)));
     assert_eq!(model.app.focus(), Some(&Id::Question));
     model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
         id,
@@ -6743,9 +6784,7 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
     assert!(
         matches!(rx.try_recv().unwrap(), Command::QuestionResponse(QuestionResponse { id: actual, .. }) if actual == id)
     );
-    model.update(UiMsg::Agent(AgentEvent::Question(
-        QuestionEvent::Completed { id },
-    )));
+    complete_question(&mut model, id);
     assert_eq!(model.app.focus(), Some(&Id::Composer));
 }
 
@@ -6944,7 +6983,7 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
 }
 
 #[test]
-fn question_panel_keeps_history_visible_during_resizing_and_updates() {
+fn question_panel_stays_shown_during_resizing_and_updates() {
     let terminal = FakeTerminal {
         screen_height: Some(24),
         ..FakeTerminal::default()
@@ -6952,16 +6991,19 @@ fn question_panel_keeps_history_visible_during_resizing_and_updates() {
     let mut model =
         Model::new_test(ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
             .unwrap();
-    let mut session = todo_session(20);
-    session
-        .create_pending_user_turn(UserMessage::new("Visible history"))
-        .unwrap();
-    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
-    let id = present_question(&mut model);
+    let tool_item_id = uuid::Uuid::new_v4();
+    let session = session_awaiting(todo_session(20), vec![asked_item(tool_item_id)]);
+    let id = crate::agent::protocol::QuestionId {
+        session_id: session.id(),
+        tool_item_id,
+    };
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
     for (width, height) in [(80, 24), (30, 24), (30, 12)] {
         model.terminal.as_mut().unwrap().width = width;
         model.terminal.as_mut().unwrap().screen_height = Some(height);
-        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
+        // Snapshots keep arriving while the question waits; each still holds it.
+        let current = model.latest_session.clone().unwrap();
+        model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(current)));
         model.update(UiMsg::Tick);
         model.view().unwrap();
         let rendered: String = model
@@ -6976,17 +7018,13 @@ fn question_panel_keeps_history_visible_during_resizing_and_updates() {
             .map(|c| c.symbol())
             .collect();
         assert!(rendered.contains("Choose language"));
-        assert!(rendered.contains("Visible history"));
         assert_eq!(model.app.focus(), Some(&Id::Question));
     }
-    model.update(UiMsg::Agent(AgentEvent::Question(
-        crate::agent::protocol::QuestionEvent::Withdrawn { id },
-    )));
+    withdraw_question(&mut model, id);
     assert_eq!(model.app.focus(), Some(&Id::Composer));
 }
 #[test]
 fn question_replacement_session_rejects_obsolete_events() {
-    use crate::agent::protocol::QuestionEvent;
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
@@ -6995,9 +7033,8 @@ fn question_replacement_session_rejects_obsolete_events() {
     model.apply_session_snapshot(Session::default());
     assert!(!model.app.mounted(&Id::Question));
     let new_id = present_question(&mut model);
-    model.update(UiMsg::Agent(AgentEvent::Question(
-        QuestionEvent::Withdrawn { id: old_id },
-    )));
+    let current = model.latest_session.clone().unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(current)));
     model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
         id: old_id,
         error: crate::agent::protocol::AgentError::Other("stale".into()),
@@ -7009,7 +7046,6 @@ fn question_replacement_session_rejects_obsolete_events() {
 
 #[test]
 fn question_command_disconnect_and_dismissal_never_send_cancel() {
-    use crate::agent::protocol::QuestionEvent;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::<RealmTerminal>::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
@@ -7025,9 +7061,7 @@ fn question_command_disconnect_and_dismissal_never_send_cancel() {
         })
     ));
     assert!(rx.try_recv().is_err());
-    model.update(UiMsg::Agent(AgentEvent::Question(
-        QuestionEvent::Completed { id },
-    )));
+    complete_question(&mut model, id);
     let next = present_question(&mut model);
     drop(rx);
     question_key(&mut model, tuirealm::event::Key::Enter);

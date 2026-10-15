@@ -44,7 +44,9 @@ use crate::ui::realm::projection::{
 };
 #[cfg(test)]
 use crate::ui::realm::prompts::ApprovalCall;
-use crate::ui::realm::prompts::{ApprovalPrompt, Owner, Prompt, PromptOrder, prompts};
+use crate::ui::realm::prompts::{
+    ApprovalPrompt, Owner, Prompt, PromptOrder, QuestionPrompt, prompts,
+};
 use crate::ui::realm::question_state::QuestionState;
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
@@ -1485,40 +1487,41 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
+    /// A reply the agent could not apply leaves the question waiting; let the user answer again.
     fn question_event(&mut self, event: QuestionEvent) {
-        match event {
-            QuestionEvent::Presented { id, request } => {
-                if self.question.is_active()
-                    || self
-                        .latest_session
-                        .as_ref()
-                        .is_some_and(|session| session.id() != id.session_id)
-                {
-                    return;
-                }
-                self.close_picker();
-                if let Err(error) = self.app.mount(
-                    Id::Question,
-                    Box::new(QuestionPanel::new(id, request, self.theme.clone())),
-                    Vec::new(),
-                ) {
-                    self.set_turn(TurnSummary::Error(error.to_string()));
-                    return;
-                }
-                self.question.present(id);
-                self.restore_input_focus();
-            }
-            QuestionEvent::Completed { id } | QuestionEvent::Withdrawn { id } => {
-                if self.question.is_active_id(id) {
-                    self.clear_question();
-                }
-            }
-            QuestionEvent::Failed { id, error } => {
-                if self.question.is_active_id(id) {
-                    self.question_error(error.to_string());
-                }
-            }
+        let QuestionEvent::Failed { id, error } = event;
+        if self.question.is_active_id(id) {
+            self.question_error(error.to_string());
         }
+        self.redraw = true;
+    }
+
+    /// Shows the question the snapshots hold, replacing a different one, or hides the panel when
+    /// none is waiting. A reply already sent keeps its panel until a snapshot shows it answered.
+    fn show_question(&mut self, next: Option<QuestionPrompt>) {
+        let Some(QuestionPrompt { id, request }) = next else {
+            if self.question.is_active() {
+                self.clear_question();
+            }
+            return;
+        };
+        if self.question.is_active_id(id) {
+            return;
+        }
+        if self.question.is_active() {
+            self.clear_question();
+        }
+        self.close_picker();
+        if let Err(error) = self.app.mount(
+            Id::Question,
+            Box::new(QuestionPanel::new(id, request, self.theme.clone())),
+            Vec::new(),
+        ) {
+            self.set_turn(TurnSummary::Error(error.to_string()));
+            return;
+        }
+        self.question.present(id);
+        self.restore_input_focus();
         self.redraw = true;
     }
 
@@ -1777,13 +1780,13 @@ impl<T: MisoTerminal> Model<T> {
             .as_ref()
             .map(|root| prompts(root, self.agents.sessions()))
             .unwrap_or_default();
-        let first = self
-            .prompt_order
-            .arrange(derived)
-            .into_iter()
-            .next()
-            .map(|(owner, Prompt::Approval(prompt))| (owner, prompt));
-        self.show_approval(first);
+        let (approval, question) = match self.prompt_order.arrange(derived).into_iter().next() {
+            Some((owner, Prompt::Approval(prompt))) => (Some((owner, prompt)), None),
+            Some((_, Prompt::Question(prompt))) => (None, Some(prompt)),
+            None => (None, None),
+        };
+        self.show_approval(approval);
+        self.show_question(question);
     }
 
     fn show_approval(&mut self, next: Option<(Owner, ApprovalPrompt)>) {

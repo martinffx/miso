@@ -11,6 +11,7 @@ mod assistant_turn;
 mod delegation;
 mod note;
 mod tool_item;
+mod tool_lifecycle;
 mod user_turn;
 
 pub(crate) use delegation::SessionKind;
@@ -34,8 +35,9 @@ pub use assistant_turn::{
     ResponseItem, TurnStatus,
 };
 
+pub(crate) use tool_item::ToolItemOrigin;
 pub use tool_item::{Approver, ToolItem, ToolItemStatus, ToolItemUpdateError, ToolKind};
-pub(crate) use tool_item::{ToolItemLifecycle, ToolItemOrigin};
+pub(crate) use tool_lifecycle::ToolLifecycle;
 
 /// Unique identifier for a session turn.
 pub type TurnId = Uuid;
@@ -603,27 +605,76 @@ impl Session {
         self.awaiting_assistant_turn().is_some() && !self.has_open_tool_item()
     }
 
-    /// The calls waiting on the user's approval, in call order. Empty until the response is
-    /// complete (the open turn is `AwaitingToolResponse`) and every call in it has been prepared,
-    /// so the user never decides on a partial picture.
-    pub fn awaiting_approvals(&self) -> Vec<&ToolItem> {
+    /// The executable and question calls of a response that is complete (the open turn is
+    /// `AwaitingToolResponse`) and fully prepared, so the user never decides on a partial picture.
+    fn answerable_tools(&self) -> Vec<&ToolItem> {
         let Some(turn) = self.awaiting_assistant_turn() else {
             return Vec::new();
         };
-        let tools = || {
-            turn.items.iter().filter_map(|item| match item {
+        let tools: Vec<&ToolItem> = turn
+            .items
+            .iter()
+            .filter_map(|item| match item {
                 Item::Tool(tool) if tool.origin.is_provider() => Some(tool),
                 Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
-        };
-        if tools().any(|tool| {
+            .collect();
+        if tools.iter().any(|tool| {
             tool.status() == ToolItemStatus::Pending && tool.canonical_arguments().is_none()
         }) {
             return Vec::new();
         }
-        tools()
+        tools
+    }
+
+    /// The calls waiting on the user's approval, in call order. Empty until the response is
+    /// complete and every call in it has been prepared.
+    pub fn awaiting_approvals(&self) -> Vec<&ToolItem> {
+        self.answerable_tools()
+            .into_iter()
             .filter(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
             .collect()
+    }
+
+    /// The first question waiting for the user's answer, with its request. Approvals come first:
+    /// a question is offered only once none are left.
+    pub fn asked_question(
+        &self,
+    ) -> Option<(ItemId, crate::agent::question::ValidatedQuestionRequest)> {
+        let tools = self.answerable_tools();
+        if tools
+            .iter()
+            .any(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
+        {
+            return None;
+        }
+        tools
+            .into_iter()
+            .find(|tool| tool.lifecycle.is_asked())
+            .and_then(|tool| Some((tool.id, tool.question_request()?)))
+    }
+
+    /// Withdraws every question still waiting in the open turn, as an interrupt would.
+    pub fn withdraw_asked_questions(&mut self) {
+        if let Some(turn) = self.open_assistant_turn_mut() {
+            for item in &mut turn.items {
+                if let Item::Tool(tool) = item
+                    && tool.lifecycle.is_asked()
+                {
+                    tool.cancel();
+                }
+            }
+        }
+    }
+
+    /// Records a completed `question` call as waiting for the user. A question never runs.
+    pub fn ask_provider_question(&mut self, id: ItemId) -> Result<(), ToolItemUpdateError> {
+        let tool = self.provider_tool_item_mut(id)?;
+        if tool.kind() != ToolKind::Question {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        tool.lifecycle = tool.lifecycle.asked()?;
+        Ok(())
     }
 
     pub fn has_open_tool_item(&self) -> bool {
@@ -1000,8 +1051,8 @@ impl Session {
         status: ToolItemStatus,
     ) -> Result<ItemId, AssistantTurnUpdateError> {
         let lifecycle = match status {
-            ToolItemStatus::Pending => ToolItemLifecycle::pending(),
-            ToolItemStatus::Running => ToolItemLifecycle::running_without_gate(),
+            ToolItemStatus::Pending => ToolLifecycle::pending(),
+            ToolItemStatus::Running => ToolLifecycle::running_without_gate(),
             _ => return Err(AssistantTurnUpdateError::InvalidToolCall),
         };
         let assistant = self
@@ -1052,7 +1103,7 @@ impl Session {
             source_sha256: None,
             origin: ToolItemOrigin::provider(provider_item_id, call_id),
             name: name.into(),
-            lifecycle: ToolItemLifecycle::pending(),
+            lifecycle: ToolLifecycle::pending(),
             input: input.into(),
         }));
         Ok(id)
