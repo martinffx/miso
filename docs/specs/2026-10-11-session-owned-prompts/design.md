@@ -31,8 +31,9 @@ Who has the problem: anyone approving tool calls or answering questions in the t
 ## User Stories
 
 - **US-1 (must)** As a user, a tool call that needs a decision waits in the session, and my decision runs or denies it at once.
-  - Executable calls go `Pending -> Approved(Auto) | AwaitingApproval -> ... -> Running -> Settled`.
-  - A call that needs no prompt, or that a rule permits, becomes `Approved(Auto)` and starts.
+  - Executable calls go `Pending -> Running(Ungated) | AwaitingApproval -> Approved -> Running -> Settled`.
+  - A call that needs no prompt, including one a permission rule permits when it is prepared, stays `Pending` with its canonical arguments and starts as `Running(Ungated)`.
+  - `Approved(Auto)` means a rule added later cleared a call that was already waiting; that call starts.
   - Approving a waiting call makes it `Approved(Manual { note })` and starts it. There is no `ExecuteApprovedTools`.
   - Denying a waiting call settles it `Denied`.
 - **US-2 (must)** As a user answering a model's questions, a question waits in the session and my answer settles it.
@@ -144,8 +145,8 @@ Command::QuestionResponse(QuestionResponse)                                     
 
 ### Errors
 
-- A `ToolApproval` for a call that is not `AwaitingApproval` is a no-op.
-- A `QuestionResponse` for an item that is not `Asked`, or one that fails `normalize`, becomes `QuestionEvent::Failed`; the item stays `Asked`.
+- A `ToolApproval` for a call that is not `AwaitingApproval` is a no-op. That includes a call that is `Approved` but still queued behind `concurrent_tools`: a decision is final, so a denial cannot withdraw it. It is withdrawn only by cancelling the turn.
+- A `QuestionResponse` becomes `QuestionEvent::Failed`, and the item stays `Asked`, when it names another session, when the item is not the question the session currently offers (approvals are still waiting, or an earlier question is first), when the reply fails `normalize`, or when the answer cannot be saved.
 
 ## Data Model
 
@@ -156,9 +157,10 @@ enum ToolItemLifecycle {
     Pending(ToolPreparation),
     AwaitingApproval(ToolGate),   // { arguments, approval }
     Approved(Approval),           // Approval { gate, by: Approver }
-    Running(Admitted),            // Admitted: Ungated(ToolPreparation) | Approved(Approval)
+    Running(Admitted),            // Admitted: Ungated(arguments) | Approved(Approval)
     Settled(Settlement),          // Settlement { result, clearance }
 }
+enum ToolPreparation { Unprepared, Prepared(arguments) }
 enum Clearance { Ungated(ToolPreparation), Approved(Approval), Denied(ToolGate), Unanswered(ToolGate) }
 enum Approver { Auto, Manual { note: Option<ApprovalNote> } }
 
@@ -167,7 +169,8 @@ enum QuestionLifecycle { Asked, Answered(ToolResult), Withdrawn(ToolResult) }
 
 - The approval facts travel `Approved -> Running -> Settled`, so the note survives until the result is built. `Clearance` keeps the gate of a denied call and of a call cancelled while it waited, and makes a `Manual` approval of a never-gated call unconstructable.
 - A decline is an `Answered` result (`QuestionResult` already encodes it); `Withdrawn` holds the interrupted result the model reads.
-- `Session::validate` enforces what the types cannot: a `Denied` result needs a `Denied` clearance, a provider `Exec` call that is `Running` or `Completed` needs canonical arguments, and a `Question` lifecycle is allowed only for the provider's `question` tool.
+- A running call that needed no approval carries its canonical arguments in its type, so it cannot run unprepared. `Unanswered` (cancelled or failed while it still waited) pairs only with a `Cancelled` or `Failed` result.
+- `Session::validate` enforces what the types cannot: a `Denied` result needs a `Denied` clearance, an `Unanswered` clearance needs a `Cancelled` or `Failed` result, a provider `Exec` call that is `Running` or `Completed` needs canonical arguments, and a `Question` lifecycle is allowed only for the provider's `question` tool.
 - Format `miso-session-v4`. The golden fixtures are regenerated; there is no migration.
 - The UI's order and in-flight overlay are in-memory only.
 
@@ -189,9 +192,10 @@ enum QuestionLifecycle { Asked, Answered(ToolResult), Withdrawn(ToolResult) }
 - Sessions written in earlier formats are unsupported.
 - `question` is a special case in the call assembly.
 - The shared panel (tabs, Review, note editor) is deferred to its own spec.
+- With no confirm step, one unmodified keystroke on a focused approval surface is final. The shared-panel spec must therefore select a call by `ItemId` (never auto-advance a decision onto a call that has not been rendered), not take focus from the composer while the user is typing, and ignore modified keys.
 
 ## Open Questions
 
 None blocking.
 - Resolved in planning: the in-flight overlay and first-seen order live in `PromptOrder`.
-- A "N more commands already allowed" line now costs little, since it is the count of `Approved(Auto)` calls in the same turn. The shared-panel spec can include it if wanted.
+- A "N more commands already allowed" line now costs little, since it is the count of shell calls in the same turn that ran `Ungated` (a rule permitted them when they were prepared). `Approved(Auto)` would miss them. The shared-panel spec can include it if wanted.

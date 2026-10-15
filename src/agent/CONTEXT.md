@@ -107,6 +107,18 @@ owned by the Turn that requested it. User-requested File Reference reads and Ski
 to their User Turn; provider-requested tools belong to their Assistant Turn.
 _Avoid_: Tool call event, tool result event as separate durable units, Assistant-only item.
 
+**Approval Note**:
+Optional text the user attaches to an approval decision: trimmed, non-empty and within the input limit, parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
+_Avoid_: Comment, reason, feedback.
+
+**Approver**:
+Who approved a gated call: a Permission Rule (`Auto`, which cleared a call that was already waiting) or the user (`Manual`, with an optional Approval Note). It travels with the call from `Approved` through `Running` into its Clearance.
+_Avoid_: Decision maker, actor.
+
+**Clearance**:
+How a settled Tool Item related to approval: `Ungated` (it needed none, or was settled before it was prepared), `Approved`, `Denied` (the user refused it at its prompt) or `Unanswered` (it was cancelled or failed while it still waited). A `Denied` result needs a `Denied` clearance, and a call that never left its prompt can only be `Cancelled` or `Failed`.
+_Avoid_: Approval status, gate result.
+
 **Shell Call**:
 One Provider-requested Shell Tool invocation, represented by a Tool Item and correlated by its Provider call identity. Its canonical command and resolved interpreter are fixed before approval.
 _Avoid_: Shell session, background job.
@@ -198,7 +210,7 @@ _Avoid_: Turn, Item.
 - Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration. Emit the cleaned snapshot before the ordered session-scoped restoration batch. Remove records only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
 - Each new User Turn reads its files and stores full bounded snapshots with whole-source hashes. Prompt Projection omits a user-owned native pair only if the latest included snapshot for its normalized path matches hash, read options, and output. A → B → A emits all versions; distinct paths and Sessions remain separate. Provider write/edit activity invalidates affected paths, or all paths for an unknown target. Legacy unhashed snapshots emit normally. Replay requires no filesystem access.
 - Stored open Assistant Turns recover as `Interrupted` on startup. Unstarted Tool Items become `Cancelled`; running items become `Interrupted`. Terminal items retain their common result. Recovery never executes tools.
-- Approval-required calls move from `AwaitingApproval` through durable `Approved` authority before they run. Recovery never restores execution authority. `Approved` and `Running` carry who approved the call (`Approver`: `Auto` for a permission rule, `Manual` with the user's optional note); the approval travels into `Settled` as a `Clearance` (`Ungated`, `Approved`, `Denied`, `Unanswered`). A denial is accepted only from `AwaitingApproval`; a denial that arrives after the call was approved is refused. The model sees a denial as `denied by user: <note>` and an approved call's note as `User note: <note>` after its output.
+- Approval-required calls move from `AwaitingApproval` through durable `Approved` authority before they run. Recovery never restores execution authority. `Approved` and `Running` carry who approved the call (`Approver`: `Auto` when a permission rule cleared a call that was already waiting, `Manual` with the user's optional note; a call a rule permits before it is prepared never waits and runs `Ungated`); the approval travels into `Settled` as a `Clearance` (`Ungated`, `Approved`, `Denied`, `Unanswered`). A denial is accepted only from `AwaitingApproval`; a denial that arrives after the call was approved is refused. The model sees a denial as `denied by user: <note>` and an approved call's note as `User note: <note>` after its output.
 - An approval decision or a question's answer commits in memory only after its Session Record is durably written, and only then is an approved call released to the scheduler. A persistence failure retains the previous state and permits retry. A decision for a call that is not waiting is a no-op.
 - A `question` call is a different kind of Tool Item (`ToolLifecycle::Question`): a valid completed call is recorded `Asked` and never admitted to the scheduler, so a waiting question holds no tool capacity. An invalid call settles `Failed` like any executable call.
 - `Session` transitions refuse invalid states rather than relying on callers: a second `Pending User Turn`, a second active Assistant Turn, a Provider `call_id` already used anywhere in the Session, and an invalid Checklist are all rejected, and finalizing or interrupting an Assistant Turn settles its open Tool Items. Persistence has no write-time validation; a Session is validated once, when a Session Record is parsed into a `Session`.
