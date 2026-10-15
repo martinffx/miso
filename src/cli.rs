@@ -13,7 +13,7 @@ pub enum Command {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "miso")]
+#[command(name = "miso", version)]
 #[command(args_conflicts_with_subcommands = true)]
 #[command(group(
     ArgGroup::new("startup_mode")
@@ -130,6 +130,13 @@ mod tests {
     use super::*;
     use crate::auth::SecretValue;
     use uuid::Uuid;
+
+    #[test]
+    fn version_flag_prints_the_package_version() {
+        let err = parse_from(["miso", "--version"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert!(err.to_string().contains(env!("CARGO_PKG_VERSION")));
+    }
 
     #[test]
     fn no_subcommand_runs_normal_startup() {

@@ -555,21 +555,35 @@ fn config_path_falls_back_to_home_dot_config() {
 }
 
 #[test]
-fn legacy_openai_provider_is_replaced_with_default_config() {
+fn log_path_prefers_xdg_state_home() {
+    let path = log_path_from(
+        Some(PathBuf::from("/tmp/xdg-state")),
+        Some(PathBuf::from("/Users/tester")),
+    );
+
+    assert_eq!(path, PathBuf::from("/tmp/xdg-state/miso/miso.log"));
+}
+
+#[test]
+fn log_path_falls_back_to_home_local_state() {
+    let path = log_path_from(None, Some(PathBuf::from("/Users/tester")));
+
+    assert_eq!(
+        path,
+        PathBuf::from("/Users/tester/.local/state/miso/miso.log")
+    );
+}
+
+#[test]
+fn legacy_openai_provider_is_rejected_and_the_file_is_left_untouched() {
     let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
-    write!(
-        tmpfile,
-        "provider = \"openai\"\nmodel = \"openai/gpt-4\"\nlog_level = \"debug\"\n"
-    )
-    .unwrap();
+    let original = "provider = \"openai\"\nmodel = \"openai/gpt-4\"\nlog_level = \"debug\"\n";
+    write!(tmpfile, "{original}").unwrap();
 
-    let config = Config::load_from(tmpfile.path()).unwrap();
-    let contents = std::fs::read_to_string(tmpfile.path()).unwrap();
+    let err = Config::load_from(tmpfile.path()).unwrap_err();
 
-    assert_eq!(config, Config::default());
-    assert!(contents.contains("provider = \"openai_oauth\""));
-    assert!(contents.contains("model = \"openai/gpt-6.1-sol\""));
-    assert!(contents.contains("log_level = \"info\""));
+    assert!(err.to_string().contains("openai_oauth"), "{err}");
+    assert_eq!(std::fs::read_to_string(tmpfile.path()).unwrap(), original);
 }
 
 #[test]

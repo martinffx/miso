@@ -2,6 +2,11 @@
 name = "miso"
 version = "0.1.0"
 edition = "2024"
+description = "A lightweight terminal coding agent. Bring your opinions through Skills, Agents, and System Prompts."
+license = "MIT"
+repository = "https://github.com/martinffx/miso"
+homepage = "https://github.com/martinffx/miso"
+readme = "README.md"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -54,3 +59,8 @@ wiremock = "0.6"
 codegen-units = 1
 lto = "thin"
 strip = "debuginfo"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
