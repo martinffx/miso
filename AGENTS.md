@@ -120,3 +120,7 @@ If the config file is missing or the theme is unrecognized, the `default` theme 
 - `src/auth/CONTEXT.md` - credential source and auth storage language
 - `src/provider/CONTEXT.md` - provider, backend, endpoint, and stream language
 - `src/ui/CONTEXT.md` - terminal rendering and scrollback language
+
+## Scope
+
+- Product scope is minimal, terminal-only and plugin-free; extend through subagents, skills, system prompts and (later) MCP. See [ADR-0007](docs/adr/0007-minimal-terminal-only-scope.md).

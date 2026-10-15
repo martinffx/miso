@@ -1,27 +1,20 @@
 # Miso
 
-A lightweight terminal coding agent. You bring your opinions through Skills,
-Agents, and System Prompts.
+A minimal, keyboard-first coding agent for the terminal.
 
 > **Alpha.** Miso is under active development. Any `0.x` release may break
 > configuration, saved sessions, or CLI flags. See [CHANGELOG.md](CHANGELOG.md).
 
-## Why Miso
+## Principles
 
-- **Native and light.** Claude Code, opencode and pi run on Node, and at times
-  they felt bulky and slow. Miso is a single Rust binary with a small memory
-  footprint.
-- **Terminal, not GUI.** Other harnesses keep pushing you toward their GUI. Miso
-  lives in your terminal and writes to its native scrollback.
-- **Your harness, not mine.** Your real harness is the agents and skills you
-  define. Miso loads yours (`AGENTS.md`, `.agents/skills/`, Markdown agents and
-  modes) instead of shipping a pile of built-in skills and opinions you didn't ask
-  for.
-- **Essentials included.** pi is so minimal that you build everything yourself, and
-  zerostack was missing features I wanted. Miso includes subagents, skills, shell
-  approval rules, questions, a checklist and resumable sessions, and stops there.
-- **Small fixes matter.** Quality-of-life fixes are the priority here, not a side
-  project behind a GUI app.
+- **Terminal only.** Miso is a TUI and will never ship a GUI. It is driven from
+  the keyboard and writes to your terminal's native scrollback.
+- **Minimal, no bloat.** One native Rust binary and a small set of built-in
+  tools: `read`, `write`, `edit`, `shell`, plus `skill`, `todo` and `question`.
+  No bundled workflows or opinions you didn't ask for.
+- **Extend, don't plug in.** Add behaviour with subagents, skills and system
+  prompts (Modes and `AGENTS.md`). MCP support is planned. There is no plugin
+  system, and there won't be one.
 
 ## Install
 
