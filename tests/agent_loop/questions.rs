@@ -816,7 +816,7 @@ async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
     );
     submit(&agent, "ask and run");
     // The shell call needs a decision first; the questions are not offered until it is made.
-    let waiting = wait_for_approval_batch(&mut agent.events).await;
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
     let shell_id = waiting.calls[0].tool_item_id;
     agent
         .commands

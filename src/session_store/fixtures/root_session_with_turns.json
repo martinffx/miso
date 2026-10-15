@@ -229,6 +229,118 @@
             },
             {
               "Tool": {
+                "id": "00000000-0000-0000-0000-0000000000b1",
+                "origin": {
+                  "kind": "provider",
+                  "provider_item_id": "fc_shell_pending_prepared",
+                  "call_id": "call_shell_pending_prepared"
+                },
+                "name": "shell",
+                "lifecycle": {
+                  "Exec": {
+                    "Pending": {
+                      "Prepared": {
+                        "command": "git status"
+                      }
+                    }
+                  }
+                },
+                "input": "{\"command\":\"git status\"}"
+              }
+            },
+            {
+              "Tool": {
+                "id": "00000000-0000-0000-0000-0000000000b2",
+                "origin": {
+                  "kind": "provider",
+                  "provider_item_id": "fc_shell_approved_manual",
+                  "call_id": "call_shell_approved_manual"
+                },
+                "name": "shell",
+                "lifecycle": {
+                  "Exec": {
+                    "Approved": {
+                      "gate": {
+                        "arguments": {
+                          "command": "cargo fmt"
+                        },
+                        "approval": {
+                          "title": "Run shell command",
+                          "details": {
+                            "command": "cargo fmt"
+                          }
+                        }
+                      },
+                      "by": {
+                        "Manual": {
+                          "note": "go ahead"
+                        }
+                      }
+                    }
+                  }
+                },
+                "input": "{\"command\":\"cargo fmt\"}"
+              }
+            },
+            {
+              "Tool": {
+                "id": "00000000-0000-0000-0000-0000000000b3",
+                "origin": {
+                  "kind": "provider",
+                  "provider_item_id": "fc_shell_running_ungated",
+                  "call_id": "call_shell_running_ungated"
+                },
+                "name": "shell",
+                "lifecycle": {
+                  "Exec": {
+                    "Running": {
+                      "Ungated": {
+                        "command": "git diff"
+                      }
+                    }
+                  }
+                },
+                "input": "{\"command\":\"git diff\"}"
+              }
+            },
+            {
+              "Tool": {
+                "id": "00000000-0000-0000-0000-0000000000b4",
+                "origin": {
+                  "kind": "provider",
+                  "provider_item_id": "fc_shell_running_manual",
+                  "call_id": "call_shell_running_manual"
+                },
+                "name": "shell",
+                "lifecycle": {
+                  "Exec": {
+                    "Running": {
+                      "Approved": {
+                        "gate": {
+                          "arguments": {
+                            "command": "cargo build"
+                          },
+                          "approval": {
+                            "title": "Run shell command",
+                            "details": {
+                              "command": "cargo build"
+                            }
+                          }
+                        },
+                        "by": {
+                          "Manual": {
+                            "note": "run it"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "input": "{\"command\":\"cargo build\"}"
+              }
+            },
+            {
+              "Tool": {
                 "id": "00000000-0000-0000-0000-0000000000a1",
                 "origin": {
                   "kind": "provider",
@@ -597,6 +709,40 @@
             },
             {
               "Tool": {
+                "id": "00000000-0000-0000-0000-0000000000b5",
+                "origin": {
+                  "kind": "provider",
+                  "provider_item_id": "fc_shell_unanswered",
+                  "call_id": "call_shell_unanswered"
+                },
+                "name": "shell",
+                "lifecycle": {
+                  "Exec": {
+                    "Settled": {
+                      "result": {
+                        "status": "cancelled"
+                      },
+                      "clearance": {
+                        "Unanswered": {
+                          "arguments": {
+                            "command": "rm -rf build"
+                          },
+                          "approval": {
+                            "title": "Run shell command",
+                            "details": {
+                              "command": "rm -rf build"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "input": "{\"command\":\"rm -rf build\"}"
+              }
+            },
+            {
+              "Tool": {
                 "id": "00000000-0000-0000-0000-0000000000a3",
                 "origin": {
                   "kind": "provider",
@@ -607,10 +753,7 @@
                 "lifecycle": {
                   "Question": {
                     "Withdrawn": {
-                      "status": "interrupted",
-                      "output": {
-                        "text": "partial output"
-                      }
+                      "status": "interrupted"
                     }
                   }
                 },

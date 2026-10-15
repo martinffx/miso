@@ -691,8 +691,8 @@ async fn rule_change_auto_approves_own_awaiting_siblings() {
     let event = waiting
         .harness
         .events_until(|event| {
-            decisions(event).is_some_and(|batch| {
-                batch
+            decisions(event).is_some_and(|calls| {
+                calls
                     .iter()
                     .filter(|(_, d)| *d == ApprovalDecision::Approved)
                     .count()
@@ -728,7 +728,7 @@ async fn rule_change_does_not_approve_a_call_that_leaves_the_workspace() {
     let event = waiting
         .harness
         .events_until(|event| {
-            decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Approved)
+            decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Approved)
         })
         .await;
     assert_eq!(
@@ -831,7 +831,7 @@ async fn non_shell_approvals_are_never_auto_approved() {
     let event = waiting
         .harness
         .events_until(|event| {
-            decisions(event).is_some_and(|batch| batch[1].1 == ApprovalDecision::Approved)
+            decisions(event).is_some_and(|calls| calls[1].1 == ApprovalDecision::Approved)
         })
         .await;
     // The `fetch` call carries the same command text but is not a shell call.
@@ -855,7 +855,7 @@ async fn change_during_stream_applies_after_stream() {
     let event = waiting
         .harness
         .events_until(|event| {
-            decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Approved)
+            decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Approved)
         })
         .await;
     assert_eq!(
@@ -918,7 +918,7 @@ async fn dropped_writer_does_not_busy_loop() {
     child.finish().await.unwrap();
 }
 
-// --- T23: a batch mixing permitted and prompted shell calls, through the real shell tool -----------
+// --- T23: a response mixing permitted and prompted shell calls, through the real shell tool -----------
 
 /// The status of the shell call whose command is `command`, from a snapshot.
 fn shell_status(session: &Session, command: &str) -> Option<ToolItemStatus> {
@@ -947,7 +947,7 @@ fn shell_item<'a>(
 
 /// A root loop running the production shell tool against a scratch workspace, with the default
 /// rules, and a model that has just issued `commands` as one response.
-async fn real_shell_batch(commands: &[&str]) -> (LoopHarness, tempfile::TempDir, StreamHandle) {
+async fn real_shell_calls(commands: &[&str]) -> (LoopHarness, tempfile::TempDir, StreamHandle) {
     let workspace = tempfile::tempdir().unwrap();
     let (permissions, writer) = ShellPermissions::new(
         ShellRules::default(),
@@ -985,17 +985,17 @@ async fn real_shell_batch(commands: &[&str]) -> (LoopHarness, tempfile::TempDir,
 }
 
 #[tokio::test]
-async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
+async fn permitted_and_prompted_calls_are_offered_separately_without_blocking() {
     let (mut harness, workspace, _stream) =
-        real_shell_batch(&["echo permitted", "cargo publish"]).await;
+        real_shell_calls(&["echo permitted", "cargo publish"]).await;
 
     // The user is only ever offered the prompted call.
     let event = harness.events_until(|event| offered(event).is_some()).await;
-    let batch = offered(&event).unwrap();
-    assert_eq!(batch.len(), 1, "only the prompted call is offered");
-    assert_eq!(batch[0].request.details["command"], "cargo publish");
+    let waiting = offered(&event).unwrap();
+    assert_eq!(waiting.len(), 1, "only the prompted call is offered");
+    assert_eq!(waiting[0].request.details["command"], "cargo publish");
     assert_eq!(
-        batch[0]
+        waiting[0]
             .request
             .shell
             .as_ref()
@@ -1027,7 +1027,7 @@ async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
 
     // Denying the prompted call leaves the permitted result intact, and nothing was published.
     harness.send(Command::ToolApproval {
-        tool_item_id: batch[0].tool_item_id,
+        tool_item_id: waiting[0].tool_item_id,
         approved: false,
         note: None,
     });
@@ -1067,16 +1067,19 @@ async fn permitted_and_prompted_calls_share_a_batch_without_blocking() {
 
 #[tokio::test]
 async fn one_unmatched_segment_prompts_whole_call() {
-    let (mut harness, workspace, _stream) = real_shell_batch(&["git status; rm -rf x"]).await;
+    let (mut harness, workspace, _stream) = real_shell_calls(&["git status; rm -rf x"]).await;
 
     let event = harness.events_until(|event| offered(event).is_some()).await;
-    let batch = offered(&event).unwrap();
+    let waiting = offered(&event).unwrap();
     // `git status` alone is a Default rule, but the call as a whole is not covered.
-    assert_eq!(batch.len(), 1);
-    assert_eq!(batch[0].request.details["command"], "git status; rm -rf x");
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        waiting[0].request.details["command"],
+        "git status; rm -rf x"
+    );
     // Only the unmatched segment is offered, never the matched one.
     assert_eq!(
-        batch[0]
+        waiting[0]
             .request
             .shell
             .as_ref()
@@ -1085,7 +1088,7 @@ async fn one_unmatched_segment_prompts_whole_call() {
     );
 
     harness.send(Command::ToolApproval {
-        tool_item_id: batch[0].tool_item_id,
+        tool_item_id: waiting[0].tool_item_id,
         approved: false,
         note: None,
     });
@@ -1249,7 +1252,7 @@ async fn rule_change_auto_approves_across_sessions() {
     for harness in [&mut root, &mut child] {
         harness
             .events_until(|event| {
-                decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Awaiting)
+                decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Awaiting)
             })
             .await;
     }
@@ -1260,7 +1263,7 @@ async fn rule_change_auto_approves_across_sessions() {
     for harness in [&mut root, &mut child] {
         harness
             .events_until(|event| {
-                decisions(event).is_some_and(|batch| batch[0].1 == ApprovalDecision::Approved)
+                decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Approved)
             })
             .await;
     }
@@ -1304,11 +1307,11 @@ async fn session_rule_removal_reaches_running_child() {
     call_events(&stream, &[("shell", "touch made_after_removal")]);
     done(&stream);
     let event = child.events_until(|event| offered(event).is_some()).await;
-    let batch = offered(&event).unwrap();
+    let waiting = offered(&event).unwrap();
     assert!(!workspace.path().join("made_after_removal").exists());
 
     child.send(Command::ToolApproval {
-        tool_item_id: batch[0].tool_item_id,
+        tool_item_id: waiting[0].tool_item_id,
         approved: false,
         note: None,
     });
@@ -1359,12 +1362,12 @@ async fn new_session_isolates_rules() {
     call_events(&stream, &[("shell", "touch made_in_new_session")]);
     done(&stream);
     let event = root.events_until(|event| offered(event).is_some()).await;
-    let batch = offered(&event).unwrap();
+    let waiting = offered(&event).unwrap();
     assert!(!workspace.path().join("made_in_new_session").exists());
     assert!(!permits(&permissions, &["touch", "anything"]));
 
     root.send(Command::ToolApproval {
-        tool_item_id: batch[0].tool_item_id,
+        tool_item_id: waiting[0].tool_item_id,
         approved: false,
         note: None,
     });

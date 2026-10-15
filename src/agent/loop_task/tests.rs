@@ -1740,7 +1740,7 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
 }
 
 #[tokio::test]
-async fn cancellation_and_session_changes_preserve_reads_and_revoke_shell_approval() {
+async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_shell_approval() {
     for action in ["cancel", "new"] {
         let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
         let read = Arc::new(HoldTool::new("read"));

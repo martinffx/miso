@@ -841,8 +841,6 @@ async fn run_agent_loop<P: Provider>(
         }
         had_awaiting = awaiting;
         if state.work.allow_startup_call
-            && session.awaiting_approvals().is_empty()
-            && session.asked_question().is_none()
             && !state.call.is_streaming()
             && !session.is_in_flight()
             && can_start_provider_call(session)
@@ -984,10 +982,11 @@ async fn run_agent_loop<P: Provider>(
                             ).await?;
                             return Ok(());
                         }
+                        // Keyed to the scheduler being idle, not to `has_open_tool_item`: the
+                        // scheduler reducer settles calls without access to the call state, so
+                        // this is where the deferred interrupt runs after a scheduler result.
                         if state.call.interrupt_pending() && state.work.scheduler.is_idle() {
-                            session.interrupt_assistant_turn();
-                            state.work.allow_startup_call = session.has_ready_user_turn();
-                            state.call.clear_interrupt();
+                            interrupt_deferred(session, &mut state.work, &mut state.call);
                             persist_required(&mut session_runtime, session, &event_tx).await?;
                             if !send_snapshot(&event_tx, session).await {
                                 return Ok(());
@@ -1475,29 +1474,64 @@ async fn answer_question(
     send_snapshot(event_tx, session).await
 }
 
-/// Reopens the loop after a call settled by any path (finished, denied): continues the turn when
-/// every call from the response has a result, or interrupts it when a queued User Turn is
-/// waiting or an interrupt was deferred until the tools settled. Reads Session state only.
-/// Returns whether the Session changed and needs saving.
+/// What the loop does once the calls of a response have all settled.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// A call is still open, or nothing is ready to continue.
+    Waiting,
+    /// A queued User Turn ended the turn, so the loop may start its call.
+    Interrupted,
+    /// Every call has a result and the turn can continue.
+    Continue,
+}
+
+impl Settled {
+    /// True when the loop may start its next provider call.
+    pub(super) fn allows_startup_call(&self) -> bool {
+        *self != Self::Waiting
+    }
+}
+
+/// The one rule for what follows a settled call, read from Session state alone: a queued User
+/// Turn interrupts the turn once no call is open, otherwise the turn continues when its
+/// continuation is ready. Every settle path (a scheduler result, a decision, an answer, the end
+/// of a response) goes through here.
+pub(super) fn settle_turn(session: &mut Session) -> Settled {
+    if session.has_open_tool_item() {
+        return Settled::Waiting;
+    }
+    if session.has_ready_user_turn() {
+        session.interrupt_assistant_turn();
+        Settled::Interrupted
+    } else if session.has_assistant_continuation_ready() {
+        Settled::Continue
+    } else {
+        Settled::Waiting
+    }
+}
+
+/// Runs the interrupt that was deferred until the response's calls settled (a response that
+/// overflowed its limits ends its turn once the calls it did admit have results).
+fn interrupt_deferred(session: &mut Session, work: &mut WorkState, call: &mut CallState) {
+    call.clear_interrupt();
+    session.interrupt_assistant_turn();
+    work.allow_startup_call = session.has_ready_user_turn();
+}
+
+/// Reopens the loop after a call settled by a decision or an answer: runs a deferred interrupt,
+/// or continues the turn (see `settle_turn`). Returns whether the Session changed and needs
+/// saving.
 fn after_settle(session: &mut Session, work: &mut WorkState, call: &mut CallState) -> bool {
     if session.has_open_tool_item() {
         return false;
     }
     if call.interrupt_pending() {
-        call.clear_interrupt();
-        session.interrupt_assistant_turn();
-        work.allow_startup_call = session.has_ready_user_turn();
+        interrupt_deferred(session, work, call);
         return true;
     }
-    if session.has_ready_user_turn() {
-        session.interrupt_assistant_turn();
-        work.allow_startup_call = true;
-        return true;
-    }
-    if session.has_assistant_continuation_ready() {
-        work.allow_startup_call = true;
-    }
-    false
+    let settled = settle_turn(session);
+    work.allow_startup_call |= settled.allows_startup_call();
+    settled == Settled::Interrupted
 }
 
 /// Wakes when the shell rules this loop reads change. A closed `watch` channel (the writer is
@@ -2307,12 +2341,7 @@ async fn process_idle_command(
                 return Ok(IdleAction::Continue);
             }
 
-            if session.has_ready_user_turn() && !session.has_open_tool_item() {
-                session.interrupt_assistant_turn();
-                work.allow_startup_call = true;
-            } else if session.has_assistant_continuation_ready() {
-                work.allow_startup_call = true;
-            }
+            work.allow_startup_call |= settle_turn(session).allows_startup_call();
 
             persist_boundary(session_runtime, session, event_tx).await;
             if !send_snapshot(event_tx, session).await {
@@ -2790,12 +2819,7 @@ async fn handle_stream_event(
                 }
             } else if session.has_open_tool_item() || had_tool_calls {
                 let _ = session.await_tool_response();
-                if session.has_ready_user_turn() && !session.has_open_tool_item() {
-                    session.interrupt_assistant_turn();
-                    work.allow_startup_call = true;
-                } else if session.has_assistant_continuation_ready() {
-                    work.allow_startup_call = true;
-                }
+                work.allow_startup_call |= settle_turn(session).allows_startup_call();
             } else {
                 session
                     .finalize_assistant_turn()
@@ -3044,17 +3068,18 @@ impl ToolCallAssembly {
         {
             // A question never runs: a valid request waits in the session for the user's
             // answer, an invalid one fails the call.
-            match crate::agent::question::parse_request(&arguments) {
-                Ok(_) => {
-                    let _ = session.ask_provider_question(id);
-                }
-                Err(error) => {
-                    let _ = session.settle_provider_tool(
-                        id,
-                        crate::tool::ToolResult::from_execution(Err(error), false),
-                    );
-                }
-            }
+            // A call that cannot be recorded would never be offered or scheduled and would hang
+            // the turn, so the failure is a protocol error rather than silence.
+            let recorded = match crate::agent::question::parse_request(&arguments) {
+                Ok(_) => session.ask_provider_question(id),
+                Err(error) => session.settle_provider_tool(
+                    id,
+                    crate::tool::ToolResult::from_execution(Err(error), false),
+                ),
+            };
+            recorded.map_err(|_| {
+                format!("provider protocol error: invalid question call '{item_id}'")
+            })?;
             self.terminal_update = true;
             return Ok(());
         }

@@ -345,7 +345,7 @@ impl Scheduler {
         );
     }
 
-    /// Called only after the Agent has durably decided the batch and received its start command.
+    /// Called only after the Agent has durably decided the call and received its start command.
     pub(crate) fn release_approval(&mut self, item_id: ItemId, approved: bool) -> bool {
         let Some(state) = self.invocations.get_mut(&item_id) else {
             return false;
@@ -576,20 +576,16 @@ impl Scheduler {
     }
 
     /// Refuses to start a call the Session no longer wants run: the tool sees a cancelled gate
-    /// and never executes. Returns false when the call is not waiting to start.
-    pub(crate) fn reject_started(&mut self, item_id: ItemId) -> bool {
+    /// and never executes. A call that is not waiting to start is left as it is.
+    pub(crate) fn reject_started(&mut self, item_id: ItemId) {
         let Some(state) = self.invocations.get_mut(&item_id) else {
-            return false;
+            return;
         };
         match std::mem::replace(&mut state.stage, Stage::Cancelled) {
             Stage::Starting { gate } => {
                 let _ = gate.decision.send(Err(ToolError::cancelled()));
-                true
             }
-            other => {
-                state.stage = other;
-                false
-            }
+            other => state.stage = other,
         }
     }
 

@@ -671,7 +671,7 @@ impl WaitingApprovals {
 }
 
 /// Waits for a snapshot whose response is complete with calls waiting for approval.
-pub(crate) async fn wait_for_approval_batch(
+pub(crate) async fn wait_for_awaiting_approvals(
     event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
 ) -> WaitingApprovals {
     loop {

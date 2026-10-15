@@ -1727,8 +1727,8 @@ pub enum SessionValidationError {
     DuplicateToolCorrelation,
     #[error(
         "tool item lifecycle is invalid: a provider call that ran needs canonical arguments, a \
-         denied call needs an approval gate, and no tool item may be open inside a terminal \
-         assistant turn"
+         denied call needs an approval gate, a call that never left its approval prompt can only \
+         be cancelled or failed, and no tool item may be open inside a terminal assistant turn"
     )]
     InvalidToolLifecycle,
     #[error("user-owned tool items must be completed read or skill results with a call ID")]

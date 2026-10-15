@@ -144,18 +144,14 @@ impl ToolGate {
     }
 }
 
-/// What the scheduler has resolved about a tool call before it settles,
-/// replacing the sibling `canonical_arguments: Option<Value>` and
-/// `approval: Option<ToolApproval>` fields. The invalid combination
-/// (`approval` present without `canonical_arguments`) cannot be built.
+/// What the scheduler has resolved about an ungated tool call: nothing yet, or its canonical
+/// arguments. A call gated on approval carries a `ToolGate` instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ToolPreparation {
-    /// Not yet prepared: neither canonical arguments nor an approval prompt.
+    /// Not yet prepared: no canonical arguments.
     Unprepared,
     /// Canonical arguments resolved; the call needs no approval.
     Prepared(serde_json::Value),
-    /// Canonical arguments resolved and the call is gated on approval.
-    Gated(ToolGate),
 }
 
 impl ToolPreparation {
@@ -163,14 +159,6 @@ impl ToolPreparation {
         match self {
             Self::Unprepared => None,
             Self::Prepared(arguments) => Some(arguments),
-            Self::Gated(gate) => Some(&gate.arguments),
-        }
-    }
-
-    fn approval(&self) -> Option<&crate::tool::ToolApproval> {
-        match self {
-            Self::Unprepared | Self::Prepared(_) => None,
-            Self::Gated(gate) => Some(&gate.approval),
         }
     }
 }
@@ -217,32 +205,33 @@ impl Approval {
     }
 }
 
-/// What a running call was cleared by: nothing (it needed no approval) or an approval.
+/// What a running call was cleared by: nothing (it needed no approval, so it carries just its
+/// canonical arguments) or an approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Admitted {
-    Ungated(ToolPreparation),
+    Ungated(serde_json::Value),
     Approved(Approval),
 }
 
 impl Admitted {
-    fn arguments(&self) -> Option<&serde_json::Value> {
+    fn arguments(&self) -> &serde_json::Value {
         match self {
-            Self::Ungated(preparation) => preparation.arguments(),
-            Self::Approved(approval) => Some(&approval.gate.arguments),
+            Self::Ungated(arguments) => arguments,
+            Self::Approved(approval) => &approval.gate.arguments,
         }
     }
 
     fn approval(&self) -> Option<&crate::tool::ToolApproval> {
         match self {
-            Self::Ungated(preparation) => preparation.approval(),
+            Self::Ungated(_) => None,
             Self::Approved(approval) => Some(&approval.gate.approval),
         }
     }
 }
 
 /// How a settled call related to approval. `Denied` is only built from `AwaitingApproval` and
-/// only paired with a `Denied` result; `Unanswered` is a call cancelled or interrupted while it
-/// still waited.
+/// only paired with a `Denied` result; `Unanswered` is a call cancelled (or failed) while it
+/// still waited, so it only pairs with a `Cancelled` or `Failed` result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Clearance {
     Ungated(ToolPreparation),
@@ -262,7 +251,7 @@ impl Clearance {
 
     fn approval(&self) -> Option<&crate::tool::ToolApproval> {
         match self {
-            Self::Ungated(preparation) => preparation.approval(),
+            Self::Ungated(_) => None,
             Self::Approved(approval) => Some(&approval.gate.approval),
             Self::Denied(gate) | Self::Unanswered(gate) => Some(&gate.approval),
         }
@@ -272,7 +261,7 @@ impl Clearance {
 impl From<Admitted> for Clearance {
     fn from(admitted: Admitted) -> Self {
         match admitted {
-            Admitted::Ungated(preparation) => Self::Ungated(preparation),
+            Admitted::Ungated(arguments) => Self::Ungated(ToolPreparation::Prepared(arguments)),
             Admitted::Approved(approval) => Self::Approved(approval),
         }
     }
@@ -292,14 +281,25 @@ pub(crate) struct Settlement {
 impl Settlement {
     fn new(result: crate::tool::ToolResult, clearance: Clearance) -> Result<Self, String> {
         if !Self::agree(&result, &clearance) {
-            return Err("a denied tool item requires a denial at its approval prompt".into());
+            return Err(
+                "a denied tool item requires a denial at its approval prompt, and a call \
+                 that never left its approval prompt can only be cancelled or failed"
+                    .into(),
+            );
         }
         Ok(Self { result, clearance })
     }
 
     fn agree(result: &crate::tool::ToolResult, clearance: &Clearance) -> bool {
-        (result.status() == crate::tool::ToolStatus::Denied)
-            == matches!(clearance, Clearance::Denied(_))
+        use crate::tool::ToolStatus;
+        let denied = result.status() == ToolStatus::Denied;
+        if denied != matches!(clearance, Clearance::Denied(_)) {
+            return false;
+        }
+        // A call that never left its prompt never ran, so it cannot have completed or been
+        // interrupted mid-run.
+        !matches!(clearance, Clearance::Unanswered(_))
+            || matches!(result.status(), ToolStatus::Cancelled | ToolStatus::Failed)
     }
 }
 
@@ -319,8 +319,8 @@ impl Settlement {
 /// Two rules stay outside the type because derived deserialization cannot
 /// express them: a provider-origin call may only be `Running`/`Completed`/
 /// `Interrupted` with canonical arguments (it depends on the item's origin,
-/// which lives in a sibling field), and a `Denied` result needs a `Gated`
-/// preparation. `Session::validate()` enforces both on parsed input; the
+/// which lives in a sibling field), and a `Denied` result needs a `Denied`
+/// clearance. `Session::validate()` enforces both on parsed input; the
 /// transitions (`started`, `settled`, `Session::complete_tool_item`) refuse
 /// them at runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,9 +341,7 @@ impl ToolItemLifecycle {
     /// A `Running` call with empty canonical arguments, for tests that need
     /// a running provider item without driving the scheduler.
     pub(super) fn running_without_gate() -> Self {
-        Self::Running(Admitted::Ungated(ToolPreparation::Prepared(
-            serde_json::json!({}),
-        )))
+        Self::Running(Admitted::Ungated(serde_json::json!({})))
     }
 
     /// True for a call that has not been prepared by the scheduler yet.
@@ -398,7 +396,7 @@ impl ToolItemLifecycle {
             Self::AwaitingApproval(gate) => Some(&gate.arguments),
             Self::Approved(approval) => Some(&approval.gate.arguments),
             Self::Pending(preparation) => preparation.arguments(),
-            Self::Running(admitted) => admitted.arguments(),
+            Self::Running(admitted) => Some(admitted.arguments()),
             Self::Settled(settlement) => settlement.clearance.arguments(),
         }
     }
@@ -408,15 +406,16 @@ impl ToolItemLifecycle {
         match self {
             Self::AwaitingApproval(gate) => Some(&gate.approval),
             Self::Approved(approval) => Some(&approval.gate.approval),
-            Self::Pending(preparation) => preparation.approval(),
+            Self::Pending(_) => None,
             Self::Running(admitted) => admitted.approval(),
             Self::Settled(settlement) => settlement.clearance.approval(),
         }
     }
 
-    /// A `Denied` result without a `Denied` clearance, or the reverse: not constructible
+    /// A result that its clearance cannot have produced (`Denied` without a `Denied` clearance
+    /// or the reverse, or a call that never left its prompt but completed): not constructible
     /// through `settled`, but derived deserialization can produce it.
-    pub(super) fn denial_disagrees_with_clearance(&self) -> bool {
+    pub(super) fn result_disagrees_with_clearance(&self) -> bool {
         matches!(self, Self::Settled(s) if !Settlement::agree(&s.result, &s.clearance))
     }
 
@@ -446,7 +445,6 @@ impl ToolItemLifecycle {
         match self {
             Self::AwaitingApproval(gate) => Clearance::Unanswered(gate.clone()),
             Self::Approved(approval) => Clearance::Approved(approval.clone()),
-            Self::Pending(ToolPreparation::Gated(gate)) => Clearance::Unanswered(gate.clone()),
             Self::Pending(preparation) => Clearance::Ungated(preparation.clone()),
             Self::Running(admitted) => admitted.clone().into(),
             Self::Settled(settlement) => settlement.clearance.clone(),
@@ -484,12 +482,11 @@ impl ToolItemLifecycle {
         }
     }
 
-    /// Approving an already-approved call is a no-op, so a permission rule that approved it
-    /// automatically cannot turn the user's own approval into an error.
+    /// Only a call waiting for a decision can be approved; the loop filters to those, so a
+    /// decision for any other call never reaches here.
     pub(super) fn approved(&self, by: Approver) -> Result<Self, ToolItemUpdateError> {
         match self {
             Self::AwaitingApproval(gate) => Ok(Self::Approved(Approval::new(gate.clone(), by))),
-            Self::Approved(_) => Ok(self.clone()),
             _ => Err(ToolItemUpdateError::InvalidToolStatus),
         }
     }
@@ -499,8 +496,8 @@ impl ToolItemLifecycle {
     /// unprepared call cannot start.
     pub(super) fn started(&self) -> Result<Self, ToolItemUpdateError> {
         match self {
-            Self::Pending(preparation @ ToolPreparation::Prepared(_)) => {
-                Ok(Self::Running(Admitted::Ungated(preparation.clone())))
+            Self::Pending(ToolPreparation::Prepared(arguments)) => {
+                Ok(Self::Running(Admitted::Ungated(arguments.clone())))
             }
             Self::Approved(approval) => Ok(Self::Running(Admitted::Approved(approval.clone()))),
             Self::Pending(_) | Self::AwaitingApproval(_) => {
@@ -638,7 +635,7 @@ impl ToolItem {
             )
             && self.canonical_arguments().is_none();
         !needs_arguments
-            && !self.lifecycle.denial_disagrees_with_clearance()
+            && !self.lifecycle.result_disagrees_with_clearance()
             && self.lifecycle.question_result_agrees()
     }
 
@@ -844,7 +841,7 @@ impl ToolItem {
         };
         self.lifecycle = match lifecycle {
             ToolItemLifecycle::Pending(_) => {
-                ToolItemLifecycle::Pending(ToolPreparation::Gated(gate.clone()))
+                panic!("with_gate needs a call that has been gated (Running or settled)")
             }
             ToolItemLifecycle::Running(_) => {
                 ToolItemLifecycle::Running(Admitted::Approved(approved()))
@@ -948,11 +945,10 @@ mod tests {
         let lifecycles = [
             ToolItemLifecycle::Pending(ToolPreparation::Unprepared),
             ToolItemLifecycle::Pending(ToolPreparation::Prepared(json!({"a": 1}))),
-            ToolItemLifecycle::Pending(ToolPreparation::Gated(gate())),
             ToolItemLifecycle::AwaitingApproval(gate()),
             ToolItemLifecycle::Approved(approval(Approver::Auto)),
             ToolItemLifecycle::Approved(approval(manual())),
-            ToolItemLifecycle::Running(Admitted::Ungated(ToolPreparation::Prepared(json!({})))),
+            ToolItemLifecycle::Running(Admitted::Ungated(json!({}))),
             ToolItemLifecycle::Running(Admitted::Approved(approval(manual()))),
             ToolItemLifecycle::Settled(settled(
                 completed(),

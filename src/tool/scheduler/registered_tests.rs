@@ -513,6 +513,51 @@ async fn approval_waiters_reserve_neither_capacity_nor_same_target() {
 }
 
 #[tokio::test]
+async fn a_started_call_the_session_no_longer_wants_is_refused_and_never_executes() {
+    let mut s = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
+    let call = invocation(0, json!({}));
+    let id = call.item_id();
+    s.admit(call);
+    assert!(matches!(
+        event(&mut s).await,
+        SchedulerEvent::Prepared { .. }
+    ));
+    assert!(
+        matches!(event(&mut s).await, SchedulerEvent::Started { item_id, .. } if item_id == id)
+    );
+    // The Session settled the call (cancelled) before it could acknowledge the start.
+    s.reject_started(id);
+    assert!(
+        matches!(event(&mut s).await, SchedulerEvent::Finished { item_id, result, .. } if item_id == id && result.status() == ToolStatus::Cancelled),
+        "the tool must see a cancelled gate, not run"
+    );
+    assert!(s.is_idle());
+}
+
+#[tokio::test]
+async fn rejecting_a_call_that_is_not_waiting_to_start_changes_nothing() {
+    let mut s = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
+    let call = invocation(0, json!({"approval":true}));
+    let id = call.item_id();
+    s.admit(call);
+    assert!(matches!(
+        event(&mut s).await,
+        SchedulerEvent::Prepared { .. }
+    ));
+    s.reject_started(id);
+    s.reject_started(Uuid::new_v4());
+    // Still waiting for its decision, and still startable once approved.
+    assert!(s.release_approval(id, true));
+    assert!(
+        matches!(event(&mut s).await, SchedulerEvent::Started { item_id, .. } if item_id == id)
+    );
+    assert!(s.acknowledge_started(id));
+    assert!(
+        matches!(event(&mut s).await, SchedulerEvent::Finished { result, .. } if result.status() == ToolStatus::Completed)
+    );
+}
+
+#[tokio::test]
 async fn active_resource_excludes_only_matching_calls_and_cancellation_drains() {
     let mut s = Scheduler::with_max_concurrency(NonZeroUsize::new(2).unwrap());
     s.admit(invocation(0, json!({"resource":"same","hold":true})));

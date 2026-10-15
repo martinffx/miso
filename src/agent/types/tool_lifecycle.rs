@@ -132,8 +132,8 @@ impl ToolLifecycle {
         }
     }
 
-    pub(super) fn denial_disagrees_with_clearance(&self) -> bool {
-        matches!(self, Self::Exec(lifecycle) if lifecycle.denial_disagrees_with_clearance())
+    pub(super) fn result_disagrees_with_clearance(&self) -> bool {
+        matches!(self, Self::Exec(lifecycle) if lifecycle.result_disagrees_with_clearance())
     }
 
     pub(super) fn question_result_agrees(&self) -> bool {
