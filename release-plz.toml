@@ -1,0 +1,8 @@
+# release-plz opens the release PR (version bump + CHANGELOG) and pushes the
+# tag when it merges. The tag triggers cargo-dist's release.yml, which builds
+# the binaries and creates the GitHub Release, so release-plz must not.
+[workspace]
+publish = false
+git_release_enable = false
+git_tag_name = "v{{ version }}"
+changelog_update = true
