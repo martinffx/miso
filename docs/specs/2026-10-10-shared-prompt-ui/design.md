@@ -1,168 +1,283 @@
 # Shared Prompt UI
 
-One prompt panel for tool approval and the question tool: a tab strip, numbered options with descriptions, a pinned footer, and a note on any answer.
+One `PromptPanel` widget for permission prompts and question prompts, built on session-owned prompts. It fixes the two High safety problems found in review of `feat/shared-prompt-ui` and replaces the copied approval and question panels.
+
+Supersedes the 2026-10-10 version of this document, which targeted `ExecuteApprovedTools` and submit-only decisions. That branch removed both (see `docs/specs/2026-10-11-session-owned-prompts`). The old `plan.json` in this folder is stale and must not be executed.
 
 ## Problem
 
-The tool-approval prompt and the question tool both ask the user to pick one of a few options, but they are two separate UIs.
+- **Safety (High).** The approval panel selects a call by index (`components/approval.rs:34,324`). A sent decision hides its call at once (`prompts.rs:136`), so a repeated `a` approves the next call before it has been drawn, possibly one from another Session. The panel also takes focus from the composer while the user types (`model.rs:1452`), and `A`/`D`/`R` match with modifiers, so Ctrl-A (line start in the composer) approves. With no confirm step, one keystroke starts a command.
+- **Duplication.** The approval panel, the question panel and the permissions panel each have their own wrap-aware list, follow-selection and footer (`components/question.rs:67-214`, `approval.rs:268-282`, `permissions.rs`), and they drift apart.
+- **Review findings.** These are unfixed on the branch:
+  - A second Esc after denying a child's calls cancels the root turn.
+  - The in-flight overlay is cleared by any `Error`, and the owner order is lost while calls are hidden.
+  - Every snapshot snaps the scroll.
+  - "Remember" is two racing commands, so a child's call is recorded `Auto` and its note is lost.
+  - `approved: bool` is paired with `Approver`.
+  - `asked_question()` encodes UI ordering and authorises replies.
+  - A parallel `proposals` vector is kept alongside the calls.
+  - Denying an already-approved call is silently ignored.
 
-- The approval panel is a bespoke batch page with `A` / `D` / `R` keys. Its scrolling was hand-rolled and hid the proposed rules and the footer on small terminals.
-- The question panel already has the better idiom (numbered options, per-option notes, wrap-aware scrolling), but the same logic is copied in `approval.rs` and `permissions.rs`, so the panels drift apart.
-
-Who has the problem: anyone approving shell commands or answering a model's questions in the terminal UI.
+Who has the problem: anyone approving tool calls or answering the model's questions in the terminal UI.
 
 ## Scope
 
 **In scope**
-
-- A shared `PromptPanel` used by the question tool and by tool approval.
-- A tab strip, a Review step, notes on approval answers that reach the model.
-- Removing skipping from the question tool.
+- A shared `PromptPanel<K>` widget with `PermissionPrompt` and `QuestionPrompt` adapters. Permission and question prompts stay separate prompts.
+- Selecting by `ItemId` and arming on render; modifier-free commits; focus that never leaves the composer while it has a draft.
+- One owner-scoped "always allow" decision; `Decision` replaces `approved: bool`; a correlated `DecisionRejected` event.
+- `PromptQueue`, which replaces `PromptOrder`, `ApprovalQueue`'s showing state and `QuestionState`.
+- Notes on approve and deny in the UI.
+- Removing question skipping.
+- Accepting a reply to any asked question.
+- The cleanup items in miso-u1pb.
 
 **Out of scope**
+- A Review tab.
+- A merged strip of permission and question tabs.
+- A "N more commands already allowed" line.
+- Moving the unsandboxed warning to a startup banner (miso-1n2.5).
+- Moving `/model`, `/mode`, `/theme`, `/agents`, `/help` or `/permissions` onto the panel.
+- The `read_roots` policy and the shell `cd` guard.
+- Guarding against held-key repeat.
 
-- Moving `/model`, `/mode`, `/theme`, `/agents`, `/help` and the `/permissions` panel onto the panel (separate work).
-- The `read_roots` missing-directory policy.
-- The `cd` guard and non-POSIX-shell fixes for shell permission rules (small; handled on the shell-permissions branch).
-- A "view full command" row and a Submit tab for questions.
+## Terminology
+
+- **Waiting Session**: the root Session or a Subagent Run whose open turn has calls or questions waiting on the user. In code it is `Owner::Root(id) | Owner::Child(id)`.
+- **Permission prompt**: the tabs for one Waiting Session's calls that are `AwaitingApproval`.
+- **Question prompt**: the tabs for the questions of one `Asked` `question` call. It exists only on the root.
 
 ## User Stories
 
-- **US-1 (must)** As a user, I get one consistent prompt for approvals and questions: a tab strip (☐ unanswered, ✔ answered), numbered options with descriptions, a pinned footer, and scrolling that keeps the selected option visible.
-  - ↑/↓ and j/k move, digits jump to an option, ←/→ switch tabs, `Tab` opens a note, Enter commits, Esc cancels.
-- **US-2 (must)** As a user answering a model's questions, I see every question as a tab and can jump between them.
-  - Existing behaviour is unchanged except that skipping is removed: every question must be answered, "None of the above" (with a note) is the explicit non-answer, and Esc cancels the whole prompt. "Skip unanswered?" goes away.
-- **US-3 (must)** As a user approving shell commands, each call that needs a decision is a tab with options `1 Run once`, `2 Run, and always allow <rules>` and `3 Deny`.
-  - Option 2 appears only when a rule can be offered, never for a command that leaves the workspace.
-  - There is no "Type something" row, and the `A`/`D`/`R` keys are gone.
-  - The header chip names the owner and "n of m". The unsandboxed-command warning is shown once per session on the chip line.
-- **US-4 (must)** As a user, a final Review tab summarises my answers. Enter there submits only when every question is answered; otherwise it jumps to the first unanswered tab.
-- **US-5 (must)** As a user, I can press `Tab` to add a note to any approval answer, and the model sees it.
-  - Deny: `denied by user: <note>`. Approve: `User note: <note>` appended to the command's result.
-- **US-6 (must)** As a user on an 80×24 terminal, the footer and the selected call's options stay visible. The existing 12-line command clip and the `V` toggle stay, rendered by the approval adapter as part of the body.
-- **US-7 (should)** As a user, a real permission prompt looks different from a model-written question, so a question cannot pass as an approval. The chip is set by miso, never by the model.
-
-Calls already approved by existing rules (Default, Config or Session) are not prompt questions. They appear as one body line ("N more commands already allowed by your rules") and run. Denying such a call from the prompt is not supported.
+- **US-1 (must) One look for every prompt.** Permission and question prompts use the same `PromptPanel`: a tab strip (☐ unanswered, ✔ answered), numbered options with descriptions, a pinned footer, and wrap-aware scrolling that keeps the selected option visible.
+  - Keys: ↑/↓ move, a digit selects an option without committing it, ←/→ switch tabs, `Tab` opens a note on the selected option, Enter commits, Esc interrupts. `j`/`k` are not bound.
+  - Only Enter commits, and only with no modifiers held. `A`/`D`/`R` are removed.
+  - A printable key the panel does not bind returns focus to the composer, is typed there, and disarms the panel, so typing a reply and pressing Enter never commits an option.
+- **US-2 (must) Permission prompt, one tab per waiting call.**
+  - Options: `1 Run once`, `2 Run, and always allow <rules>`, `3 Deny`. Option 2 appears only when the call offers rules (`request.shell.offer`).
+  - Enter sends that call's decision at once. The tab shows ✔ (sent) until a snapshot drops it.
+  - The selection is a call's `ItemId`, never an index. After a commit, or when the selected call vanishes because a rule approved it, the selection moves to the next undecided tab, and Enter and digits are inert until that tab has been drawn. A snapshot never moves the selection onto a different call.
+  - The chip names the Waiting Session and shows "n of m". The unsandboxed warning is shown once per session on the chip line. The 12-line command clip and `V` stay.
+- **US-3 (must) Question prompt, one tab per question in a `question` call.**
+  - Options are the model's options plus "None of the above". Enter records that tab's answer, and the reply is sent once every tab has one.
+  - There is no Review tab and no "Skip unanswered?".
+  - Esc declines the whole call. An invalid reply reopens the prompt with the error.
+  - The kind label ("Permission" / "Question from the model") is set by miso, so a model question cannot pass as a permission prompt.
+- **US-4 (must) Prompts never steal typing.**
+  - A prompt is drawn above the composer. When it appears, it takes focus only if the composer draft is empty. Otherwise it stays unfocused, shows "Ctrl-O: answer", and leaves the draft untouched.
+  - Ctrl-O moves focus between the composer and the prompt. Emptying the composer does not move focus.
+  - Esc and Ctrl-C act on the focused component. An interrupt from the composer never denies calls or cancels the turn through the prompt.
+- **US-5 (must) "Always allow" is one decision.** Option 2 records the call as approved by the user, with its note, and adds the rules to the root Session, for the root and for Subagent Runs alike. Other waiting calls the new rules cover are approved by rule. Nothing the user approved is recorded as `Auto`.
+- **US-6 (must) Notes reach the model.** `Tab` opens a note on any option of either prompt kind.
+  - Deny: `denied by user: <note>`.
+  - Approve: `User note: <note>` appended to the result.
+  - Questions: as today.
+- **US-7 (should) Esc per Waiting Session.** Esc on the root's prompt cancels the turn. Esc on a Subagent Run's prompt denies that run's waiting calls. A second Esc before the snapshot arrives does nothing; it never cancels the root turn.
+- **US-8 (should) Decisions are confirmed or explained.**
+  - A sent decision marks only its own tab as sent, until a snapshot reflects it or the agent rejects that `ItemId`.
+  - A rejected decision reopens the tab with the reason, e.g. "already approved; it can no longer be denied".
+  - Rejections from one Waiting Session never reopen another Session's tabs.
+  - A Session keeps its place in the queue while its tabs are sent.
+- **US-9 (should) Any asked question is answerable.** The agent accepts a reply for any `Asked` question in the open turn, not only the one the UI shows first. Within one Waiting Session, the UI still shows the permission prompt first and then questions in call order.
 
 ## Constraints
 
-- No C dependencies; Rust with tuirealm/ratatui, as today.
-- Parse-don't-validate and impossible states unrepresentable (ADR-0003). Tests at component boundaries.
-- Old session files must load unchanged.
-- Text from the model (question text, options, commands) is untrusted and is sanitized before display.
+- No C dependencies; Rust with tuirealm and ratatui, as today.
+- ADR-0003: parse at the boundary, impossible states unrepresentable, tests at component boundaries, a soft limit of about 800 production lines per file.
+- Text from the model (questions, options, commands, titles) is untrusted and sanitized before display.
+- Only the root Session asks questions. Children accept only `ToolApproval` commands (`subagents.rs:158`).
+- The persisted format stays `miso-session-v4`.
 
 ## Context
 
 | Concern | Existing | Decision | Requirement |
 |---|---|---|---|
-| Wrap-aware list with a one-shot scroll-to-selection | `components/question.rs:67-214`; copies in `approval.rs:273-319` and `permissions.rs:167-179` | modify (extract) | US-1 |
-| Numbered options, per-option notes, note editor | `QuestionPanel`, `Composer::note_editor` | reuse | US-1, US-5 |
-| Tab strip | none (the title shows `2/3`) | new | US-1, US-2, US-3 |
-| Pinned footer | question panel (2 rows); approval panel since this branch | modify (one implementation) | US-6 |
-| Question draft state (`Questionnaire`: confirmed, editing, omissions, `Skipped`) | `ui/realm/question.rs` | delete: the panel owns drafts and skipping is removed; the adapter builds `QuestionResponse` at submit | US-2 |
-| Approval batches, owners, proposals | `ui/realm/approval_queue.rs` | reuse; command builders gain `note` | US-3, US-5 |
-| Per-call approval and remember commands | `command_for`, `remember_commands`, `confirm_command` | modify | US-3 |
-| Denied text the model reads | `loop_task.rs` `decide_tool_calls`; `ToolResult::Denied` renders as "Denied: …" | modify (append the note) | US-5 |
-| Where an approve note lives until the result is built | none | new: `note` carried by the tool item gate | US-5 |
-| Session persistence | `deny_unknown_fields` on `ToolItem` and `ToolResult`; golden fixtures in `session_store` | modify with `#[serde(default, skip_serializing_if = "Option::is_none")]` | back-compat |
+| Approval selection | `ApprovalSurface.selected: usize`, clamped by index when a snapshot arrives (`components/approval.rs:34,324`). A sent decision hides its call at once (`prompts.rs:136`) | modify: select by `ItemId`, arm on render | US-2 |
+| Decision keys | `Key::Char('a'\|'A')` etc. with no modifier check (`approval.rs:381-397`) | delete: Enter commits, with no modifiers held | US-1 |
+| Placement and focus | Approval is drawn full-height (`model.rs:2966-2980`). The question panel replaces the composer (`model.rs:2994`). `restore_input_focus` always focuses the prompt (`model.rs:1452`) | modify: drawn above the composer, focused only when the draft is empty, Ctrl-O toggles | US-4 |
+| List, wrap cache, follow-selection, footer | `QuestionPanel` (width-keyed wrap cache; a test pins the re-wrap count) (`components/question.rs:27,160`). Copies in `approval.rs:268-282` and `permissions.rs` | modify: extract into `PromptPanel` | US-1 |
+| Question drafts and skipping | `Questionnaire` (`confirmed`, `confirm_omissions`, `Skipped`) (`ui/realm/question.rs`) | delete: `QuestionPrompt` holds answers and skipping is removed | US-3 |
+| What is waiting | `prompts()` returns one prompt per owner, approvals first (`prompts.rs:76`). `asked_question()` returns the first question, and only once no approval is left (`types/mod.rs:641`) | modify: per Waiting Session, its `WaitingCalls` then one `WaitingQuestion` per asked call | US-2, US-3, US-9 |
+| Reply authorisation | `answer_question` accepts only `asked_question()` (`loop_task.rs:1444`) | modify: any `Asked` question, looked up by `ItemId` | US-9 |
+| In-flight overlay | `PromptOrder.in_flight: HashSet<ItemId>`, cleared by any root or child `Error` (`model.rs:1441,1768`). `seen` drops an owner while its calls are hidden (`prompts.rs:146`). In-flight state is split over `PromptOrder`, `QuestionState::Submitted` and `Questionnaire.pending` | modify: `PromptQueue` with one overlay keyed by `ItemId` | US-7, US-8 |
+| Decision not applicable | Silent no-op (`loop_task.rs:1379`). A failed save sends an uncorrelated `Error` | new: `AgentEvent::DecisionRejected` | US-8 |
+| Re-applying the surface | Every snapshot re-serialises the prompt and snaps the scroll (`model.rs:1835-1862`) | modify: apply only when `head()` changed | US-2 |
+| "Remember" | An unscoped `AddSessionShellRules` followed by a scoped `ToolApproval` (`approval_queue.rs:160`). The child's `RuleWatch` re-check (`loop_task.rs:1578`) approves `Auto` first, so the manual decision becomes a no-op and the note is lost. `route_command`'s ack only means "enqueued" (`root_subagents.rs:193`, `subagents.rs:392`) | modify: one `Decision::Remember`, applied by the owning Session first | US-5 |
+| Command shape | `ToolApproval { approved: bool, note }`. `Approver::denial_message` (`tool_item.rs:169-181`). `Clearance::Denied(ToolGate)` | modify: `Decision` enum. `Clearance::Denied` is unchanged | US-5, US-6 |
+| Offered rules | `proposals_for` reads `request.shell.offer`, but a parallel `proposals` vector is sent through its own attribute (`approval_queue.rs:114`, `approval.rs:22`) | delete the parallel vector | US-2 |
+| Esc on a child prompt | Sends denials and hides the calls. The next Esc falls through to cancelling the root turn (`model.rs:2718-2749`) | modify: the Session stays at the head while it has sent items | US-7 |
+| Unsandboxed warning | Shown once per panel lifetime (`approval.rs:126,327`) | modify: once per session, on the chip line | US-2 |
+| Approve note persistence | `Approver::Manual { note }` through `Approved → Running → Settled` | reuse | US-6 |
 
-**Regression net.** The question panel's tests (9), the draft-model tests, and the ten model-level question tests keep behaviour pinned. The panel tests that assert the omissions prompt are removed with the feature. Approval has about 30 tests across `approval.rs`, `approval_queue.rs`, `model/tests.rs` and the loop rule tests. The golden session fixtures prove old files load.
+**Regression net.**
+- 12 tests in `components/approval.rs` and 12 in `approval_queue.rs`.
+- 9 in `components/question.rs` and 6 in `question.rs`.
+- 6 in `prompts.rs`.
+- About 36 model-level approval and question tests.
+- The loop decision and question tests in `tests/agent_loop`.
 
 **Gotchas.**
-
-- A panel test pins the exact number of re-wraps, so the width-keyed wrap cache must survive the extraction.
-- `Command::ToolApproval` is built or destructured with fields at about 27 sites (about 4 production, about 23 tests); the other 5 mentions are `{ .. }` patterns.
+- The command field `approved:` appears at about 46 sites in 12 files (a count of `ToolApproval {` also hits the unrelated `tool::ToolApproval` request struct). Use test helpers.
+- One `question` call holds several questions: several tabs, one `QuestionResponse`.
+- `ChildEvent::Event` wraps a plain `AgentEvent`, so the child-to-root signal must be an `AgentEvent` that the root intercepts.
 
 ## Architecture
 
-### `PromptPanel<K, V>` (new, `src/ui/realm/components/prompt.rs`)
+### UI (`src/ui/realm`)
 
-A tuirealm component that owns presentation only: the tab strip, the highlight and note for each tab (kept while the user moves between tabs), the note editor, the wrap cache, the one-shot follow-selection, the pinned footer and key mapping. It knows nothing about questions, approvals or commands. It never sees a `Command`.
+**`PromptPanel<K>`** (`components/prompt.rs`, new). Presentation only; it knows no domain types.
+- Input: `set_tabs(chip, Vec<PromptTab<K, V>>)`.
+- It owns the selected key, a draft per key (highlight and note), the note editor (`Composer::note_editor`), the wrap cache, follow-selection, scroll and the footer.
+- **Reconcile by key.** Drafts for keys that are still present survive. If the selected key disappears, the selection moves to the next tab in the old order.
+- **Arming.** Any change of the selected key disarms the panel. `view()` re-arms it once the selected tab has been drawn. While disarmed, Enter and digits are ignored. Enter counts only with no modifiers held. A commit disarms the panel and moves to the next open tab. The panel never marks a tab sent: `PromptQueue` owns that.
+- Output: `PanelOutcome::Commit { key, option, note }`, `PanelOutcome::Interrupt`, or `PanelOutcome::TypeThrough(char)` for a printable key it does not bind. Nothing else leaves the panel.
 
-- Keys are internal: ↑/↓, j/k, digits, ←/→, `Tab` and typing change only what is on screen.
-- It emits exactly one outcome: a submitted list of answers, or a cancel.
-- The Review tab is built by the panel from the current answers. Submit is blocked until every question has an answer.
-- When the consumer pushes new data while the panel is open (for example another agent's rule approved a waiting call), questions are matched by `key`. Removed questions drop out and the other drafts are kept.
+**Adapters** (the mounted tuirealm components, each wrapping a panel)
+- **`PermissionPrompt`** (`K = ItemId`). It maps the committed option index to `RunOnce`, `AlwaysAllow` or `Deny`.
+  - It builds tabs from `WaitingCalls`, sanitizing command and title text. The options come from `request.shell.offer`.
+  - On commit it parses the note into an `ApprovalNote` (the note editor already enforces the length limit).
+  - It emits `UiMsg::Decide(ItemId, Decision)`.
+  - The "warning once per session" state lives with the model/queue, not in the panel.
+- **`QuestionPrompt`** (`K = question id`). It maps the option index to an option or "None of the above".
+  - It records answers locally. Once the last tab is answered, it emits `UiMsg::QuestionReply` with today's `QuestionResponse`.
+  - Esc emits a decline.
+- Deleted: `ApprovalSurface`, `QuestionPanel` and `Questionnaire`. `permissions.rs` reuses the panel's list and wrap helper.
 
-### Adapters (thin, one per consumer)
+**`prompts.rs`**
+- `prompts(root, children)` stays pure. Per Waiting Session it returns `WaitingCalls` (every `AwaitingApproval` call) first, then one `WaitingQuestion` per `Asked` question call.
+- The data types are renamed so they no longer clash with the adapters.
 
-- `QuestionPrompt` = `PromptPanel<usize, QuestionChoice>`. Options are the model's options plus "None of the above". On submit it builds the existing `QuestionResponse` and sends `Command::QuestionResponse`.
-- `ApprovalPrompt` = `PromptPanel<ItemId, ApprovalChoice>` with `enum ApprovalChoice { RunOnce, AlwaysAllow(Vec<PermissionRule>), Deny }`. On submit it sends, per answer, an unscoped `AddSessionShellRules` (for `AlwaysAllow`) and a scoped `ToolApproval { approved, note }`, then `ExecuteApprovedTools`. Nothing is sent per keypress.
-- Which options exist, what a choice means, and owner scoping stay in the adapters and `ApprovalQueue`. `ApprovalQueue`, the owners and the proposal parsing are unchanged.
+**`PromptQueue`** (replaces `PromptOrder`, `ApprovalQueue`'s showing state and `QuestionState`)
+- It keeps the first-seen order of Waiting Sessions, counting Sessions that only have sent items.
+- Overlay: a `HashSet<ItemId>` of decisions and replies already sent (the owner is read from the snapshot). An entry is dropped when a snapshot no longer lists that item as waiting, or when a `DecisionRejected` or `QuestionEvent::Failed` arrives for that id. A generic `Error` clears nothing. A child's `DecisionRejected` is routed to the queue before the child view sees it.
+- When a rejected call is no longer waiting (for example `AlreadyDecided`), the UI shows a notice instead of reopening a tab; it reopens the tab only when the call is still waiting (for example `SaveFailed`).
+- `head()` returns the prompt to show, with sent items marked `Sent`. A Waiting Session stays at the head while it has sent items, so Esc on a child prompt whose calls are all sent is a no-op.
+- What remains of `ApprovalQueue` (owner scoping, interrupt action) moves here or into `PermissionPrompt`. No queue-named type is left behind.
 
-### Where things live
+**`Model`**
+- It re-applies the panel only when `head()` differs from the last applied one.
+- The panel is drawn above the composer and grows to content up to a cap; the full-screen approval page is removed.
+- Focus moves to a new prompt only if the draft is empty. Ctrl-O toggles focus. `TypeThrough` moves focus to the composer and types the character there. Esc and Ctrl-C are routed by the focused component.
+- `SessionCommand` scoping is unchanged.
 
-| Concern | Lives in |
+### Agent
+
+- **Decisions.** `ToolApproval { tool_item_id, decision: Decision }`.
+  - Approve gives `Approved(Manual { note })`.
+  - Deny settles the call `Denied`, with the result text `denied by user[: <note>]`. `Clearance::Denied` stays note-free. `Approver::denial_message` is removed.
+  - A manual decision for a call that is not `AwaitingApproval`, one that cannot be saved, or one that arrives while the turn is not paused, sends `DecisionRejected { tool_item_id, reason }`. So does a decision for an unknown or stopped child. The rule recheck never sends one.
+- **Remember (root call).** The rules are the call's own `request.shell.offer`; the command does not carry them. One prepared clone approves the call `Manual { note }` and adds those rules to the root Session. Then: persist, commit, publish the rules, release the call, and re-check the other waiting calls (they become `Auto`). If adding the rules is refused (the rule limit), the decision is rejected with `RulesRefused` and the call keeps waiting.
+- **Remember (child call).** The child loop approves the call `Manual { note }`, persists and releases it, then sends `AgentEvent::RememberRules(rules)`. The root's `forward_child_event` consumes it and applies `SessionRuleChange::Add`, which persists and publishes; the rules handle is threaded to every path that forwards child events. Because the approval comes first, the child's own re-check cannot claim the call. If applying the rules fails, the call stays user-approved and the root reports an `Error`.
+- **Questions.** `answer_question` accepts any `Asked` question in the open turn, via `Session::asked_question(id)`.
+- `AddSessionShellRules` stays for `/permissions` only.
+
+### Where untrusted input is parsed
+
+- Model text is sanitized when the adapters build tabs.
+- `ApprovalNote` is parsed in the adapter on commit.
+- Rules are already `PermissionRule`. `Remember` carries none; the agent takes them from the call's own `request.shell.offer`.
+- The agent re-validates every decision and reply against Session state.
+
+### Seams and tests
+
+| Seam | Tested through |
 |---|---|
-| How the prompt looks and how keys behave | `PromptPanel` |
-| Which options exist and what a choice means | the two adapters |
-| Batches, owners, proposals | `ApprovalQueue` (unchanged) |
-| Sending commands | `model.rs` (unchanged) |
-| Note persistence and delivery to the model | the agent: `Session`, the tool item gate, projection |
-
-### Seam and tests
-
-`PromptPanel` is tested through its data in and its outcome out, rendered with `TestBackend`, with no agent: tab strip, 80×24, wrapped lines, digit jump, note editing, the re-wrap count, Review blocking. The adapters are tested at the model boundary through the commands they send, using the existing question and approval model tests.
+| `PromptPanel` | `TestBackend` with `K = &str`: the tab strip at 80×24, the footer visible, digit select, commit, disarm after a commit or reconcile, re-arm after `view`, modifiers ignored, `TypeThrough` for unbound keys, notes surviving a reconcile |
+| `prompts()` and `PromptQueue` | Session fixtures in, `head()` out: the overlay, a rejection affecting only its own id, order kept while items are sent, a child whose calls are all sent |
+| Adapters and `Model` | `UiHarness`: keys in, commands out. Focus with a draft, typing then Enter sending nothing, Ctrl-O, Esc from the composer sending nothing, "always allow" sent as one command, a second Esc on a child sending nothing |
+| Agent | `tests/agent_loop`: commands in, snapshots and events out. Remember on root and child (`Manual { note }`, rules on root, others `Auto`), `DecisionRejected` for denying an approved call, answering any asked question |
 
 ## API Design
 
-### Panel contract (UI-internal)
+### Commands (UI → Agent)
 
 ```rust
-struct PromptQuestion<K, V> { key: K, title: String, body: Vec<String>, options: Vec<PromptOption<V>> }
-struct PromptOption<V> { value: V, label: String, description: Option<String> }
-struct Selection { index: usize, note: Option<String> }
-struct PromptAnswer<K, V> { question: PromptQuestion<K, V>, selection: Selection }
-// answer.question.key, answer.chosen() -> &V, answer.selection.note
+Command::ToolApproval { tool_item_id: ItemId, decision: Decision }   // replaces approved + note
 
-// PromptPanel::new(chip, Vec<PromptQuestion>) ... submits Option<Vec<PromptAnswer>>
-//   None = the user cancelled.
-```
-
-The input has no selection state. A prompt is fully answered or cancelled, and `PromptAnswer` makes "answered" a type: it holds a `Selection`, not an `Option`.
-
-### Agent command (the only protocol change)
-
-```rust
-Command::ToolApproval {
-    tool_item_id: ItemId,
-    approved: bool,
-    note: Option<ApprovalNote>,   // new; None = no note
+enum Decision {
+    Approve  { note: Option<ApprovalNote> },
+    Remember { note: Option<ApprovalNote> },   // approve + add the call's own offered rules
+    Deny     { note: Option<ApprovalNote> },
 }
 ```
 
-`ApprovalNote` is parsed once at the UI boundary: trimmed, non-empty, and no longer than a question note. `note: None` is added at the 27 field-naming sites; tests use a single helper. `ExecuteApprovedTools`, `ApprovalBatch`, `ApprovalCall`, `ApprovalDecision` and `QuestionResponse` are unchanged.
+- `Remember` is only valid for a call that offers rules; otherwise it is rejected.
+- A child's decision is still `SessionCommand { child, ToolApproval { … } }`.
+- `AddSessionShellRules`, `RemoveSessionShellRule` and `QuestionResponse` are unchanged.
+- Tests use the `approve(id)`, `deny(id)` and `remember(id, rules)` helpers.
+
+### Events (Agent → UI)
+
+```rust
+AgentEvent::DecisionRejected { tool_item_id: ItemId, reason: DecisionRejection }
+enum DecisionRejection { AlreadyDecided, NotWaiting, SaveFailed, RulesRefused }
+```
+
+- A child's rejection arrives wrapped in `SessionEvent { session_id, … }`.
+- For `AlreadyDecided` on a deny, the UI shows "already approved; it can no longer be denied".
+- `QuestionEvent::Failed` is unchanged, and it also clears its id in the overlay.
+- A generic `Error` no longer touches prompt state.
+
+### Internal (child → root)
+
+- `AgentEvent::RememberRules(Vec<PermissionRule>)` is sent by a child loop only after its `Remember` decision has been persisted and released.
+- The root consumes it and never forwards it to the UI. The child's snapshot may arrive before or after it.
+- If applying it fails, the root sends `Error`. The call stays approved by the user, and the rule is missing, just as a failed `/permissions` add is today.
+
+### UI messages (internal)
+
+- `UiMsg::Decide(ItemId, Decision)` replaces `ApprovalDecide` and `ApprovalRemember`.
+- `UiMsg::QuestionReply` is unchanged.
+- `UiMsg::FocusPrompt` is the Ctrl-O toggle.
+- Panel contract:
+  - `PromptTab<K> { key, label, body, options: Vec<PromptOption>, state: TabState }`
+  - `enum TabState { Open, Sent, Answered, Rejected(String) }` is set by the adapters from the queue overlay.
+  - `enum PanelOutcome<K> { Commit { key: K, option: usize, note: String }, Interrupt, TypeThrough(char) }`
 
 ### Errors
 
-The panel has no error outcomes. A note over its length limit keeps the note editor open, as the question panel does today.
+- A decision that does not apply gets `DecisionRejected`; it is never a silent no-op.
+- A reply to a question that is not `Asked` gets `QuestionEvent::Failed`.
 
 ## Data Model
 
-A `note: Option<ApprovalNote>` travels with the tool item's gate through `Approved` → `Running` → `Settlement`, so it survives until the result is built, and is serialised only when present. The deny message becomes `denied by user: <note>`. For an approved call the result text gets `\n\nUser note: <note>` appended when the model output is built.
+There is no persisted format change; it stays `miso-session-v4`.
+- `Approver::Manual { note }` already carries an approve note to the result.
+- A deny note lives only in the result text.
+- `Clearance::Denied(ToolGate)` is unchanged.
+- `Remember` records `Manual { note }`, and the rules are stored with the root Session's shell rules, as today.
 
-Old sessions have no `note` and load unchanged; the golden round-trip stays lossless. Unsent highlights and notes are UI state and are discarded when the prompt closes. No database or migration.
+UI state is in memory only: `PromptQueue` (Session order and overlay) and the panel's per-tab drafts.
 
 ## Trade-offs
 
 **Alternatives considered**
+- Fixing the two High bugs on today's panels only: the list, scroll and footer code would stay copied three times and keep drifting.
+- One merged strip of permission and question tabs: a model question would sit beside permission tabs.
+- A concrete panel matching on a kind enum: both commit rules would live in the widget, so its tests would need both domains.
+- A Review tab with submit-at-end: it does not fit decisions that are final one at a time.
+- "Remember" as two commands, with the root waiting for the child to apply: the coordinator's ack only means "enqueued", so this needs a new ack path at about the same cost as `RememberRules`, and its ordering is less explicit.
+- A dwell time on top of arming on render: a theoretical edge case.
 
-- Shared render helpers only: lowest risk, but key handling and note behaviour would still be duplicated and the prompts would drift again.
-- A `Prompt` trait with a generic panel: leaks both consumers' state machines into the panel and needs a fake to test.
-- Events for every key press, then for a reduced set: highlight, tab and note changes are internal panel state; only submit and cancel concern the consumer.
-- A skip flag or policy enum: unnecessary once skipping is removed.
-- Separate question and approval types: they share one idiom, and the chip prevents a model question passing as a permission prompt.
-
-**Why this wins.** One panel, one data type in and one out, and adapters that only translate. The existing question and approval tests are the safety net for the extraction.
+**Why this wins.** The widget owns how prompts look, the adapters own what a commit means, and the agent owns whether it applies. Every decision and reply is correlated by `ItemId` in both directions. "Always allow" is one decision, applied by the owning Session before any rule can race it.
 
 **Known limits**
-
-- The question tool loses "Skip unanswered?"; "None of the above" with a note is the explicit non-answer.
-- Decisions reach the agent only on submit, so a crash mid-review loses unsent choices, and a rule chosen on one tab no longer approves other tabs live.
-- Calls already approved by existing rules cannot be denied from the prompt.
-- `Questionnaire` and its tests are replaced by panel tests.
-- The `ToolApproval` note adds a field at about 27 construction sites.
+- Holding Enter down could commit one tab per frame. Arming on render stops a fast double-tap but not key repeat.
+- A prompt that appears while the user has a draft needs Ctrl-O to answer.
+- `j`/`k` no longer move the selection in the question prompt.
+- Calls already allowed by rules are not shown.
+- The full-screen approval page is gone. Very long commands rely on the 12-line clip, `V` and scrolling inside the panel.
+- About 50 prompt tests are rewritten. `Questionnaire` and its tests are deleted. About 46 `approved:` sites change.
+- `RememberRules` is an `AgentEvent` that travels only from a child to the root.
 
 ## Open Questions
 
-None blocking. Build order proposed for planning: (1) extract `PromptPanel` and move the question tool onto it, with the existing model-level question tests as the net; (2) rebuild approval on it; (3) add the note across the protocol and persistence.
+None blocking.
+- The startup banner for the unsandboxed warning (miso-1n2.5) stays out of scope.
+- The miso-u1pb cleanup items become plan tasks:
+  - the unused `ChildChange::Updated.settled`
+  - the dead locals at `model/tests.rs:6791,7068,7093`
+  - `UiHarness` tests reading `approval_active()` / `approval_calls()`
+  - the comment at `app.rs:468`
+  - the constant "awaiting decision" label
+- The old `plan.json` is replaced by a new `spec-plan` run.

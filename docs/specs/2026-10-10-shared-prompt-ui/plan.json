@@ -1,152 +1,286 @@
 {
   "feature": "shared-prompt-ui",
   "spec": "docs/specs/2026-10-10-shared-prompt-ui/design.md",
-  "goal": "Questions and tool approvals share one PromptPanel (tab strip, Review, pinned footer, notes) behind thin adapters, built on the session-owned prompts base.",
+  "goal": "Permission and question prompts share one PromptPanel, fixing the select-by-index and focus-steal safety bugs, with 'always allow' as one decision and every decision correlated by ItemId.",
   "preserved_behavior": [
-    "The model receives the same QuestionResult JSON for answered, None-of-the-above and declined replies",
-    "Esc and Ctrl-C on a root prompt cancel or decline as today; Esc on a child approval denies that child's waiting calls; Model::interrupt stays the only interrupt path and exit-confirm stays Ctrl-C only",
-    "QuestionEvent::Failed reopens the question prompt with an error and keeps the drafts",
-    "All untrusted text (questions, headers, options, commands, owners) goes through sanitize_terminal_text",
+    "Approving a call starts it at once; a denied call never runs",
+    "Session format stays miso-session-v4 and the golden session fixtures are unchanged",
+    "The question result JSON the model receives is unchanged, including decline",
+    "Children accept only ToolApproval via SessionCommand; the rule recheck still approves covered waiting calls as Auto",
+    "All untrusted text (questions, options, commands, titles) goes through sanitize_terminal_text",
     "Shell commands are clipped at 12 lines with the V toggle",
-    "SessionCommand owner scoping of commands is unchanged",
-    "The unsandboxed warning is shown once per session"
+    "Esc on a root prompt cancels the turn"
+  ],
+  "plan_time_decisions": [
+    "Decision::Remember { note } carries no rules; the agent reads them from the call's request.shell.offer. No OfferedRules and no NotOffered reason",
+    "PromptPanel<K> has no V parameter; a commit returns { key, option: usize, note } and adapters map the index. The PromptQueue overlay owns Sent, not the panel",
+    "Keys the panel does not bind return focus to the composer (typed there, panel disarmed); j/k are dropped on permission tabs; Esc and Ctrl-C route by the focused component",
+    "Design deltas to fold back into design.md in a later spec-brainstorm touch-up: Remember without rules, PromptPanel<K>, no j/k on permission tabs and the unbound-key rule, DecisionRejection reduced to AlreadyDecided|NotWaiting|SaveFailed|RulesRefused, HashSet overlay, drop the note-over-limit line"
   ],
   "phases": [
     {
-      "id": "P1",
-      "name": "Shared panel and questions",
+      "id": "P0",
+      "name": "Close the risk window",
       "tasks": [
         {
-          "id": "T1",
-          "name": "Confirm the session-owned-prompts base has landed and re-derive cites",
+          "id": "T0",
+          "name": "Pin the two High safety bugs with failing boundary tests",
           "depends_on": [],
           "inputs": [
-            "docs/specs/2026-10-11-session-owned-prompts/plan.json (T1-T6 merged)",
-            "Plan-level deviation: this plan assumes the base provides ApprovalNote, ToolApproval { note }, prompts()/PromptOrder, snapshot-derived prompts, v3 persistence, and no ExecuteApprovedTools"
+            "design.md Problem and US-2, US-4",
+            "Existing UiHarness in src/ui/realm/model/tests.rs",
+            "Current approval flow: components/approval.rs:324,381 (index selection, unmodified keys) and model.rs:1452 (restore_input_focus)"
           ],
-          "description": "Verification only. Grep that ApprovalNote, Command::ToolApproval { note }, prompts(), PromptOrder, ApprovalOwner, interrupt_action, Session::awaiting_approvals and Session::asked_question exist, and record where each lives. Check that ExecuteApprovedTools, ApprovalBatch and QuestionEvent::Presented are gone. Re-derive every file and line cite in T2-T4 against the merged tree and update this plan.json inline. If the base is not merged, stop and report; do not start T2.",
+          "description": "Add UiHarness tests with keys in and commands out. Rewrite the 8 tests that read approval_active()/approval_calls() privately so they assert rendered frames and sent commands instead. The focus test is expected to fail until T10b and is marked accordingly.",
           "files": {
-            "reuse": [],
+            "reuse": ["src/ui/realm/model/tests.rs UiHarness"],
             "create": [],
-            "modify": ["docs/specs/2026-10-10-shared-prompt-ui/plan.json"],
+            "modify": ["src/ui/realm/model/tests.rs"],
             "delete": []
           },
           "new_abstractions": [],
           "validation": {
             "tests": [
-              "full cargo test suite passes on the merged base"
+              "two root calls and one child call: two commit keys with no frame drawn between them send exactly one ToolApproval",
+              "Ctrl-A, Ctrl-D and Ctrl-R send no command",
+              "a snapshot with a waiting call arriving while the composer has a draft leaves further typing in the composer (expected failing until T10b)"
             ],
             "acceptance": [
-              "Grep results for every symbol above are recorded in the task report",
-              "plan.json cites in T2-T4 match the merged tree",
-              "Work stops if any base symbol is missing"
+              "The first two tests fail against the current code for the stated reason and pass after T0b",
+              "No test reads approval_active() or approval_calls()",
+              "The rest of the suite is green"
+            ]
+          }
+        },
+        {
+          "id": "T0b",
+          "name": "Hotfix: select by ItemId, arm on render, ignore modified keys",
+          "depends_on": ["T0"],
+          "inputs": [
+            "T0 failing tests",
+            "components/approval.rs ApprovalSurface.selected, on(), view()"
+          ],
+          "description": "In the current approval surface, store the selection as Option<ItemId>, add an armed flag that view() sets after drawing the selected call and that any selection change or commit clears, ignore a/d/r while disarmed, and require empty modifiers for a/d/r. This code is deleted in T10b; keep it small.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": ["src/ui/realm/components/approval.rs", "src/ui/realm/model.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "T0 double-commit and modifier tests now pass",
+              "existing approval.rs tests still pass (selection by id keeps Up/Down behaviour)"
+            ],
+            "acceptance": [
+              "A repeated approve key before a redraw cannot decide a second call",
+              "Ctrl-A/D/R never produce a decision"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P1",
+      "name": "Agent protocol",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Decision replaces approved bool on ToolApproval",
+          "depends_on": [],
+          "inputs": [
+            "design.md API Design (Decision)",
+            "Command::ToolApproval in src/agent/protocol.rs; decide_tool_calls in loop_task.rs:1365; Approver::denial_message in types/tool_item.rs:169-181",
+            "About 46 'approved:' construction sites in 12 files"
+          ],
+          "description": "Introduce Decision::{Approve{note}, Deny{note}} and Command::ToolApproval { tool_item_id, decision }. decide_tool_calls takes an internal Approve(Approver) | Deny(Option<ApprovalNote>) so the Auto recheck keeps working. The deny text is built from the Deny note and Approver::denial_message is removed; Clearance::Denied stays note-free. Tests use approve(id), deny(id) helpers. The old UI keeps working through approval_queue's command builders.",
+          "files": {
+            "reuse": ["ApprovalNote in src/agent/types/note.rs", "Approver::Manual"],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/subagents.rs",
+              "src/agent/types/tool_item.rs",
+              "src/ui/realm/approval_queue.rs",
+              "tests/agent_loop/approvals.rs",
+              "tests/agent_loop/common.rs",
+              "src/ui/realm/model/tests.rs"
+            ],
+            "delete": ["Approver::denial_message"]
+          },
+          "new_abstractions": [
+            {
+              "name": "Decision",
+              "requirement": "Replace approved: bool plus Approver with a single typed decision (issue item 7)",
+              "consumers": ["Command::ToolApproval", "decide_tool_calls", "approval_queue builders"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "tests/agent_loop: approve starts the call and records Manual with the note",
+              "deny settles Denied with 'denied by user: <note>' and plain 'denied by user' without a note",
+              "rule recheck still approves covered calls as Auto"
+            ],
+            "acceptance": [
+              "No ToolApproval site names approved:",
+              "Clearance::Denied is unchanged and the session fixtures still load"
             ]
           }
         },
         {
           "id": "T2",
-          "name": "PromptPanel presentation struct with tabs, Review, notes and pinned footer",
+          "name": "Correlated DecisionRejected event",
           "depends_on": ["T1"],
           "inputs": [
-            "design.md Architecture (PromptPanel) and API Design (panel contract)",
-            "Logic to extract from src/ui/realm/components/question.rs: wrap cache and wrap_count (26-37, 160-167), one-shot follow-selection (170-177), 2-row pinned footer (152), note editor via Composer::note_editor (composer.rs:233), key map (253-367)",
-            "Per-option notes and the rule that a changed note un-confirms an answer: src/ui/realm/question.rs:42-58 and tests at 216, 241",
-            "text::wrapped_rows, sanitize_terminal_text, projection::wrap_logical_line",
-            "InterruptSource in src/ui/realm/types.rs:25",
-            "input_limits::input_fits for the note limit"
+            "decide_tool_calls silent no-op at loop_task.rs:1379 and persist_required error at ~3320",
+            "Paused-turn guards at loop_task.rs:2093-2104 and ~2527",
+            "route_command child errors at loop_task/root_subagents.rs:208-227",
+            "UI error handling at model.rs:1439 and 1764"
           ],
-          "description": "Create src/ui/realm/components/prompt.rs with PromptPanel<K, V> as a plain struct, not a mounted component (tuirealm UiMsg is concrete, so a generic outcome cannot travel through it). API: new(chip, questions), view(frame, area), handle(&Event) -> Option<PromptOutcome<K,V>>, update(questions), reopen(error), set_theme. Input: PromptQuestion { key, title, body: Body, options } with enum Body { Plain(Vec<String>), Clipped { shown, full } } (V toggles Clipped per key; the adapter decides when to clip) and PromptOption { value, label, description }. Outcome: Submitted(Vec<PromptAnswer>) or Cancelled(InterruptSource); PromptAnswer holds a Selection { index, note }, never an Option. After an outcome the panel ignores input until reopen. Panel state: current tab, highlight per tab, a note per option, editor, wrap cache; nothing is emitted per keypress. Enter records an answer and advances; changing the highlight or note on an answered tab marks it unanswered again. Tab strip shows a checkbox for unanswered and a check for answered, plus a Review tab built from the answers; Enter on Review submits only when every tab is answered, otherwise jumps to the first unanswered tab. Keys: arrows and j/k move, digits jump, left/right switch tabs, Tab toggles the note editor, Esc closes the editor first then cancels with Esc, Ctrl-C cancels with CtrlC. A note over input_limits::input_fits keeps the editor open. update(questions) matches by key: unknown keys are appended as unanswered tabs, missing keys drop out, other drafts are kept. The chip is passed in by the adapter and is never model text. Render with a raw ratatui Block using the theme fields, as the current panels do. The question and approval panels still exist after this task; nothing is switched over yet.",
+          "description": "Add AgentEvent::DecisionRejected { tool_item_id, reason } with reasons AlreadyDecided, NotWaiting, SaveFailed. Send it for manual decisions only (never from the rule recheck) from decide_tool_calls, both paused-turn guards, and route_command for an unknown or stopped child (wrapped in SessionEvent as other child events are). Add a temporary UI arm for the root and child paths that forgets in-flight decisions and refreshes prompts, so no call stays hidden before T10a.",
           "files": {
-            "reuse": [
-              "src/ui/realm/components/question.rs",
-              "src/ui/realm/components/composer.rs",
-              "src/ui/realm/text.rs",
-              "src/ui/realm/projection"
+            "reuse": ["send_error", "SessionEvent wrapping"],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/root_subagents.rs",
+              "src/ui/realm/model.rs",
+              "tests/agent_loop/approvals.rs"
             ],
-            "create": ["src/ui/realm/components/prompt.rs"],
-            "modify": ["src/ui/realm/components/mod.rs"],
             "delete": []
           },
           "new_abstractions": [
             {
-              "name": "PromptPanel / PromptQuestion / Body / PromptOption / Selection / PromptAnswer / PromptOutcome",
-              "requirement": "US-1 and US-6: one tab strip, numbered options, pinned footer, notes and wrap-aware scrolling shared by both prompts",
-              "consumers": ["QuestionPrompt (T3)", "ApprovalPrompt (T4)"]
+              "name": "AgentEvent::DecisionRejected / DecisionRejection",
+              "requirement": "Correlate a refused decision with its ItemId and explain a denial that hits an already-approved call (issue items 4 and 10)",
+              "consumers": ["PromptQueue in T10a", "temporary UI arm in this task"]
             }
           ],
           "validation": {
             "tests": [
-              "tab strip marks answered and unanswered tabs",
-              "at 80x24 with long wrapped bodies the footer and the selected option stay visible",
-              "re-wrap count rebuilds only on a width or content change (port of question_panel_reuses_wrapping_until_content_or_width_changes)",
-              "digit jump, j/k and arrows move; left/right keep each tab's highlight and per-option notes",
-              "note editing works with paste and newlines; a note over the limit keeps the editor open",
-              "editing an answered tab's note or highlight marks it unanswered",
-              "Review with unanswered tabs jumps to the first one; with all answered it submits in tab order",
-              "Esc closes the editor first then emits Cancelled(Esc); Ctrl-C emits Cancelled(CtrlC)",
-              "update appends new keys (Review blocks again), drops removed keys and keeps the other drafts",
-              "input is ignored after an outcome; reopen(error) shows the error and keeps the drafts",
-              "Body::Clipped toggles with V"
+              "denying an already-approved call yields AlreadyDecided",
+              "a decision for an unknown id yields NotWaiting",
+              "a persist failure yields SaveFailed and the call stays waiting",
+              "a decision during streaming yields NotWaiting instead of a plain Error",
+              "a decision for an unknown child yields a wrapped rejection",
+              "the rule recheck never emits a rejection"
             ],
             "acceptance": [
-              "Panel is tested only through data in and outcome out with TestBackend, with no agent",
-              "cargo test and cargo clippy -D warnings pass"
+              "No ToolApproval path ends in a plain Error",
+              "The UI re-offers a call after a rejection in the interim arm"
             ]
           }
         },
         {
-          "id": "T3",
-          "name": "Question tool on PromptPanel with skipping removed",
-          "depends_on": ["T2"],
+          "id": "T3a",
+          "name": "Decision::Remember on the root session",
+          "depends_on": ["T1", "T2"],
           "inputs": [
-            "QuestionSelection and QuestionAnswer in src/agent/question.rs:88-125 and normalize at :238",
-            "Skipped handling in src/ui/realm/projection/item.rs:366 and projection tests",
-            "Questionnaire::submit mapping in src/ui/realm/question.rs:110-134; None of the above is index options.len()",
-            "Question mounting from asked_question() via prompts() (base T5) and the base's rewritten question model tests",
-            "UiMsg::QuestionReply and the QuestionEvent::Failed handling in model.rs"
+            "design.md Agent (Remember root call)",
+            "apply_session_rule_change and SessionRuleChange in loop_task.rs:1651-1700",
+            "Session::add_shell_rules (root only, rule limit) in types/mod.rs:503",
+            "call.request.shell.offer in tool/context.rs"
           ],
-          "description": "Add a mounted QuestionPrompt component that owns a PromptPanel<usize, QuestionChoice>. Tab title is the sanitized header, falling back to Q{n}. Options are the model's options plus 'None of the above'. Submit maps to the existing UiMsg::QuestionReply with Answered (Option { option_index, note } or None { note }); cancel (Esc or Ctrl-C) maps to Declined. The chip is the miso literal 'Question' (plus the agent label if miso knows it); the model's header never appears on the chip. QuestionEvent::Failed reaches the adapter through an error attribute and calls reopen(error); the question is not put into the PromptOrder in-flight overlay, so the panel stays mounted until a snapshot settles it. Remove skipping: delete QuestionSelection::Skipped and QuestionAnswer::Skipped in the agent and projection with their tests (the base dropped v2 compatibility, so there is nothing to load; normalize already rejects a missing answer). Delete Questionnaire, QuestionPanel and the omission tests, and QuestionState if the panel's lock replaces it. model.rs still sends the command.",
+          "description": "Add Decision::Remember { note }. For a root call, one prepared clone approves the call Manual { note } and adds the call's own offered rules, then persist, commit, publish through rules.writer(), release. A refused add (rule limit) rejects with RulesRefused and leaves the call waiting. Pass env.rules to the idle and streaming call sites. Other waiting calls the new rules cover become Auto through the existing RuleWatch recheck.",
           "files": {
-            "reuse": [
-              "src/ui/realm/components/prompt.rs",
-              "src/ui/realm/prompts.rs"
+            "reuse": ["apply_session_rule_change", "RuleWatch recheck", "Session::add_shell_rules"],
+            "create": [],
+            "modify": ["src/agent/protocol.rs", "src/agent/loop_task.rs", "tests/agent_loop/approvals.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "root remember records Approved Manual with the note, stores the offered rules, and a second covered call becomes Auto",
+              "the user-approved call is never recorded Auto",
+              "remember on a call that offers no rules is rejected",
+              "a refused rule add rejects with RulesRefused and the call keeps waiting"
             ],
-            "create": ["src/ui/realm/question_prompt.rs"],
-            "modify": [
-              "src/agent/question.rs",
-              "src/ui/realm/projection/item.rs",
-              "src/ui/realm/projection/tests.rs",
-              "src/ui/realm/model.rs",
-              "src/ui/realm/model/tests.rs",
-              "src/ui/realm/mod.rs",
-              "src/ui/realm/components/mod.rs"
-            ],
-            "delete": [
-              "src/ui/realm/components/question.rs",
-              "src/ui/realm/question.rs",
-              "src/ui/realm/question_state.rs (only if unused after the change)"
+            "acceptance": [
+              "Remember is a single command; no AddSessionShellRules is sent by the UI path",
+              "AddSessionShellRules still works for /permissions"
             ]
+          }
+        },
+        {
+          "id": "T3b",
+          "name": "Decision::Remember on a child session",
+          "depends_on": ["T3a"],
+          "inputs": [
+            "ChildEvent::Event wraps AgentEvent (subagents.rs:56)",
+            "forward_child_event (root_subagents.rs:250), forward_and_wake (loop_task.rs:649), drain_children (root_subagents.rs:170,187)",
+            "Call sites loop_task.rs:771, 938, 1012, 1136, 1167, 2157, 2235",
+            "Child snapshots are batched for 250 ms (subagents.rs:497-506)",
+            "UI root event match without wildcard (model.rs:1321-1446)"
+          ],
+          "description": "The child loop approves Manual { note }, persists and releases, then sends AgentEvent::RememberRules(rules). The root intercepts it in forward_child_event before the UI send and applies SessionRuleChange::Add. Thread a rules: &LoopRules parameter through forward_child_event, forward_and_wake and drain_children and give forward_child_event an outcome that can also report a closed channel. Add a UI match arm for the new variant that ignores it. A failed add sends Error; the call stays user-approved.",
+          "files": {
+            "reuse": ["apply_session_rule_change", "ChildEvent::Event"],
+            "create": [],
+            "modify": [
+              "src/agent/loop_task.rs",
+              "src/agent/loop_task/root_subagents.rs",
+              "src/agent/protocol.rs",
+              "src/ui/realm/model.rs",
+              "tests/agent_loop/approvals.rs"
+            ],
+            "delete": []
           },
           "new_abstractions": [
             {
-              "name": "QuestionPrompt / QuestionChoice",
-              "requirement": "US-2 and US-7: questions use the shared panel and a model-written header cannot pass as the miso chip",
-              "consumers": ["model.rs question mounting"]
+              "name": "AgentEvent::RememberRules",
+              "requirement": "Child-to-root path so the root stores rules after the child's own manual approval (US-5, issue item 6)",
+              "consumers": ["child loop sender", "root forward_child_event"]
             }
           ],
           "validation": {
             "tests": [
-              "the base's question model tests pass with key sequences updated: correlation, locked and retained on failure, disconnect, Ctrl-C dismissal, focus, resize",
-              "model test: answering every tab then Review and Enter sends one QuestionResponse with options, a None-of-the-above note and per-question notes",
-              "model test: Review with an unanswered question sends nothing",
-              "model test: Esc and Ctrl-C send Declined",
-              "model test: a header containing 'Permission' or 'Run once' appears only as a tab title, never on the chip row",
-              "model test: QuestionEvent::Failed reopens the panel with the drafts intact"
+              "child remember records Approved Manual with the note (not Auto) and the root stores the rules",
+              "RememberRules never reaches the UI event stream",
+              "a failed rule add reports Error and the child call stays approved",
+              "assertions do not depend on the order of the child's snapshot and the rules event"
             ],
             "acceptance": [
-              "grep finds no Skipped, Questionnaire or QuestionPanel in src or tests",
-              "The model receives the same QuestionResult JSON as before",
-              "cargo test and cargo clippy -D warnings pass"
+              "All forward_child_event paths (forward_and_wake and drain_children) apply the rules",
+              "Children still accept only ToolApproval commands"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Any asked question is answerable",
+          "depends_on": [],
+          "inputs": [
+            "Session::asked_question and answerable_tools in types/mod.rs:610-655",
+            "answer_question in loop_task.rs:1435-1475",
+            "Existing question loop tests in tests/agent_loop/questions.rs"
+          ],
+          "description": "Add Session::asked_questions() returning every Asked question in the open turn with its ItemId and request. answer_question looks the question up by ItemId from that list instead of via asked_question() (which returns nothing while approvals wait). Replying to a question while approvals are still waiting settles it; the turn continues only when no tool item is open.",
+          "files": {
+            "reuse": ["ValidatedQuestionRequest::normalize", "settle_turn / after_settle"],
+            "create": [],
+            "modify": ["src/agent/types/mod.rs", "src/agent/loop_task.rs", "src/agent/types/tests.rs", "tests/agent_loop/questions.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Session::asked_questions",
+              "requirement": "Authorise replies by session state, not UI ordering (US-9, issue item 8)",
+              "consumers": ["answer_question", "prompts() in T7"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a reply to an Asked question succeeds while an approval is still waiting and the turn does not continue",
+              "a reply for an id that is not Asked fails with QuestionEvent::Failed",
+              "a withdrawn question is no longer listed"
+            ],
+            "acceptance": [
+              "Existing question tests pass unchanged",
+              "Reply authorisation no longer depends on asked_question() ordering"
             ]
           }
         }
@@ -154,70 +288,361 @@
     },
     {
       "id": "P2",
-      "name": "Approvals",
+      "name": "Panel and adapters",
       "tasks": [
         {
-          "id": "T4",
-          "name": "Tool approval on PromptPanel",
-          "depends_on": ["T3"],
+          "id": "T5",
+          "name": "PromptPanel state machine",
+          "depends_on": [],
           "inputs": [
-            "Approval Prompt from prompts()/PromptOrder (base T3): calls, owner, and the rule offer from each call's gate in the snapshot",
-            "interrupt_action and ApprovalOwner at the locations recorded in T1",
-            "Current shell body rendering (command clip, timeout, workspace root, shell, non-shell details JSON) and the unsandboxed warning text, at the location found in T1 (today components/approval.rs:120-263)",
-            "ApprovalNote from base T1",
-            "design.md US-3, US-5, US-6 and the already-allowed line (design.md:45)",
-            "Send-order constraint: a rule recheck can auto-approve a waiting call, and a ToolApproval for a call no longer AwaitingApproval is a no-op"
+            "design.md Architecture (PromptPanel, arming)",
+            "Questionnaire draft behaviour in src/ui/realm/question.rs for notes per option"
           ],
-          "description": "Add a mounted ApprovalPrompt component owning a PromptPanel<ItemId, ApprovalChoice> with enum ApprovalChoice { RunOnce, AlwaysAllow(Vec<PermissionRule>), Deny }. Each AwaitingApproval call is a tab with '1 Run once', '2 Run, and always allow <rules>' and '3 Deny'; option 2 appears only when the gate offers rules, so never for a command that leaves the workspace. Shell commands over 12 lines use Body::Clipped. Add Session::rule_approved_in_open_turn() -> usize counting calls whose Approval has a gate and by: Auto in Approved, Running or Settled, carried on the approval Prompt; the body shows 'N more commands already allowed by your rules' when N > 0. Chip is the sanitized owner label and 'n of m' over the owners in PromptOrder; one panel shows at a time, an owner change remounts it with a new chip and an update within the same owner calls update. The unsandboxed warning goes on the chip line, and the shown-once flag lives on Model and is pushed in as an attribute so remounts do not reset it. On submit the adapter parses each note into ApprovalNote and emits UiMsg::ApprovalSubmitted(Vec<ApprovalAnswer { item, choice, note }>); model.rs then sends, through PromptOrder scoping, every scoped ToolApproval { approved, note } first in tab order, then one unscoped AddSessionShellRules with the de-duplicated union of the AlwaysAllow rules, so a rule recheck cannot override a Deny or drop a note on another tab. Cancel maps to UiMsg::Interrupt(source) so Model::interrupt and interrupt_action are unchanged. Delete the ApprovalSurface A/D/R/Enter keys and hand-rolled scroll, UiMsg::ApprovalDecide and ApprovalRemember, and the per-index command builders including remember_commands. Moving /permissions onto the panel stays out of scope.",
+          "description": "A pure PromptPanel<K> type: tabs keyed by K, per-key drafts (highlight and note), reconcile by key (drafts of surviving keys are kept, a vanished selection moves to the next tab in the old order), arming (any selected-key change or commit disarms; view re-arms), Enter and digits inert while disarmed or with modifiers. Outcomes: Commit { key, option, note }, Interrupt, TypeThrough(char) for printable keys it does not bind. j/k are not bound. It knows no domain types and never marks a tab Sent.",
           "files": {
-            "reuse": [
-              "src/ui/realm/components/prompt.rs",
-              "src/ui/realm/prompts.rs",
-              "src/ui/realm/text.rs"
-            ],
-            "create": ["src/ui/realm/approval_prompt.rs"],
-            "modify": [
-              "src/agent/types/mod.rs",
-              "src/ui/realm/prompts.rs",
-              "src/ui/realm/model.rs",
-              "src/ui/realm/types.rs",
-              "src/ui/realm/model/tests.rs",
-              "src/ui/realm/components/mod.rs",
-              "tests/agent_loop/approvals.rs"
-            ],
-            "delete": [
-              "src/ui/realm/components/approval.rs (its shell body helper moves into approval_prompt.rs)"
-            ]
+            "reuse": ["Composer::note_editor"],
+            "create": ["src/ui/realm/components/prompt.rs"],
+            "modify": ["src/ui/realm/components/mod.rs"],
+            "delete": []
           },
           "new_abstractions": [
             {
-              "name": "ApprovalPrompt / ApprovalChoice / ApprovalAnswer",
-              "requirement": "US-3, US-5 and US-6: approvals use the shared panel with per-call options and notes",
-              "consumers": ["model.rs approval mounting and submit handling"]
-            },
-            {
-              "name": "Session::rule_approved_in_open_turn",
-              "requirement": "design.md:45: show how many calls were already allowed by rules; a count of Approved(Auto) alone would be about 0 and would include never-gated calls",
-              "consumers": ["prompts() approval Prompt"]
+              "name": "PromptPanel<K>",
+              "requirement": "One tab/draft/arming implementation for permission and question prompts (US-1, US-2)",
+              "consumers": ["PermissionPrompt", "QuestionPrompt"]
             }
           ],
           "validation": {
             "tests": [
-              "model test: Run once, Always allow and Deny across tabs sends the scoped ToolApproval commands with notes in tab order, then one unscoped AddSessionShellRules",
-              "model test: Always allow on tab 1 with a rule covering tab 2 and Deny on tab 2 sends tab 2's deny ToolApproval before the rules",
-              "model test: option 2 is absent when the gate offers no rules",
-              "model test: a Tab-typed note reaches ToolApproval.note; a whitespace-only note becomes None",
-              "model test: child Esc denies that child's calls; root Esc cancels the turn; Ctrl-C goes through Model::interrupt",
-              "model test: a snapshot that removes a waiting call drops its tab; one that adds a call appends a tab and Review blocks; other drafts are kept",
-              "model test: at 80x24 with a 40-line command the footer and options stay visible and V shows all lines",
-              "model test: the unsandboxed warning shows once per session across remounts; owner label and 'n of m' are sanitized",
-              "domain test: rule_approved_in_open_turn counts rule-approved calls and ignores never-gated and manual ones",
-              "loop test: a deny followed by a rule that covers the call leaves the call Denied"
+              "a commit disarms; inert keys until armed",
+              "a reconcile that removes the selected key disarms and selects the next tab",
+              "drafts and notes survive a reconcile for surviving keys",
+              "modified Enter and digits do nothing",
+              "an unbound printable key yields TypeThrough and disarms",
+              "digits select without committing"
             ],
             "acceptance": [
-              "UiMsg::ApprovalDecide, UiMsg::ApprovalRemember, the A/D/R keys and components/approval.rs no longer exist",
-              "Only model.rs sends commands; the adapter returns UiMsg values",
-              "cargo test and cargo clippy -D warnings pass"
+              "No domain types appear in the module",
+              "Tests go through key events in and outcomes out, with no private field reads"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "PromptPanel rendering and shared list helper",
+          "depends_on": ["T5"],
+          "inputs": [
+            "QuestionPanel wrap cache, follow-selection and footer in components/question.rs:67-214",
+            "wrap_logical_line in ui/realm/projection and wrapped_rows in ui/realm/text.rs"
+          ],
+          "description": "Render the panel: tab strip with unanswered and answered markers, body, numbered options with descriptions, pinned footer, wrap-aware scroll with one-shot follow-selection, note editor, width-keyed wrap cache extracted from the question panel. view() re-arms the panel once the selected tab is drawn. Tests assert rendered output, not a re-wrap counter.",
+          "files": {
+            "reuse": ["wrap_logical_line", "wrapped_rows", "sanitize_terminal_text", "Composer::note_editor"],
+            "create": [],
+            "modify": ["src/ui/realm/components/prompt.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "80x24 TestBackend: the footer and the selected tab's options stay visible",
+              "a long option wraps and the selection scrolls into view",
+              "the tab strip shows answered and unanswered tabs",
+              "view arms the panel so the next Enter commits"
+            ],
+            "acceptance": [
+              "The rendering helper is usable by permissions.rs (T12)",
+              "No cfg(test)-only counters"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Waiting prompts and PromptQueue",
+          "depends_on": ["T4"],
+          "inputs": [
+            "prompts(), PromptOrder, ApprovalPrompt, QuestionPrompt in src/ui/realm/prompts.rs",
+            "design.md Architecture (PromptQueue)"
+          ],
+          "description": "Add WaitingCalls and WaitingQuestion (replacing the clashing ApprovalPrompt/QuestionPrompt names) next to the old types: per Waiting Session, every AwaitingApproval call first, then one WaitingQuestion per Asked question from asked_questions(). Add PromptQueue: first-seen Session order that keeps a Session while it has sent items, a HashSet<ItemId> overlay of sent decisions and replies dropped when a snapshot no longer lists the item or when a rejection or QuestionEvent::Failed names that id, head(), and an equality check so the model re-applies only when the head changed. Pure; not yet wired. The private in_flight assertion in the old tests is not carried over.",
+          "files": {
+            "reuse": ["Session::awaiting_approvals", "Session::asked_questions", "Owner"],
+            "create": [],
+            "modify": ["src/ui/realm/prompts.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "PromptQueue",
+              "requirement": "One overlay keyed by ItemId and stable Session order (US-7, US-8, issue items 3-5)",
+              "consumers": ["Model (T10a)", "PermissionPrompt", "QuestionPrompt"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a sent id is marked Sent in head() until a snapshot drops it",
+              "a rejection for one id reopens only that id and only for its Session",
+              "a generic error clears nothing",
+              "a Session with only sent items keeps its place in the order",
+              "a Session with approvals and a question shows the approvals first",
+              "an unchanged snapshot yields an equal head"
+            ],
+            "acceptance": [
+              "Tests use Session fixtures in and head() out, with no private field access",
+              "Old types still compile for the live UI"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "PermissionPrompt adapter",
+          "depends_on": ["T1", "T3a", "T6", "T7"],
+          "inputs": [
+            "design.md US-2 and Architecture (adapters)",
+            "ApprovalSurface rendering of commands, clip and V in components/approval.rs:115-247",
+            "request.shell.offer and ShellApproval in src/tool"
+          ],
+          "description": "Adapter around PromptPanel<ItemId>: tabs from WaitingCalls with sanitized command and title text, options 1 Run once, 2 Run and always allow <rules> (only when the call offers rules), 3 Deny, the 12-line clip and V, a chip naming the Waiting Session with 'n of m' and a miso-set kind label, the unsandboxed warning once per session (state kept outside the panel), note parsing to ApprovalNote, and UiMsg::Decide(ItemId, Decision). Not mounted yet.",
+          "files": {
+            "reuse": ["sanitize_terminal_text", "PromptPanel", "Decision", "ApprovalNote::parse"],
+            "create": ["src/ui/realm/components/permission_prompt.rs"],
+            "modify": ["src/ui/realm/components/mod.rs", "src/ui/realm/types.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "PermissionPrompt / UiMsg::Decide",
+              "requirement": "Permission tabs with one decision per commit (US-2, US-5, US-6)",
+              "consumers": ["Model (T10b)"]
+            }
+          ],
+          "validation": {
+            "tests": [
+              "option 2 appears only when the call offers rules",
+              "commit on tab 1 emits Decide(id, Approve) and on option 2 emits Decide(id, Remember) with the note",
+              "a long command is clipped at 12 lines and V toggles it",
+              "model text is sanitized in the rendered tab",
+              "the warning shows once per session"
+            ],
+            "acceptance": [
+              "No parallel proposals vector",
+              "No j/k binding on permission tabs"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "QuestionPrompt adapter",
+          "depends_on": ["T6", "T7"],
+          "inputs": [
+            "design.md US-3",
+            "Questionnaire submit and QuestionPanel footer behaviour in ui/realm/question.rs and components/question.rs",
+            "QuestionReply and QuestionSelection in agent/question.rs"
+          ],
+          "description": "Adapter around PromptPanel with one tab per question in a question call: the model's options plus 'None of the above', answers recorded locally, the reply built and sent as today's QuestionResponse once every tab has an answer, Esc declines the whole call, a Failed event reopens the prompt with the error. No Review tab and no skipping. Not mounted yet.",
+          "files": {
+            "reuse": ["QuestionResponse", "QuestionReply", "sanitize_terminal_text", "PromptPanel"],
+            "create": ["src/ui/realm/components/question_prompt.rs"],
+            "modify": ["src/ui/realm/components/mod.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "answering the last tab emits one QuestionResponse with Option/None selections and notes",
+              "Esc emits a decline for the whole call",
+              "a tab left unanswered blocks the reply",
+              "an error reopens the prompt and keeps drafts"
+            ],
+            "acceptance": [
+              "The reply JSON the model sees matches today's for the same answers",
+              "There is no Skipped selection"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "permissions.rs shares the list helper",
+          "depends_on": ["T6"],
+          "inputs": [
+            "Duplicated wrap-aware list logic in components/permissions.rs:167-179"
+          ],
+          "description": "Replace the copied scroll-to-selection and wrapping code in the permissions panel with the shared helper from T6. If the helper cannot serve it without changing behaviour, leave permissions.rs alone and record that in the task notes.",
+          "files": {
+            "reuse": ["helper from components/prompt.rs"],
+            "create": [],
+            "modify": ["src/ui/realm/components/permissions.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "existing permissions.rs tests pass unchanged"
+            ],
+            "acceptance": [
+              "No duplicated scroll-to-selection code remains in permissions.rs"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Switch the UI over",
+      "tasks": [
+        {
+          "id": "T10a",
+          "name": "PromptQueue in the Model with the existing components",
+          "depends_on": ["T2", "T7"],
+          "inputs": [
+            "refresh_prompts, show_approval, decide_approval, remember_approval, interrupt in model.rs:1782-1958 and 2708-2735",
+            "Error handling at model.rs:1439 and 1764",
+            "apply_child in agents.rs:257 drops unknown events",
+            "/clear reset at model.rs:1004-1011"
+          ],
+          "description": "Replace PromptOrder with PromptQueue while the old components stay mounted: re-apply the surface only when the head changed (issue item 5); a generic Error clears nothing; route DecisionRejected for the root and for children to the queue before apply_child; show a notice when the rejected call is no longer waiting and reopen the tab only when it still is; /clear resets the queue; Esc on a child prompt is a no-op while that Session has sent items. Remove the temporary interim arm from T2.",
+          "files": {
+            "reuse": ["PromptQueue", "AgentViews::session_label"],
+            "create": [],
+            "modify": ["src/ui/realm/model.rs", "src/ui/realm/agents.rs", "src/ui/realm/model/tests.rs"],
+            "delete": ["PromptOrder"]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a second Esc on a child prompt sends no command and does not cancel the root turn",
+              "a rejection for one Session does not reopen another Session's tabs",
+              "a snapshot that does not change the head does not reset scroll or selection",
+              "denying an already-approved call shows a notice",
+              "/clear clears the overlay and order"
+            ],
+            "acceptance": [
+              "A plain Error no longer touches prompt state",
+              "T0 tests stay green"
+            ]
+          }
+        },
+        {
+          "id": "T10b",
+          "name": "Mount PermissionPrompt above the composer",
+          "depends_on": ["T3b", "T8", "T10a"],
+          "inputs": [
+            "Approval rendering full-height at model.rs:2966-2980 and the question slot at 2994",
+            "restore_input_focus at model.rs:1452",
+            "composer draft state"
+          ],
+          "description": "Mount PermissionPrompt in place of ApprovalSurface. Draw it above the composer, sized to content with a cap, instead of the full-height page. A new prompt takes focus only when the composer draft is empty; otherwise it stays unfocused with a hint. Delete ApprovalSurface, approval_queue.rs, UiMsg::ApprovalDecide and ApprovalRemember, and the proposals attribute. Rewrite the approval model tests.",
+          "files": {
+            "reuse": ["PermissionPrompt", "PromptQueue", "Composer draft query"],
+            "create": [],
+            "modify": ["src/ui/realm/model.rs", "src/ui/realm/types.rs", "src/ui/realm/mod.rs", "src/ui/realm/model/tests.rs", "tests/agent_loop/approvals.rs"],
+            "delete": [
+              "src/ui/realm/components/approval.rs",
+              "src/ui/realm/approval_queue.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "T0 focus test passes: typing continues in the composer when a prompt appears over a draft",
+              "a prompt over an empty composer takes focus and Enter commits the highlighted option once",
+              "always allow on a child call sends one command and the call is recorded Manual",
+              "approving through the panel starts the call (command out, snapshot shows Running)"
+            ],
+            "acceptance": [
+              "No full-height approval page",
+              "approval_queue.rs and components/approval.rs no longer exist",
+              "UiMsg::ApprovalDecide and ApprovalRemember are gone"
+            ]
+          }
+        },
+        {
+          "id": "T10c",
+          "name": "Ctrl-O focus toggle and interrupt routing",
+          "depends_on": ["T10b"],
+          "inputs": [
+            "Model::interrupt at model.rs:2708-2760",
+            "Composer sends Interrupt for Esc and Ctrl-C (components/composer.rs)",
+            "design.md US-4 and US-7"
+          ],
+          "description": "Add UiMsg::FocusPrompt on Ctrl-O to toggle focus between the composer and the prompt. Handle the panel's TypeThrough outcome by moving focus to the composer and typing the character there. Route Esc and Ctrl-C by the focused component: an interrupt from the composer never denies or cancels through the prompt.",
+          "files": {
+            "reuse": ["PromptPanel TypeThrough outcome"],
+            "create": [],
+            "modify": ["src/ui/realm/model.rs", "src/ui/realm/types.rs", "src/ui/realm/model/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "typing 'just run it' then Enter on a freshly focused prompt sends no command",
+              "Esc with a draft in the composer and an unfocused child prompt sends nothing",
+              "Esc with a draft in the composer and an unfocused root prompt does not cancel the turn",
+              "Ctrl-O moves focus to the prompt and back"
+            ],
+            "acceptance": [
+              "Exit-confirm stays Ctrl-C only",
+              "Esc on a focused root prompt still cancels the turn"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Mount QuestionPrompt and remove the old question UI",
+          "depends_on": ["T4", "T9", "T10b"],
+          "inputs": [
+            "QuestionState, show_question, reply_to_question in model.rs:1452-1560",
+            "composer_line_count question branch at model.rs:3018",
+            "QuestionEvent::Failed handling"
+          ],
+          "description": "Mount QuestionPrompt above the composer with the same placement and focus rules as permissions. QuestionEvent::Failed clears the id in the PromptQueue overlay and reopens the prompt. Delete QuestionState, Questionnaire, QuestionPanel, the old ui/realm/question.rs and question_state.rs, and the old asked_question() accessor. Update question model tests.",
+          "files": {
+            "reuse": ["QuestionPrompt", "PromptQueue"],
+            "create": [],
+            "modify": ["src/ui/realm/model.rs", "src/ui/realm/prompts.rs", "src/agent/types/mod.rs", "src/app.rs", "src/ui/realm/model/tests.rs", "tests/agent_loop/questions.rs"],
+            "delete": [
+              "src/ui/realm/components/question.rs",
+              "src/ui/realm/question.rs",
+              "src/ui/realm/question_state.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a question call renders one tab per question and sends one QuestionResponse when all are answered",
+              "an invalid reply reopens the prompt with the error",
+              "a question shows after the approvals of the same Session are decided",
+              "the model-level question tests keep their expected replies"
+            ],
+            "acceptance": [
+              "Questionnaire, QuestionPanel and QuestionState no longer exist",
+              "Skipping is gone"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Cleanup and glossary",
+          "depends_on": ["T10c", "T11"],
+          "inputs": [
+            "Cleanup list from bd miso-u1pb",
+            "CONTEXT.md terms"
+          ],
+          "description": "Remove ChildChange::Updated.settled if still unused, the dead locals in model/tests.rs (about lines 6791, 7068, 7093), and fix the app.rs:468 comment. Resolve the crate::tool::ToolApproval versus command name clash with a clearer name. Add Waiting Session, Permission prompt and Question prompt to CONTEXT.md.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": ["src/ui/realm/agents.rs", "src/ui/realm/model/tests.rs", "src/app.rs", "CONTEXT.md"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "cargo test and cargo clippy are clean with no new warnings"
+            ],
+            "acceptance": [
+              "No dead locals or unused fields remain from the miso-u1pb cleanup list",
+              "CONTEXT.md defines the three new terms"
             ]
           }
         }
