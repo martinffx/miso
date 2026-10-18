@@ -1,6 +1,5 @@
 mod agent_events;
 mod agents;
-mod approval_queue;
 mod components;
 mod composer_history;
 mod file_reference;

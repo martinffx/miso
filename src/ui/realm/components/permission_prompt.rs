@@ -4,9 +4,6 @@
 //! The adapter turns [`ApprovalCall`]s into tabs, maps a committed option to a [`Decision`], and
 //! parses the note. It never marks a call sent: the prompt queue does, once the decision leaves.
 
-// Nothing mounts the adapter until the model is switched over (T10b).
-#![allow(dead_code)]
-
 use std::collections::HashSet;
 
 use super::prompt::{PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState};
@@ -263,6 +260,26 @@ impl PermissionPrompt {
 
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
         self.panel.view(frame, area);
+    }
+
+    /// The prompt has been shown, so the unsandboxed warning is not repeated.
+    pub(crate) fn mark_warned(&mut self) {
+        if !self.warned {
+            self.warned = true;
+            self.refresh();
+        }
+    }
+
+    pub(crate) fn desired_height(&self, width: u16) -> u16 {
+        self.panel.desired_height(width)
+    }
+
+    pub(crate) fn set_focused(&mut self, focused: bool) {
+        self.panel.set_focused(focused);
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: UiTheme) {
+        self.panel.set_theme(theme);
     }
 }
 

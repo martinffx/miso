@@ -756,7 +756,7 @@ fn an_approval_prompt_surfaces_from_the_first_root_snapshot() {
     assert_eq!(harness.focus(), Some(Id::Approval));
     let frame = harness.frame();
     assert!(
-        frame.contains("Call 1: awaiting decision"),
+        frame.contains("early call") && frame.contains("1. Run once"),
         "a waiting call must surface:\n{frame}"
     );
 }
@@ -875,11 +875,12 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
         root_id,
         vec![simple_call(uuid::Uuid::new_v4(), "Approval test")],
     );
-    assert_eq!(harness.focus(), Some(Id::Approval));
+    // The composer holds a draft, so the prompt does not take the keyboard from the inspector.
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
     harness.model.terminal.as_mut().unwrap().width = 40;
     harness.model.terminal.as_mut().unwrap().screen_height = Some(8);
-    // The approval overlay covers the inspector at the smaller size; render
-    // it once to prove that doesn't panic.
+    // The prompt covers the foot of the inspector at the smaller size; render it once to
+    // prove that doesn't panic.
     harness.frame();
 
     harness.clear_waiting(root_id);
@@ -1895,7 +1896,7 @@ fn attributed_approvals_queue_route_and_restore_focus() {
     let frame = harness.frame();
     assert!(frame.contains(&first.to_string()), "{frame}");
 
-    harness.send(UiMsg::ApprovalDecide(item, true));
+    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {
@@ -2008,10 +2009,10 @@ fn a_child_error_offers_the_rejected_decision_again() {
     let child = harness.waiting_child(vec![simple_call(item, "child call")]);
     let root = harness.root.unwrap();
 
-    // The decision is sent, so the call is hidden until a snapshot reflects it.
-    harness.send(UiMsg::ApprovalDecide(item, true));
+    // The decision is sent, so the call shows as sent until a snapshot reflects it.
+    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
     assert_eq!(harness.commands().len(), 1);
-    assert!(!harness.frame().contains("child call"));
+    assert!(harness.frame().contains("Sent; waiting for the agent"));
 
     // The child rejects it (for example it could not save): the call still waits, so it returns.
     harness.send(scoped(
@@ -2023,8 +2024,9 @@ fn a_child_error_offers_the_rejected_decision_again() {
         },
     ));
     let offered_again = harness.frame();
-    assert!(offered_again.contains("Tool approval"), "{offered_again}");
+    assert!(offered_again.contains("Approve ·"), "{offered_again}");
     assert!(offered_again.contains("child call"), "{offered_again}");
+    assert!(!offered_again.contains("Sent; waiting"), "{offered_again}");
 }
 
 #[test]
@@ -2033,9 +2035,9 @@ fn a_root_rejection_offers_the_call_again() {
     let root = harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, vec![simple_call(item, "root call")]);
-    harness.send(UiMsg::ApprovalDecide(item, true));
+    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
     assert_eq!(harness.commands().len(), 1);
-    assert!(!harness.frame().contains("root call"));
+    assert!(harness.frame().contains("Sent; waiting"));
 
     harness.send(UiMsg::Agent(AgentEvent::DecisionRejected {
         tool_item_id: item,
@@ -2044,6 +2046,7 @@ fn a_root_rejection_offers_the_call_again() {
 
     let frame = harness.frame();
     assert!(frame.contains("root call"), "{frame}");
+    assert!(!frame.contains("Sent; waiting"), "{frame}");
 }
 
 #[test]
@@ -2073,7 +2076,7 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
     assert!(still_displaying_child.contains("child call"));
     assert!(!still_displaying_child.contains("root call"));
 
-    harness.send(UiMsg::ApprovalDecide(child_item, true));
+    harness.send(UiMsg::Decide(child_item, Decision::Approve { note: None }));
     assert_eq!(
         harness.commands(),
         vec![Command::SessionCommand {
@@ -2110,12 +2113,12 @@ fn a_repeated_decision_key_before_a_redraw_decides_only_one_call() {
     );
     harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
     let shown = harness.frame();
-    assert!(shown.contains("Tool approval"), "{shown}");
+    assert!(shown.contains("Approve ·"), "{shown}");
 
     // Two keystrokes arrive before the next frame: the second must not reach a call that was
     // never drawn, whoever owns it.
-    harness.key(tuirealm::event::Key::Char('a'));
-    harness.key(tuirealm::event::Key::Char('a'));
+    harness.key(tuirealm::event::Key::Enter);
+    harness.key(tuirealm::event::Key::Enter);
 
     let sent = harness.commands();
     assert_eq!(sent.len(), 1, "{sent:?}");
@@ -2128,9 +2131,9 @@ fn control_modified_decision_keys_send_no_command() {
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, proposing_batch(item, &["cargo publish *"]));
     let shown = harness.frame();
-    assert!(shown.contains("Tool approval"), "{shown}");
+    assert!(shown.contains("Approve ·"), "{shown}");
 
-    for key in ['a', 'd', 'r'] {
+    for key in ['a', 'd', 'r', '1', '2'] {
         harness.key_with_modifiers(
             tuirealm::event::Key::Char(key),
             tuirealm::event::KeyModifiers::CONTROL,
@@ -2141,7 +2144,6 @@ fn control_modified_decision_keys_send_no_command() {
 }
 
 #[test]
-#[ignore = "fixed in T10b: a new prompt must not take focus from a composer draft"]
 fn a_prompt_arriving_mid_draft_leaves_typing_in_the_composer() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
@@ -2180,11 +2182,13 @@ fn remember_on_a_child_approval_is_one_command_scoped_to_the_child() {
     let child = harness.waiting_child(proposing_batch(item, &["cargo publish *"]));
 
     let frame = harness.frame();
-    assert!(frame.contains("cargo publish *"), "{frame}");
-    assert!(frame.contains("don't ask again"), "{frame}");
+    // The rule wraps at the panel width, so look for its tail.
+    assert!(frame.contains("publish *"), "{frame}");
+    assert!(frame.contains("2. Run and always allow"), "{frame}");
 
-    // A real key press, routed to the focused approval surface.
-    harness.key(tuirealm::event::Key::Char('r'));
+    // Real key presses, routed to the focused prompt.
+    harness.key(tuirealm::event::Key::Char('2'));
+    harness.key(tuirealm::event::Key::Enter);
     // The rules are not in the command: the agent reads the call's own offer, and no separate
     // AddSessionShellRules is sent.
     assert_eq!(
@@ -2208,14 +2212,21 @@ fn rejected_command_approval_offers_no_remember() {
     harness.waiting(root, proposing_batch(item, &[]));
 
     let frame = harness.frame();
-    assert!(!frame.contains("don't ask again"), "{frame}");
-    harness.key(tuirealm::event::Key::Char('r'));
-    harness.send(UiMsg::ApprovalRemember(item));
-    assert!(harness.commands().is_empty());
-
-    // Plain approval is unaffected.
-    harness.send(UiMsg::ApprovalDecide(item, true));
-    assert_eq!(harness.commands().len(), 1);
+    assert!(!frame.contains("always allow"), "{frame}");
+    // With no rules offered, the second option is Deny, not a remembered approval.
+    harness.key(tuirealm::event::Key::Char('2'));
+    harness.key(tuirealm::event::Key::Enter);
+    let sent = harness.commands();
+    let [Command::SessionCommand { command, .. }] = sent.as_slice() else {
+        panic!("expected one command, got {sent:?}");
+    };
+    assert_eq!(
+        **command,
+        Command::ToolApproval {
+            tool_item_id: item,
+            decision: Decision::Deny { note: None },
+        }
+    );
 }
 
 fn permission_rule(text: &str) -> crate::agent::shell_permissions::PermissionRule {
@@ -2343,7 +2354,9 @@ fn an_approval_takes_the_frame_from_the_permissions_panel_and_gives_it_back() {
 
     harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
     assert_eq!(harness.focus(), Some(Id::Approval));
-    assert!(harness.frame().contains("Tool approval"));
+    let frame = harness.frame();
+    assert!(frame.contains("Approve ·"), "{frame}");
+    assert!(frame.contains("Session rules (editable)"), "{frame}");
 
     harness.clear_waiting(root);
     assert_eq!(harness.focus(), Some(Id::Permissions));
@@ -6427,7 +6440,7 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
 
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session.clone())));
     model.update(UiMsg::SubmitComposer("must not enqueue".to_string()));
-    model.update(UiMsg::ApprovalDecide(first_id, true));
+    model.update(UiMsg::Decide(first_id, Decision::Approve { note: None }));
 
     assert_eq!(model.app.focus(), Some(&Id::Approval));
     assert_eq!(
@@ -6442,12 +6455,11 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
     );
     assert!(rx.try_recv().is_err());
 
-    // Each decision takes effect on its own: the decided call leaves the prompt at once and
-    // the next one is shown, with no confirm step.
+    // Each decision takes effect on its own, with no confirm step: the decided call shows as
+    // sent while the other one stays open.
     let next = frame_text(&mut model);
-    assert!(next.contains("printf second"), "{next}");
-    assert!(!next.contains("printf first"), "{next}");
-    model.update(UiMsg::ApprovalDecide(second_id, false));
+    assert!(next.contains("Sent; waiting for the agent"), "{next}");
+    model.update(UiMsg::Decide(second_id, Decision::Deny { note: None }));
     assert_eq!(
         rx.try_recv().unwrap(),
         Command::SessionCommand {
@@ -6814,7 +6826,7 @@ fn question_focus_preserves_composer_and_approval_decisions() {
         vec![asked_item(id.tool_item_id), simple_call(waiting_id, "Run")],
     ))));
     assert_eq!(model.app.focus(), Some(&Id::Approval));
-    assert!(frame_text(&mut model).contains("Tool approval"));
+    assert!(frame_text(&mut model).contains("Approve ·"));
     // Once nothing is left to approve, the question is next.
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
         base,
@@ -8676,9 +8688,9 @@ fn a_rejection_reopens_only_its_own_session_and_call() {
     let first = harness.waiting_child(vec![simple_call(first_item, "first child call")]);
     let second = harness.waiting_child(vec![simple_call(second_item, "second child call")]);
 
-    harness.send(UiMsg::ApprovalDecide(first_item, true));
+    harness.send(UiMsg::Decide(first_item, Decision::Approve { note: None }));
     harness.commands();
-    assert!(!harness.frame().contains("first child call"));
+    assert!(harness.frame().contains("Sent; waiting"));
 
     // A rejection for the other session's call changes nothing for the first.
     harness.send(scoped(
@@ -8690,7 +8702,7 @@ fn a_rejection_reopens_only_its_own_session_and_call() {
         },
     ));
     let frame = harness.frame();
-    assert!(!frame.contains("first child call"), "{frame}");
+    assert!(frame.contains("Sent; waiting"), "{frame}");
     assert!(!frame.contains("second child call"), "{frame}");
 
     // Its own rejection brings back the first call, and only that one.
@@ -8704,22 +8716,23 @@ fn a_rejection_reopens_only_its_own_session_and_call() {
     ));
     let frame = harness.frame();
     assert!(frame.contains("first child call"), "{frame}");
+    assert!(!frame.contains("Sent; waiting"), "{frame}");
     assert!(!frame.contains("second child call"), "{frame}");
 }
 
 #[test]
-fn a_plain_error_leaves_a_sent_decision_hidden() {
+fn a_plain_error_leaves_a_sent_decision_sent() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, vec![simple_call(item, "root call")]);
-    harness.send(UiMsg::ApprovalDecide(item, true));
+    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
     harness.commands();
 
     harness.send(UiMsg::Agent(AgentEvent::Error(
         crate::agent::protocol::AgentError::Other("boom".into()),
     )));
-    assert!(!harness.frame().contains("root call"));
+    assert!(harness.frame().contains("Sent; waiting for the agent"));
 }
 
 #[test]
@@ -8739,10 +8752,14 @@ fn a_snapshot_that_does_not_change_the_head_keeps_the_scroll() {
     );
     harness.waiting(root, vec![call.clone()]);
     let top = harness.frame();
-    harness.key(tuirealm::event::Key::PageDown);
-    harness.key(tuirealm::event::Key::PageDown);
+    for _ in 0..2 {
+        harness.key_with_modifiers(
+            tuirealm::event::Key::Down,
+            tuirealm::event::KeyModifiers::CONTROL,
+        );
+    }
     let scrolled = harness.frame();
-    assert_ne!(scrolled, top, "PageDown did not scroll:\n{scrolled}");
+    assert_ne!(scrolled, top, "Ctrl-Down did not scroll:\n{scrolled}");
 
     // The same prompt arrives again in a fresh snapshot.
     harness.waiting(root, vec![call]);
@@ -8775,7 +8792,7 @@ fn a_new_session_forgets_sent_decisions_and_the_queue_order() {
     let root = harness.root(Session::default());
     let item = uuid::Uuid::new_v4();
     harness.waiting(root, vec![simple_call(item, "old call")]);
-    harness.send(UiMsg::ApprovalDecide(item, true));
+    harness.send(UiMsg::Decide(item, Decision::Approve { note: None }));
     harness.commands();
 
     // /clear: a different root session. The same call id waiting there is not hidden by the
@@ -8785,4 +8802,66 @@ fn a_new_session_forgets_sent_decisions_and_the_queue_order() {
     harness.waiting(fresh, vec![simple_call(item, "new call")]);
     let frame = harness.frame();
     assert!(frame.contains("new call"), "{frame}");
+}
+
+#[test]
+fn a_prompt_over_an_empty_composer_takes_focus_and_enter_commits_once() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![simple_call(item, "root call")]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    harness.frame();
+
+    harness.key(tuirealm::event::Key::Enter);
+    harness.key(tuirealm::event::Key::Enter);
+
+    // Option 1 is the highlighted one, and a repeated Enter before the next frame decides
+    // nothing more.
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: root,
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: item,
+                decision: Decision::Approve { note: None },
+            })
+        }]
+    );
+}
+
+#[test]
+fn approving_through_the_panel_starts_the_call() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![simple_call(item, "root call")]);
+    harness.frame();
+
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
+    assert!(harness.frame().contains("Sent; waiting"));
+
+    // The agent starts the call, so the next snapshot shows it running and nothing waits.
+    let running =
+        Item::Tool(ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None).with_id(item));
+    let snapshot = session_awaiting(harness.bases[&root].clone(), vec![running]);
+    harness.send(UiMsg::Agent(AgentEvent::SessionSnapshot(snapshot)));
+    let frame = harness.frame();
+    assert!(!frame.contains("Approve ·"), "{frame}");
+    assert_eq!(harness.focus(), Some(Id::Composer));
+}
+
+#[test]
+fn a_prompt_does_not_hide_the_composer_draft() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.key(tuirealm::event::Key::Char('h'));
+    harness.key(tuirealm::event::Key::Char('i'));
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "late call")]);
+
+    let frame = harness.frame();
+    assert!(frame.contains("Approve ·"), "{frame}");
+    assert!(frame.contains("> hi"), "{frame}");
+    assert!(frame.contains("Ctrl-O"), "{frame}");
 }

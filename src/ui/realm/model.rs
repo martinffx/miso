@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
-use crate::agent::protocol::{AgentEvent, Command, DecisionRejection, FileReferenceFailureReason};
+use crate::agent::protocol::{
+    AgentEvent, Command, Decision, DecisionRejection, FileReferenceFailureReason,
+};
 use crate::agent::protocol::{QuestionEvent, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
@@ -17,16 +19,16 @@ use crate::agent::types::{
 };
 use crate::ui::realm::agent_events::{AgentEventReceiver, AgentEventSource};
 use crate::ui::realm::agents::{ChildChange, InspectAction};
-use crate::ui::realm::approval_queue::{ApprovalQueue, InterruptAction};
 use crate::ui::realm::components::composer::{COMPOSER_LOCKED_ATTR, COMPOSER_SET_TEXT_CURSOR_ATTR};
+use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::{
     PERMISSIONS_DATA_ATTR, PERMISSIONS_THEME_ATTR, PermissionsData, PermissionsPanel,
 };
+use crate::ui::realm::components::prompt::{PromptEvent, PromptKeys};
 use crate::ui::realm::components::question::{
     QUESTION_ERROR_ATTR, QUESTION_THEME_ATTR, QuestionPanel,
 };
 use crate::ui::realm::components::{
-    APPROVAL_PROPOSALS_ATTR, APPROVAL_SURFACE_ATTR, APPROVAL_THEME_ATTR, ApprovalSurface,
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
     COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
     Composer, GlobalEvents, StatusLine, StreamView,
@@ -43,7 +45,7 @@ use crate::ui::realm::projection::{
     render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
 };
 use crate::ui::realm::prompts::{
-    ApprovalPrompt, ItemState, Owner, PromptHead, PromptQueue, QuestionPrompt, waiting_sessions,
+    ApprovalCall, ItemState, Owner, PromptHead, PromptQueue, QuestionPrompt, waiting_sessions,
 };
 use crate::ui::realm::question_state::QuestionState;
 use crate::ui::realm::slash::{
@@ -56,7 +58,7 @@ use crate::ui::realm::types::{
     AgentCommandSink, Id, InterruptSource, RealmApp, RenderProjection, TurnSummary, UiMsg,
 };
 use crate::ui::theme::UiTheme;
-use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::Text;
 use tui_realm_textarea::TEXTAREA_CURSOR_STYLE;
@@ -67,6 +69,8 @@ use tuirealm::props::{AttrValue, Attribute, PropPayload, PropValue};
 use tuirealm::subscription::{EventClause, Sub, SubClause};
 
 const MIN_STREAM_HEIGHT: u16 = 1;
+/// Most rows the permission prompt may take above the composer.
+const PROMPT_MAX_HEIGHT: u16 = 20;
 const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
 const ACTIVITY_HEIGHT: u16 = 1;
 const STATUS_HEIGHT: u16 = 1;
@@ -84,6 +88,7 @@ struct LayoutMetrics {
     activity_height: u16,
     todo_height: u16,
     agents_height: u16,
+    prompt_height: u16,
     composer_height: u16,
     status_height: u16,
     mode_line_height: u16,
@@ -102,6 +107,7 @@ struct LayoutAreas {
     activity: ratatui::layout::Rect,
     todos: ratatui::layout::Rect,
     agents: ratatui::layout::Rect,
+    prompt: ratatui::layout::Rect,
     composer: ratatui::layout::Rect,
     status: ratatui::layout::Rect,
     mode_line: ratatui::layout::Rect,
@@ -415,7 +421,13 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     agent_events: Option<AgentEventSource>,
     latest_session: Option<Session>,
     agents: super::agents::AgentViews,
-    approval: ApprovalQueue,
+    permission_prompt: PermissionPrompt,
+    /// Where the keyboard goes back to once the permission prompt is gone.
+    prompt_return_focus: Option<Id>,
+    /// The calls the permission prompt shows, with the session that owns them.
+    prompt_calls: Option<(Owner, Vec<(ApprovalCall, ItemState)>)>,
+    /// Whether the permission prompt, not the composer, has the keyboard.
+    prompt_focused: bool,
     prompt_queue: PromptQueue,
     /// The head last pushed to the prompt components, so a snapshot that leaves it unchanged
     /// does not reset their scroll or selection.
@@ -579,7 +591,10 @@ impl<T: MisoTerminal> Model<T> {
             agent_events: opts.agent_events,
             latest_session: None,
             agents: Default::default(),
-            approval: Default::default(),
+            permission_prompt: PermissionPrompt::new(opts.theme.clone()),
+            prompt_return_focus: None,
+            prompt_calls: None,
+            prompt_focused: false,
             prompt_queue: Default::default(),
             applied_head: None,
             todo_view: Default::default(),
@@ -640,7 +655,10 @@ impl<T: MisoTerminal> Model<T> {
             agent_events: opts.agent_events,
             latest_session: None,
             agents: Default::default(),
-            approval: Default::default(),
+            permission_prompt: PermissionPrompt::new(opts.theme.clone()),
+            prompt_return_focus: None,
+            prompt_calls: None,
+            prompt_focused: false,
             prompt_queue: Default::default(),
             applied_head: None,
             todo_view: Default::default(),
@@ -703,7 +721,7 @@ impl<T: MisoTerminal> Model<T> {
     ) -> ApplicationResult<RealmApp> {
         let mut app: RealmApp = Application::init(listener_cfg);
         app.mount(Id::Composer, Box::new(composer), Vec::new())?;
-        app.mount(Id::Approval, Box::new(ApprovalSurface::new()), Vec::new())?;
+        app.mount(Id::Approval, Box::new(PromptKeys), Vec::new())?;
         app.mount(Id::Stream, Box::new(StreamView::new()), Vec::new())?;
         app.mount(Id::Activity, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(Id::Status, Box::new(StatusLine::new("")), Vec::new())?;
@@ -1005,10 +1023,11 @@ impl<T: MisoTerminal> Model<T> {
 
         if is_new_session {
             let was_inspecting = self.agents.clear();
-            self.approval.clear();
+            self.prompt_return_focus = None;
+            self.prompt_focused = false;
             self.prompt_queue.clear();
             self.applied_head = None;
-            self.refresh_approval_surface();
+            self.show_approval(None);
             if was_inspecting {
                 let _ = self.app.active(&Id::Composer);
             }
@@ -1273,10 +1292,8 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::QuestionReply(response) => self.reply_to_question(response),
             UiMsg::SubmitComposer(text) => self.submit_composer(text),
-            // Nothing emits `Decide` until `PermissionPrompt` is mounted (T10b).
-            UiMsg::Decide(..) => {}
-            UiMsg::ApprovalDecide(id, approved) => self.decide_approval(id, approved),
-            UiMsg::ApprovalRemember(id) => self.remember_approval(id),
+            UiMsg::Decide(id, decision) => self.decide(id, decision),
+            UiMsg::PromptKey(key) => self.prompt_key(key),
             UiMsg::PermissionsAdd(rule) => {
                 self.send_agent_command_or_error(Command::AddSessionShellRules(vec![rule]));
             }
@@ -1484,12 +1501,16 @@ impl<T: MisoTerminal> Model<T> {
     fn restore_input_focus(&mut self) {
         let target = if self.question.is_active() {
             Id::Question
-        } else if self.approval_active() {
+        } else if self.approval_active() && self.prompt_focused {
             Id::Approval
         } else if self.permissions_open {
             Id::Permissions
         } else {
-            let previous = self.approval.take_return_focus();
+            let previous = if self.approval_active() {
+                None
+            } else {
+                self.prompt_return_focus.take()
+            };
             if self.agents.is_inspecting() {
                 Id::AgentInspector
             } else if previous == Some(Id::Stream) {
@@ -1499,6 +1520,7 @@ impl<T: MisoTerminal> Model<T> {
             }
         };
         let _ = self.app.active(&target);
+        self.permission_prompt.set_focused(target == Id::Approval);
     }
 
     fn clear_question(&mut self) {
@@ -1830,15 +1852,9 @@ impl<T: MisoTerminal> Model<T> {
         let (approval, question) = match head {
             None => (None, None),
             Some(head) => {
-                let open: Vec<_> = head
-                    .calls
-                    .iter()
-                    .filter(|(_, state)| *state == ItemState::Open)
-                    .map(|(call, _)| call.clone())
-                    .collect();
-                if !open.is_empty() {
-                    (Some((head.owner, ApprovalPrompt { calls: open })), None)
-                } else if head.calls.is_empty() {
+                if !head.calls.is_empty() {
+                    (Some((head.owner, head.calls)), None)
+                } else {
                     let question = head
                         .questions
                         .into_iter()
@@ -1848,8 +1864,6 @@ impl<T: MisoTerminal> Model<T> {
                             request: question.request,
                         });
                     (None, question)
-                } else {
-                    (None, None)
                 }
             }
         };
@@ -1857,77 +1871,89 @@ impl<T: MisoTerminal> Model<T> {
         self.show_question(question);
     }
 
-    fn show_approval(&mut self, next: Option<(Owner, ApprovalPrompt)>) {
-        let transition = self.approval.show(next);
-        if transition.owner_changed {
-            let _ = self.app.attr(
-                &Id::Approval,
-                Attribute::Custom(APPROVAL_SURFACE_ATTR),
-                AttrValue::String("null".into()),
-            );
-        }
-        if transition.became_active {
-            self.todo_view = Default::default();
-            self.approval.set_return_focus(self.app.focus().copied());
-        }
-        let label = match self.approval.owner() {
-            Some(Owner::Root(id)) | Some(Owner::Child(id)) => {
-                let name = self.agents.session_label(id).unwrap_or("Session");
-                format!("{name} ({id})")
+    /// Shows the calls of the head session, or hides the prompt when none wait.
+    fn show_approval(&mut self, next: Option<(Owner, Vec<(ApprovalCall, ItemState)>)>) {
+        let was_active = self.approval_active();
+        let Some((owner, calls)) = next else {
+            self.prompt_calls = None;
+            if was_active {
+                // Whoever saw the prompt has seen the unsandboxed warning.
+                self.permission_prompt.mark_warned();
+                self.prompt_focused = false;
+                self.permission_prompt.set_focused(false);
+                self.restore_input_focus();
             }
-            None => String::new(),
+            self.redraw = true;
+            return;
         };
-        let _ = self.app.attr(
-            &Id::Approval,
-            Attribute::Custom("miso.approval.owner"),
-            AttrValue::String(label),
-        );
-        self.refresh_approval_surface();
+        if !was_active {
+            self.todo_view = Default::default();
+            self.prompt_return_focus = self.app.focus().copied();
+            // The prompt only takes the keyboard from an idle composer, so a draft in progress
+            // is not answered by accident. A prompt that replaces a question was already being
+            // answered, so it takes over.
+            self.prompt_focused =
+                self.composer_text().is_empty() || self.app.focus() == Some(&Id::Question);
+        }
+        let id = match owner {
+            Owner::Root(id) | Owner::Child(id) => id,
+        };
+        let name = self.agents.session_label(id).unwrap_or("Session");
+        let label = format!("{name} ({id})");
+        let position = (1, self.prompt_queue.sessions_waiting().max(1));
+        self.permission_prompt.set_calls(&label, position, &calls);
+        self.prompt_calls = Some((owner, calls));
+        self.restore_input_focus();
         self.redraw = true;
     }
 
+    /// Whether a permission prompt is on screen: some call of the head session waits or has a
+    /// decision on its way.
     fn approval_active(&self) -> bool {
-        self.approval.is_active()
+        self.prompt_calls.is_some()
     }
 
-    fn refresh_approval_surface(&mut self) {
-        let proposals = serde_json::to_string(self.approval.proposals()).ok();
-        if let Some(proposals) = proposals {
-            let _ = self.app.attr(
-                &Id::Approval,
-                Attribute::Custom(APPROVAL_PROPOSALS_ATTR),
-                AttrValue::String(proposals),
-            );
-        }
-        let Some(prompt) = self.approval.prompt() else {
-            let _ = self.app.attr(
-                &Id::Approval,
-                Attribute::Custom(APPROVAL_SURFACE_ATTR),
-                AttrValue::String("null".to_string()),
-            );
-            if self.app.focus() == Some(&Id::Approval) {
-                self.restore_input_focus();
-            }
+    /// Sends the user's decision for a call of the prompt on screen. The agent applies it at
+    /// once, so the call is marked sent until a snapshot reflects it.
+    fn decide(&mut self, id: crate::agent::types::ItemId, decision: Decision) {
+        let Some((owner, calls)) = &self.prompt_calls else {
             return;
         };
-        if let Ok(data) = serde_json::to_string(prompt) {
-            let _ = self.app.attr(
-                &Id::Approval,
-                Attribute::Custom(APPROVAL_SURFACE_ATTR),
-                AttrValue::String(data),
-            );
-        }
-        self.restore_input_focus();
-    }
-
-    fn decide_approval(&mut self, id: crate::agent::types::ItemId, approved: bool) {
-        let Some(command) = self.approval.command_for(id, approved) else {
+        let waiting = calls
+            .iter()
+            .any(|(call, state)| call.tool_item_id == id && *state == ItemState::Open);
+        if !waiting {
             return;
-        };
+        }
+        let command = Self::scoped_to(
+            *owner,
+            Command::ToolApproval {
+                tool_item_id: id,
+                decision,
+            },
+        );
         if self.send_agent_command_or_error(command) {
             self.prompt_queue.mark_sent(id);
             self.refresh_prompts();
         }
+    }
+
+    /// Wraps `command` so it reaches the loop of the session that owns the prompt.
+    fn scoped_to(owner: Owner, command: Command) -> Command {
+        let (Owner::Root(session_id) | Owner::Child(session_id)) = owner;
+        Command::SessionCommand {
+            session_id,
+            command: Box::new(command),
+        }
+    }
+
+    fn prompt_key(&mut self, key: tuirealm::event::KeyEvent) {
+        match self.permission_prompt.on_key(&key) {
+            Some(PromptEvent::Msg(msg)) => self.update(msg),
+            // Handed to the composer once the keyboard can move between the two (T10c).
+            Some(PromptEvent::TypeThrough(_)) | None => {}
+        }
+        self.redraw = true;
     }
 
     /// What the permissions panel shows: the startup Default and Config rules, and the Session
@@ -2000,17 +2026,6 @@ impl<T: MisoTerminal> Model<T> {
         self.redraw = true;
     }
 
-    /// Approves call `id` and remembers the rules it offers, in one command.
-    fn remember_approval(&mut self, id: crate::agent::types::ItemId) {
-        let Some(command) = self.approval.remember_command(id) else {
-            return;
-        };
-        if self.send_agent_command_or_error(command) {
-            self.prompt_queue.mark_sent(id);
-            self.refresh_prompts();
-        }
-    }
-
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
         match self.agents.inspect_key(key) {
             InspectAction::None => {}
@@ -2028,7 +2043,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn view_inspector(&mut self) -> io::Result<()> {
-        use ratatui::{layout::Rect, widgets::Paragraph};
+        use ratatui::widgets::Paragraph;
         let approval_active = self.approval_active();
         let question_active = self.question.is_active();
         let Some(terminal) = self.terminal.as_mut() else {
@@ -2043,6 +2058,7 @@ impl<T: MisoTerminal> Model<T> {
         };
         let body_height = height.saturating_sub(2);
         let app = &mut self.app;
+        let prompt = &mut self.permission_prompt;
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
             frame.render_widget(
@@ -2062,7 +2078,9 @@ impl<T: MisoTerminal> Model<T> {
             if question_active {
                 app.view(&Id::Question, frame, area);
             } else if approval_active {
-                app.view(&Id::Approval, frame, area);
+                let rows = prompt.desired_height(area.width).min(area.height / 2);
+                let at = Rect::new(area.x, area.bottom().saturating_sub(rows), area.width, rows);
+                prompt.view(frame, at);
             }
         })?;
         self.redraw = false;
@@ -2661,11 +2679,7 @@ impl<T: MisoTerminal> Model<T> {
             Attribute::Custom(QUESTION_THEME_ATTR),
             AttrValue::String(theme_name.clone()),
         );
-        let _ = self.app.attr(
-            &Id::Approval,
-            Attribute::Custom(APPROVAL_THEME_ATTR),
-            AttrValue::String(theme_name.clone()),
-        );
+        self.permission_prompt.set_theme(self.theme.clone());
         let _ = self.app.attr(
             &Id::Permissions,
             Attribute::Custom(PERMISSIONS_THEME_ATTR),
@@ -2769,34 +2783,28 @@ impl<T: MisoTerminal> Model<T> {
             self.redraw = true;
             return;
         }
-        match self.approval.interrupt_action() {
-            InterruptAction::Cancel(command) => {
-                self.send_agent_command_or_error(command);
-                self.redraw = true;
-                return;
-            }
-            // A child's approval overlay: deny every waiting call rather than cancelling
-            // the child; each denial settles its call at once. Stopping a child remains
-            // available only from its own inspector (Ctrl-C there).
-            InterruptAction::DenyAwaiting(commands) => {
-                let ids: Vec<_> = self
-                    .approval
-                    .prompt()
-                    .map(|prompt| prompt.calls.iter().map(|call| call.tool_item_id).collect())
-                    .unwrap_or_default();
-                for command in commands {
-                    self.send_agent_command_or_error(command);
+        if let Some((owner, calls)) = self.prompt_calls.clone() {
+            match owner {
+                Owner::Root(_) => {
+                    self.send_agent_command_or_error(Self::scoped_to(owner, Command::Cancel));
+                    self.redraw = true;
+                    return;
                 }
-                for id in ids {
-                    self.prompt_queue.mark_sent(id);
+                // A child's prompt: deny every waiting call rather than cancelling the child;
+                // each denial settles its call at once. Stopping a child remains available only
+                // from its own inspector (Ctrl-C there).
+                Owner::Child(_) => {
+                    for (call, state) in calls {
+                        if state == ItemState::Open {
+                            self.decide(call.tool_item_id, Decision::Deny { note: None });
+                        }
+                    }
+                    self.refresh_activity();
+                    self.refresh_status();
+                    self.redraw = true;
+                    return;
                 }
-                self.refresh_prompts();
-                self.refresh_activity();
-                self.refresh_status();
-                self.redraw = true;
-                return;
             }
-            InterruptAction::None => {}
         }
         let has_active_work = self.awaiting.is_some()
             || self.latest_session.as_ref().is_some_and(|session| {
@@ -3026,7 +3034,7 @@ impl<T: MisoTerminal> Model<T> {
             .todo_view
             .lines(todos, terminal_size.0, metrics.todo_height, &theme);
         let permissions_open = self.permissions_open;
-        let viewport_height = if approval_active || permissions_open {
+        let viewport_height = if permissions_open {
             terminal_height
         } else {
             metrics.viewport_height
@@ -3034,16 +3042,27 @@ impl<T: MisoTerminal> Model<T> {
 
         let agent_lines = self.agent_viewport_lines(terminal_size.0, metrics.agents_height);
         let app = &mut self.app;
+        let prompt = &mut self.permission_prompt;
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
         terminal.draw_with_height(viewport_height, |frame| {
-            if approval_active {
-                app.view(&Id::Approval, frame, frame.area());
-                return;
-            }
             if permissions_open {
-                app.view(&Id::Permissions, frame, frame.area());
+                let area = frame.area();
+                let rows = if approval_active {
+                    prompt
+                        .desired_height(area.width)
+                        .min(PROMPT_MAX_HEIGHT)
+                        .min(area.height / 2)
+                } else {
+                    0
+                };
+                let page = Rect::new(area.x, area.y, area.width, area.height - rows);
+                let bottom = Rect::new(area.x, area.bottom() - rows, area.width, rows);
+                app.view(&Id::Permissions, frame, page);
+                if rows > 0 {
+                    prompt.view(frame, bottom);
+                }
                 return;
             }
             let areas = Self::layout_areas(frame.area(), metrics);
@@ -3052,6 +3071,9 @@ impl<T: MisoTerminal> Model<T> {
             app.view(&Id::Activity, frame, areas.activity);
             frame.render_widget(ratatui::widgets::Paragraph::new(todo_lines), areas.todos);
             frame.render_widget(ratatui::widgets::Paragraph::new(agent_lines), areas.agents);
+            if approval_active {
+                prompt.view(frame, areas.prompt);
+            }
             if !modal {
                 app.view(
                     if question_active {
@@ -3120,18 +3142,34 @@ impl<T: MisoTerminal> Model<T> {
         );
         let agents_height =
             u16::try_from(self.agent_viewport_lines(width, available / 2).len()).unwrap_or(0);
+        // The permission prompt takes what it needs above the composer, up to a cap, and always
+        // leaves the stream its minimum.
+        let prompt_height = if self.approval_active() {
+            self.permission_prompt
+                .desired_height(width)
+                .min(PROMPT_MAX_HEIGHT)
+                .min(
+                    available
+                        .saturating_sub(agents_height)
+                        .saturating_sub(MIN_STREAM_HEIGHT),
+                )
+        } else {
+            0
+        };
         let mut metrics = Self::layout_metrics(
             self.composer_line_count(),
             stream_line_count,
-            height.saturating_sub(agents_height),
+            height.saturating_sub(agents_height + prompt_height),
             self.activity_visible(),
             self.active_picker.as_ref(),
             self.todo_view.desired_height(todos, width),
         );
         metrics.agents_height = agents_height;
+        metrics.prompt_height = prompt_height;
         metrics.viewport_height = metrics
             .viewport_height
             .saturating_add(agents_height)
+            .saturating_add(prompt_height)
             .min(height);
         metrics
     }
@@ -3269,6 +3307,7 @@ impl<T: MisoTerminal> Model<T> {
             activity_height,
             todo_height,
             agents_height: 0,
+            prompt_height: 0,
             composer_height,
             status_height,
             mode_line_height,
@@ -3284,6 +3323,7 @@ impl<T: MisoTerminal> Model<T> {
                 Constraint::Length(metrics.activity_height),
                 Constraint::Length(metrics.todo_height),
                 Constraint::Length(metrics.agents_height),
+                Constraint::Length(metrics.prompt_height),
                 Constraint::Length(metrics.composer_height),
                 Constraint::Length(metrics.status_height),
                 Constraint::Length(metrics.mode_line_height),
@@ -3295,9 +3335,10 @@ impl<T: MisoTerminal> Model<T> {
             activity: chunks[2],
             todos: chunks[3],
             agents: chunks[4],
-            composer: chunks[5],
-            status: chunks[6],
-            mode_line: chunks[7],
+            prompt: chunks[5],
+            composer: chunks[6],
+            status: chunks[7],
+            mode_line: chunks[8],
         }
     }
 }

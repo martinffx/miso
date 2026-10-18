@@ -165,6 +165,37 @@ fn wrapped_lines(text: &str, width: u16, style: ratatui::style::Style) -> Vec<Li
         .collect()
 }
 
+/// Forwards keys to the model while a prompt has the keyboard. The prompt itself lives in the
+/// model, which draws it and applies what the adapter returns; this only gives it a place in the
+/// focus order.
+pub(crate) struct PromptKeys;
+
+impl Component for PromptKeys {
+    fn view(&mut self, _frame: &mut Frame, _area: Rect) {}
+
+    fn query<'a>(&'a self, _attr: Attribute) -> Option<tuirealm::props::QueryResult<'a>> {
+        None
+    }
+
+    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+
+    fn state(&self) -> tuirealm::state::State {
+        tuirealm::state::State::None
+    }
+
+    fn perform(&mut self, cmd: tuirealm::command::Cmd) -> tuirealm::command::CmdResult {
+        tuirealm::command::CmdResult::Invalid(cmd)
+    }
+}
+
+impl AppComponent<crate::ui::realm::types::UiMsg, AgentEvent> for PromptKeys {
+    fn on(&mut self, event: &Event<AgentEvent>) -> Option<crate::ui::realm::types::UiMsg> {
+        event
+            .as_keyboard()
+            .map(|key| crate::ui::realm::types::UiMsg::PromptKey(*key))
+    }
+}
+
 /// What an adapter hands the model after a key press.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PromptEvent {
@@ -190,6 +221,8 @@ pub(crate) struct PromptPanel<K> {
     drafts: HashMap<K, Draft>,
     editor: Composer,
     editing: bool,
+    /// Whether the prompt has the keyboard. Unfocused, it says how to take it.
+    focused: bool,
     /// Whether Enter and digits act. A panel is disarmed whenever the selected tab changes and
     /// armed again once that tab has been drawn, so a key meant for the previous tab cannot
     /// land on one the user has not seen.
@@ -208,8 +241,22 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             drafts: HashMap::new(),
             editor: Composer::note_editor(theme),
             editing: false,
+            focused: true,
             armed: false,
         }
+    }
+
+    pub(crate) fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    /// Restyles the panel and its note editor. Drafts are kept.
+    pub(crate) fn set_theme(&mut self, theme: UiTheme) {
+        self.theme = theme.clone();
+        self.editor = Composer::note_editor(theme);
+        self.load_note();
+        self.body_list.invalidate();
+        self.option_list.invalidate();
     }
 
     /// Whether the note editor has the keyboard, so adapters leave letter keys to it.
@@ -592,6 +639,21 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         (lines, selected_row)
     }
 
+    /// Rows the panel needs at `width` to show its tab strip, the whole body, every option, the
+    /// note editor if open, and the footer. The caller caps it to the room it has.
+    pub(crate) fn desired_height(&self, width: u16) -> u16 {
+        let inner = width.saturating_sub(2).max(1);
+        let rows =
+            |lines: (Vec<Line<'static>>, usize)| u16::try_from(lines.0.len()).unwrap_or(u16::MAX);
+        let strip = u16::from(self.tabs.len() > 1);
+        let editor = if self.editing { 3 } else { 0 };
+        2u16.saturating_add(strip)
+            .saturating_add(rows(self.body_lines(inner)))
+            .saturating_add(rows(self.option_lines(inner)))
+            .saturating_add(editor)
+            .saturating_add(2)
+    }
+
     /// Draws the panel in `area`, then arms it: the selected tab has been shown, so Enter and
     /// digits may act on it.
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
@@ -651,7 +713,11 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             y += editor_height;
         }
         if footer_height > 0 {
-            let footer = "Enter: confirm • 1-9: choose • ↑/↓: option • Tab: note • Esc: cancel\n←/→: tab • Home/End, Ctrl-↑/↓: scroll";
+            let footer = if self.focused {
+                "Enter: confirm • 1-9: choose • ↑/↓: option • Tab: note • Esc: cancel\n←/→: tab • Home/End, Ctrl-↑/↓: scroll"
+            } else {
+                "Ctrl-O: answer this prompt\nThe composer keeps your draft until then."
+            };
             frame.render_widget(
                 Paragraph::new(footer).style(self.theme.secondary),
                 Rect::new(inner.x, y, inner.width, footer_height),

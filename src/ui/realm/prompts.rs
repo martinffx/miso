@@ -6,8 +6,6 @@
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
-
 use crate::agent::types::{ItemId, Session};
 
 /// Which session a prompt belongs to.
@@ -18,21 +16,14 @@ pub(crate) enum Owner {
 }
 
 /// One call waiting for the user's decision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApprovalCall {
     pub tool_item_id: ItemId,
     pub name: String,
     pub request: crate::tool::ToolApproval,
 }
 
-/// The calls of one session waiting for a decision. Never empty: the model only builds one
-/// when a call is waiting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ApprovalPrompt {
-    pub calls: Vec<ApprovalCall>,
-}
-
-/// A question waiting for the user's answer.
+/// A question waiting for the user's answer, as the old question panel takes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuestionPrompt {
     pub id: crate::agent::protocol::QuestionId,
@@ -185,6 +176,11 @@ impl PromptQueue {
     /// Reopens `id` after the agent rejected the decision or reply for it.
     pub(crate) fn reject(&mut self, id: ItemId) {
         self.sent.remove(&id);
+    }
+
+    /// How many sessions have something waiting.
+    pub(crate) fn sessions_waiting(&self) -> usize {
+        self.waiting.len()
     }
 
     /// The session to prompt for, or `None` when nothing waits.
