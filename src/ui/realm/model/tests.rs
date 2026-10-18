@@ -1906,11 +1906,13 @@ fn attributed_approvals_queue_route_and_restore_focus() {
             })
         }]
     );
-    // The decision takes effect on its own: there is no confirm step, and the sent decision is
-    // hidden until a snapshot reflects it, so the next owner's prompt is shown at once.
+    // The decision takes effect on its own: there is no confirm step. The first session keeps
+    // its place at the head while its decision is on its way, so the next owner waits.
+    let frame = harness.frame();
+    assert!(!frame.contains(&second.to_string()), "{frame}");
+    harness.clear_waiting(first);
     let frame = harness.frame();
     assert!(frame.contains(&second.to_string()), "{frame}");
-    harness.clear_waiting(first);
 
     // Esc/Ctrl-C on a queued child's approval denies its waiting calls rather
     // than cancelling the child outright.
@@ -8638,4 +8640,149 @@ fn a_paste_while_the_command_picker_is_open_does_not_change_the_draft() {
     send_key(&mut model, tuirealm::event::Key::Esc);
 
     assert_eq!(model.composer_text(), "");
+}
+
+#[test]
+fn a_second_esc_on_a_child_prompt_sends_no_command_and_does_not_cancel_the_root_turn() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    harness.model.turn = TurnSummary::Streaming;
+    let item = uuid::Uuid::new_v4();
+    let child = harness.waiting_child(vec![simple_call(item, "child call")]);
+
+    harness.send(UiMsg::Interrupt(InterruptSource::Esc));
+    assert_eq!(
+        harness.commands(),
+        vec![Command::SessionCommand {
+            session_id: child,
+            command: Box::new(Command::ToolApproval {
+                tool_item_id: item,
+                decision: Decision::Deny { note: None },
+            })
+        }]
+    );
+
+    // The denial is still on its way: nothing is sent again, and the root's turn is left alone.
+    harness.send(UiMsg::Interrupt(InterruptSource::Esc));
+    assert_eq!(harness.commands(), vec![]);
+    assert_eq!(harness.model.turn, TurnSummary::Streaming);
+}
+
+#[test]
+fn a_rejection_reopens_only_its_own_session_and_call() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let (first_item, second_item) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let first = harness.waiting_child(vec![simple_call(first_item, "first child call")]);
+    let second = harness.waiting_child(vec![simple_call(second_item, "second child call")]);
+
+    harness.send(UiMsg::ApprovalDecide(first_item, true));
+    harness.commands();
+    assert!(!harness.frame().contains("first child call"));
+
+    // A rejection for the other session's call changes nothing for the first.
+    harness.send(scoped(
+        root,
+        second,
+        AgentEvent::DecisionRejected {
+            tool_item_id: second_item,
+            reason: crate::agent::protocol::DecisionRejection::SaveFailed,
+        },
+    ));
+    let frame = harness.frame();
+    assert!(!frame.contains("first child call"), "{frame}");
+    assert!(!frame.contains("second child call"), "{frame}");
+
+    // Its own rejection brings back the first call, and only that one.
+    harness.send(scoped(
+        root,
+        first,
+        AgentEvent::DecisionRejected {
+            tool_item_id: first_item,
+            reason: crate::agent::protocol::DecisionRejection::SaveFailed,
+        },
+    ));
+    let frame = harness.frame();
+    assert!(frame.contains("first child call"), "{frame}");
+    assert!(!frame.contains("second child call"), "{frame}");
+}
+
+#[test]
+fn a_plain_error_leaves_a_sent_decision_hidden() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![simple_call(item, "root call")]);
+    harness.send(UiMsg::ApprovalDecide(item, true));
+    harness.commands();
+
+    harness.send(UiMsg::Agent(AgentEvent::Error(
+        crate::agent::protocol::AgentError::Other("boom".into()),
+    )));
+    assert!(!harness.frame().contains("root call"));
+}
+
+#[test]
+fn a_snapshot_that_does_not_change_the_head_keeps_the_scroll() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let command = (0..60)
+        .map(|line| format!("echo marker-{line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let item = uuid::Uuid::new_v4();
+    let call = awaiting_item(
+        item,
+        "long call",
+        serde_json::json!({"command": command}),
+        None,
+    );
+    harness.waiting(root, vec![call.clone()]);
+    let top = harness.frame();
+    harness.key(tuirealm::event::Key::PageDown);
+    harness.key(tuirealm::event::Key::PageDown);
+    let scrolled = harness.frame();
+    assert_ne!(scrolled, top, "PageDown did not scroll:\n{scrolled}");
+
+    // The same prompt arrives again in a fresh snapshot.
+    harness.waiting(root, vec![call]);
+    assert_eq!(harness.frame(), scrolled);
+}
+
+#[test]
+fn a_rejected_decision_on_a_decided_call_tells_the_user() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![simple_call(item, "root call")]);
+
+    harness.send(UiMsg::Agent(AgentEvent::DecisionRejected {
+        tool_item_id: item,
+        reason: crate::agent::protocol::DecisionRejection::AlreadyDecided,
+    }));
+
+    // The approval page covers the status row, so read the notice from the turn it sets.
+    assert!(
+        matches!(&harness.model.turn, TurnSummary::Error(message) if message.contains("already decided")),
+        "{:?}",
+        harness.model.turn
+    );
+}
+
+#[test]
+fn a_new_session_forgets_sent_decisions_and_the_queue_order() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![simple_call(item, "old call")]);
+    harness.send(UiMsg::ApprovalDecide(item, true));
+    harness.commands();
+
+    // /clear: a different root session. The same call id waiting there is not hidden by the
+    // decision sent for the old one.
+    let fresh = harness.root(Session::default());
+    assert_ne!(fresh, root);
+    harness.waiting(fresh, vec![simple_call(item, "new call")]);
+    let frame = harness.frame();
+    assert!(frame.contains("new call"), "{frame}");
 }

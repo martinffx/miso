@@ -43,7 +43,7 @@ use crate::ui::realm::projection::{
     render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
 };
 use crate::ui::realm::prompts::{
-    ApprovalPrompt, Owner, Prompt, PromptOrder, QuestionPrompt, prompts,
+    ApprovalPrompt, ItemState, Owner, PromptHead, PromptQueue, QuestionPrompt, waiting_sessions,
 };
 use crate::ui::realm::question_state::QuestionState;
 use crate::ui::realm::slash::{
@@ -416,7 +416,10 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     latest_session: Option<Session>,
     agents: super::agents::AgentViews,
     approval: ApprovalQueue,
-    prompt_order: PromptOrder,
+    prompt_queue: PromptQueue,
+    /// The head last pushed to the prompt components, so a snapshot that leaves it unchanged
+    /// does not reset their scroll or selection.
+    applied_head: Option<PromptHead>,
     todo_view: crate::ui::realm::components::todos::TodoView,
     awaiting: Option<AwaitingSubmission>,
     /// Accepted Composer submissions for this Miso run, across Sessions.
@@ -577,7 +580,8 @@ impl<T: MisoTerminal> Model<T> {
             latest_session: None,
             agents: Default::default(),
             approval: Default::default(),
-            prompt_order: Default::default(),
+            prompt_queue: Default::default(),
+            applied_head: None,
             todo_view: Default::default(),
             awaiting: None,
             history: ComposerHistory::new(),
@@ -637,7 +641,8 @@ impl<T: MisoTerminal> Model<T> {
             latest_session: None,
             agents: Default::default(),
             approval: Default::default(),
-            prompt_order: Default::default(),
+            prompt_queue: Default::default(),
+            applied_head: None,
             todo_view: Default::default(),
             awaiting: None,
             history: ComposerHistory::new(),
@@ -1001,7 +1006,8 @@ impl<T: MisoTerminal> Model<T> {
         if is_new_session {
             let was_inspecting = self.agents.clear();
             self.approval.clear();
-            self.prompt_order.clear();
+            self.prompt_queue.clear();
+            self.applied_head = None;
             self.refresh_approval_surface();
             if was_inspecting {
                 let _ = self.app.active(&Id::Composer);
@@ -1437,14 +1443,14 @@ impl<T: MisoTerminal> Model<T> {
                 self.redraw = true;
             }
             UiMsg::Agent(AgentEvent::Error(err)) => {
-                // A decision the agent rejected leaves its call waiting; offer it again.
-                self.prompt_order.forget_in_flight();
-                self.refresh_prompts();
                 self.set_turn(TurnSummary::Error(err.to_string()));
                 self.redraw = true;
             }
-            UiMsg::Agent(AgentEvent::DecisionRejected { reason, .. }) => {
-                self.decision_rejected(reason);
+            UiMsg::Agent(AgentEvent::DecisionRejected {
+                tool_item_id,
+                reason,
+            }) => {
+                self.decision_rejected(tool_item_id, reason);
             }
             // The root consumes this before it reaches the UI.
             UiMsg::Agent(AgentEvent::RememberRules(_)) => {}
@@ -1454,21 +1460,24 @@ impl<T: MisoTerminal> Model<T> {
         }
     }
 
-    /// A decision the agent did not apply leaves its call as it was; offer it again and say why.
-    fn decision_rejected(&mut self, reason: DecisionRejection) {
-        self.prompt_order.forget_in_flight();
+    /// A decision the agent did not apply leaves its call as it was. Only that call is offered
+    /// again, and only if a snapshot still lists it as waiting; the user is told why either way.
+    fn decision_rejected(&mut self, id: crate::agent::types::ItemId, reason: DecisionRejection) {
+        self.prompt_queue.reject(id);
         self.refresh_prompts();
-        if let Some(message) = match reason {
-            DecisionRejection::AlreadyDecided | DecisionRejection::NotWaiting => None,
+        let message = match reason {
+            DecisionRejection::AlreadyDecided => {
+                "that call was already decided and can no longer be changed"
+            }
+            DecisionRejection::NotWaiting => "that call is no longer waiting for a decision",
             DecisionRejection::RulesRefused => {
-                Some("the rules for this call could not be added: the decision was not applied")
+                "the rules for this call could not be added: the decision was not applied"
             }
             DecisionRejection::SaveFailed => {
-                Some("session persistence failed: the decision was not applied")
+                "session persistence failed: the decision was not applied"
             }
-        } {
-            self.set_turn(TurnSummary::Error(message.to_owned()));
-        }
+        };
+        self.set_turn(TurnSummary::Error(message.to_owned()));
         self.redraw = true;
     }
 
@@ -1771,8 +1780,11 @@ impl<T: MisoTerminal> Model<T> {
         }
         match event {
             AgentEvent::SessionEvent { .. } => {}
-            AgentEvent::DecisionRejected { reason, .. } if owner != root => {
-                self.decision_rejected(reason);
+            AgentEvent::DecisionRejected {
+                tool_item_id,
+                reason,
+            } if owner != root => {
+                self.decision_rejected(tool_item_id, reason);
             }
             event if owner == root => {
                 if matches!(&event, AgentEvent::SessionSnapshot(session) if session.id() != owner) {
@@ -1782,18 +1794,13 @@ impl<T: MisoTerminal> Model<T> {
             }
             event => {
                 let is_snapshot = matches!(event, AgentEvent::SessionSnapshot(_));
-                let is_error = matches!(event, AgentEvent::Error(_));
                 match self.agents.apply_child(owner, event) {
                     ChildChange::Ignored => {}
                     ChildChange::Updated { .. } => {
                         if is_snapshot {
                             self.refresh_agent_picker();
                         }
-                        if is_error {
-                            // A decision the child rejected leaves its call waiting; offer it again.
-                            self.prompt_order.forget_in_flight();
-                        }
-                        if is_snapshot || is_error {
+                        if is_snapshot {
                             self.refresh_prompts();
                         }
                         self.redraw = true;
@@ -1804,17 +1811,47 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     /// Derives what is waiting on the user from the latest root and child snapshots and shows
-    /// the first prompt.
+    /// the first prompt, unless it is the one already shown.
     fn refresh_prompts(&mut self) {
-        let derived = self
+        let waiting = self
             .latest_session
             .as_ref()
-            .map(|root| prompts(root, self.agents.sessions()))
+            .map(|root| waiting_sessions(root, self.agents.sessions()))
             .unwrap_or_default();
-        let (approval, question) = match self.prompt_order.arrange(derived).into_iter().next() {
-            Some((owner, Prompt::Approval(prompt))) => (Some((owner, prompt)), None),
-            Some((_, Prompt::Question(prompt))) => (None, Some(prompt)),
+        self.prompt_queue.observe(waiting);
+        let head = self.prompt_queue.head();
+        if head == self.applied_head {
+            return;
+        }
+        self.applied_head = head.clone();
+
+        // A decision already sent is not offered again, and a question waits until no call of
+        // its session does.
+        let (approval, question) = match head {
             None => (None, None),
+            Some(head) => {
+                let open: Vec<_> = head
+                    .calls
+                    .iter()
+                    .filter(|(_, state)| *state == ItemState::Open)
+                    .map(|(call, _)| call.clone())
+                    .collect();
+                if !open.is_empty() {
+                    (Some((head.owner, ApprovalPrompt { calls: open })), None)
+                } else if head.calls.is_empty() {
+                    let question = head
+                        .questions
+                        .into_iter()
+                        .find(|(_, state)| *state == ItemState::Open)
+                        .map(|(question, _)| QuestionPrompt {
+                            id: question.id,
+                            request: question.request,
+                        });
+                    (None, question)
+                } else {
+                    (None, None)
+                }
+            }
         };
         self.show_approval(approval);
         self.show_question(question);
@@ -1888,7 +1925,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         };
         if self.send_agent_command_or_error(command) {
-            self.prompt_order.mark_sent(id);
+            self.prompt_queue.mark_sent(id);
             self.refresh_prompts();
         }
     }
@@ -1969,7 +2006,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         };
         if self.send_agent_command_or_error(command) {
-            self.prompt_order.mark_sent(id);
+            self.prompt_queue.mark_sent(id);
             self.refresh_prompts();
         }
     }
@@ -2723,6 +2760,15 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn interrupt(&mut self, source: InterruptSource) {
+        // A child's decisions are on their way: a repeated Esc must neither send them again nor
+        // fall through and cancel the root's turn.
+        if let Some(head) = self.prompt_queue.head()
+            && matches!(head.owner, Owner::Child(_))
+            && head.has_sent()
+        {
+            self.redraw = true;
+            return;
+        }
         match self.approval.interrupt_action() {
             InterruptAction::Cancel(command) => {
                 self.send_agent_command_or_error(command);
@@ -2742,7 +2788,7 @@ impl<T: MisoTerminal> Model<T> {
                     self.send_agent_command_or_error(command);
                 }
                 for id in ids {
-                    self.prompt_order.mark_sent(id);
+                    self.prompt_queue.mark_sent(id);
                 }
                 self.refresh_prompts();
                 self.refresh_activity();
