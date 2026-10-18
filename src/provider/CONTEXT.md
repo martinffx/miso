@@ -1,12 +1,8 @@
 # Provider
 
-This context defines the language for the external model-service boundary and the normalized stream data emitted back into Miso.
+This context defines the language for the external model-service boundary and the normalized stream data emitted back into Miso. This is part of Miso's single language: product-wide terms such as UI, Agent, Session, Turn, and Provider are defined once in the root `CONTEXT.md`.
 
 ## Language
-
-**Provider**:
-The LLM service integration selected by the user.
-_Avoid_: Model when referring to the whole integration boundary.
 
 **Provider Profile**:
 The configured Provider selection used at startup, such as `openai_oauth`, `openai_api_key`, or `openrouter`.
@@ -46,7 +42,7 @@ _Avoid_: Session status.
 
 **Prompt Projection**:
 The provider-facing input assembled from System Context, Session Turns, and native provider-continuity items such as Responses Reasoning Items and function calls with correlated outputs.
-_Avoid_: Session history when the provider-specific mapping matters.
+_Avoid_: Transcript, Session history, request body when the domain boundary matters.
 
 Settled Tool Items project their correlated call and common result in history order,
 independently of execution order. Open and interrupted calls do not enter Prompt

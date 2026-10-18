@@ -1,6 +1,6 @@
 # Auth
 
-This context defines the language for credentials, credential sources, and persisted auth storage.
+This context defines the language for credentials, credential sources, and persisted auth storage. This is part of Miso's single language: product-wide terms such as UI, Agent, Session, Turn, and Provider are defined once in the root `CONTEXT.md`.
 
 ## Language
 

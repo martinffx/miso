@@ -1,19 +1,15 @@
 # UI
 
-This context defines the language for terminal rendering, session projection, and the distinction between the live viewport and terminal scrollback.
+This context defines the language for terminal rendering, session projection, and the distinction between the live viewport and terminal scrollback. This is part of Miso's single language: product-wide terms such as UI, Agent, Session, Turn, and Provider are defined once in the root `CONTEXT.md`.
 
 ## Language
-
-**UI**:
-The terminal interface coordinated by MisoApp that accepts user input and renders a Session Projection.
-_Avoid_: Agent, session owner.
 
 **Session Projection**:
 The rendered view the UI derives from the Agent-owned Session.
 _Avoid_: Session itself.
 
 **Viewed Agent**:
-The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing runtime ownership or execution.
+The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing the active runtime Session, runtime ownership, or execution.
 _Avoid_: Active Session, resumed child.
 
 **Agent Block**:
