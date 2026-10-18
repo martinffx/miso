@@ -2245,6 +2245,23 @@ fn a_prompt_arriving_mid_draft_leaves_typing_in_the_composer() {
     assert_eq!(harness.commands(), vec![]);
 }
 
+fn proposing_batch_for(command: &str) -> Vec<Item> {
+    vec![awaiting_item(
+        uuid::Uuid::new_v4(),
+        "Run shell command",
+        serde_json::json!({
+            "command": command,
+            "timeout_ms": 1000,
+            "workspace_root": "/workspace",
+            "shell": "/bin/sh",
+        }),
+        Some(crate::tool::ShellApproval {
+            command: command.into(),
+            offer: Vec::new(),
+        }),
+    )]
+}
+
 fn proposing_batch(item: uuid::Uuid, propose: &[&str]) -> Vec<Item> {
     vec![awaiting_item(
         item,
@@ -6941,7 +6958,7 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
 }
 
 #[test]
-fn closing_picker_preserves_question_focus_and_resets_cursor() {
+fn closing_a_picker_leaves_the_keyboard_with_the_composer_while_a_question_waits() {
     let mut model = Model::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
             screen_height: Some(24),
@@ -6950,6 +6967,8 @@ fn closing_picker_preserves_question_focus_and_resets_cursor() {
     )
     .unwrap();
     present_question(&mut model);
+    // The question has the keyboard until Ctrl-O gives it back; a picker opens from the composer.
+    model.update(UiMsg::FocusPrompt);
     model.open_picker(PickerKind::Commands);
     assert!(
         frame_text(&mut model).contains("/help"),
@@ -6964,7 +6983,7 @@ fn closing_picker_preserves_question_focus_and_resets_cursor() {
         !frame_text(&mut model).contains("/help"),
         "close_picker must clear the picker"
     );
-    assert_eq!(model.app.focus(), Some(&Id::Question));
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(model.cursor_visible);
     assert_eq!(model.cursor_tick, 0);
 }
@@ -9274,7 +9293,7 @@ fn the_prompt_keeps_its_rows_when_subagent_blocks_compete_for_them() {
         harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "another call")]);
     }
 
-    let metrics = harness.model.todo_layout_metrics(80, 24, 0);
+    let metrics = harness.model.todo_layout_metrics(80, 34, 0);
     let wanted = harness.model.prompt_desired_height(80);
     assert!(metrics.agents_height > 0, "{metrics:?}");
     assert!(
@@ -9529,20 +9548,58 @@ fn ctrl_o_over_an_open_picker_hands_the_keyboard_to_the_prompt() {
 #[test]
 fn a_question_behind_an_open_picker_does_not_take_its_keys() {
     use tuirealm::event::Key;
-    let mut model = Model::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        }),
-    )
-    .unwrap();
-    model.open_picker(PickerKind::Commands);
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.child(root, viewport_child(&Session::default(), "Reviewer"));
+    harness.send(UiMsg::OpenPicker(PickerKind::Agents));
+    assert_eq!(harness.model.composer_text(), "");
 
-    present_question(&mut model);
+    present_question(&mut harness.model);
+    harness.key(Key::Esc);
 
-    assert_eq!(model.app.focus(), Some(&Id::Composer));
-    assert!(frame_text(&mut model).contains("/help"));
-    question_key(&mut model, Key::Esc);
+    // The Esc went to the picker, not to the question, which is still waiting.
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert_eq!(harness.commands(), vec![]);
+    let frame = harness.frame();
+    assert!(frame.contains("Question"), "{frame}");
+}
+
+#[test]
+fn ctrl_o_over_a_picker_closes_it_and_the_prompt_takes_the_frame() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.send(UiMsg::OpenPicker(PickerKind::Commands));
+    harness.waiting(
+        root,
+        proposing_batch(uuid::Uuid::new_v4(), &["cargo publish *"]),
+    );
+    assert!(harness.frame().contains("/help"));
+
+    harness.key_with_modifiers(Key::Char('o'), tuirealm::event::KeyModifiers::CONTROL);
+
+    let frame = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert!(!frame.contains("/help"), "{frame}");
+}
+
+#[test]
+fn an_unfocused_prompt_with_unread_rows_points_at_ctrl_o_not_at_scrolling() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    for ch in "draft".chars() {
+        harness.key(tuirealm::event::Key::Char(ch));
+    }
+    let command = (0..11)
+        .map(|line| format!("echo line-{line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    harness.waiting(root, proposing_batch_for(&command));
+
+    let frame = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert!(frame.contains("Ctrl-O"), "{frame}");
+    assert!(!frame.contains("read the rest"), "{frame}");
 }
 
 #[test]
@@ -9601,4 +9658,22 @@ fn esc_on_a_child_prompt_denies_the_calls_still_open_after_one_was_approved() {
             }),
         }]
     );
+}
+
+#[test]
+fn a_picker_opened_by_keys_batched_behind_ctrl_o_does_not_appear_under_the_prompt() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.waiting(root, proposing_batch(uuid::Uuid::new_v4(), &[]));
+    harness.key(tuirealm::event::Key::Char('x'));
+    assert_eq!(harness.focus(), Some(Id::Composer));
+
+    harness.model.process_realm_messages(vec![
+        UiMsg::FocusPrompt,
+        UiMsg::OpenPicker(PickerKind::Commands),
+    ]);
+
+    let frame = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Approval));
+    assert!(!frame.contains("/help"), "{frame}");
 }

@@ -123,7 +123,9 @@ impl PermissionPrompt {
                 },
                 Choice::AlwaysAllow => PromptOption {
                     label: "Run and always allow".into(),
-                    description: Some(Self::remember_description(call)),
+                    description: Some(
+                        "Also allows, without asking, the rules listed above.".to_owned(),
+                    ),
                 },
                 Choice::Deny => PromptOption {
                     label: "Deny".into(),
@@ -147,16 +149,15 @@ impl PermissionPrompt {
         }
     }
 
-    fn remember_description(call: &ApprovalCall) -> String {
-        let rules = call
-            .request
+    /// What "Run and always allow" stores, one rule per row, or none when the call offers no
+    /// rules. These rows are part of the body, so the tab does not arm until they were on screen.
+    fn remembered_rules(call: &ApprovalCall) -> Vec<String> {
+        call.request
             .shell
             .iter()
             .flat_map(|shell| shell.offer.iter())
-            .map(|rule| sanitize_terminal_text(&rule.to_string()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("Also allows without asking, in the main session and all Subagent Runs: {rules}")
+            .map(|rule| format!("  {}", sanitize_terminal_text(&rule.to_string())))
+            .collect()
     }
 
     /// The body text and how many of its leading lines identify the call: the command as far as
@@ -190,6 +191,14 @@ impl PermissionPrompt {
             } else {
                 "  [showing all lines] press V to collapse".to_owned()
             });
+        }
+        let rules = Self::remembered_rules(call);
+        if !rules.is_empty() {
+            lines.push(
+                "Run and always allow also allows, without asking, in the main session and all Subagent Runs:"
+                    .to_owned(),
+            );
+            lines.extend(rules);
         }
         let required_lines = lines.len();
         let details = &call.request.details;
@@ -497,6 +506,41 @@ mod tests {
             decided = tap(&mut prompt, Key::Enter);
             if decided.is_some() {
                 assert!(shows(&screen, "evil.example"), "{screen:#?}");
+                break;
+            }
+        }
+        assert_eq!(
+            decided,
+            decide(call.tool_item_id, Decision::Approve { note: None })
+        );
+    }
+
+    #[test]
+    fn the_rules_that_always_allow_would_store_must_be_drawn_before_the_tab_arms() {
+        let offer: Vec<String> = (1..=13).map(|n| format!("tool{n} *")).collect();
+        let offer: Vec<&str> = offer.iter().map(String::as_str).collect();
+        let call = shell_call("pwd", &offer);
+        let mut prompt = PermissionPrompt::new(
+            default_theme(),
+            crate::ui::realm::components::prompt::system_clock(),
+        )
+        .without_dwell();
+        prompt.set_calls("root", 1, &open(std::slice::from_ref(&call)));
+
+        let first = draw(&mut prompt, 60, 12);
+        assert!(!shows(&first, "tool13 *"), "{first:#?}");
+        assert_eq!(tap(&mut prompt, Key::Enter), None);
+
+        let mut decided = None;
+        for _ in 0..30 {
+            prompt.on_key(&KeyEvent {
+                code: Key::Down,
+                modifiers: KeyModifiers::CONTROL,
+            });
+            let screen = draw(&mut prompt, 60, 12);
+            decided = tap(&mut prompt, Key::Enter);
+            if decided.is_some() {
+                assert!(shows(&screen, "tool13 *"), "{screen:#?}");
                 break;
             }
         }

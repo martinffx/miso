@@ -71,7 +71,7 @@ A Session, the root or a Subagent Run, whose snapshot shows something waiting on
 _Avoid_: Approval owner, prompt queue entry.
 
 **Permission Prompt**:
-The panel above the Composer that shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note. A choice takes effect on its own and is sent as one command. Literal command tabs display as spaces and the tab says so; a command over 12 lines is clipped until `V` unfolds it. It takes the keyboard only from an empty Composer; otherwise it waits, and Ctrl-O hands the keyboard over and back.
+The panel above the Composer that shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note. A choice takes effect on its own and is sent as one command. Literal command tabs display as spaces and the tab says so; a command over 12 lines is clipped until `V` unfolds it. It takes the keyboard only from an empty Composer with no picker open; otherwise it waits, and Ctrl-O hands the keyboard over and back.
 _Avoid_: Approval surface, approval overlay, approval page.
 
 **Question Prompt**:

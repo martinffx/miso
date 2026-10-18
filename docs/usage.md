@@ -301,9 +301,12 @@ The panel takes the keyboard only from an empty Composer (or the transcript view
 never from a draft, an open picker, the `/permissions` page or an agent inspector. Then it waits and
 says so, including that Ctrl+O then Esc cancels; press Ctrl+O to answer it, and
 Ctrl+O again to go back. A key the panel does not use returns you to the Composer and is typed there,
-so a reply you type can never answer a prompt. Enter acts only once the whole
-command has been drawn and 300 ms have passed with no early key, so a repeated or
-held key cannot decide a call you have not seen. The digits move the highlight at any time.
+so a reply you type can never answer a prompt. Enter acts only once the command as
+shown (the first 12 lines of a longer one, plus the rules that Run and always allow
+would store) has been drawn and 300 ms have passed since the last early Enter, digit
+or arrow, so a repeated or held key cannot decide a call you have not seen. Enter
+does not wait for lines past the 12th: press `V` to read them. Digits move the
+highlight once the tab has been drawn.
 
 | Keys | Action |
 | --- | --- |

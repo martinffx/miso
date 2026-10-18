@@ -24,7 +24,9 @@ use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::{
     PERMISSIONS_DATA_ATTR, PERMISSIONS_THEME_ATTR, PermissionsData, PermissionsPanel,
 };
-use crate::ui::realm::components::prompt::{Clock, PromptEvent, PromptKeys, system_clock};
+use crate::ui::realm::components::prompt::{
+    Clock, PromptEvent, PromptKeys, is_focus_prompt_key, system_clock,
+};
 use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
@@ -1994,7 +1996,7 @@ impl<T: MisoTerminal> Model<T> {
             self.forward_key_to_focus(key);
             return;
         }
-        if Self::is_focus_prompt_key(&key) {
+        if is_focus_prompt_key(&key) {
             self.toggle_prompt_focus();
             return;
         }
@@ -2034,11 +2036,6 @@ impl<T: MisoTerminal> Model<T> {
         if let Some(msg) = msg {
             self.update(msg);
         }
-    }
-
-    fn is_focus_prompt_key(key: &tuirealm::event::KeyEvent) -> bool {
-        use tuirealm::event::{Key, KeyModifiers};
-        matches!(key.code, Key::Char('o' | 'O')) && key.modifiers == KeyModifiers::CONTROL
     }
 
     /// Ctrl-O: the prompt takes the keyboard if it does not have it, and gives it back if it does.
@@ -2129,7 +2126,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn inspect_key(&mut self, key: tuirealm::event::KeyEvent) {
-        if Self::is_focus_prompt_key(&key) {
+        if is_focus_prompt_key(&key) {
             self.toggle_prompt_focus();
             return;
         }
@@ -2289,6 +2286,11 @@ impl<T: MisoTerminal> Model<T> {
 
     fn open_picker(&mut self, kind: PickerKind) {
         if self.awaiting.is_some() {
+            return;
+        }
+        // Keys batched behind the one that gave the prompt the keyboard still reach the composer;
+        // a picker opened by them would sit under a prompt that answers its keys.
+        if self.prompt_active() && self.app.focus() == Some(&self.prompt_focus_id()) {
             return;
         }
         // An empty Agents picker is never useful, whether reached via the composer's
