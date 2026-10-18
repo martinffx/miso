@@ -9359,3 +9359,112 @@ fn the_warning_stays_on_the_second_call_of_the_first_shell_prompt() {
     let frame = harness.frame();
     assert!(frame.contains("unsandboxed"), "{frame}");
 }
+
+#[test]
+fn the_chip_counts_a_session_that_starts_waiting_behind_the_shown_one() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    let frame = harness.frame();
+    assert!(!frame.contains("1 of"), "{frame}");
+
+    harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
+    let frame = harness.frame();
+    assert!(frame.contains("1 of 2"), "{frame}");
+}
+
+#[test]
+fn a_new_waiting_session_keeps_the_selection_and_note_on_the_shown_prompt() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    harness.waiting(
+        root,
+        vec![
+            simple_call(first, "first call"),
+            simple_call(second, "second call"),
+        ],
+    );
+    harness.frame();
+    harness.key(Key::Right);
+    harness.frame();
+    harness.key(Key::Char('2'));
+    harness.key(Key::Tab);
+    harness.key(Key::Char('x'));
+    harness.frame();
+
+    harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
+    harness.key(Key::Tab);
+    harness.key(Key::Enter);
+
+    let sent = harness.commands();
+    let [Command::SessionCommand { command, .. }] = sent.as_slice() else {
+        panic!("expected one command, got {sent:?}");
+    };
+    let Command::ToolApproval {
+        tool_item_id,
+        decision,
+    } = command.as_ref()
+    else {
+        panic!("expected an approval, got {command:?}");
+    };
+    assert_eq!(*tool_item_id, second);
+    assert!(
+        matches!(decision, Decision::Deny { note: Some(note) } if note.as_str() == "x"),
+        "{decision:?}"
+    );
+}
+
+#[test]
+fn a_refused_reply_for_a_question_no_longer_shown_tells_the_user_and_keeps_its_answers() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let other = serde_json::json!({"questions":[{"id":"z","question":"Choose shell","options":[{"label":"zsh"}]}]}).to_string();
+    harness.waiting(
+        root,
+        vec![
+            asked_two_questions(first),
+            Item::Tool(ToolItem::fixture_asked(other).with_id(second)),
+        ],
+    );
+    harness.frame();
+    // Tab one: the second option with a note. Tab two: none of the above.
+    harness.key(Key::Char('2'));
+    harness.key(Key::Tab);
+    harness.key(Key::Char('n'));
+    harness.key(Key::Tab);
+    harness.key(Key::Enter);
+    harness.frame();
+    harness.key(Key::Char('2'));
+    harness.key(Key::Enter);
+    let original = harness.commands();
+    assert_eq!(original.len(), 1);
+    // The first call's reply is on its way, so the second question is on screen.
+    let frame = harness.frame();
+    assert!(frame.contains("Choose shell"), "{frame}");
+
+    harness.send(UiMsg::Agent(AgentEvent::Question(
+        crate::agent::protocol::QuestionEvent::Failed {
+            id: crate::agent::protocol::QuestionId {
+                session_id: root,
+                tool_item_id: first,
+            },
+            error: crate::agent::protocol::AgentError::Other("disk full".into()),
+        },
+    )));
+
+    let frame = harness.frame();
+    assert!(
+        frame.contains("the answer could not be saved: disk full"),
+        "{frame}"
+    );
+    assert!(frame.contains("Choose language"), "{frame}");
+    assert!(frame.contains("✓"), "answers were lost: {frame}");
+
+    // One Enter repeats the very reply that was refused.
+    harness.key(Key::Enter);
+    assert_eq!(harness.commands(), original);
+}

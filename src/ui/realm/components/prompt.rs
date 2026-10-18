@@ -387,6 +387,24 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.option_list.reset();
     }
 
+    /// Sets the highlight and note of tab `key`, as if the user had entered them.
+    pub(crate) fn set_draft(&mut self, key: K, highlight: usize, note: String) {
+        let last = self
+            .tabs
+            .iter()
+            .find(|tab| tab.key == key)
+            .map(|tab| tab.options.len().saturating_sub(1));
+        self.drafts.insert(
+            key,
+            Draft {
+                highlight: last.map_or(highlight, |last| highlight.min(last)),
+                note,
+            },
+        );
+        self.load_note();
+        self.option_list.invalidate();
+    }
+
     /// Marks the selected tab as shown long enough, so Enter and digits act on it.
     #[cfg(test)]
     pub(crate) fn arm(&mut self) {
@@ -473,6 +491,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 
     fn set_editing(&mut self, editing: bool) {
         self.editing = editing;
+        self.option_list.invalidate();
         self.editor.attr(Attribute::Focus, AttrValue::Flag(editing));
     }
 
@@ -1139,6 +1158,20 @@ mod tests {
                 note: "why".into()
             })
         );
+    }
+
+    #[test]
+    fn a_note_row_appears_once_the_editor_closes() {
+        let mut panel = armed(&["a"]);
+        screen(&mut panel, 80, 24);
+        tap(&mut panel, Key::Tab);
+        for ch in "why".chars() {
+            tap(&mut panel, Key::Char(ch));
+        }
+        screen(&mut panel, 80, 24);
+        tap(&mut panel, Key::Tab);
+        let rows = screen(&mut panel, 80, 24);
+        assert!(shows(&rows, "note: why"), "{rows:#?}");
     }
 
     #[test]

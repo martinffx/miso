@@ -80,6 +80,13 @@ const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
 const MAX_PICKER_STATUS_HEIGHT: u16 = 10;
 const AGENT_COMMAND_CHANNEL_CLOSED_ERROR: &str = "agent command channel closed";
 
+/// The prompt head and the number of waiting sessions the chip counts, as last applied.
+#[derive(Default, PartialEq)]
+struct AppliedPrompt {
+    head: Option<PromptHead>,
+    waiting: usize,
+}
+
 /// What the prompt above the composer shows.
 enum Shown {
     Calls(Owner, Vec<(ApprovalCall, ItemState)>),
@@ -432,9 +439,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     /// Whether the permission prompt, not the composer, has the keyboard.
     prompt_focused: bool,
     prompt_queue: PromptQueue,
-    /// The head last pushed to the prompt components, so a snapshot that leaves it unchanged
+    /// What was last pushed to the prompt components, so a snapshot that leaves it unchanged
     /// does not reset their scroll or selection.
-    applied_head: Option<PromptHead>,
+    applied_prompt: AppliedPrompt,
     todo_view: crate::ui::realm::components::todos::TodoView,
     awaiting: Option<AwaitingSubmission>,
     /// Accepted Composer submissions for this Miso run, across Sessions.
@@ -601,7 +608,7 @@ impl<T: MisoTerminal> Model<T> {
             prompt_calls: None,
             prompt_focused: false,
             prompt_queue: Default::default(),
-            applied_head: None,
+            applied_prompt: AppliedPrompt::default(),
             todo_view: Default::default(),
             awaiting: None,
             history: ComposerHistory::new(),
@@ -666,7 +673,7 @@ impl<T: MisoTerminal> Model<T> {
             prompt_calls: None,
             prompt_focused: false,
             prompt_queue: Default::default(),
-            applied_head: None,
+            applied_prompt: AppliedPrompt::default(),
             todo_view: Default::default(),
             awaiting: None,
             history: ComposerHistory::new(),
@@ -1044,7 +1051,8 @@ impl<T: MisoTerminal> Model<T> {
             self.prompt_return_focus = None;
             self.prompt_focused = false;
             self.prompt_queue.clear();
-            self.applied_head = None;
+            self.applied_prompt = AppliedPrompt::default();
+            self.question_prompt.forget_all();
             self.show_prompt(None);
             if was_inspecting {
                 let _ = self.app.active(&Id::Composer);
@@ -1567,8 +1575,11 @@ impl<T: MisoTerminal> Model<T> {
     /// Offers question `id` again with `error`, keeping what the user answered.
     fn fail_question(&mut self, id: QuestionId, error: &str) {
         self.prompt_queue.reject(id.tool_item_id);
-        if self.question_shown.is_some_and(|(shown, _)| shown == id) {
-            self.question_prompt.fail(error);
+        self.question_prompt.fail(&id, error);
+        if self.question_shown.is_none_or(|(shown, _)| shown != id) {
+            self.set_turn(TurnSummary::Error(format!(
+                "the answer could not be saved: {error}"
+            )));
         }
         self.refresh_prompts();
         self.redraw = true;
@@ -1577,7 +1588,10 @@ impl<T: MisoTerminal> Model<T> {
     /// Hides the question without an answer going to the agent, when none ever can.
     fn dismiss_question(&mut self) {
         self.show_prompt(None);
-        self.applied_head = self.prompt_queue.head();
+        self.applied_prompt = AppliedPrompt {
+            head: self.prompt_queue.head(),
+            waiting: self.prompt_queue.sessions_waiting(),
+        };
     }
 
     fn reply_to_question(&mut self, response: QuestionResponse) {
@@ -1845,10 +1859,14 @@ impl<T: MisoTerminal> Model<T> {
             .unwrap_or_default();
         self.prompt_queue.observe(waiting);
         let head = self.prompt_queue.head();
-        if head == self.applied_head {
+        let applied = AppliedPrompt {
+            head: head.clone(),
+            waiting: self.prompt_queue.sessions_waiting(),
+        };
+        if applied == self.applied_prompt {
             return;
         }
-        self.applied_head = head.clone();
+        self.applied_prompt = applied;
 
         // A session shows its calls first, and a question only once none of its calls remain.
         let shown = head.and_then(|head| {
@@ -1907,8 +1925,8 @@ impl<T: MisoTerminal> Model<T> {
                 let (Owner::Root(id) | Owner::Child(id)) = owner;
                 let name = self.agents.session_label(id).unwrap_or("Session");
                 let label = format!("{name} ({id})");
-                let position = (1, self.prompt_queue.sessions_waiting().max(1));
-                self.permission_prompt.set_calls(&label, position, &calls);
+                let waiting = self.prompt_queue.sessions_waiting();
+                self.permission_prompt.set_calls(&label, waiting, &calls);
                 self.question_shown = None;
                 self.prompt_calls = Some((owner, calls));
             }

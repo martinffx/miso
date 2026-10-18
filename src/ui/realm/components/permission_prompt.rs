@@ -75,16 +75,16 @@ impl PermissionPrompt {
         }
     }
 
-    /// Shows `calls` of the session named `owner`, which is `position.0` of `position.1` sessions
-    /// waiting. Drafts of calls that are still listed are kept.
+    /// Shows `calls` of the session named `owner`, the first of `waiting` sessions waiting.
+    /// Drafts of calls that are still listed are kept.
     pub(crate) fn set_calls(
         &mut self,
         owner: &str,
-        position: (usize, usize),
+        waiting: usize,
         calls: &[(ApprovalCall, ItemState)],
     ) {
-        self.chip = if position.1 > 1 {
-            format!("Approve · {owner} · {} of {}", position.0, position.1)
+        self.chip = if waiting > 1 {
+            format!("Approve · {owner} · 1 of {waiting}")
         } else {
             format!("Approve · {owner}")
         };
@@ -349,7 +349,7 @@ mod tests {
 
     fn prompt_for(calls: &[ApprovalCall]) -> PermissionPrompt {
         let mut prompt = PermissionPrompt::new(default_theme()).without_dwell();
-        prompt.set_calls("root", (1, 1), &open(calls));
+        prompt.set_calls("root", 1, &open(calls));
         draw(&mut prompt, 80, 30);
         prompt
     }
@@ -466,7 +466,7 @@ mod tests {
             .join("\n");
         let call = shell_call(&command, &[]);
         let mut prompt = PermissionPrompt::new(default_theme()).without_dwell();
-        prompt.set_calls("root", (1, 1), &open(&[call]));
+        prompt.set_calls("root", 1, &open(&[call]));
 
         let clipped = draw(&mut prompt, 80, 60);
         assert!(shows(&clipped, "echo line-11"));
@@ -546,7 +546,7 @@ mod tests {
         assert!(shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
 
         prompt.mark_warned();
-        prompt.set_calls("root", (1, 1), &open(std::slice::from_ref(&second)));
+        prompt.set_calls("root", 1, &open(std::slice::from_ref(&second)));
         assert!(!shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
     }
 
@@ -562,12 +562,12 @@ mod tests {
     #[test]
     fn the_chip_names_the_session_and_its_place_in_the_queue() {
         let mut prompt = PermissionPrompt::new(default_theme()).without_dwell();
-        prompt.set_calls("root", (2, 3), &open(&[shell_call("pwd", &[])]));
+        prompt.set_calls("root", 3, &open(&[shell_call("pwd", &[])]));
         let screen = draw(&mut prompt, 80, 30);
         assert!(shows(&screen, "root"), "{screen:#?}");
-        assert!(shows(&screen, "2 of 3"));
+        assert!(shows(&screen, "1 of 3"));
 
-        prompt.set_calls("root", (1, 1), &open(&[shell_call("pwd", &[])]));
+        prompt.set_calls("root", 1, &open(&[shell_call("pwd", &[])]));
         assert!(!shows(&draw(&mut prompt, 80, 30), "1 of 1"));
     }
 
@@ -575,7 +575,7 @@ mod tests {
     fn a_sent_call_cannot_be_decided_again() {
         let call = shell_call("pwd", &[]);
         let mut prompt = PermissionPrompt::new(default_theme()).without_dwell();
-        prompt.set_calls("root", (1, 1), &[(call, ItemState::Sent)]);
+        prompt.set_calls("root", 1, &[(call, ItemState::Sent)]);
         draw(&mut prompt, 80, 30);
         assert_eq!(tap(&mut prompt, Key::Enter), None);
     }

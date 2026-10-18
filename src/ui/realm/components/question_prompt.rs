@@ -4,7 +4,7 @@
 //! Answers are kept here until every tab has one; then a single [`QuestionResponse`] goes out.
 //! There is no review step and no way to skip a question. Esc declines the whole call.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::prompt::{PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState};
 use crate::agent::protocol::{QuestionId, QuestionResponse};
@@ -22,12 +22,26 @@ pub(crate) struct QuestionPrompt {
     theme: UiTheme,
     panel: PromptPanel<usize>,
     current: Option<(QuestionId, ValidatedQuestionRequest)>,
+    /// What the user answered per question call, kept while another call is shown.
+    states: HashMap<AnswersKey, Answers>,
+    sent: bool,
+}
+
+/// A question call's identity; `QuestionId` itself is not hashable.
+type AnswersKey = (uuid::Uuid, uuid::Uuid);
+
+fn answers_key(id: &QuestionId) -> AnswersKey {
+    (id.session_id, id.tool_item_id)
+}
+
+#[derive(Default)]
+struct Answers {
     /// What the user answered, by question index.
     answers: BTreeMap<usize, QuestionSelection>,
-    /// The tab answered last and the error the agent gave when it refused the reply.
+    /// The tab that shows the error the agent gave when it refused the reply: the tab answered
+    /// last, or the first when none was (a refused decline).
     rejected: Option<(usize, String)>,
     last_answered: Option<usize>,
-    sent: bool,
 }
 
 impl QuestionPrompt {
@@ -36,41 +50,68 @@ impl QuestionPrompt {
             panel: PromptPanel::new(theme.clone()),
             theme,
             current: None,
-            answers: BTreeMap::new(),
-            rejected: None,
-            last_answered: None,
+            states: HashMap::new(),
             sent: false,
         }
     }
 
-    /// Shows `question`. Answers already given are kept while it is the same call; a different
-    /// call starts fresh.
+    /// Shows `question`. Answers already given to it are kept, even after another call was
+    /// shown in between; highlights and notes start fresh when it is a different call.
     pub(crate) fn set_question(&mut self, question: &WaitingQuestion, state: ItemState) {
         if self.current.as_ref().map(|(id, _)| id) != Some(&question.id) {
             self.panel.clear();
-            self.answers.clear();
-            self.rejected = None;
-            self.last_answered = None;
+            // Restore what was answered, so sending again repeats the same reply.
+            if let Some(kept) = self.states.get(&answers_key(&question.id)) {
+                for (index, selection) in &kept.answers {
+                    let Some(asked) = question.request.questions.get(*index) else {
+                        continue;
+                    };
+                    let (highlight, note) = match selection {
+                        QuestionSelection::Option { option_index, note } => {
+                            (*option_index, note.clone())
+                        }
+                        QuestionSelection::None { note } => (asked.options.len(), note.clone()),
+                        QuestionSelection::Skipped {} => continue,
+                    };
+                    self.panel
+                        .set_draft(*index, highlight, note.unwrap_or_default());
+                }
+            }
         }
         self.current = Some((question.id, question.request.clone()));
         self.sent = state == ItemState::Sent;
         self.refresh();
     }
 
-    /// The agent refused the reply. The last answered tab shows `error` and can be answered
-    /// again; every draft is kept.
-    pub(crate) fn fail(&mut self, error: &str) {
-        if let Some(last) = self.last_answered {
-            self.rejected = Some((last, sanitize_terminal_text(error)));
+    /// Forgets every answer, when a new session starts.
+    pub(crate) fn forget_all(&mut self) {
+        self.states.clear();
+    }
+
+    /// The agent refused the reply to question `id`. Its last answered tab (the first when none
+    /// was answered, as after a refused decline) shows `error` and can be answered again; every
+    /// draft is kept.
+    pub(crate) fn fail(&mut self, id: &QuestionId, error: &str) {
+        let state = self.states.entry(answers_key(id)).or_default();
+        state.rejected = Some((
+            state.last_answered.unwrap_or(0),
+            sanitize_terminal_text(error),
+        ));
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(current, _)| current == id)
+        {
+            self.sent = false;
+            self.refresh();
         }
-        self.sent = false;
-        self.refresh();
     }
 
     fn refresh(&mut self) {
-        let Some((_, request)) = &self.current else {
+        let Some((id, request)) = &self.current else {
             return;
         };
+        let state = self.states.get(&answers_key(id));
         let tabs = request
             .questions
             .iter()
@@ -92,12 +133,15 @@ impl QuestionPrompt {
                     label: NONE_OF_THE_ABOVE.into(),
                     description: None,
                 });
-                let state = match &self.rejected {
+                let rejected = state.and_then(|state| state.rejected.as_ref());
+                let state = match rejected {
                     _ if self.sent => TabState::Sent,
                     Some((rejected, error)) if *rejected == index => {
                         TabState::Rejected(error.clone())
                     }
-                    _ if self.answers.contains_key(&index) => TabState::Answered,
+                    _ if state.is_some_and(|state| state.answers.contains_key(&index)) => {
+                        TabState::Answered
+                    }
                     _ => TabState::Open,
                 };
                 PromptTab {
@@ -137,11 +181,12 @@ impl QuestionPrompt {
                 note,
             }
         };
-        self.answers.insert(index, selection);
-        self.last_answered = Some(index);
-        self.rejected = None;
+        let state = self.states.entry(answers_key(id)).or_default();
+        state.answers.insert(index, selection);
+        state.last_answered = Some(index);
+        state.rejected = None;
 
-        if self.answers.len() < request.questions.len() {
+        if state.answers.len() < request.questions.len() {
             self.refresh();
             return None;
         }
@@ -150,7 +195,7 @@ impl QuestionPrompt {
             .iter()
             .enumerate()
             .filter_map(|(index, question)| {
-                Some((question.id.clone(), self.answers.get(&index)?.clone()))
+                Some((question.id.clone(), state.answers.get(&index)?.clone()))
             })
             .collect();
         let response = QuestionResponse {
@@ -444,7 +489,7 @@ mod tests {
         let first = answer_both(&mut prompt);
         prompt.set_question(&question, ItemState::Sent);
 
-        prompt.fail("could not save the answer");
+        prompt.fail(&question.id, "could not save the answer");
         prompt.set_question(&question, ItemState::Open);
         let screen = draw(&mut prompt, 80, 24);
         assert!(shows(&screen, "could not save the answer"), "{screen:#?}");
@@ -515,5 +560,57 @@ mod tests {
             }),
             response(&question, QuestionReply::Declined {})
         );
+    }
+
+    #[test]
+    fn a_refused_decline_reopens_with_the_error() {
+        let question = waiting();
+        let mut prompt = prompt_for(&question);
+        assert!(matches!(
+            tap(&mut prompt, Key::Esc),
+            Some(PromptEvent::Msg(UiMsg::QuestionReply(_)))
+        ));
+        prompt.fail(&question.id, "agent said no");
+        let rows = draw(&mut prompt, 80, 24);
+        assert!(shows(&rows, "agent said no"), "{rows:#?}");
+    }
+
+    #[test]
+    fn answers_survive_switching_to_another_question_and_back() {
+        let (first, second) = (waiting(), waiting());
+        let mut prompt = prompt_for(&first);
+        assert_eq!(tap(&mut prompt, Key::Enter), None);
+
+        prompt.set_question(&second, ItemState::Open);
+        assert!(!shows(&draw(&mut prompt, 80, 24), "✓"));
+        prompt.set_question(&first, ItemState::Open);
+        let rows = draw(&mut prompt, 80, 24);
+        assert!(shows(&rows, "✓"), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_question_offered_again_repeats_the_reply_that_was_refused() {
+        let (first, second) = (waiting(), waiting());
+        let mut prompt = prompt_for(&first);
+        tap(&mut prompt, Key::Char('2'));
+        tap(&mut prompt, Key::Tab);
+        type_text(&mut prompt, "why");
+        tap(&mut prompt, Key::Tab);
+        tap(&mut prompt, Key::Enter);
+        draw(&mut prompt, 80, 24);
+        tap(&mut prompt, Key::Char('3'));
+        let original = tap(&mut prompt, Key::Enter);
+        assert!(original.is_some());
+
+        prompt.set_question(&second, ItemState::Open);
+        draw(&mut prompt, 80, 24);
+        prompt.fail(&first.id, "disk full");
+        prompt.set_question(&first, ItemState::Open);
+        draw(&mut prompt, 80, 24);
+        tap(&mut prompt, Key::Right);
+        let rows = draw(&mut prompt, 80, 24);
+        assert!(shows(&rows, "disk full"), "{rows:#?}");
+
+        assert_eq!(tap(&mut prompt, Key::Enter), original);
     }
 }
