@@ -484,14 +484,41 @@ async fn child_approval_still_routes_after_rules_added() {
         session_id: child,
         command: Box::new(Command::ToolApproval {
             tool_item_id: uuid::Uuid::new_v4(),
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         }),
     });
     harness
         .events_until(|event| {
             matches!(event, AgentEvent::SessionEvent { session_id, event, .. }
-                if *session_id == child && matches!(**event, AgentEvent::Error(_)))
+                if *session_id == child
+                    && matches!(**event, AgentEvent::DecisionRejected { .. }))
+        })
+        .await;
+
+    harness.send(Command::Shutdown);
+    harness.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_decision_for_an_unknown_child_is_rejected_with_a_wrapped_event() {
+    let (mut harness, _permissions, _child) = root_with_running_child().await;
+    let unknown_child = uuid::Uuid::new_v4();
+    let call = uuid::Uuid::new_v4();
+    harness.send(Command::SessionCommand {
+        session_id: unknown_child,
+        command: Box::new(Command::ToolApproval {
+            tool_item_id: call,
+            decision: Decision::Deny { note: None },
+        }),
+    });
+    harness
+        .events_until(|event| {
+            matches!(event, AgentEvent::SessionEvent { session_id, event, .. }
+                if *session_id == unknown_child
+                    && matches!(**event, AgentEvent::DecisionRejected {
+                        tool_item_id,
+                        reason: DecisionRejection::NotWaiting,
+                    } if tool_item_id == call))
         })
         .await;
 
@@ -772,8 +799,7 @@ async fn auto_approval_starts_the_call_while_siblings_keep_waiting() {
     let rm_id = offered(&event).unwrap()[0].tool_item_id;
     waiting.harness.send(Command::ToolApproval {
         tool_item_id: rm_id,
-        approved: false,
-        note: None,
+        decision: Decision::Deny { note: None },
     });
     waiting
         .harness
@@ -803,8 +829,7 @@ async fn a_stale_denial_after_a_rule_approved_the_call_changes_nothing() {
     // The user's denial arrives after the rule already approved and started the call.
     waiting.harness.send(Command::ToolApproval {
         tool_item_id: id,
-        approved: false,
-        note: None,
+        decision: Decision::Deny { note: None },
     });
     // Commands are handled in order: the snapshot for this one comes after the denial's.
     waiting.harness.send(Command::SetModel("probe".into()));
@@ -1028,8 +1053,7 @@ async fn permitted_and_prompted_calls_are_offered_separately_without_blocking() 
     // Denying the prompted call leaves the permitted result intact, and nothing was published.
     harness.send(Command::ToolApproval {
         tool_item_id: waiting[0].tool_item_id,
-        approved: false,
-        note: None,
+        decision: Decision::Deny { note: None },
     });
     let event = harness
         .events_until(|event| {
@@ -1089,8 +1113,7 @@ async fn one_unmatched_segment_prompts_whole_call() {
 
     harness.send(Command::ToolApproval {
         tool_item_id: waiting[0].tool_item_id,
-        approved: false,
-        note: None,
+        decision: Decision::Deny { note: None },
     });
     harness
         .events_until(|event| {
@@ -1263,6 +1286,11 @@ async fn rule_change_auto_approves_across_sessions() {
     for harness in [&mut root, &mut child] {
         harness
             .events_until(|event| {
+                // A rule's approval is not a user's decision, so nothing is ever rejected.
+                assert!(
+                    !matches!(event, AgentEvent::DecisionRejected { .. }),
+                    "{event:?}"
+                );
                 decisions(event).is_some_and(|calls| calls[0].1 == ApprovalDecision::Approved)
             })
             .await;
@@ -1312,8 +1340,7 @@ async fn session_rule_removal_reaches_running_child() {
 
     child.send(Command::ToolApproval {
         tool_item_id: waiting[0].tool_item_id,
-        approved: false,
-        note: None,
+        decision: Decision::Deny { note: None },
     });
     child.send(Command::Shutdown);
     child.finish().await.unwrap();
@@ -1368,8 +1395,7 @@ async fn new_session_isolates_rules() {
 
     root.send(Command::ToolApproval {
         tool_item_id: waiting[0].tool_item_id,
-        approved: false,
-        note: None,
+        decision: Decision::Deny { note: None },
     });
     root.send(Command::Shutdown);
     root.finish().await.unwrap();

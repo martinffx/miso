@@ -265,8 +265,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
             commands
                 .send(Command::ToolApproval {
                     tool_item_id: waiting[0].id(),
-                    approved: true,
-                    note: None,
+                    decision: Decision::Approve { note: None },
                 })
                 .unwrap();
             approved = true;
@@ -352,8 +351,7 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
             commands
                 .send(Command::ToolApproval {
                     tool_item_id: waiting[0].id(),
-                    approved: false,
-                    note: None,
+                    decision: Decision::Deny { note: None },
                 })
                 .unwrap();
             denied = true;

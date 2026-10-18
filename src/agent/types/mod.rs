@@ -636,22 +636,28 @@ impl Session {
             .collect()
     }
 
+    /// Every question waiting for the user's answer, in call order, with its request. Empty until
+    /// the response is complete. Whether other calls still wait does not matter: any listed
+    /// question can be answered.
+    pub fn asked_questions(
+        &self,
+    ) -> Vec<(ItemId, crate::agent::question::ValidatedQuestionRequest)> {
+        self.answerable_tools()
+            .into_iter()
+            .filter(|tool| tool.lifecycle.is_asked())
+            .filter_map(|tool| Some((tool.id, tool.question_request()?)))
+            .collect()
+    }
+
     /// The first question waiting for the user's answer, with its request. Approvals come first:
     /// a question is offered only once none are left.
     pub fn asked_question(
         &self,
     ) -> Option<(ItemId, crate::agent::question::ValidatedQuestionRequest)> {
-        let tools = self.answerable_tools();
-        if tools
-            .iter()
-            .any(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
-        {
+        if !self.awaiting_approvals().is_empty() {
             return None;
         }
-        tools
-            .into_iter()
-            .find(|tool| tool.lifecycle.is_asked())
-            .and_then(|tool| Some((tool.id, tool.question_request()?)))
+        self.asked_questions().into_iter().next()
     }
 
     /// Withdraws every question still waiting in the open turn, as an interrupt would.

@@ -1,7 +1,7 @@
 use crate::common::*;
 use miso::agent::loop_task::{agent_task_with_modes, agent_task_with_modes_and_shell};
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::Command;
+use miso::agent::protocol::{Command, Decision, DecisionRejection};
 use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{CallSettings, ToolItemStatus, TurnStatus, UserMessage};
@@ -316,8 +316,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
 
@@ -452,8 +451,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id: waiting.calls[0].tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     assert_eq!(
@@ -463,8 +461,7 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id: waiting.calls[1].tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     let session = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -556,14 +553,13 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
         .commands
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
-    wait_for_error(&mut agent.events, 500, |error| {
-        error.contains("session persistence failed")
-    })
-    .await;
+    assert_eq!(
+        wait_for_rejection(&mut agent.events).await,
+        (tool_item_id, DecisionRejection::SaveFailed)
+    );
     // A failed save releases nothing: the call is still waiting and never ran.
     agent.assert_no_execution(&marker).await;
 
@@ -581,8 +577,7 @@ async fn approval_persistence_failure_blocks_execution_and_retry_executes_once()
         .commands
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     wait_for_snapshot(&mut agent.events, 500, |session| {
@@ -632,8 +627,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
         .commands
         .send(Command::ToolApproval {
             tool_item_id: waiting.calls[0].tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     let midway = wait_for_snapshot(&mut agent.events, 500, |session| {
@@ -652,8 +646,7 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
         .commands
         .send(Command::ToolApproval {
             tool_item_id: waiting.calls[1].tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     let session = wait_for_snapshot(&mut agent.events, 500, |session| {
@@ -703,16 +696,18 @@ async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
         .commands
         .send(Command::ToolApproval {
             tool_item_id: waiting.calls[0].tool_item_id,
-            approved: true,
-            note: Some(ApprovalNote::parse("looks fine").unwrap()),
+            decision: Decision::Approve {
+                note: Some(ApprovalNote::parse("looks fine").unwrap()),
+            },
         })
         .unwrap();
     agent
         .commands
         .send(Command::ToolApproval {
             tool_item_id: waiting.calls[1].tool_item_id,
-            approved: false,
-            note: Some(ApprovalNote::parse("too risky").unwrap()),
+            decision: Decision::Deny {
+                note: Some(ApprovalNote::parse("too risky").unwrap()),
+            },
         })
         .unwrap();
     let session = wait_for_snapshot(&mut agent.events, 5000, |session| {
@@ -788,8 +783,7 @@ async fn shell_cancellation_revokes_the_authority_of_waiting_calls() {
             .commands
             .send(Command::ToolApproval {
                 tool_item_id: call.tool_item_id,
-                approved: true,
-                note: None,
+                decision: Decision::Approve { note: None },
             })
             .unwrap();
     }
@@ -895,8 +889,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
             .commands
             .send(Command::ToolApproval {
                 tool_item_id,
-                approved: true,
-                note: None,
+                decision: Decision::Approve { note: None },
             })
             .unwrap();
         agent.assert_no_execution(&marker).await;
@@ -949,8 +942,11 @@ async fn shell_calls_continue_once_after_denial_failure_and_gated_success_settle
             .commands
             .send(Command::ToolApproval {
                 tool_item_id: call.tool_item_id,
-                approved: index != 0,
-                note: None,
+                decision: if index != 0 {
+                    Decision::Approve { note: None }
+                } else {
+                    Decision::Deny { note: None }
+                },
             })
             .unwrap();
     }
@@ -1095,8 +1091,7 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: false,
-            note: None,
+            decision: Decision::Deny { note: None },
         })
         .unwrap();
     let _ = wait_for_snapshot(&mut event_rx, 500, |session| {
@@ -1198,8 +1193,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
 
@@ -1220,8 +1214,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
     cmd_tx
         .send(Command::ToolApproval {
             tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     // A decision for a call that is no longer waiting is a no-op.

@@ -3,7 +3,9 @@
 use crate::common::*;
 use chrono::Utc;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{AgentEvent, Command, QuestionEvent, QuestionId, QuestionResponse};
+use miso::agent::protocol::{
+    AgentEvent, Command, Decision, QuestionEvent, QuestionId, QuestionResponse,
+};
 use miso::agent::question::QuestionReply;
 use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus};
@@ -146,9 +148,8 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
     );
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
 
-    // Neither a mismatched Session, a call that is not the offered question, nor malformed
-    // coverage can settle it.
-    let second_item = tools[1].id();
+    // Neither a mismatched Session, a call that is not a waiting question, nor malformed
+    // coverage can settle it. (Any waiting question may be answered, not only the offered one.)
     for response in [
         QuestionResponse {
             id: QuestionId {
@@ -159,7 +160,7 @@ async fn questions_wait_in_the_session_and_each_answer_settles_one_in_order() {
         },
         QuestionResponse {
             id: QuestionId {
-                tool_item_id: second_item,
+                tool_item_id: Uuid::new_v4(),
                 ..first
             },
             reply: QuestionReply::Declined {},
@@ -822,8 +823,7 @@ async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
         .commands
         .send(Command::ToolApproval {
             tool_item_id: shell_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
@@ -937,5 +937,66 @@ async fn an_overflowed_response_with_only_a_question_is_interrupted() {
         provider_tool_items(&stopped.turns()[1])[0].status(),
         ToolItemStatus::Interrupted
     );
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_question_is_answerable_while_an_approval_still_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let store = session_store(root.path());
+    let StreamScript::Finite(mut script) = question_calls(1, false) else {
+        unreachable!()
+    };
+    let StreamScript::Finite(shell) = shell_calls(&[("shell", "printf independent")]) else {
+        unreachable!()
+    };
+    script.pop();
+    script.extend(shell);
+    let mut agent = ShellTestAgent::start(
+        &store,
+        root.path(),
+        StartupSessionMode::New,
+        vec![StreamScript::Finite(script), done()],
+    );
+    submit(&agent, "ask and run");
+    let snapshot = wait_for_snapshot(&mut agent.events, 5000, |s| {
+        !s.awaiting_approvals().is_empty() && !s.asked_questions().is_empty()
+    })
+    .await;
+    let shell_id = snapshot.awaiting_approvals()[0].id();
+    let (question_id, _) = snapshot.asked_questions().remove(0);
+    let session_id = snapshot.id();
+
+    // A call that is not a question cannot be answered.
+    agent
+        .commands
+        .send(decline(QuestionId {
+            session_id,
+            tool_item_id: shell_id,
+        }))
+        .unwrap();
+    assert_eq!(
+        next_question_failure(&mut agent.events).await.tool_item_id,
+        shell_id
+    );
+
+    // The question settles although the shell call still waits, and the turn does not continue.
+    agent
+        .commands
+        .send(decline(QuestionId {
+            session_id,
+            tool_item_id: question_id,
+        }))
+        .unwrap();
+    let settled = wait_for_snapshot(&mut agent.events, 5000, |s| {
+        s.tool_item_status(question_id) == Some(ToolItemStatus::Completed)
+    })
+    .await;
+    assert_eq!(
+        settled.tool_item_status(shell_id),
+        Some(ToolItemStatus::AwaitingApproval)
+    );
+    assert!(settled.asked_questions().is_empty());
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     agent.shutdown().await;
 }

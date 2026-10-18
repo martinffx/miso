@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::projection::PromptProjection;
+use crate::agent::protocol::Decision;
 use crate::agent::types::RunOutcome;
 use crate::project::Project;
 use crate::provider::types::ProviderEvent;
@@ -391,8 +392,7 @@ async fn only_owned_child_approval_commands_are_routed() {
             id,
             Command::ToolApproval {
                 tool_item_id: Uuid::new_v4(),
-                approved: true,
-                note: None,
+                decision: Decision::Approve { note: None },
             },
         )
         .await

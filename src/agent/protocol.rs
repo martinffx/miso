@@ -78,12 +78,10 @@ pub enum Command {
         tool_item_id: ItemId,
         response: UserMessage,
     },
-    /// Decide one waiting call: approving starts it, denying settles it. The optional note is
-    /// delivered to the model.
+    /// Decide one waiting call: approving starts it, denying settles it.
     ToolApproval {
         tool_item_id: ItemId,
-        approved: bool,
-        note: Option<ApprovalNote>,
+        decision: Decision,
     },
     /// Abort the in-flight model call.
     Cancel,
@@ -99,6 +97,25 @@ pub enum Command {
     /// Remove exactly one shell Permission Rule from the root Session.
     RemoveSessionShellRule(crate::agent::shell_permissions::PermissionRule),
     // Approve(ApprovalId, Decision) is stubbed for v2
+}
+
+/// What the user decides for one waiting call. The optional note is delivered to the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Approve { note: Option<ApprovalNote> },
+    Deny { note: Option<ApprovalNote> },
+}
+
+/// Why the agent did not apply a user's decision on a waiting call. The call keeps whatever state
+/// it had, so the UI can offer it again or drop it as the next snapshot says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionRejection {
+    /// The call was already approved, denied or settled.
+    AlreadyDecided,
+    /// No call with that id is waiting for a decision, here or in any child.
+    NotWaiting,
+    /// The decision could not be saved, so it was not applied.
+    SaveFailed,
 }
 
 /// The UI picker a built-in asks for.
@@ -183,6 +200,12 @@ pub enum AgentEvent {
         failures: Vec<PreparationFailure>,
     },
     // ApprovalRequest is stubbed for v2
+    /// A manual decision on this call was not applied. Never sent for a decision a permission
+    /// rule made.
+    DecisionRejected {
+        tool_item_id: ItemId,
+        reason: DecisionRejection,
+    },
     /// Something went wrong.
     Error(AgentError),
 }
@@ -221,8 +244,7 @@ mod tests {
         };
         let _ = Command::ToolApproval {
             tool_item_id: Uuid::nil(),
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         };
         let _ = Command::Cancel;
         let _ = Command::Shutdown;

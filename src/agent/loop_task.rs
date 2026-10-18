@@ -4,8 +4,8 @@ use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::projection::prompt_projection_with_limits;
 use crate::agent::protocol::{
-    AcceptedSubmission, AgentError, AgentEvent, Builtin, Command, QuestionEvent, QuestionResponse,
-    SubmissionId,
+    AcceptedSubmission, AgentError, AgentEvent, Builtin, Command, Decision, DecisionRejection,
+    QuestionEvent, QuestionResponse, SubmissionId,
 };
 mod root_subagents;
 mod scheduler_reducer;
@@ -17,8 +17,8 @@ use crate::agent::shell_permissions::{
 use crate::agent::subagents::{ChildEvent, CoordinatorConfig, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::{
-    Approver, CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn, UserMessage,
-    UserTurnStatus,
+    ApprovalNote, Approver, CallSettings, ItemId, Session, SessionKind, ToolItemStatus, Turn,
+    UserMessage, UserTurnStatus,
 };
 use crate::agent::workspace_scope::ReadRoot;
 use crate::config::ToolLimits;
@@ -1357,55 +1357,128 @@ async fn send_builtin_accepted(
         .is_ok()
 }
 
+/// How `decide_tool_calls` settles the calls it is given.
+enum Ruling {
+    Approve(Approver),
+    Deny(Option<ApprovalNote>),
+}
+
+impl Ruling {
+    /// What the model reads when a call is denied, with the user's note if they gave one.
+    fn denial_message(note: Option<&ApprovalNote>) -> String {
+        match note {
+            Some(note) => format!("denied by user: {}", note.as_str()),
+            None => "denied by user".to_owned(),
+        }
+    }
+}
+
+impl Ruling {
+    /// A user's decision, as opposed to a permission rule's: only these can be rejected.
+    fn is_manual(&self) -> bool {
+        !matches!(self, Self::Approve(Approver::Auto))
+    }
+}
+
+/// Tells the UI that its decision for `tool_item_id` was not applied. Returns false once the
+/// event channel is closed.
+async fn reject_decision(
+    event_tx: &mpsc::Sender<AgentEvent>,
+    tool_item_id: ItemId,
+    reason: DecisionRejection,
+) -> bool {
+    event_tx
+        .send(AgentEvent::DecisionRejected {
+            tool_item_id,
+            reason,
+        })
+        .await
+        .is_ok()
+}
+
+impl From<Decision> for Ruling {
+    fn from(decision: Decision) -> Self {
+        match decision {
+            Decision::Approve { note } => Self::Approve(Approver::Manual { note }),
+            Decision::Deny { note } => Self::Deny(note),
+        }
+    }
+}
+
 /// Approves or denies waiting tool calls in one prepared clone: persist, commit, release each
 /// decision to the scheduler (an approved call starts at once, a denied one never runs), then
-/// snapshot. A decision for a call that is not waiting is a no-op. An invalid decision or a
-/// failed persist reports an error and leaves the Session untouched and nothing released.
-/// Returns false once the event channel is closed.
+/// snapshot. A manual decision for a call that is not waiting, or one that cannot be saved, is
+/// reported as `DecisionRejected` and leaves the Session untouched and nothing released; a
+/// permission rule's decision is silently skipped. Returns false once the event channel is
+/// closed.
 async fn decide_tool_calls(
     session: &mut Session,
     session_runtime: &mut SessionRuntime,
     event_tx: &mpsc::Sender<AgentEvent>,
     call: &mut CallState,
     work: &mut WorkState,
-    decisions: &[(ItemId, bool)],
-    by: &Approver,
+    ids: &[ItemId],
+    ruling: &Ruling,
 ) -> bool {
-    let waiting: Vec<(ItemId, bool)> = decisions
-        .iter()
-        .copied()
-        .filter(|(id, _)| session.tool_item_status(*id) == Some(ToolItemStatus::AwaitingApproval))
-        .collect();
+    let mut waiting = Vec::new();
+    for &id in ids {
+        match session.tool_item_status(id) {
+            Some(ToolItemStatus::AwaitingApproval) => waiting.push(id),
+            _ if !ruling.is_manual() => {}
+            None => {
+                if !reject_decision(event_tx, id, DecisionRejection::NotWaiting).await {
+                    return false;
+                }
+            }
+            Some(_) => {
+                if !reject_decision(event_tx, id, DecisionRejection::AlreadyDecided).await {
+                    return false;
+                }
+            }
+        }
+    }
     if waiting.is_empty() {
         return true;
     }
     let mut prepared_session = session.clone();
     let mut prepared_runtime = session_runtime.clone();
-    for &(tool_item_id, approved) in &waiting {
-        let result = if approved {
-            prepared_session.approve_provider_tool(tool_item_id, by.clone())
-        } else {
-            prepared_session.settle_provider_tool(
+    for &tool_item_id in &waiting {
+        let result = match ruling {
+            Ruling::Approve(by) => prepared_session.approve_provider_tool(tool_item_id, by.clone()),
+            Ruling::Deny(note) => prepared_session.settle_provider_tool(
                 tool_item_id,
                 crate::tool::ToolResult::from_execution(
-                    Err(crate::tool::ToolError::denied(by.denial_message())),
+                    Err(crate::tool::ToolError::denied(Ruling::denial_message(
+                        note.as_ref(),
+                    ))),
                     false,
                 ),
-            )
+            ),
         };
         if let Err(err) = result {
-            return send_error(event_tx, map_tool_item_update_error(err)).await;
+            return if ruling.is_manual() {
+                reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await
+            } else {
+                send_error(event_tx, map_tool_item_update_error(err)).await
+            };
         }
     }
-    if persist_required(&mut prepared_runtime, &prepared_session, event_tx)
-        .await
-        .is_err()
-    {
-        return true;
+    if let Err(err) = prepared_runtime.persist(&prepared_session) {
+        let reason = AgentError::Other(format!("session persistence failed: {err}"));
+        return if ruling.is_manual() {
+            let mut open = true;
+            for &id in &waiting {
+                open &= reject_decision(event_tx, id, DecisionRejection::SaveFailed).await;
+            }
+            open
+        } else {
+            send_error(event_tx, reason).await
+        };
     }
     *session = prepared_session;
     *session_runtime = prepared_runtime;
-    for &(tool_item_id, approved) in &waiting {
+    let approved = matches!(ruling, Ruling::Approve(_));
+    for &tool_item_id in &waiting {
         work.scheduler.release_approval(tool_item_id, approved);
     }
     if after_settle(session, work, call) {
@@ -1442,9 +1515,8 @@ async fn answer_question(
 ) -> bool {
     let QuestionResponse { id, reply } = response;
     let waiting = (id.session_id == session.id())
-        .then(|| session.asked_question())
-        .flatten()
-        .filter(|(item, _)| *item == id.tool_item_id);
+        .then(|| session.asked_questions())
+        .and_then(|asked| asked.into_iter().find(|(item, _)| *item == id.tool_item_id));
     let Some((_, request)) = waiting else {
         return send_question_failed(event_tx, id, "that question is not waiting").await;
     };
@@ -1586,7 +1658,7 @@ async fn recheck_waiting_approvals(
     let Some(reader) = rules.reader() else {
         return true;
     };
-    let now_permitted: Vec<(ItemId, bool)> = session
+    let now_permitted: Vec<ItemId> = session
         .awaiting_approvals()
         .into_iter()
         .filter(|tool| {
@@ -1594,7 +1666,7 @@ async fn recheck_waiting_approvals(
                 .and_then(|approval| approval.shell.as_ref())
                 .is_some_and(|shell| reader.evaluate(&shell.command) == Verdict::Permitted)
         })
-        .map(|tool| (tool.id(), true))
+        .map(|tool| tool.id())
         .collect();
     if now_permitted.is_empty() {
         return true;
@@ -1606,7 +1678,7 @@ async fn recheck_waiting_approvals(
         call,
         work,
         &now_permitted,
-        &Approver::Auto,
+        &Ruling::Approve(Approver::Auto),
     )
     .await
 }
@@ -2090,7 +2162,12 @@ async fn wait_for_stream_start<P: Provider>(
                     Some(Command::AcknowledgeRestoration { session_id, turn_ids }) => {
                         acknowledge_restorations(session, session_runtime, event_tx, session_id, &turn_ids).await;
                     }
-                    Some(Command::ToolResponse { .. } | Command::ToolApproval { .. }) => {
+                    Some(Command::ToolApproval { tool_item_id, .. }) => {
+                        if !reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await {
+                            return Ok(StartupAction::Shutdown);
+                        }
+                    }
+                    Some(Command::ToolResponse { .. }) => {
                         if !send_error(
                             event_tx,
                             AgentError::Other(
@@ -2351,8 +2428,7 @@ async fn process_idle_command(
         }
         Command::ToolApproval {
             tool_item_id,
-            approved,
-            note,
+            decision,
         } => {
             let kept_open = decide_tool_calls(
                 session,
@@ -2360,8 +2436,8 @@ async fn process_idle_command(
                 event_tx,
                 call,
                 work,
-                &[(tool_item_id, approved)],
-                &Approver::Manual { note },
+                &[tool_item_id],
+                &decision.into(),
             )
             .await;
             Ok(if kept_open {
@@ -2524,7 +2600,15 @@ async fn process_stream_command(
             }
             Ok(StreamCommandAction::Continue)
         }
-        Some(Command::ToolResponse { .. } | Command::ToolApproval { .. }) => {
+        Some(Command::ToolApproval { tool_item_id, .. }) => {
+            if !reject_decision(event_tx, tool_item_id, DecisionRejection::NotWaiting).await {
+                return Ok(StreamCommandAction::Shutdown {
+                    emit_snapshot: false,
+                });
+            }
+            Ok(StreamCommandAction::Continue)
+        }
+        Some(Command::ToolResponse { .. }) => {
             if !send_error(
                 event_tx,
                 AgentError::Other("tool responses require a paused assistant turn".to_string()),

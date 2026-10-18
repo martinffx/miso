@@ -5,7 +5,7 @@
 //! side effect that follows: mounting `tuirealm` app attributes, moving focus, requesting a
 //! redraw, and sending a command over the agent channel.
 
-use crate::agent::protocol::Command;
+use crate::agent::protocol::{Command, Decision};
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::ItemId;
 
@@ -146,10 +146,14 @@ impl ApprovalQueue {
     /// The scoped command to approve or deny call `id`, or `None` if it is not shown.
     pub(super) fn command_for(&self, id: ItemId, approved: bool) -> Option<Command> {
         let (_, call) = self.call(id)?;
+        let decision = if approved {
+            Decision::Approve { note: None }
+        } else {
+            Decision::Deny { note: None }
+        };
         Some(self.scope(Command::ToolApproval {
             tool_item_id: call.tool_item_id,
-            approved,
-            note: None,
+            decision,
         }))
     }
 
@@ -167,8 +171,7 @@ impl ApprovalQueue {
             Command::AddSessionShellRules(rules.clone()),
             self.scope(Command::ToolApproval {
                 tool_item_id: call.tool_item_id,
-                approved: true,
-                note: None,
+                decision: Decision::Approve { note: None },
             }),
         ])
     }
@@ -188,8 +191,7 @@ impl ApprovalQueue {
                     .map(|call| {
                         self.scope(Command::ToolApproval {
                             tool_item_id: call.tool_item_id,
-                            approved: false,
-                            note: None,
+                            decision: Decision::Deny { note: None },
                         })
                     })
                     .collect(),
@@ -302,8 +304,7 @@ mod tests {
                 session_id: owner,
                 command: Box::new(Command::ToolApproval {
                     tool_item_id: id,
-                    approved: false,
-                    note: None,
+                    decision: Decision::Deny { note: None },
                 }),
             })
         );
@@ -334,8 +335,7 @@ mod tests {
                     session_id: child,
                     command: Box::new(Command::ToolApproval {
                         tool_item_id: call_id,
-                        approved: true,
-                        note: None,
+                        decision: Decision::Approve { note: None },
                     }),
                 },
             ])
@@ -434,8 +434,7 @@ mod tests {
                     session_id: child,
                     command: Box::new(Command::ToolApproval {
                         tool_item_id: *id,
-                        approved: false,
-                        note: None,
+                        decision: Decision::Deny { note: None },
                     }),
                 })
                 .collect::<Vec<_>>()

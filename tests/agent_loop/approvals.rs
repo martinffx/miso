@@ -1,6 +1,6 @@
 use crate::common::*;
 use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{AgentEvent, Command};
+use miso::agent::protocol::{AgentEvent, Command, Decision, DecisionRejection};
 use miso::agent::session_runtime::StartupSessionMode;
 use miso::agent::types::{CallSettings, ToolItemStatus, Turn, TurnStatus};
 use miso::config::ToolLimits;
@@ -337,8 +337,11 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
             commands
                 .send(Command::ToolApproval {
                     tool_item_id: call.tool_item_id,
-                    approved: !deny_all && index != 1,
-                    note: None,
+                    decision: if !deny_all && index != 1 {
+                        Decision::Approve { note: None }
+                    } else {
+                        Decision::Deny { note: None }
+                    },
                 })
                 .unwrap();
         }
@@ -422,8 +425,7 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
         .commands
         .send(Command::ToolApproval {
             tool_item_id: waiting.calls[0].tool_item_id,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     let first = wait_for_snapshot(&mut agent.events, 5000, |session| {
@@ -593,8 +595,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
     commands
         .send(Command::ToolApproval {
             tool_item_id: gated,
-            approved: true,
-            note: None,
+            decision: Decision::Approve { note: None },
         })
         .unwrap();
     wait_for_snapshot(&mut events, 5000, |session| {
@@ -627,4 +628,61 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
             .tool_item_status(gated),
         Some(ToolItemStatus::Cancelled)
     );
+}
+
+#[tokio::test]
+async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_error() {
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let mut agent = ShellTestAgent::start(
+        &store,
+        workspace.path(),
+        StartupSessionMode::New,
+        vec![shell_calls(&[("only", "printf ran > ran.txt")])],
+    );
+    agent
+        .commands
+        .send(Command::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "run it".into(),
+        })
+        .unwrap();
+    let waiting = wait_for_awaiting_approvals(&mut agent.events).await;
+    let call = waiting.calls[0].tool_item_id;
+
+    // A call nobody asked about is not waiting.
+    let unknown = Uuid::new_v4();
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: unknown,
+            decision: Decision::Deny { note: None },
+        })
+        .unwrap();
+    assert_eq!(
+        wait_for_rejection(&mut agent.events).await,
+        (unknown, DecisionRejection::NotWaiting)
+    );
+
+    // Approve it, then try to deny it after it started: the denial is refused.
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: call,
+            decision: Decision::Approve { note: None },
+        })
+        .unwrap();
+    agent
+        .commands
+        .send(Command::ToolApproval {
+            tool_item_id: call,
+            decision: Decision::Deny { note: None },
+        })
+        .unwrap();
+    assert_eq!(
+        wait_for_rejection(&mut agent.events).await,
+        (call, DecisionRejection::AlreadyDecided)
+    );
+    agent.shutdown().await;
 }

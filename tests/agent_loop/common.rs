@@ -4,7 +4,7 @@ use futures::StreamExt;
 use futures::stream;
 use miso::agent::loop_task::agent_task_with_modes;
 use miso::agent::projection::{PromptProjection, PromptTurn};
-use miso::agent::protocol::{AgentError, AgentEvent, Command};
+use miso::agent::protocol::{AgentError, AgentEvent, Command, DecisionRejection};
 use miso::agent::session_runtime::{SessionRuntime, StartupSessionMode};
 use miso::agent::shell::ShellOutputChunk;
 use miso::agent::types::{
@@ -462,7 +462,11 @@ pub(crate) async fn wait_for_snapshot(
                     return session;
                 }
             }
-            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
+            Ok(Some(
+                AgentEvent::ToolProgress { .. }
+                | AgentEvent::Question(_)
+                | AgentEvent::DecisionRejected { .. },
+            )) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
@@ -626,6 +630,7 @@ pub(crate) async fn wait_for_shell_output(
             | Ok(Some(
                 AgentEvent::ModeChanged(_)
                 | AgentEvent::Question(_)
+                | AgentEvent::DecisionRejected { .. }
                 | AgentEvent::ToolProgress { .. },
             )) => {}
             Ok(Some(
@@ -684,6 +689,7 @@ pub(crate) async fn wait_for_awaiting_approvals(
             Ok(Some(
                 AgentEvent::ModeChanged(_)
                 | AgentEvent::Question(_)
+                | AgentEvent::DecisionRejected { .. }
                 | AgentEvent::ToolProgress { .. },
             )) => {}
             Ok(Some(
@@ -707,7 +713,11 @@ pub(crate) async fn next_snapshot(
     loop {
         match tokio::time::timeout(tokio::time::Duration::from_secs(2), event_rx.recv()).await {
             Ok(Some(AgentEvent::SessionSnapshot(session))) => return session,
-            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
+            Ok(Some(
+                AgentEvent::ToolProgress { .. }
+                | AgentEvent::Question(_)
+                | AgentEvent::DecisionRejected { .. },
+            )) => {}
             Ok(Some(AgentEvent::ModeChanged(mode_id))) => {
                 panic!("unexpected mode change before snapshot: {mode_id}")
             }
@@ -745,7 +755,11 @@ pub(crate) async fn wait_for_error(
                 }
             }
             Ok(Some(AgentEvent::SessionSnapshot(_))) => {}
-            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
+            Ok(Some(
+                AgentEvent::ToolProgress { .. }
+                | AgentEvent::Question(_)
+                | AgentEvent::DecisionRejected { .. },
+            )) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }
@@ -757,6 +771,27 @@ pub(crate) async fn wait_for_error(
             }
             Ok(None) => panic!("Event channel closed before expected error"),
             Err(_) => panic!("Timed out waiting for expected agent error"),
+        }
+    }
+}
+
+/// The next rejected decision, as the correlated event the UI uses to offer the call again. A
+/// plain `Error` before it fails the test: a refused decision must never end in one.
+pub(crate) async fn wait_for_rejection(
+    event_rx: &mut tokio::sync::mpsc::Receiver<AgentEvent>,
+) -> (Uuid, DecisionRejection) {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, event_rx.recv()).await {
+            Ok(Some(AgentEvent::DecisionRejected {
+                tool_item_id,
+                reason,
+            })) => return (tool_item_id, reason),
+            Ok(Some(AgentEvent::Error(error))) => panic!("a plain error, not a rejection: {error}"),
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("event channel closed before a rejection"),
+            Err(_) => panic!("timed out waiting for a rejection"),
         }
     }
 }
@@ -780,7 +815,11 @@ pub(crate) async fn wait_for_mode_changed(
                 | AgentEvent::UserTurnsRestored { .. }
                 | AgentEvent::SubmissionFailed { .. },
             )) => {}
-            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
+            Ok(Some(
+                AgentEvent::ToolProgress { .. }
+                | AgentEvent::Question(_)
+                | AgentEvent::DecisionRejected { .. },
+            )) => {}
             Ok(Some(AgentEvent::Error(err))) => panic!("unexpected agent error: {err}"),
             Ok(Some(AgentEvent::SessionEvent { .. })) => {
                 panic!("unexpected scoped event from legacy runner")
@@ -806,6 +845,7 @@ pub(crate) async fn wait_for_submission_accepted(
             Ok(Some(
                 AgentEvent::ModeChanged(_)
                 | AgentEvent::Question(_)
+                | AgentEvent::DecisionRejected { .. }
                 | AgentEvent::ToolProgress { .. },
             )) => {}
             Ok(Some(
@@ -846,7 +886,11 @@ pub(crate) async fn wait_for_error_and_snapshot(
                     matching_session = Some(session);
                 }
             }
-            Ok(Some(AgentEvent::ToolProgress { .. } | AgentEvent::Question(_))) => {}
+            Ok(Some(
+                AgentEvent::ToolProgress { .. }
+                | AgentEvent::Question(_)
+                | AgentEvent::DecisionRejected { .. },
+            )) => {}
             Ok(Some(AgentEvent::ModeChanged(_))) => {}
             Ok(Some(
                 AgentEvent::SubmissionAccepted { .. }

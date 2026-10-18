@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::protocol::Command;
+use crate::agent::protocol::{Command, Decision};
 use crate::agent::types::{
     AssistantTurn, AssistantTurnStatus, CallSettings, Item, ReasoningItem, ReasoningItemStatus,
     ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn,
@@ -1902,8 +1902,7 @@ fn attributed_approvals_queue_route_and_restore_focus() {
             session_id: first,
             command: Box::new(Command::ToolApproval {
                 tool_item_id: item,
-                approved: true,
-                note: None,
+                decision: Decision::Approve { note: None },
             })
         }]
     );
@@ -1922,8 +1921,7 @@ fn attributed_approvals_queue_route_and_restore_focus() {
             session_id: second,
             command: Box::new(Command::ToolApproval {
                 tool_item_id: other_item,
-                approved: false,
-                note: None,
+                decision: Decision::Deny { note: None },
             })
         }]
     );
@@ -1976,10 +1974,9 @@ fn interrupt_on_child_approval_while_viewing_root_denies_all_without_cancelling(
                 match *command {
                     Command::ToolApproval {
                         tool_item_id,
-                        approved,
-                        ..
+                        decision,
                     } => {
-                        assert!(!approved);
+                        assert_eq!(decision, Decision::Deny { note: None });
                         if tool_item_id == first {
                             denied[0] = true;
                         } else if tool_item_id == second {
@@ -2018,13 +2015,33 @@ fn a_child_error_offers_the_rejected_decision_again() {
     harness.send(scoped(
         root,
         child,
-        AgentEvent::Error(crate::agent::protocol::AgentError::Other(
-            "session persistence failed".into(),
-        )),
+        AgentEvent::DecisionRejected {
+            tool_item_id: item,
+            reason: crate::agent::protocol::DecisionRejection::SaveFailed,
+        },
     ));
     let offered_again = harness.frame();
     assert!(offered_again.contains("Tool approval"), "{offered_again}");
     assert!(offered_again.contains("child call"), "{offered_again}");
+}
+
+#[test]
+fn a_root_rejection_offers_the_call_again() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let item = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![simple_call(item, "root call")]);
+    harness.send(UiMsg::ApprovalDecide(item, true));
+    assert_eq!(harness.commands().len(), 1);
+    assert!(!harness.frame().contains("root call"));
+
+    harness.send(UiMsg::Agent(AgentEvent::DecisionRejected {
+        tool_item_id: item,
+        reason: crate::agent::protocol::DecisionRejection::SaveFailed,
+    }));
+
+    let frame = harness.frame();
+    assert!(frame.contains("root call"), "{frame}");
 }
 
 #[test]
@@ -2061,8 +2078,7 @@ fn root_approval_queues_behind_a_displayed_child_without_misrouting() {
             session_id: child,
             command: Box::new(Command::ToolApproval {
                 tool_item_id: child_item,
-                approved: true,
-                note: None,
+                decision: Decision::Approve { note: None },
             })
         }]
     );
@@ -2180,8 +2196,7 @@ fn remember_on_a_child_approval_adds_rules_to_the_root_and_approves_for_the_chil
                 session_id: child,
                 command: Box::new(Command::ToolApproval {
                     tool_item_id: item,
-                    approved: true,
-                    note: None,
+                    decision: Decision::Approve { note: None },
                 }),
             },
         ]
@@ -6428,8 +6443,7 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
             session_id: session.id(),
             command: Box::new(Command::ToolApproval {
                 tool_item_id: first_id,
-                approved: true,
-                note: None,
+                decision: Decision::Approve { note: None },
             })
         }
     );
@@ -6447,8 +6461,7 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
             session_id: session.id(),
             command: Box::new(Command::ToolApproval {
                 tool_item_id: second_id,
-                approved: false,
-                note: None,
+                decision: Decision::Deny { note: None },
             })
         }
     );

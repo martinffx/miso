@@ -2159,3 +2159,34 @@ fn only_a_question_call_can_be_asked_and_a_stored_one_must_be_a_question() {
     tool.name = "shell".into();
     assert!(stored.validate().is_err());
 }
+
+#[test]
+fn every_asked_question_is_listed_whatever_else_waits_and_a_withdrawn_one_is_not() {
+    let (mut session, question) = session_asking(QUESTION_INPUT);
+    let second = session
+        .append_provider_tool_call("fc_q2", "call_q2", "question", QUESTION_INPUT)
+        .unwrap();
+    session.ask_provider_question(second).unwrap();
+    let shell = session
+        .append_provider_tool_call("fc_s", "call_s", "shell", r#"{"command":"pwd"}"#)
+        .unwrap();
+    session
+        .prepare_provider_tool(shell, gate_request())
+        .unwrap();
+
+    // Nothing is offered while the response streams.
+    assert!(session.asked_questions().is_empty());
+    assert!(session.await_tool_response());
+
+    // An approval is waiting, yet both questions can be answered, in call order.
+    assert_eq!(session.awaiting_approvals().len(), 1);
+    let listed: Vec<_> = session
+        .asked_questions()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(listed, vec![question, second]);
+
+    session.interrupt_assistant_turn();
+    assert!(session.asked_questions().is_empty());
+}

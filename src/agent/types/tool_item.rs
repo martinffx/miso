@@ -171,16 +171,6 @@ pub enum Approver {
     Manual { note: Option<ApprovalNote> },
 }
 
-impl Approver {
-    /// What the model reads when the user denies a call, with the user's note if they gave one.
-    pub fn denial_message(&self) -> String {
-        match self {
-            Self::Manual { note: Some(note) } => format!("denied by user: {}", note.as_str()),
-            Self::Manual { note: None } | Self::Auto => "denied by user".to_owned(),
-        }
-    }
-}
-
 /// A gated call that has been approved. The gate and the approver travel together from
 /// `Approved` through `Running` to `Settled`, so the note survives until the result is built.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1039,18 +1029,6 @@ mod tests {
             item.lifecycle = settled.into();
             assert_eq!(item.model_output().unwrap(), "done");
         }
-    }
-
-    #[test]
-    fn a_deny_note_renders_as_denied_by_user() {
-        let with_note = Approver::Manual {
-            note: Some(note("too risky")),
-        };
-        assert_eq!(with_note.denial_message(), "denied by user: too risky");
-        assert_eq!(
-            Approver::Manual { note: None }.denial_message(),
-            "denied by user"
-        );
     }
 
     #[test]

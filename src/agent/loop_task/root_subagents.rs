@@ -1,5 +1,5 @@
 use super::{persist_required, send_error, send_snapshot};
-use crate::agent::protocol::{AgentError, AgentEvent, Command};
+use crate::agent::protocol::{AgentError, AgentEvent, Command, DecisionRejection};
 use crate::agent::session_runtime::SessionRuntime;
 use crate::agent::subagents::{ChildEvent, LaunchContext, SubagentCoordinator};
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
@@ -205,6 +205,10 @@ pub(super) async fn route_command(
             session_id,
             command,
         } => {
+            let rejected = match &*command {
+                Command::ToolApproval { tool_item_id, .. } => Some(*tool_item_id),
+                _ => None,
+            };
             let result = if let Some(children) = subagents.as_deref() {
                 let owner = &children.owner;
                 if matches!(*command, Command::Cancel) {
@@ -216,11 +220,19 @@ pub(super) async fn route_command(
                 Err(AgentError::Other("unknown child Session".into()))
             };
             if let Err(error) = result {
+                // A refused decision is reported against its call so the UI can offer it again.
+                let event = match rejected {
+                    Some(tool_item_id) => AgentEvent::DecisionRejected {
+                        tool_item_id,
+                        reason: DecisionRejection::NotWaiting,
+                    },
+                    None => AgentEvent::Error(error),
+                };
                 let _ = events
                     .send(AgentEvent::SessionEvent {
                         root_session_id: root,
                         session_id,
-                        event: Box::new(AgentEvent::Error(error)),
+                        event: Box::new(event),
                     })
                     .await;
             }

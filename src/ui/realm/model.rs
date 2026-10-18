@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::agent::protocol::AcceptedSubmission;
 use crate::agent::protocol::Builtin;
-use crate::agent::protocol::{AgentEvent, Command, FileReferenceFailureReason};
+use crate::agent::protocol::{AgentEvent, Command, DecisionRejection, FileReferenceFailureReason};
 use crate::agent::protocol::{QuestionEvent, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
@@ -1441,10 +1441,28 @@ impl<T: MisoTerminal> Model<T> {
                 self.set_turn(TurnSummary::Error(err.to_string()));
                 self.redraw = true;
             }
+            UiMsg::Agent(AgentEvent::DecisionRejected { reason, .. }) => {
+                self.decision_rejected(reason);
+            }
             UiMsg::Agent(AgentEvent::Question(event)) => self.question_event(event),
             #[cfg(test)]
             UiMsg::Quit => self.quit = true,
         }
+    }
+
+    /// A decision the agent did not apply leaves its call as it was; offer it again and say why.
+    fn decision_rejected(&mut self, reason: DecisionRejection) {
+        self.prompt_order.forget_in_flight();
+        self.refresh_prompts();
+        if let Some(message) = match reason {
+            DecisionRejection::AlreadyDecided | DecisionRejection::NotWaiting => None,
+            DecisionRejection::SaveFailed => {
+                Some("session persistence failed: the decision was not applied")
+            }
+        } {
+            self.set_turn(TurnSummary::Error(message.to_owned()));
+        }
+        self.redraw = true;
     }
 
     fn restore_input_focus(&mut self) {
@@ -1746,6 +1764,9 @@ impl<T: MisoTerminal> Model<T> {
         }
         match event {
             AgentEvent::SessionEvent { .. } => {}
+            AgentEvent::DecisionRejected { reason, .. } if owner != root => {
+                self.decision_rejected(reason);
+            }
             event if owner == root => {
                 if matches!(&event, AgentEvent::SessionSnapshot(session) if session.id() != owner) {
                     return;
