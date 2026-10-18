@@ -6,7 +6,7 @@ use uuid::Uuid;
 pub type SubmissionId = Uuid;
 
 /// Identifies a questionnaire independently of the currently displayed Session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QuestionId {
     pub session_id: Uuid,
     pub tool_item_id: ItemId,

@@ -655,6 +655,7 @@ fn root_approval_interrupt_sends_session_scoped_cancel() {
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
     harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "root call")]);
+    harness.frame();
 
     harness.send(UiMsg::Interrupt(InterruptSource::CtrlC));
 
@@ -2561,14 +2562,6 @@ fn validation_app_mounts_initial_components() {
     assert!(app.mounted(&Id::Status));
     assert!(app.mounted(&Id::GlobalEvents));
     assert_eq!(app.focus(), Some(&Id::Composer));
-}
-
-#[test]
-fn runtime_polling_processes_one_event_at_a_time_without_a_prompt() {
-    assert!(matches!(
-        Model::<RealmTerminal>::poll_strategy(false),
-        PollStrategy::Once(_)
-    ));
 }
 
 #[test]
@@ -7392,11 +7385,17 @@ fn question_replacement_session_rejects_obsolete_events() {
 #[test]
 fn question_command_disconnect_and_dismissal_never_send_cancel() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    let mut model = Model::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            })
+            .with_command_sink(tx),
     )
     .unwrap();
     let id = present_question(&mut model);
+    frame_text(&mut model);
     question_key(&mut model, tuirealm::event::Key::Esc);
     assert!(matches!(
         rx.try_recv().unwrap(),
@@ -8896,6 +8895,7 @@ fn a_second_esc_on_a_child_prompt_sends_no_command_and_does_not_cancel_the_root_
     harness.model.turn = TurnSummary::Streaming;
     let item = uuid::Uuid::new_v4();
     let child = harness.waiting_child(vec![simple_call(item, "child call")]);
+    harness.frame();
 
     harness.send(UiMsg::Interrupt(InterruptSource::Esc));
     assert_eq!(
@@ -9646,6 +9646,7 @@ fn esc_on_a_child_prompt_denies_the_calls_still_open_after_one_was_approved() {
     harness.frame();
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(harness.commands().len(), 1);
+    harness.frame();
     harness.key(tuirealm::event::Key::Esc);
 
     assert_eq!(
@@ -9676,4 +9677,27 @@ fn a_picker_opened_by_keys_batched_behind_ctrl_o_does_not_appear_under_the_promp
     let frame = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Approval));
     assert!(!frame.contains("/help"), "{frame}");
+}
+
+#[test]
+fn escape_before_the_prompt_was_drawn_is_the_composers_interrupt() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    harness.model.turn = TurnSummary::Streaming;
+    let child = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "child call")]);
+    assert_eq!(harness.focus(), Some(Id::Approval));
+
+    // The child's prompt just took the keyboard and no frame has shown it: this Esc was meant
+    // to stop the root's turn, so it must not deny calls nobody has seen.
+    harness.send(UiMsg::Interrupt(InterruptSource::Esc));
+
+    let sent = harness.commands();
+    assert!(
+        !sent.iter().any(|command| matches!(
+            command,
+            Command::SessionCommand { session_id, .. } if *session_id == child
+        )),
+        "{sent:?}"
+    );
+    assert_eq!(harness.model.turn, TurnSummary::Interrupted);
 }

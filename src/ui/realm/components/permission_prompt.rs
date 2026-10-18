@@ -293,6 +293,11 @@ impl PermissionPrompt {
         self.panel.set_focused(focused);
     }
 
+    /// Whether a frame has drawn the selected tab since it took the keyboard.
+    pub(crate) fn is_drawn(&self) -> bool {
+        self.panel.is_drawn()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_dwell(&mut self, dwell: std::time::Duration) {
         self.panel.set_dwell(dwell);

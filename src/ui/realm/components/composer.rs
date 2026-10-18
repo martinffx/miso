@@ -689,10 +689,10 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
         {
             return Some(UiMsg::Redraw);
         }
+        if !self.plain_text && is_focus_prompt_key(key) {
+            return Some(UiMsg::FocusPrompt);
+        }
         if self.picker.is_open() {
-            if !self.plain_text && is_focus_prompt_key(key) {
-                return Some(UiMsg::FocusPrompt);
-            }
             let is_modified_enter = matches!(key.code, Key::Enter)
                 && key
                     .modifiers
@@ -764,9 +764,6 @@ impl AppComponent<UiMsg, AgentEvent> for Composer {
             && key.modifiers == KeyModifiers::CONTROL
         {
             return Some(UiMsg::ToggleTodos);
-        }
-        if !self.plain_text && is_focus_prompt_key(key) {
-            return Some(UiMsg::FocusPrompt);
         }
         if !self.plain_text && key.modifiers.is_empty() {
             match key.code {

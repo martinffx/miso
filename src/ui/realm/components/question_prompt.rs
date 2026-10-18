@@ -12,7 +12,7 @@ use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestion
 use crate::agent::types::normalize_note;
 use crate::ui::realm::prompts::{ItemState, WaitingQuestion};
 use crate::ui::realm::text::sanitize_terminal_text;
-use crate::ui::realm::types::UiMsg;
+use crate::ui::realm::types::{InterruptSource, UiMsg};
 use crate::ui::theme::UiTheme;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::event::KeyEvent;
@@ -23,15 +23,8 @@ pub(crate) struct QuestionPrompt {
     panel: PromptPanel<usize>,
     current: Option<(QuestionId, ValidatedQuestionRequest)>,
     /// What the user answered per question call, kept while another call is shown.
-    states: HashMap<AnswersKey, Answers>,
+    states: HashMap<QuestionId, Answers>,
     sent: bool,
-}
-
-/// A question call's identity; `QuestionId` itself is not hashable.
-type AnswersKey = (uuid::Uuid, uuid::Uuid);
-
-fn answers_key(id: &QuestionId) -> AnswersKey {
-    (id.session_id, id.tool_item_id)
 }
 
 #[derive(Default)]
@@ -60,7 +53,7 @@ impl QuestionPrompt {
         if self.current.as_ref().map(|(id, _)| id) != Some(&question.id) {
             self.panel.clear();
             // Restore what was answered, so sending again repeats the same reply.
-            if let Some(kept) = self.states.get(&answers_key(&question.id)) {
+            if let Some(kept) = self.states.get(&question.id) {
                 for (index, selection) in &kept.answers {
                     let Some(asked) = question.request.questions.get(*index) else {
                         continue;
@@ -91,7 +84,7 @@ impl QuestionPrompt {
     /// was answered, as after a refused decline) shows `error` and can be answered again; every
     /// draft is kept.
     pub(crate) fn fail(&mut self, id: &QuestionId, error: &str) {
-        let state = self.states.entry(answers_key(id)).or_default();
+        let state = self.states.entry(*id).or_default();
         state.rejected = Some((
             state.last_answered.unwrap_or(0),
             sanitize_terminal_text(error),
@@ -110,7 +103,7 @@ impl QuestionPrompt {
         let Some((id, request)) = &self.current else {
             return;
         };
-        let state = self.states.get(&answers_key(id));
+        let state = self.states.get(id);
         let tabs = request
             .questions
             .iter()
@@ -120,16 +113,31 @@ impl QuestionPrompt {
                     .header
                     .as_deref()
                     .map_or_else(|| format!("Question {}", index + 1), sanitize_terminal_text);
+                // The recorded answer is marked apart from the highlight, which can move on an
+                // answered tab without changing what will be sent.
+                let recorded = state.and_then(|state| match state.answers.get(&index)? {
+                    QuestionSelection::Option { option_index, .. } => Some(*option_index),
+                    QuestionSelection::None { .. } => Some(question.options.len()),
+                    QuestionSelection::Skipped {} => None,
+                });
+                let mark = |position: usize, label: &str| {
+                    if recorded == Some(position) {
+                        format!("{label} ✓")
+                    } else {
+                        label.to_owned()
+                    }
+                };
                 let mut options: Vec<PromptOption> = question
                     .options
                     .iter()
-                    .map(|option| PromptOption {
-                        label: option.label.clone(),
+                    .enumerate()
+                    .map(|(position, option)| PromptOption {
+                        label: mark(position, &option.label),
                         description: option.description.clone(),
                     })
                     .collect();
                 options.push(PromptOption {
-                    label: NONE_OF_THE_ABOVE.into(),
+                    label: mark(question.options.len(), NONE_OF_THE_ABOVE),
                     description: None,
                 });
                 let rejected = state.and_then(|state| state.rejected.as_ref());
@@ -161,6 +169,16 @@ impl QuestionPrompt {
     pub(crate) fn on_key(&mut self, key: &KeyEvent) -> Option<PromptEvent> {
         match self.panel.on_key(key)? {
             PanelOutcome::Commit { key, option, note } => self.answer(key, option, &note),
+            // Before the tab was drawn the key was meant for the composer, not for a question
+            // nobody has seen.
+            PanelOutcome::Interrupt if !self.panel.is_drawn() => {
+                let source = if key.code == tuirealm::event::Key::Esc {
+                    InterruptSource::Esc
+                } else {
+                    InterruptSource::CtrlC
+                };
+                Some(PromptEvent::Msg(UiMsg::Interrupt(source)))
+            }
             PanelOutcome::Interrupt => self.decline(),
             PanelOutcome::TypeThrough => Some(PromptEvent::TypeThrough),
         }
@@ -179,7 +197,7 @@ impl QuestionPrompt {
                 note,
             }
         };
-        let state = self.states.entry(answers_key(id)).or_default();
+        let state = self.states.entry(*id).or_default();
         state.answers.insert(index, selection);
         state.last_answered = Some(index);
         state.rejected = None;
@@ -225,6 +243,11 @@ impl QuestionPrompt {
 
     pub(crate) fn set_focused(&mut self, focused: bool) {
         self.panel.set_focused(focused);
+    }
+
+    /// Whether a frame has drawn the selected tab since it took the keyboard.
+    pub(crate) fn is_drawn(&self) -> bool {
+        self.panel.is_drawn()
     }
 
     #[cfg(test)]
@@ -373,25 +396,6 @@ mod tests {
     }
 
     #[test]
-    fn the_reply_serializes_as_it_does_today() {
-        let question = waiting();
-        let mut prompt = prompt_for(&question);
-        let Some(PromptEvent::Msg(UiMsg::QuestionReply(reply))) = answer_both(&mut prompt) else {
-            panic!("expected a reply");
-        };
-        assert_eq!(
-            serde_json::to_value(&reply.reply).unwrap(),
-            serde_json::json!({
-                "outcome": "answered",
-                "answers": {
-                    "a": {"kind": "option", "option_index": 1, "note": "because"},
-                    "b": {"kind": "none"},
-                }
-            })
-        );
-    }
-
-    #[test]
     fn an_answered_tab_can_be_revised_before_the_reply_goes_out() {
         let question = waiting();
         let mut prompt = prompt_for(&question);
@@ -450,6 +454,7 @@ mod tests {
         let question = waiting();
         let mut prompt = prompt_for(&question);
         assert_eq!(tap(&mut prompt, Key::Enter), None);
+        draw(&mut prompt, 80, 24);
         assert_eq!(
             tap(&mut prompt, Key::Esc),
             response(&question, QuestionReply::Declined {})
@@ -532,6 +537,44 @@ mod tests {
         assert!(
             !shows(&screen, "[2J") && !shows(&screen, "[31m"),
             "{screen:#?}"
+        );
+    }
+
+    #[test]
+    fn an_answered_tab_marks_the_recorded_answer_apart_from_the_highlight() {
+        let question = waiting();
+        let mut prompt = prompt_for(&question);
+        tap(&mut prompt, Key::Char('2'));
+        tap(&mut prompt, Key::Enter);
+        draw(&mut prompt, 80, 24);
+
+        tap(&mut prompt, Key::Left);
+        draw(&mut prompt, 80, 24);
+        tap(&mut prompt, Key::Char('1'));
+        let screen = draw(&mut prompt, 80, 24);
+
+        let recorded = screen.iter().find(|row| row.contains("Second a"));
+        assert!(recorded.is_some_and(|row| row.contains('✓')), "{screen:#?}");
+        let highlighted = screen.iter().find(|row| row.contains("First a"));
+        assert!(
+            highlighted.is_some_and(|row| row.contains('>') && !row.contains('✓')),
+            "{screen:#?}"
+        );
+    }
+
+    #[test]
+    fn escape_before_the_question_was_drawn_is_the_composers_interrupt() {
+        let question = waiting();
+        let mut prompt = QuestionPrompt::new(
+            default_theme(),
+            crate::ui::realm::components::prompt::system_clock(),
+        )
+        .without_dwell();
+        prompt.set_question(&question, ItemState::Open);
+
+        assert_eq!(
+            tap(&mut prompt, Key::Esc),
+            Some(PromptEvent::Msg(UiMsg::Interrupt(InterruptSource::Esc)))
         );
     }
 

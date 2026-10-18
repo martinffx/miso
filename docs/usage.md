@@ -305,8 +305,9 @@ so a reply you type can never answer a prompt. Enter acts only once the command 
 shown (the first 12 lines of a longer one, plus the rules that Run and always allow
 would store) has been drawn and 300 ms have passed since the last early Enter, digit
 or arrow, so a repeated or held key cannot decide a call you have not seen. Enter
-does not wait for lines past the 12th: press `V` to read them. Digits move the
-highlight once the tab has been drawn.
+does not wait for lines past the 12th: press `V` to read them. Digits, arrows and
+Tab act once the tab has been drawn, and Esc or Ctrl+C before that are the
+Composer's own interrupt.
 
 | Keys | Action |
 | --- | --- |
@@ -503,7 +504,7 @@ to an answered question and answer it again. When every question has an
 answer, Miso sends them all at once; there is no review step and no skipping.
 Highlighting alone records nothing.
 
-Esc leaves an open note, then dismisses the whole call; Ctrl+C dismisses it at once. Dismissing
+Esc leaves an open note, then dismisses the whole call; Ctrl+C dismisses it at once. On a tab you already answered, the check mark shows the answer that will be sent; the highlight can move without changing it until you press Enter. Dismissing
 sends no partial answers and does not cancel the turn; the assistant gets a declined
 result and continues. If the agent refuses the reply, the panel reopens with the
 error and keeps your answers.

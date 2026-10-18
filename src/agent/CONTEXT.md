@@ -124,7 +124,7 @@ One Provider-requested Shell Tool invocation, represented by a Tool Item and cor
 _Avoid_: Shell session, background job.
 
 **Prompt**:
-What is waiting on the user, read from Session snapshots and nothing else: the Tool Items awaiting approval, or asked Questionnaires. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared; it shows its approvals first and its question once none are left. The UI derives prompts from the root and child snapshots and keeps only presentation state (the order in which Waiting Sessions first had something waiting, and decisions already sent). Commands (`ToolApproval`, `QuestionResponse`) are the only way to change what is waiting, and each takes effect on its own: approving a call starts it, denying settles it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
+What is waiting on the user, read from Session snapshots and nothing else: the Tool Items awaiting approval, or asked Questionnaires. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared. What waits changes through Commands (`ToolApproval`, `QuestionResponse`), each taking effect on its own (approving a call starts it, denying settles it), through a Permission Rule that clears a waiting call, and through an interrupt that withdraws it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
 _Avoid_: Approval Batch, Provider stream, permission policy.
 
 **Permission Rule**:

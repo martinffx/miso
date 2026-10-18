@@ -13,6 +13,8 @@ use super::composer::{COMPOSER_TEXT_ATTR, Composer};
 use crate::agent::protocol::AgentEvent;
 use crate::ui::realm::text::sanitize_terminal_text;
 use crate::ui::theme::UiTheme;
+use ratatui::buffer::CellWidth;
+use ratatui::style::Style;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -22,7 +24,6 @@ use ratatui::{
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute};
-use unicode_width::UnicodeWidthStr;
 
 /// Source of the current time. `Model` hands its own to the panels, so tests move time for all of them at once.
 pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -246,21 +247,39 @@ impl ScrollList {
     }
 }
 
-/// Splits `line` into rows that are no wider than `width` as the terminal draws them. Widths are
-/// measured on the whole row, not per character: a base character followed by U+FE0F draws wider
-/// than the sum of its parts, and a row measured the other way is cut off when drawn, hiding its
-/// tail from a prompt that counts it as read.
+/// Splits `line` into rows that are no wider than `width` as the terminal draws them. The
+/// measure is the one ratatui draws with: graphemes, each with its own cell width. A row measured
+/// any other way can be wider than it looks (a base character plus U+FE0F, Lam+Alef, halfwidth
+/// katakana with a sound mark), and ratatui then cuts it off at the edge, hiding its tail from a
+/// prompt that counts the row as read. A grapheme wider than a whole row is never drawn by
+/// ratatui, so it is shown as escapes instead.
 fn wrap_to_width(line: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
     let mut row = String::new();
-    for ch in line.chars() {
-        row.push(ch);
-        if row.width() > width && row.chars().count() > 1 {
-            row.pop();
+    let mut row_width = 0;
+    for grapheme in Span::raw(line).styled_graphemes(Style::default()) {
+        let symbol = grapheme.symbol;
+        let shown = if usize::from(symbol.cell_width()) > width {
+            symbol
+                .chars()
+                .map(|ch| format!("\\u{{{:04X}}}", u32::from(ch)))
+                .collect::<String>()
+        } else {
+            symbol.to_owned()
+        };
+        // Escapes are ASCII, one cell each; anything else is measured as a whole grapheme.
+        let step = if shown == symbol {
+            usize::from(symbol.cell_width())
+        } else {
+            shown.len()
+        };
+        if row_width > 0 && row_width + step > width {
             rows.push(std::mem::take(&mut row));
-            row.push(ch);
+            row_width = 0;
         }
+        row.push_str(&shown);
+        row_width += step;
     }
     if !row.is_empty() || rows.is_empty() {
         rows.push(row);
@@ -350,6 +369,9 @@ pub(crate) struct PromptPanel<K> {
     /// The tab and highlight it had before keys inside the dwell moved the highlight, so text
     /// that turns out to be typing for the composer does not leave a choice behind.
     early_highlight: Option<(K, usize)>,
+    /// The tab the last frame drew, so keys that arrive before a tab was ever drawn can be told
+    /// from keys meant for it.
+    drawn: Option<K>,
 }
 
 impl<K: Copy + Eq + Hash> PromptPanel<K> {
@@ -369,6 +391,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             focused: true,
             arming: Arming::Disarmed,
             early_highlight: None,
+            drawn: None,
         }
     }
 
@@ -387,6 +410,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     pub(crate) fn set_focused(&mut self, focused: bool) {
         if focused && !self.focused {
             self.arming = Arming::Disarmed;
+            self.drawn = None;
         }
         self.focused = focused;
     }
@@ -424,9 +448,15 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.drafts.clear();
         self.editing = false;
         self.arming = Arming::Disarmed;
+        self.drawn = None;
         self.load_note();
         self.body_list.reset();
         self.option_list.reset();
+    }
+
+    /// Whether a frame has drawn the selected tab since it took the keyboard.
+    pub(crate) fn is_drawn(&self) -> bool {
+        self.selected.is_some() && self.drawn == self.selected
     }
 
     /// Sets the highlight and note of tab `key`, as if the user had entered them.
@@ -563,6 +593,10 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     fn move_highlight(&mut self, delta: isize) {
+        // A key that reaches a tab before its first frame was meant for something else.
+        if matches!(self.arming, Arming::Disarmed) {
+            return;
+        }
         let Some(count) = self.selected_tab().map(|tab| tab.options.len()) else {
             return;
         };
@@ -596,7 +630,11 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// Puts back the highlight from before the dwell's keys, when those keys turned out to be
     /// text for the composer.
     fn restore_early_highlight(&mut self) {
-        if let Some((key, highlight)) = self.early_highlight.take()
+        let early = self.early_highlight.take();
+        if self.is_armed() {
+            return;
+        }
+        if let Some((key, highlight)) = early
             && self.selected == Some(key)
             && let Some(draft) = self.draft_mut()
         {
@@ -689,7 +727,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 None
             }
             Key::Esc => Some(PanelOutcome::Interrupt),
-            Key::Tab if plain && self.selected.is_some() => {
+            Key::Tab
+                if plain && self.selected.is_some() && !matches!(self.arming, Arming::Disarmed) =>
+            {
                 self.set_editing(!self.editing);
                 None
             }
@@ -908,7 +948,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// Draws the panel in `area`, then arms it: the selected tab has been shown, so Enter
     /// may act on it.
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
+        // A panel squeezed to nothing shows no call and no option, so it cannot be answered.
         if area.is_empty() {
+            self.arming = Arming::Disarmed;
             return;
         }
         let block = Block::default()
@@ -918,6 +960,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if inner.is_empty() {
+            self.arming = Arming::Disarmed;
             return;
         }
 
@@ -1006,6 +1049,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         if self.selected.is_some() && shown && matches!(self.arming, Arming::Disarmed) {
             self.arming = Arming::ShownAt((self.clock)());
         }
+        self.drawn = self.selected;
     }
 }
 
@@ -1900,6 +1944,89 @@ mod tests {
         screen(&mut panel, 80, 24);
         advance(&now, DWELL);
         assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+    }
+
+    #[test]
+    fn rows_of_text_that_draw_wider_than_they_measure_are_wrapped_by_how_they_are_drawn() {
+        // Lam+Alef and halfwidth katakana with a sound mark are measured narrower as strings
+        // than the terminal draws them, one grapheme at a time.
+        for unit in ["\u{644}\u{627}", "\u{ff76}\u{ff9e}"] {
+            let mut tab = tab("a", TabState::Open);
+            tab.body = format!("echo {} TAIL", unit.repeat(60));
+            tab.required_lines = 1;
+            let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+            panel.set_tabs("chip", vec![tab]);
+            screen(&mut panel, 80, 28);
+
+            let mut committed = None;
+            let mut tail_drawn = false;
+            for _ in 0..30 {
+                press(&mut panel, Key::Down, KeyModifiers::CONTROL);
+                tail_drawn |= shows(&screen(&mut panel, 80, 28), "TAIL");
+                committed = tap(&mut panel, Key::Enter);
+                if committed.is_some() {
+                    break;
+                }
+            }
+            assert!(tail_drawn, "{unit:?}: armed with the tail never drawn");
+            assert_eq!(committed, commit("a", 0));
+        }
+    }
+
+    #[test]
+    fn arrows_and_tab_before_the_first_frame_do_nothing() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", open(&["a"]));
+
+        tap(&mut panel, Key::Down);
+        tap(&mut panel, Key::Tab);
+        assert!(!panel.is_editing());
+        screen(&mut panel, 80, 24);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+    }
+
+    #[test]
+    fn a_prompt_squeezed_to_nothing_is_disarmed() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", open(&["a"]));
+        screen(&mut panel, 80, 24);
+
+        for height in [0, 1, 2] {
+            screen(&mut panel, 80, height);
+            assert_eq!(tap(&mut panel, Key::Enter), None, "height {height}");
+            screen(&mut panel, 80, 24);
+        }
+    }
+
+    #[test]
+    fn the_highlight_a_dwell_key_changed_is_not_restored_once_the_dwell_has_passed() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme(), clock);
+        panel.set_tabs("chip", open(&["a"]));
+        screen(&mut panel, 80, 24);
+
+        tap(&mut panel, Key::Char('2'));
+        advance(&now, DWELL);
+        assert_eq!(
+            tap(&mut panel, Key::Char('n')),
+            Some(PanelOutcome::TypeThrough)
+        );
+        screen(&mut panel, 80, 24);
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 1));
+    }
+
+    #[test]
+    fn a_tab_is_drawn_once_a_frame_has_shown_it_and_not_again_after_the_keyboard_returns() {
+        let mut panel = PromptPanel::new(default_theme(), system_clock()).without_dwell();
+        panel.set_tabs("chip", open(&["a"]));
+        assert!(!panel.is_drawn());
+        screen(&mut panel, 80, 24);
+        assert!(panel.is_drawn());
+
+        panel.set_focused(false);
+        panel.set_focused(true);
+        assert!(!panel.is_drawn());
     }
 
     #[test]

@@ -434,11 +434,11 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     latest_session: Option<Session>,
     agents: super::agents::AgentViews,
     permission_prompt: PermissionPrompt,
-    /// Where the keyboard goes back to once the permission prompt is gone.
+    /// Where the keyboard goes back to once the prompt on screen is gone.
     prompt_return_focus: Option<Id>,
     /// The calls the permission prompt shows, with the session that owns them.
     prompt_calls: Option<(Owner, Vec<(ApprovalCall, ItemState)>)>,
-    /// Whether the permission prompt, not the composer, has the keyboard.
+    /// Whether the prompt on screen, not the composer, has the keyboard.
     prompt_focused: bool,
     prompt_queue: PromptQueue,
     /// What was last pushed to the prompt components, so a snapshot that leaves it unchanged
@@ -1556,6 +1556,15 @@ impl<T: MisoTerminal> Model<T> {
     /// Whether a permission prompt or a question is on screen.
     fn prompt_active(&self) -> bool {
         self.approval_active() || self.question_active()
+    }
+
+    /// Whether a frame has drawn the prompt on screen since it took the keyboard.
+    fn prompt_drawn(&self) -> bool {
+        if self.question_active() {
+            self.question_prompt.is_drawn()
+        } else {
+            self.permission_prompt.is_drawn()
+        }
     }
 
     /// The component that takes the keyboard when the prompt on screen has it.
@@ -2887,7 +2896,9 @@ impl<T: MisoTerminal> Model<T> {
     fn interrupt(&mut self, source: InterruptSource) {
         // An interrupt that comes from the composer is the composer's own: it never denies or
         // cancels through a prompt the user has not taken the keyboard for.
-        if self.prompt_active() && self.app.focus() != Some(&self.prompt_focus_id()) {
+        let prompt_has_keyboard =
+            self.prompt_active() && self.app.focus() == Some(&self.prompt_focus_id());
+        if self.prompt_active() && !prompt_has_keyboard {
             if !self.composer_text().is_empty() {
                 self.clear_composer();
                 self.disarm_exit();
@@ -2895,9 +2906,13 @@ impl<T: MisoTerminal> Model<T> {
             self.redraw = true;
             return;
         }
+        // A prompt that has the keyboard but was never drawn did not get this key on purpose: it
+        // meant what the composer's interrupt means, so it neither denies nor declines anything.
+        let prompt_decides = prompt_has_keyboard && self.prompt_drawn();
         // Every call of a child is already decided and its decisions are on their way: a
         // repeated Esc must neither send them again nor fall through and cancel the root's turn.
-        if let Some(head) = self.prompt_queue.head()
+        if prompt_decides
+            && let Some(head) = self.prompt_queue.head()
             && matches!(head.owner, Owner::Child(_))
             && head.has_sent()
             && !head
@@ -2908,7 +2923,7 @@ impl<T: MisoTerminal> Model<T> {
             self.redraw = true;
             return;
         }
-        if let Some((owner, calls)) = self.prompt_calls.clone() {
+        if prompt_decides && let Some((owner, calls)) = self.prompt_calls.clone() {
             match owner {
                 Owner::Root(_) => {
                     self.send_agent_command_or_error(Self::scoped_to(owner, Command::Cancel));
