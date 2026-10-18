@@ -57,7 +57,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
   - Options: `1 Run once`, `2 Run, and always allow <rules>`, `3 Deny`. Option 2 appears only when the call offers rules (`request.shell.offer`).
   - Enter sends that call's decision at once. The tab shows `Sent; waiting for the agent` until a snapshot drops it.
   - The selection is a call's `ItemId`, never an index. After a commit, or when the selected call vanishes because a rule approved it, the selection moves to the next undecided tab, and Enter and digits are inert until that tab's required rows (the command, or the question's first line) have been on screen, and for 300 ms after the selection last changed, whether by a key or by a snapshot. A snapshot never moves the selection onto a different call.
-  - The chip names the Waiting Session and shows "n of m" when several wait. The unsandboxed warning is shown in the call's text until the first decision or until the prompt has been shown once. The 12-line command clip and `V` stay.
+  - The chip names the Waiting Session and shows "n of m" when several wait. The unsandboxed warning is a banner pinned under the tab strip. It stays on every tab of the first prompt that shows a shell command (ADR-0001), and is not shown again for the rest of the run once such a prompt has gone. A question prompt never uses it up. The 12-line command clip and `V` stay.
 - **US-3 (must) Question prompt, one tab per question in a `question` call.**
   - Options are the model's options plus "None of the above". Enter records that tab's answer, and the reply is sent once every tab has one. An answered tab can be answered again until then.
   - There is no Review tab and no "Skip unanswered?".
@@ -138,7 +138,7 @@ Who has the problem: anyone approving tool calls or answering the model's questi
   - It builds tabs from the Waiting Session's calls, sanitizing command and title text. The options come from `request.shell.offer`.
   - On commit it parses the note into an `ApprovalNote` (the note editor already enforces the length limit).
   - It emits `UiMsg::Decide(ItemId, Decision)`, and `UiMsg::Interrupt` for Esc and Ctrl-C.
-  - `V` folds and unfolds a long command unless the note editor has the keyboard. The unsandboxed warning is held by the adapter, and `Model` marks it shown when the prompt goes away.
+  - `V` folds and unfolds a long command unless the note editor has the keyboard. The unsandboxed warning is held by the adapter, and `Model` marks it used up when a prompt that showed a shell command goes away.
 - **`QuestionPrompt`** (`K` = question index within the call). It maps the option index to an option or "None of the above".
   - It records answers locally, and an answered tab can be answered again. Once every tab is answered, it emits `UiMsg::QuestionReply` with today's `QuestionResponse`.
   - Esc and Ctrl-C emit a decline. `fail(error)` puts the error on the last answered tab and keeps the answers.

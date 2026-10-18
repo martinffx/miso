@@ -59,7 +59,8 @@ pub(crate) struct PermissionPrompt {
     calls: Vec<(ApprovalCall, ItemState)>,
     /// Calls whose full command the user chose to view.
     expanded: HashSet<ItemId>,
-    /// Set by the first decision: the unsandboxed warning is shown until then, once per session.
+    /// Set once a prompt that showed a shell command has gone: the unsandboxed warning is then
+    /// not repeated for the rest of the run.
     warned: bool,
 }
 
@@ -255,10 +256,6 @@ impl PermissionPrompt {
             Choice::AlwaysAllow => Decision::Remember { note },
             Choice::Deny => Decision::Deny { note },
         };
-        if !self.warned {
-            self.warned = true;
-            self.refresh();
-        }
         Some(PromptEvent::Msg(UiMsg::Decide(id, decision)))
     }
 
@@ -266,7 +263,12 @@ impl PermissionPrompt {
         self.panel.view(frame, area);
     }
 
-    /// The prompt has been shown, so the unsandboxed warning is not repeated.
+    /// Whether a prompt for `call` shows a shell command, and so the unsandboxed warning.
+    pub(crate) fn shows_command(call: &ApprovalCall) -> bool {
+        command(call).is_some()
+    }
+
+    /// A prompt that showed the warning has gone, so it is not repeated.
     pub(crate) fn mark_warned(&mut self) {
         if !self.warned {
             self.warned = true;
@@ -526,14 +528,35 @@ mod tests {
     }
 
     #[test]
-    fn the_unsandboxed_warning_shows_until_the_first_decision() {
+    fn the_unsandboxed_warning_stays_on_every_tab_of_the_first_shell_prompt() {
+        let (first, second) = (shell_call("pwd", &[]), shell_call("ls", &[]));
+        let mut prompt = prompt_for(&[first, second]);
+        assert!(shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
+
+        // Deciding the first call does not take the warning off the second tab of the same
+        // prompt.
+        tap(&mut prompt, Key::Enter);
+        assert!(shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
+    }
+
+    #[test]
+    fn a_later_prompt_omits_the_warning_once_one_that_showed_a_command_has_gone() {
         let (first, second) = (shell_call("pwd", &[]), shell_call("ls", &[]));
         let mut prompt = prompt_for(std::slice::from_ref(&first));
         assert!(shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
 
-        tap(&mut prompt, Key::Enter);
+        prompt.mark_warned();
         prompt.set_calls("root", (1, 1), &open(std::slice::from_ref(&second)));
         assert!(!shows(&draw(&mut prompt, 80, 30), "unsandboxed"));
+    }
+
+    #[test]
+    fn only_a_call_with_a_command_counts_as_having_shown_the_warning() {
+        let mut other = shell_call("x", &[]);
+        other.request.shell = None;
+        other.request.details = serde_json::json!({"path": "a"});
+        assert!(PermissionPrompt::shows_command(&shell_call("pwd", &[])));
+        assert!(!PermissionPrompt::shows_command(&other));
     }
 
     #[test]

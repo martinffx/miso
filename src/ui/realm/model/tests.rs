@@ -9227,3 +9227,57 @@ fn a_command_that_does_not_fit_cannot_be_approved_without_scrolling_to_it() {
     harness.key(tuirealm::event::Key::Enter);
     assert_eq!(harness.commands().len(), 1);
 }
+
+/// A shell call waiting for approval, with the command in the details the prompt shows.
+fn shell_call_item(id: uuid::Uuid, command: &str) -> Item {
+    awaiting_item(
+        id,
+        "Run shell command",
+        serde_json::json!({"command": command, "timeout_ms": 1000, "workspace_root": "/w", "shell": "/bin/sh"}),
+        None,
+    )
+}
+
+#[test]
+fn the_warning_is_still_there_for_the_first_shell_approval_after_a_question() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let question = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![asked_item(question)]);
+    harness.frame();
+    assert!(harness.model.question_active());
+
+    // The question is answered and goes away; no command was ever shown.
+    let id = crate::agent::protocol::QuestionId {
+        session_id: root,
+        tool_item_id: question,
+    };
+    complete_question(&mut harness.model, id);
+    assert!(!harness.model.question_active());
+
+    harness.waiting(
+        root,
+        vec![shell_call_item(uuid::Uuid::new_v4(), "make deploy")],
+    );
+    let frame = harness.frame();
+    assert!(frame.contains("unsandboxed"), "{frame}");
+}
+
+#[test]
+fn the_warning_stays_on_the_second_call_of_the_first_shell_prompt() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    harness.waiting(
+        root,
+        vec![
+            shell_call_item(first, "ls"),
+            shell_call_item(second, "rm -rf build"),
+        ],
+    );
+    harness.frame();
+
+    harness.send(UiMsg::Decide(first, Decision::Approve { note: None }));
+    let frame = harness.frame();
+    assert!(frame.contains("unsandboxed"), "{frame}");
+}

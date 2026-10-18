@@ -1869,11 +1869,18 @@ impl<T: MisoTerminal> Model<T> {
     fn show_prompt(&mut self, next: Option<Shown>) {
         let was_active = self.prompt_active();
         let Some(next) = next else {
+            // Only a prompt that showed a shell command showed the unsandboxed warning.
+            let showed_command = self.prompt_calls.as_ref().is_some_and(|(_, calls)| {
+                calls
+                    .iter()
+                    .any(|(call, _)| PermissionPrompt::shows_command(call))
+            });
             self.prompt_calls = None;
             self.question_shown = None;
             if was_active {
-                // Whoever saw the prompt has seen the unsandboxed warning.
-                self.permission_prompt.mark_warned();
+                if showed_command {
+                    self.permission_prompt.mark_warned();
+                }
                 self.prompt_focused = false;
                 self.restore_input_focus();
             }
