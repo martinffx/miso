@@ -274,9 +274,14 @@ impl AgentViews {
 
     /// Every child's latest snapshot, in launch order.
     pub(super) fn sessions(&self) -> impl Iterator<Item = &Session> {
+        self.in_launch_order().into_iter().map(|view| &view.session)
+    }
+
+    /// The children ordered by launch, with the session id breaking ties.
+    fn in_launch_order(&self) -> Vec<&ChildView> {
         let mut views: Vec<&ChildView> = self.children.values().collect();
-        views.sort_by_key(|view| view.launch_seq);
-        views.into_iter().map(|view| &view.session)
+        views.sort_by_key(|view| (view.launch_seq, view.session.id()));
+        views
     }
 
     pub(super) fn has_children(&self) -> bool {
@@ -432,14 +437,9 @@ impl AgentViews {
 
     /// Items for the `/agents` picker: one per child, in launch order.
     pub(super) fn picker_items(&self) -> Vec<PickerItem> {
-        let mut children: Vec<_> = self
-            .children
-            .values()
-            .filter(|view| matches!(view.session.kind(), SessionKind::Delegated(_)))
-            .collect();
-        children.sort_by_key(|view| (view.launch_seq, view.session.id()));
-        children
+        self.in_launch_order()
             .into_iter()
+            .filter(|view| matches!(view.session.kind(), SessionKind::Delegated(_)))
             .map(|view| {
                 let d = match view.session.kind() {
                     SessionKind::Delegated(metadata) => metadata,
@@ -479,9 +479,9 @@ impl AgentViews {
         if height == 0 || width == 0 {
             return Vec::new();
         }
-        let mut children: Vec<_> = self
-            .children
-            .values()
+        let children: Vec<_> = self
+            .in_launch_order()
+            .into_iter()
             .filter(|view| {
                 matches!(
                     view.phase,
@@ -489,7 +489,6 @@ impl AgentViews {
                 ) && !view.hidden
             })
             .collect();
-        children.sort_by_key(|view| (view.launch_seq, view.session.id()));
         let count = children.len();
         let max_height = usize::from(height);
         let visible = if count > max_height {

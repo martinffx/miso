@@ -645,7 +645,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
             serde_json::json!({"outcome":"answered", "answers": {
                 "language":{"kind":"option","option_index":0,"note":" keep dependencies "},
                 "alternative":{"kind":"none","note":" café\nelsewhere "},
-                "later":{"kind":"skipped"}
+                "later":{"kind":"none"}
             }})
         };
         let expected = if declined {
@@ -654,7 +654,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
             serde_json::json!({"outcome":"answered", "answers": {
                 "language":{"kind":"option","option_index":0,"label":"Rust","note":"keep dependencies"},
                 "alternative":{"kind":"none","note":"café\nelsewhere"},
-                "later":{"kind":"skipped"}
+                "later":{"kind":"none"}
             }})
         };
         let mut agent = ShellTestAgent::start(

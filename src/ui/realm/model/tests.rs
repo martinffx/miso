@@ -4238,7 +4238,7 @@ fn composer_height_tracks_text_line_count() {
 
     assert_eq!(
         Model::<RealmTerminal>::composer_height(
-            model.composer_line_count(),
+            model.composer_line_count,
             24,
             false,
             Model::<RealmTerminal>::footer_rows(24, false, None)
@@ -4272,7 +4272,7 @@ fn composer_height_tracks_text_line_count() {
 
     assert_eq!(
         Model::<RealmTerminal>::composer_height(
-            model.composer_line_count(),
+            model.composer_line_count,
             24,
             false,
             Model::<RealmTerminal>::footer_rows(24, false, None)
@@ -5181,7 +5181,7 @@ fn file_picker_append_message_updates_query_and_composer_line_count() {
         line_count: 2,
     });
 
-    assert_eq!(model.composer_line_count(), 2);
+    assert_eq!(model.composer_line_count, 2);
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| {
@@ -5210,7 +5210,7 @@ fn file_picker_backspace_message_updates_query_and_composer_line_count() {
         query_changed: true,
     });
 
-    assert_eq!(model.composer_line_count(), 1);
+    assert_eq!(model.composer_line_count, 1);
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| {
@@ -6668,7 +6668,10 @@ fn shell_approval_surface_renders_agent_context_and_warns_once() {
                 id,
                 "Run shell command",
                 serde_json::json!({"command":"printf hello","timeout_ms":50,"workspace_root":"/agent-workspace","shell":"/bin/agent-shell"}),
-                None,
+                Some(crate::tool::ShellApproval {
+                    command: "printf hello".into(),
+                    offer: Vec::new(),
+                }),
             )],
         )
     };
@@ -9358,7 +9361,10 @@ fn shell_call_item(id: uuid::Uuid, command: &str) -> Item {
         id,
         "Run shell command",
         serde_json::json!({"command": command, "timeout_ms": 1000, "workspace_root": "/w", "shell": "/bin/sh"}),
-        None,
+        Some(crate::tool::ShellApproval {
+            command: command.into(),
+            offer: Vec::new(),
+        }),
     )
 }
 

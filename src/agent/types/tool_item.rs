@@ -627,9 +627,7 @@ impl ToolItem {
                 ToolItemStatus::Running | ToolItemStatus::Completed | ToolItemStatus::Interrupted
             )
             && self.canonical_arguments().is_none();
-        !needs_arguments
-            && !self.lifecycle.result_disagrees_with_clearance()
-            && self.lifecycle.question_result_agrees()
+        !needs_arguments && self.lifecycle.result_agrees()
     }
 
     /// The request of a `question` call, parsed from its input and validated against the

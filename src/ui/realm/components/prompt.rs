@@ -678,6 +678,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             return None;
         }
         if !self.is_armed() {
+            // review-decision: an Enter inside the dwell restarts the wait but does not restore a
+            // highlight an earlier digit or arrow set — restoring would turn a chosen Deny into
+            // Run once. Reconsider if composer replies like "2" + Enter are seen answering prompts.
             self.restart_dwell_if_early();
             return None;
         }
@@ -1083,6 +1086,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use crate::ui::theme::default_theme;
+    use test_support::shows;
     use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
     fn tab(key: &'static str, state: TabState) -> PromptTab<&'static str> {
@@ -1415,10 +1419,6 @@ mod tests {
         test_support::rows(width, height, |frame| {
             panel.view(frame, frame.area());
         })
-    }
-
-    fn shows(screen: &[String], text: &str) -> bool {
-        test_support::shows(screen, text)
     }
 
     fn long_body(key: &'static str, lines: usize) -> PromptTab<&'static str> {

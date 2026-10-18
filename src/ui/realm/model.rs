@@ -2758,7 +2758,7 @@ impl<T: MisoTerminal> Model<T> {
             .state(&Id::Composer)
             .ok()
             .and_then(Composer::line_count_from_state)
-            .unwrap_or(self.composer_line_count());
+            .unwrap_or(self.composer_line_count);
     }
 
     fn cycle_mode(&mut self) {
@@ -3257,10 +3257,6 @@ impl<T: MisoTerminal> Model<T> {
         Ok(())
     }
 
-    fn composer_line_count(&self) -> usize {
-        self.composer_line_count
-    }
-
     fn todo_layout_metrics(
         &self,
         width: u16,
@@ -3273,7 +3269,7 @@ impl<T: MisoTerminal> Model<T> {
             .map(Session::todos)
             .unwrap_or_default();
         let base = Self::layout_metrics(
-            self.composer_line_count(),
+            self.composer_line_count,
             stream_line_count,
             height,
             self.activity_visible(),
@@ -3304,7 +3300,7 @@ impl<T: MisoTerminal> Model<T> {
         )
         .unwrap_or(0);
         let mut metrics = Self::layout_metrics(
-            self.composer_line_count(),
+            self.composer_line_count,
             stream_line_count,
             height.saturating_sub(agents_height + prompt_height),
             self.activity_visible(),

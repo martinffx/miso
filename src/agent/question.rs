@@ -46,7 +46,6 @@ pub enum QuestionSelection {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
-    Skipped {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,7 +205,6 @@ impl ValidatedQuestionRequest {
                 QuestionSelection::None { note } => QuestionAnswer::None {
                     note: normalize_note(note)?,
                 },
-                QuestionSelection::Skipped {} => QuestionAnswer::Skipped {},
             };
             normalized.insert(question.id.clone(), answer);
         }
@@ -345,7 +343,7 @@ mod tests {
         let reply: QuestionReply =
             serde_json::from_value(json!({"outcome":"answered", "answers": {
                 "language":{"kind":"option", "option_index":0, "note":"  keep it\n "},
-                "scope":{"kind":"none", "note":" \t"}, "later":{"kind":"skipped"}
+                "scope":{"kind":"none", "note":" \t"}, "later":{"kind":"none"}
             }}))
             .unwrap();
         let result = request().validated().unwrap().normalize(reply).unwrap();
@@ -353,7 +351,7 @@ mod tests {
             serde_json::to_value(result).unwrap(),
             json!({"outcome":"answered", "answers": {
                 "language":{"kind":"option", "option_index":0, "label":"Rust", "note":"keep it"},
-                "scope":{"kind":"none"}, "later":{"kind":"skipped"}
+                "scope":{"kind":"none"}, "later":{"kind":"none"}
             }})
         );
         let result = request()
@@ -371,12 +369,12 @@ mod tests {
     fn question_answers_reject_bad_coverage_indices_and_discarded_content() {
         let valid = json!({"outcome":"answered", "answers": {
             "language":{"kind":"option", "option_index":0},
-            "scope":{"kind":"none", "note":" alternative "}, "later":{"kind":"skipped"}
+            "scope":{"kind":"none", "note":" alternative "}, "later":{"kind":"none"}
         }});
         let mut missing = valid.clone();
         missing["answers"].as_object_mut().unwrap().remove("scope");
         let mut unknown = valid.clone();
-        unknown["answers"]["unknown"] = json!({"kind":"skipped"});
+        unknown["answers"]["unknown"] = json!({"kind":"none"});
         let mut index = valid.clone();
         index["answers"]["language"]["option_index"] = json!(1);
         for value in [missing, unknown, index] {
@@ -390,7 +388,7 @@ mod tests {
         }
         for value in [
             json!({"outcome":"declined", "answers":{}}),
-            json!({"outcome":"answered", "answers":{"later":{"kind":"skipped", "note":"discard"}}}),
+            json!({"outcome":"answered", "answers":{"later":{"kind":"bogus", "note":"discard"}}}),
             json!({"outcome":"answered", "answers":{"language":{"kind":"option", "option_index":0, "label":"forged"}}}),
         ] {
             assert!(serde_json::from_value::<QuestionReply>(value).is_err());

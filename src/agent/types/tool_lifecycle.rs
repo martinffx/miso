@@ -132,13 +132,10 @@ impl ToolLifecycle {
         }
     }
 
-    pub(super) fn result_disagrees_with_clearance(&self) -> bool {
-        matches!(self, Self::Exec(lifecycle) if lifecycle.result_disagrees_with_clearance())
-    }
-
-    pub(super) fn question_result_agrees(&self) -> bool {
+    /// Whether the result agrees with the lifecycle that produced it.
+    pub(super) fn result_agrees(&self) -> bool {
         match self {
-            Self::Exec(_) => true,
+            Self::Exec(lifecycle) => !lifecycle.result_disagrees_with_clearance(),
             Self::Question(lifecycle) => lifecycle.result_agrees(),
         }
     }

@@ -50,7 +50,6 @@ fn command(call: &ApprovalCall) -> Option<&str> {
         .shell
         .as_ref()
         .map(|shell| shell.command.as_str())
-        .or_else(|| call.request.details["command"].as_str())
 }
 
 pub(crate) struct PermissionPrompt {
@@ -174,6 +173,9 @@ impl PermissionPrompt {
             .split('\n')
             .map(|line| format!("  {line}"))
             .collect();
+        // review-decision: lines past the 12th of a command are announced ("N more lines, press V")
+        // but not required reading — the clip keeps the prompt usable. Reconsider if commands over
+        // 12 lines become common.
         let long = command_lines.len() > COMMAND_CLIP_LINES;
         let clipped = long && !self.expanded.contains(&call.tool_item_id);
         let shown = if clipped {
@@ -321,7 +323,7 @@ mod tests {
     use crate::agent::shell_permissions::PermissionRule;
     use crate::agent::types::ApprovalNote;
     use crate::tool::{ApprovalRequest, ShellApproval};
-    use crate::ui::realm::components::prompt::test_support;
+    use crate::ui::realm::components::prompt::test_support::{self, shows};
     use crate::ui::realm::types::{InterruptSource, UiMsg};
     use crate::ui::theme::default_theme;
     use tuirealm::event::{Key, KeyEvent, KeyModifiers};
@@ -371,10 +373,6 @@ mod tests {
         test_support::rows(width, height, |frame| {
             prompt.view(frame, frame.area());
         })
-    }
-
-    fn shows(screen: &[String], text: &str) -> bool {
-        test_support::shows(screen, text)
     }
 
     fn tap(prompt: &mut PermissionPrompt, code: Key) -> Option<PromptEvent> {

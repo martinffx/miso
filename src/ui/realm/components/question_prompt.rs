@@ -63,7 +63,6 @@ impl QuestionPrompt {
                             (*option_index, note.clone())
                         }
                         QuestionSelection::None { note } => (asked.options.len(), note.clone()),
-                        QuestionSelection::Skipped {} => continue,
                     };
                     self.panel
                         .set_draft(*index, highlight, note.unwrap_or_default());
@@ -118,7 +117,6 @@ impl QuestionPrompt {
                 let recorded = state.and_then(|state| match state.answers.get(&index)? {
                     QuestionSelection::Option { option_index, .. } => Some(*option_index),
                     QuestionSelection::None { .. } => Some(question.options.len()),
-                    QuestionSelection::Skipped {} => None,
                 });
                 let mark = |position: usize, label: &str| {
                     if recorded == Some(position) {
@@ -251,13 +249,8 @@ impl QuestionPrompt {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_dwell(&mut self, dwell: std::time::Duration) {
-        self.panel.set_dwell(dwell);
-    }
-
-    #[cfg(test)]
     pub(crate) fn without_dwell(mut self) -> Self {
-        self.set_dwell(std::time::Duration::ZERO);
+        self.panel.set_dwell(std::time::Duration::ZERO);
         self
     }
 
@@ -273,7 +266,7 @@ mod tests {
     use crate::agent::question::{
         Question, QuestionOption, QuestionReply, QuestionRequest, QuestionSelection,
     };
-    use crate::ui::realm::components::prompt::test_support;
+    use crate::ui::realm::components::prompt::test_support::{self, shows};
     use crate::ui::realm::types::UiMsg;
     use crate::ui::theme::default_theme;
     use std::collections::BTreeMap;
@@ -326,10 +319,6 @@ mod tests {
         test_support::rows(width, height, |frame| {
             prompt.view(frame, frame.area());
         })
-    }
-
-    fn shows(screen: &[String], text: &str) -> bool {
-        test_support::shows(screen, text)
     }
 
     fn tap(prompt: &mut QuestionPrompt, code: Key) -> Option<PromptEvent> {
