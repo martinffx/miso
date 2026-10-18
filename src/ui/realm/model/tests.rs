@@ -9348,7 +9348,6 @@ fn a_command_that_does_not_fit_cannot_be_approved_without_scrolling_to_it() {
     assert_eq!(harness.commands().len(), 1);
 }
 
-/// A shell call waiting for approval, with the command in the details the prompt shows.
 #[test]
 fn the_chip_counts_a_session_that_starts_waiting_behind_the_shown_one() {
     let mut harness = UiHarness::new();
