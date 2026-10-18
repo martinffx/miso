@@ -4,9 +4,6 @@
 //! Answers are kept here until every tab has one; then a single [`QuestionResponse`] goes out.
 //! There is no review step and no way to skip a question. Esc declines the whole call.
 
-// Nothing mounts the adapter until the model is switched over (T11).
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 
 use super::prompt::{PanelOutcome, PromptEvent, PromptOption, PromptPanel, PromptTab, TabState};
@@ -175,6 +172,19 @@ impl QuestionPrompt {
     pub(crate) fn view(&mut self, frame: &mut Frame, area: Rect) {
         self.panel.view(frame, area);
     }
+
+    pub(crate) fn desired_height(&self, width: u16) -> u16 {
+        self.panel.desired_height(width)
+    }
+
+    pub(crate) fn set_focused(&mut self, focused: bool) {
+        self.panel.set_focused(focused);
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: UiTheme) {
+        self.theme = theme.clone();
+        self.panel.set_theme(theme);
+    }
 }
 
 #[cfg(test)]
@@ -329,6 +339,44 @@ mod tests {
                     "b": {"kind": "none"},
                 }
             })
+        );
+    }
+
+    #[test]
+    fn an_answered_tab_can_be_revised_before_the_reply_goes_out() {
+        let question = waiting();
+        let mut prompt = prompt_for(&question);
+        assert_eq!(tap(&mut prompt, Key::Enter), None);
+        draw(&mut prompt, 80, 24);
+
+        // Back to the first tab and pick the second option instead.
+        tap(&mut prompt, Key::Left);
+        draw(&mut prompt, 80, 24);
+        tap(&mut prompt, Key::Char('2'));
+        assert_eq!(tap(&mut prompt, Key::Enter), None);
+        draw(&mut prompt, 80, 24);
+
+        assert_eq!(
+            tap(&mut prompt, Key::Enter),
+            response(
+                &question,
+                answered([
+                    (
+                        "a",
+                        QuestionSelection::Option {
+                            option_index: 1,
+                            note: None
+                        }
+                    ),
+                    (
+                        "b",
+                        QuestionSelection::Option {
+                            option_index: 0,
+                            note: None
+                        }
+                    ),
+                ])
+            )
         );
     }
 

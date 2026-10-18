@@ -12,7 +12,7 @@ use crate::agent::protocol::Builtin;
 use crate::agent::protocol::{
     AgentEvent, Command, Decision, DecisionRejection, FileReferenceFailureReason,
 };
-use crate::agent::protocol::{QuestionEvent, QuestionResponse};
+use crate::agent::protocol::{QuestionEvent, QuestionId, QuestionResponse};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{
     Item, ReasoningItemStatus, RestoredUserTurn, Session, ToolItemStatus, Turn, UserTurnStatus,
@@ -25,9 +25,7 @@ use crate::ui::realm::components::permissions::{
     PERMISSIONS_DATA_ATTR, PERMISSIONS_THEME_ATTR, PermissionsData, PermissionsPanel,
 };
 use crate::ui::realm::components::prompt::{PromptEvent, PromptKeys};
-use crate::ui::realm::components::question::{
-    QUESTION_ERROR_ATTR, QUESTION_THEME_ATTR, QuestionPanel,
-};
+use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::{
     COMPOSER_CMD_CLEAR, COMPOSER_CMD_FILE_PICKER_ACTIVE, COMPOSER_CMD_PICKER_ACTIVE,
     COMPOSER_CMD_PICKER_INACTIVE, COMPOSER_FILE_REFERENCE_REPLACEMENT_ATTR, COMPOSER_THEME_ATTR,
@@ -45,9 +43,8 @@ use crate::ui::realm::projection::{
     render_session_lines_with_live_shell_output, render_session_lines_with_style_and_tick,
 };
 use crate::ui::realm::prompts::{
-    ApprovalCall, ItemState, Owner, PromptHead, PromptQueue, QuestionPrompt, waiting_sessions,
+    ApprovalCall, ItemState, Owner, PromptHead, PromptQueue, WaitingQuestion, waiting_sessions,
 };
-use crate::ui::realm::question_state::QuestionState;
 use crate::ui::realm::slash::{
     ModeCatalogEntry, PickerItem, PickerKind, PickerState, mode_catalog, model_catalog,
     render_modal, render_picker_inline, theme_catalog,
@@ -79,6 +76,12 @@ const COMPOSER_BORDER_HEIGHT: u16 = 2;
 const MIN_COMPOSER_HEIGHT: u16 = COMPOSER_BORDER_HEIGHT + 1;
 const MAX_PICKER_STATUS_HEIGHT: u16 = 10;
 const AGENT_COMMAND_CHANNEL_CLOSED_ERROR: &str = "agent command channel closed";
+
+/// What the prompt above the composer shows.
+enum Shown {
+    Calls(Owner, Vec<(ApprovalCall, ItemState)>),
+    Question(WaitingQuestion, ItemState),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LayoutMetrics {
@@ -469,7 +472,9 @@ pub struct Model<T: MisoTerminal = RealmTerminal> {
     background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     spawn_file_reference_search: bool,
     startup_banner_inserted: bool,
-    question: QuestionState,
+    question_prompt: QuestionPrompt,
+    /// The question the prompt shows, and whether its reply is already on its way.
+    question_shown: Option<(QuestionId, ItemState)>,
     /// Whether the permissions panel is mounted and taking the frame.
     permissions_open: bool,
     shell_output: std::collections::HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
@@ -619,7 +624,7 @@ impl<T: MisoTerminal> Model<T> {
             exit: ExitConfirmation::Disarmed,
             quit: false,
             redraw: true,
-            theme: opts.theme,
+            theme: opts.theme.clone(),
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
@@ -633,7 +638,8 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: true,
             startup_banner_inserted: false,
-            question: QuestionState::Idle,
+            question_prompt: QuestionPrompt::new(opts.theme.clone()),
+            question_shown: None,
             permissions_open: false,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
@@ -683,7 +689,7 @@ impl<T: MisoTerminal> Model<T> {
             exit: ExitConfirmation::Disarmed,
             quit: false,
             redraw: true,
-            theme: opts.theme,
+            theme: opts.theme.clone(),
             theme_name,
             selection_metadata: opts.selection_metadata,
             pending_model: None,
@@ -697,7 +703,8 @@ impl<T: MisoTerminal> Model<T> {
             background_rx,
             spawn_file_reference_search: false,
             startup_banner_inserted: false,
-            question: QuestionState::Idle,
+            question_prompt: QuestionPrompt::new(opts.theme.clone()),
+            question_shown: None,
             permissions_open: false,
             shell_output: std::collections::HashMap::new(),
             shell_output_projection_dirty: false,
@@ -722,6 +729,7 @@ impl<T: MisoTerminal> Model<T> {
         let mut app: RealmApp = Application::init(listener_cfg);
         app.mount(Id::Composer, Box::new(composer), Vec::new())?;
         app.mount(Id::Approval, Box::new(PromptKeys), Vec::new())?;
+        app.mount(Id::Question, Box::new(PromptKeys), Vec::new())?;
         app.mount(Id::Stream, Box::new(StreamView::new()), Vec::new())?;
         app.mount(Id::Activity, Box::new(StatusLine::new("")), Vec::new())?;
         app.mount(Id::Status, Box::new(StatusLine::new("")), Vec::new())?;
@@ -976,12 +984,12 @@ impl<T: MisoTerminal> Model<T> {
             self.agent_events = None;
             self.agent_disconnected = true;
             self.finish_failed_submission();
-            if self.question.is_active() {
-                self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
+            if let Some((id, _)) = self.question_shown {
+                self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
             }
             if (self.composer_text().is_empty()
                 || crate::command::registry::is_quit(&self.composer_text()))
-                && !self.question.is_active()
+                && !self.question_active()
             {
                 self.quit = true;
             } else {
@@ -1027,11 +1035,10 @@ impl<T: MisoTerminal> Model<T> {
             self.prompt_focused = false;
             self.prompt_queue.clear();
             self.applied_head = None;
-            self.show_approval(None);
+            self.show_prompt(None);
             if was_inspecting {
                 let _ = self.app.active(&Id::Composer);
             }
-            self.clear_question();
             self.projection = RenderProjection::default();
             self.committed_boundary = None;
             let _ = self.app.attr(
@@ -1259,7 +1266,7 @@ impl<T: MisoTerminal> Model<T> {
         match msg {
             UiMsg::InspectKey(key) => self.inspect_key(key),
             UiMsg::ToggleTodos => {
-                if !self.question.is_active()
+                if !self.question_active()
                     && !self.approval_active()
                     && self.active_picker.is_none()
                     && self
@@ -1273,7 +1280,7 @@ impl<T: MisoTerminal> Model<T> {
             }
             UiMsg::PageTodos(down) => {
                 if self.todo_view.is_full()
-                    && !self.question.is_active()
+                    && !self.question_active()
                     && !self.approval_active()
                     && self.active_picker.is_none()
                 {
@@ -1500,14 +1507,12 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn restore_input_focus(&mut self) {
-        let target = if self.question.is_active() {
-            Id::Question
-        } else if self.approval_active() && self.prompt_focused {
-            Id::Approval
+        let target = if self.prompt_active() && self.prompt_focused {
+            self.prompt_focus_id()
         } else if self.permissions_open {
             Id::Permissions
         } else {
-            let previous = if self.approval_active() {
+            let previous = if self.prompt_active() {
                 None
             } else {
                 self.prompt_return_focus.take()
@@ -1522,85 +1527,72 @@ impl<T: MisoTerminal> Model<T> {
         };
         let _ = self.app.active(&target);
         self.permission_prompt.set_focused(target == Id::Approval);
+        self.question_prompt.set_focused(target == Id::Question);
     }
 
-    fn clear_question(&mut self) {
-        if self.question.clear() {
-            let _ = self.app.umount(&Id::Question);
+    fn question_active(&self) -> bool {
+        self.question_shown.is_some()
+    }
+
+    /// Whether a permission prompt or a question is on screen.
+    fn prompt_active(&self) -> bool {
+        self.approval_active() || self.question_active()
+    }
+
+    /// The component that takes the keyboard when the prompt on screen has it.
+    fn prompt_focus_id(&self) -> Id {
+        if self.question_active() {
+            Id::Question
+        } else {
+            Id::Approval
         }
-        self.restore_input_focus();
-        self.redraw = true;
-    }
-
-    fn question_error(&mut self, error: String) {
-        self.question.reopen();
-        let _ = self.app.attr(
-            &Id::Question,
-            Attribute::Custom(QUESTION_ERROR_ATTR),
-            AttrValue::String(error),
-        );
-        self.redraw = true;
     }
 
     /// A reply the agent could not apply leaves the question waiting; let the user answer again.
     fn question_event(&mut self, event: QuestionEvent) {
         let QuestionEvent::Failed { id, error } = event;
-        if self.question.is_active_id(id) {
-            self.question_error(error.to_string());
+        self.fail_question(id, &error.to_string());
+    }
+
+    /// Offers question `id` again with `error`, keeping what the user answered.
+    fn fail_question(&mut self, id: QuestionId, error: &str) {
+        self.prompt_queue.reject(id.tool_item_id);
+        if self.question_shown.is_some_and(|(shown, _)| shown == id) {
+            self.question_prompt.fail(error);
         }
+        self.refresh_prompts();
         self.redraw = true;
     }
 
-    /// Shows the question the snapshots hold, replacing a different one, or hides the panel when
-    /// none is waiting. A reply already sent keeps its panel until a snapshot shows it answered.
-    fn show_question(&mut self, next: Option<QuestionPrompt>) {
-        let Some(QuestionPrompt { id, request }) = next else {
-            if self.question.is_active() {
-                self.clear_question();
-            }
-            return;
-        };
-        if self.question.is_active_id(id) {
-            return;
-        }
-        if self.question.is_active() {
-            self.clear_question();
-        }
-        self.close_picker();
-        if let Err(error) = self.app.mount(
-            Id::Question,
-            Box::new(QuestionPanel::new(id, request, self.theme.clone())),
-            Vec::new(),
-        ) {
-            self.set_turn(TurnSummary::Error(error.to_string()));
-            return;
-        }
-        self.question.present(id);
-        self.restore_input_focus();
-        self.redraw = true;
+    /// Hides the question without an answer going to the agent, when none ever can.
+    fn dismiss_question(&mut self) {
+        self.show_prompt(None);
+        self.applied_head = self.prompt_queue.head();
     }
 
     fn reply_to_question(&mut self, response: QuestionResponse) {
-        if !self.question.accepts_reply(response.id) {
+        if self.question_shown != Some((response.id, ItemState::Open)) {
             return;
         }
+        let id = response.id;
         let declined = matches!(
             response.reply,
             crate::agent::question::QuestionReply::Declined {}
         );
         if self.agent_disconnected && declined {
-            self.clear_question();
+            self.dismiss_question();
             return;
         }
         if self.send_agent_command(Command::QuestionResponse(response)) {
-            self.question.submit();
+            self.prompt_queue.mark_sent(id.tool_item_id);
+            self.refresh_prompts();
         } else {
-            self.question_error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.to_string());
+            self.fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
             if declined {
                 self.set_turn(TurnSummary::Error(
                     AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into(),
                 ));
-                self.clear_question();
+                self.dismiss_question();
             }
         }
     }
@@ -1648,12 +1640,12 @@ impl<T: MisoTerminal> Model<T> {
             AcceptedSubmission::Builtin(Builtin::OpenPicker(picker)) => {
                 // A Question or Approval that arrived while the built-in was in
                 // flight owns the keys; a picker opened now would hide it.
-                if !self.approval_active() && !self.question.is_active() {
+                if !self.approval_active() && !self.question_active() {
                     self.open_picker(picker.into());
                 }
             }
             AcceptedSubmission::Builtin(Builtin::OpenPermissions) => {
-                if !self.approval_active() && !self.question.is_active() {
+                if !self.approval_active() && !self.question_active() {
                     self.open_permissions();
                 }
             }
@@ -1714,7 +1706,7 @@ impl<T: MisoTerminal> Model<T> {
     fn history_keys_enabled(&self) -> bool {
         self.awaiting.is_none()
             && !self.approval_active()
-            && !self.question.is_active()
+            && !self.question_active()
             && self.active_picker.is_none()
     }
 
@@ -1759,7 +1751,7 @@ impl<T: MisoTerminal> Model<T> {
             return;
         }
 
-        if self.approval_active() || self.question.is_active() {
+        if self.approval_active() || self.question_active() {
             return;
         }
         self.disarm_exit();
@@ -1848,64 +1840,76 @@ impl<T: MisoTerminal> Model<T> {
         }
         self.applied_head = head.clone();
 
-        // A decision already sent is not offered again, and a question waits until no call of
-        // its session does.
-        let (approval, question) = match head {
-            None => (None, None),
-            Some(head) => {
-                if !head.calls.is_empty() {
-                    (Some((head.owner, head.calls)), None)
-                } else {
-                    let question = head
-                        .questions
-                        .into_iter()
-                        .find(|(_, state)| *state == ItemState::Open)
-                        .map(|(question, _)| QuestionPrompt {
-                            id: question.id,
-                            request: question.request,
-                        });
-                    (None, question)
-                }
+        // A session shows its calls first, and a question only once none of its calls remain.
+        let shown = head.and_then(|head| {
+            if !head.calls.is_empty() {
+                return Some(Shown::Calls(head.owner, head.calls));
             }
-        };
-        self.show_approval(approval);
-        self.show_question(question);
+            let open = head
+                .questions
+                .iter()
+                .find(|(_, state)| *state == ItemState::Open);
+            let (question, state) = open.or(head.questions.first())?;
+            Some(Shown::Question(question.clone(), *state))
+        });
+        self.show_prompt(shown);
     }
 
-    /// Shows the calls of the head session, or hides the prompt when none wait.
-    fn show_approval(&mut self, next: Option<(Owner, Vec<(ApprovalCall, ItemState)>)>) {
-        let was_active = self.approval_active();
-        let Some((owner, calls)) = next else {
+    /// Shows the head's prompt, or hides whatever is shown when nothing waits.
+    fn show_prompt(&mut self, next: Option<Shown>) {
+        let was_active = self.prompt_active();
+        let Some(next) = next else {
             self.prompt_calls = None;
+            self.question_shown = None;
             if was_active {
                 // Whoever saw the prompt has seen the unsandboxed warning.
                 self.permission_prompt.mark_warned();
                 self.prompt_focused = false;
-                self.permission_prompt.set_focused(false);
                 self.restore_input_focus();
             }
             self.redraw = true;
             return;
         };
         if !was_active {
-            self.todo_view = Default::default();
             self.prompt_return_focus = self.app.focus().copied();
             // The prompt only takes the keyboard from an idle composer, so a draft in progress
-            // is not answered by accident. A prompt that replaces a question was already being
-            // answered, so it takes over.
-            self.prompt_focused =
-                self.composer_text().is_empty() || self.app.focus() == Some(&Id::Question);
+            // is not answered by accident.
+            self.prompt_focused = self.composer_text().is_empty();
         }
-        let id = match owner {
-            Owner::Root(id) | Owner::Child(id) => id,
-        };
-        let name = self.agents.session_label(id).unwrap_or("Session");
-        let label = format!("{name} ({id})");
-        let position = (1, self.prompt_queue.sessions_waiting().max(1));
-        self.permission_prompt.set_calls(&label, position, &calls);
-        self.prompt_calls = Some((owner, calls));
+        match next {
+            Shown::Calls(owner, calls) => {
+                // An approval takes the frame; a question leaves the checklist as it is.
+                if !self.approval_active() {
+                    self.todo_view = Default::default();
+                }
+                let (Owner::Root(id) | Owner::Child(id)) = owner;
+                let name = self.agents.session_label(id).unwrap_or("Session");
+                let label = format!("{name} ({id})");
+                let position = (1, self.prompt_queue.sessions_waiting().max(1));
+                self.permission_prompt.set_calls(&label, position, &calls);
+                self.question_shown = None;
+                self.prompt_calls = Some((owner, calls));
+            }
+            Shown::Question(question, state) => {
+                if self.question_shown.map(|(id, _)| id) != Some(question.id) {
+                    self.close_picker();
+                }
+                self.question_prompt.set_question(&question, state);
+                self.prompt_calls = None;
+                self.question_shown = Some((question.id, state));
+            }
+        }
         self.restore_input_focus();
         self.redraw = true;
+    }
+
+    /// Rows the prompt on screen wants at `width`.
+    fn prompt_desired_height(&self, width: u16) -> u16 {
+        if self.question_active() {
+            self.question_prompt.desired_height(width)
+        } else {
+            self.permission_prompt.desired_height(width)
+        }
     }
 
     /// Whether a permission prompt is on screen: some call of the head session waits or has a
@@ -1953,7 +1957,12 @@ impl<T: MisoTerminal> Model<T> {
             self.toggle_prompt_focus();
             return;
         }
-        match self.permission_prompt.on_key(&key) {
+        let event = if self.question_active() {
+            self.question_prompt.on_key(&key)
+        } else {
+            self.permission_prompt.on_key(&key)
+        };
+        match event {
             Some(PromptEvent::Msg(msg)) => self.update(msg),
             // A key the prompt does not bind is meant for the composer: hand over the keyboard
             // and type it there, so nothing typed afterwards can answer the prompt.
@@ -1979,10 +1988,10 @@ impl<T: MisoTerminal> Model<T> {
 
     /// Ctrl-O: the prompt takes the keyboard if it does not have it, and gives it back if it does.
     fn toggle_prompt_focus(&mut self) {
-        if !self.approval_active() {
+        if !self.prompt_active() {
             return;
         }
-        self.set_prompt_focus(self.app.focus() != Some(&Id::Approval));
+        self.set_prompt_focus(self.app.focus() != Some(&self.prompt_focus_id()));
     }
 
     fn set_prompt_focus(&mut self, focused: bool) {
@@ -2083,8 +2092,8 @@ impl<T: MisoTerminal> Model<T> {
 
     fn view_inspector(&mut self) -> io::Result<()> {
         use ratatui::widgets::Paragraph;
-        let approval_active = self.approval_active();
-        let question_active = self.question.is_active();
+        let prompt_active = self.prompt_active();
+        let question_active = self.question_active();
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
@@ -2096,8 +2105,8 @@ impl<T: MisoTerminal> Model<T> {
             return Ok(());
         };
         let body_height = height.saturating_sub(2);
-        let app = &mut self.app;
-        let prompt = &mut self.permission_prompt;
+        let permission = &mut self.permission_prompt;
+        let question = &mut self.question_prompt;
         terminal.draw_with_height(height, |frame| {
             let area = frame.area();
             frame.render_widget(
@@ -2114,12 +2123,19 @@ impl<T: MisoTerminal> Model<T> {
                     Rect::new(area.x, area.bottom() - 1, area.width, 1),
                 );
             }
-            if question_active {
-                app.view(&Id::Question, frame, area);
-            } else if approval_active {
-                let rows = prompt.desired_height(area.width).min(area.height / 2);
+            if prompt_active {
+                let wanted = if question_active {
+                    question.desired_height(area.width)
+                } else {
+                    permission.desired_height(area.width)
+                };
+                let rows = wanted.min(area.height / 2);
                 let at = Rect::new(area.x, area.bottom().saturating_sub(rows), area.width, rows);
-                prompt.view(frame, at);
+                if question_active {
+                    question.view(frame, at);
+                } else {
+                    permission.view(frame, at);
+                }
             }
         })?;
         self.redraw = false;
@@ -2713,12 +2729,8 @@ impl<T: MisoTerminal> Model<T> {
 
     fn refresh_themed_components(&mut self) {
         let theme_name = self.current_theme_name().to_string();
-        let _ = self.app.attr(
-            &Id::Question,
-            Attribute::Custom(QUESTION_THEME_ATTR),
-            AttrValue::String(theme_name.clone()),
-        );
         self.permission_prompt.set_theme(self.theme.clone());
+        self.question_prompt.set_theme(self.theme.clone());
         let _ = self.app.attr(
             &Id::Permissions,
             Attribute::Custom(PERMISSIONS_THEME_ATTR),
@@ -2815,7 +2827,7 @@ impl<T: MisoTerminal> Model<T> {
     fn interrupt(&mut self, source: InterruptSource) {
         // An interrupt that comes from the composer is the composer's own: it never denies or
         // cancels through a prompt the user has not taken the keyboard for.
-        if self.approval_active() && self.app.focus() != Some(&Id::Approval) {
+        if self.prompt_active() && self.app.focus() != Some(&self.prompt_focus_id()) {
             if !self.composer_text().is_empty() {
                 self.clear_composer();
                 self.disarm_exit();
@@ -2876,7 +2888,7 @@ impl<T: MisoTerminal> Model<T> {
         } else if !self.composer_text().is_empty() {
             self.clear_composer();
             self.disarm_exit();
-        } else if source == InterruptSource::CtrlC && !self.approval_active() {
+        } else if source == InterruptSource::CtrlC && !self.prompt_active() {
             // The Mode Line is hidden behind an approval overlay, so an exit prompt
             // armed here would be invisible and a second press would quit silently.
             let now = self.now();
@@ -3061,8 +3073,18 @@ impl<T: MisoTerminal> Model<T> {
         // Width, composer and picker changes can alter both wrapping and the
         // available live area even without a new Agent snapshot.
         self.replan_latest_session();
-        let question_active = self.question.is_active();
-        let approval_active = self.approval_active() && !question_active;
+        let question_active = self.question_active();
+        let prompt_active = self.prompt_active();
+        let prompt_rows = if prompt_active {
+            self.terminal
+                .as_ref()
+                .and_then(|terminal| terminal.size().ok())
+                .map_or(0, |(width, _)| {
+                    self.prompt_desired_height(width).min(PROMPT_MAX_HEIGHT)
+                })
+        } else {
+            0
+        };
         let picker = self.picker().cloned();
         let modal = self.modal_open();
         let theme = self.theme.clone();
@@ -3091,26 +3113,24 @@ impl<T: MisoTerminal> Model<T> {
 
         let agent_lines = self.agent_viewport_lines(terminal_size.0, metrics.agents_height);
         let app = &mut self.app;
-        let prompt = &mut self.permission_prompt;
+        let permission = &mut self.permission_prompt;
+        let question = &mut self.question_prompt;
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
         terminal.draw_with_height(viewport_height, |frame| {
             if permissions_open {
                 let area = frame.area();
-                let rows = if approval_active {
-                    prompt
-                        .desired_height(area.width)
-                        .min(PROMPT_MAX_HEIGHT)
-                        .min(area.height / 2)
-                } else {
-                    0
-                };
+                let rows = prompt_rows.min(area.height / 2);
                 let page = Rect::new(area.x, area.y, area.width, area.height - rows);
                 let bottom = Rect::new(area.x, area.bottom() - rows, area.width, rows);
                 app.view(&Id::Permissions, frame, page);
                 if rows > 0 {
-                    prompt.view(frame, bottom);
+                    if question_active {
+                        question.view(frame, bottom);
+                    } else {
+                        permission.view(frame, bottom);
+                    }
                 }
                 return;
             }
@@ -3120,19 +3140,13 @@ impl<T: MisoTerminal> Model<T> {
             app.view(&Id::Activity, frame, areas.activity);
             frame.render_widget(ratatui::widgets::Paragraph::new(todo_lines), areas.todos);
             frame.render_widget(ratatui::widgets::Paragraph::new(agent_lines), areas.agents);
-            if approval_active {
-                prompt.view(frame, areas.prompt);
+            if question_active {
+                question.view(frame, areas.prompt);
+            } else if prompt_active {
+                permission.view(frame, areas.prompt);
             }
             if !modal {
-                app.view(
-                    if question_active {
-                        &Id::Question
-                    } else {
-                        &Id::Composer
-                    },
-                    frame,
-                    areas.composer,
-                );
+                app.view(&Id::Composer, frame, areas.composer);
             }
             if let Some(picker) = picker.as_ref() {
                 if modal {
@@ -3150,16 +3164,7 @@ impl<T: MisoTerminal> Model<T> {
     }
 
     fn composer_line_count(&self) -> usize {
-        if self.question.is_active() {
-            let height = self
-                .terminal
-                .as_ref()
-                .and_then(|terminal| terminal.size().ok())
-                .map_or(24, |(_, height)| height);
-            usize::from((height / 2).clamp(3, 16))
-        } else {
-            self.composer_line_count
-        }
+        self.composer_line_count
     }
 
     fn todo_layout_metrics(
@@ -3193,9 +3198,8 @@ impl<T: MisoTerminal> Model<T> {
             u16::try_from(self.agent_viewport_lines(width, available / 2).len()).unwrap_or(0);
         // The permission prompt takes what it needs above the composer, up to a cap, and always
         // leaves the stream its minimum.
-        let prompt_height = if self.approval_active() {
-            self.permission_prompt
-                .desired_height(width)
+        let prompt_height = if self.prompt_active() {
+            self.prompt_desired_height(width)
                 .min(PROMPT_MAX_HEIGHT)
                 .min(
                     available

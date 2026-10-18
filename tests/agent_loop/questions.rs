@@ -67,8 +67,8 @@ fn decline(id: QuestionId) -> Command {
 
 /// Waits for a snapshot whose completed response holds a question waiting for the user.
 async fn wait_for_question(events: &mut Events) -> (QuestionId, Session) {
-    let session = wait_for_snapshot(events, 5000, |s| s.asked_question().is_some()).await;
-    let (tool_item_id, _) = session.asked_question().unwrap();
+    let session = wait_for_snapshot(events, 5000, |s| !s.asked_questions().is_empty()).await;
+    let (tool_item_id, _) = session.asked_questions().into_iter().next().unwrap();
     (
         QuestionId {
             session_id: session.id(),
@@ -253,7 +253,7 @@ async fn a_reply_while_the_response_is_still_streaming_is_refused() {
             .any(|tool| tool.name() == "question" && tool.status() == ToolItemStatus::Running)
     })
     .await;
-    assert!(session.asked_question().is_none());
+    assert!(session.asked_questions().is_empty());
     let id = QuestionId {
         session_id: session.id(),
         tool_item_id: provider_tool_items(&session.turns()[1])[0].id(),
@@ -278,7 +278,7 @@ async fn interrupting_withdraws_a_waiting_question_without_declining_it() {
     let (id, _) = wait_for_question(&mut agent.events).await;
     agent.commands.send(Command::Cancel).unwrap();
     let stopped = wait_for_snapshot(&mut agent.events, 5000, |s| {
-        !s.has_open_tool_item() && s.asked_question().is_none()
+        !s.has_open_tool_item() && s.asked_questions().is_empty()
     })
     .await;
     assert_eq!(
@@ -574,7 +574,7 @@ async fn a_malformed_question_call_fails_and_is_never_asked() {
         let tool = &provider_tool_items(&finished.turns()[1])[0];
         assert_eq!(tool.status(), ToolItemStatus::Failed, "{arguments}");
         assert_eq!(tool.result().unwrap().code(), Some("invalid_arguments"));
-        assert!(finished.asked_question().is_none());
+        assert!(finished.asked_questions().is_empty());
         agent.shutdown().await;
     }
 }
@@ -778,7 +778,7 @@ async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
     })
     .await;
     assert!(!recovered.has_open_tool_item());
-    assert!(recovered.asked_question().is_none());
+    assert!(recovered.asked_questions().is_empty());
     assert_eq!(store.read(id.session_id).unwrap().session, recovered);
     resumed.commands.send(Command::Shutdown).unwrap();
     while let Some(event) =
@@ -788,7 +788,7 @@ async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
     {
         if let AgentEvent::SessionSnapshot(session) = event {
             assert!(
-                session.asked_question().is_none(),
+                session.asked_questions().is_empty(),
                 "reopened a recovered question"
             );
         }
@@ -835,7 +835,9 @@ async fn questions_wait_behind_approvals_and_do_not_block_running_shell() {
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
     // That same snapshot now offers the first question.
     let (tool_item_id, _) = snapshot
-        .asked_question()
+        .asked_questions()
+        .into_iter()
+        .next()
         .expect("the first question is offered");
     let mut current = QuestionId {
         session_id: snapshot.id(),
@@ -931,7 +933,7 @@ async fn an_overflowed_response_with_only_a_question_is_interrupted() {
     .await
     .unwrap();
     // The question that fit was withdrawn rather than offered, and the turn ended.
-    assert!(stopped.asked_question().is_none());
+    assert!(stopped.asked_questions().is_empty());
     assert!(!stopped.has_open_tool_item());
     assert_eq!(
         provider_tool_items(&stopped.turns()[1])[0].status(),

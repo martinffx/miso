@@ -467,7 +467,7 @@ mod tests {
                     if session_id == root_id {
                         // The root's question waits in its snapshot; decline it once, then see
                         // it settled.
-                        if let Some((tool_item_id, _)) = session.asked_question() {
+                        if let Some((tool_item_id, _)) = session.asked_questions().into_iter().next() {
                             command_tx.send(Command::QuestionResponse(crate::agent::protocol::QuestionResponse {
                                 id: crate::agent::protocol::QuestionId { session_id: root_id, tool_item_id },
                                 reply: crate::agent::question::QuestionReply::Declined {},

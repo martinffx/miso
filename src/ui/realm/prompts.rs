@@ -23,13 +23,6 @@ pub(crate) struct ApprovalCall {
     pub request: crate::tool::ToolApproval,
 }
 
-/// A question waiting for the user's answer, as the old question panel takes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QuestionPrompt {
-    pub id: crate::agent::protocol::QuestionId,
-    pub request: crate::agent::question::ValidatedQuestionRequest,
-}
-
 /// Every call of one session waiting for a decision, in call order.
 pub(crate) type WaitingCalls = Vec<ApprovalCall>;
 

@@ -6723,6 +6723,8 @@ fn settle_question<T: MisoTerminal>(
 }
 
 fn question_key<T: MisoTerminal>(model: &mut Model<T>, code: tuirealm::event::Key) {
+    // The prompt only acts on keys once it has been drawn, as in the running UI.
+    model.view().unwrap();
     let msg =
         model
             .app
@@ -6792,7 +6794,7 @@ fn closing_picker_preserves_question_focus_and_resets_cursor() {
 }
 
 #[test]
-fn question_focus_preserves_composer_and_approval_decisions() {
+fn a_question_over_a_draft_leaves_the_keyboard_in_the_composer() {
     let mut model = Model::new_test(
         ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
             screen_height: Some(24),
@@ -6809,15 +6811,16 @@ fn question_focus_preserves_composer_and_approval_decisions() {
     send_key(&mut model, tuirealm::event::Key::Char('x'));
     let base = model.latest_session.clone().unwrap_or_default();
     let id = present_question(&mut model);
-    assert_eq!(model.app.focus(), Some(&Id::Question));
+    // The question shows, but the draft keeps the keyboard.
+    assert!(model.question_active());
+    assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert_eq!(model.composer_text(), "x");
     model.update(UiMsg::ToggleTodos);
     model.update(UiMsg::PageTodos(true));
-    question_key(&mut model, tuirealm::event::Key::PageDown);
     assert_eq!(
         rendered_todos(&mut model),
         scrolled,
-        "ToggleTodos, PageTodos, and the question's own PageDown must not affect the todo view while a question is active"
+        "ToggleTodos and PageTodos must not affect the todo view while a question is active"
     );
     // A call needing approval joins the response that holds the question: approvals come first.
     let waiting_id = uuid::Uuid::new_v4();
@@ -6825,13 +6828,20 @@ fn question_focus_preserves_composer_and_approval_decisions() {
         base.clone(),
         vec![asked_item(id.tool_item_id), simple_call(waiting_id, "Run")],
     ))));
-    assert_eq!(model.app.focus(), Some(&Id::Approval));
+    assert!(model.approval_active() && !model.question_active());
     assert!(frame_text(&mut model).contains("Approve ·"));
     // Once nothing is left to approve, the question is next.
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session_awaiting(
         base,
         vec![asked_item(id.tool_item_id)],
     ))));
+    assert!(model.question_active() && !model.approval_active());
+    // Ctrl-O hands the keyboard to the question and back.
+    send_key_with_modifiers(
+        &mut model,
+        tuirealm::event::Key::Char('o'),
+        tuirealm::event::KeyModifiers::CONTROL,
+    );
     assert_eq!(model.app.focus(), Some(&Id::Question));
     complete_question(&mut model, id);
     assert_eq!(model.app.focus(), Some(&Id::Composer));
@@ -6861,8 +6871,13 @@ fn question_focus_survives_delayed_composer_acknowledgment() {
 fn question_submission_is_correlated_locked_and_retained_on_failure() {
     use crate::agent::protocol::{AgentError, QuestionEvent, QuestionResponse};
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    let mut model = Model::<FakeTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            })
+            .with_command_sink(tx),
     )
     .unwrap();
     let id = present_question(&mut model);
@@ -6873,39 +6888,49 @@ fn question_submission_is_correlated_locked_and_retained_on_failure() {
         panic!()
     };
     assert_eq!(response.id, id);
+    // The note travels with the answer.
+    assert!(
+        matches!(&response.reply, crate::agent::question::QuestionReply::Answered { answers }
+        if answers["a"] == crate::agent::question::QuestionSelection::Option {
+            option_index: 0,
+            note: Some("é".into()),
+        })
+    );
+    // A second reply while the first is in flight is dropped.
     model.update(UiMsg::QuestionReply(response.clone()));
     assert!(rx.try_recv().is_err());
-    let stale = crate::agent::protocol::QuestionId {
-        tool_item_id: uuid::Uuid::new_v4(),
-        ..id
-    };
-    // A snapshot that still shows the question keeps its panel.
-    let _ = stale;
+    // A snapshot that still shows the question keeps its prompt.
     let current = model.latest_session.clone().unwrap();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(current)));
     assert_eq!(model.app.focus(), Some(&Id::Question));
+    // A reply the agent refused offers the question again with the same answers.
     model.update(UiMsg::Agent(AgentEvent::Question(QuestionEvent::Failed {
         id,
         error: AgentError::Other("save failed".into()),
     })));
-    assert_eq!(
-        Composer::text_from_state(model.app.state(&Id::Question).unwrap()).unwrap(),
-        "é"
-    );
+    assert!(model.view().is_ok());
     question_key(&mut model, tuirealm::event::Key::Enter);
-    assert!(
-        matches!(rx.try_recv().unwrap(), Command::QuestionResponse(QuestionResponse { id: actual, .. }) if actual == id)
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Command::QuestionResponse(QuestionResponse {
+            id,
+            reply: response.reply
+        })
     );
     complete_question(&mut model, id);
     assert_eq!(model.app.focus(), Some(&Id::Composer));
 }
 
 #[test]
-fn question_disconnect_preserves_drafts_without_success_or_quit() {
+fn question_disconnect_keeps_the_question_without_success_or_quit() {
     let (events, receiver) = tokio::sync::mpsc::channel(4);
-    let mut model =
-        Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Model::<FakeTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     model.agent_events = Some(AgentEventSource::new(receiver));
     present_question(&mut model);
     question_key(&mut model, tuirealm::event::Key::Tab);
@@ -6915,15 +6940,13 @@ fn question_disconnect_preserves_drafts_without_success_or_quit() {
     assert!(!model.quit);
     assert_eq!(model.app.focus(), Some(&Id::Question));
     assert!(matches!(model.turn, TurnSummary::Error(_)));
-    assert_eq!(
-        Composer::text_from_state(model.app.state(&Id::Question).unwrap()).unwrap(),
-        "x"
-    );
+    // The first Esc only leaves the note; the second declines, and with the agent gone that
+    // dismisses the question locally.
     question_key(&mut model, tuirealm::event::Key::Esc);
     assert_eq!(model.app.focus(), Some(&Id::Question));
-    assert!(model.app.mounted(&Id::Question));
+    assert!(model.question_active());
     question_key(&mut model, tuirealm::event::Key::Esc);
-    assert!(!model.app.mounted(&Id::Question));
+    assert!(!model.question_active());
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn, TurnSummary::Error(_)));
     model.interrupt(InterruptSource::CtrlC);
@@ -7066,8 +7089,13 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
 fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
     let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let (events, receiver) = tokio::sync::mpsc::channel(4);
-    let mut model = Model::<RealmTerminal>::new_test(
-        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(commands),
+    let mut model = Model::<FakeTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme())
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            })
+            .with_command_sink(commands),
     )
     .unwrap();
     model.agent_events = Some(AgentEventSource::new(receiver));
@@ -7089,7 +7117,7 @@ fn question_disconnect_unlocks_pending_reply_for_local_ctrl_c_dismissal() {
                 },
             ));
     model.process_realm_messages(message.into_iter().collect());
-    assert!(!model.app.mounted(&Id::Question));
+    assert!(!model.question_active());
     assert_eq!(model.app.focus(), Some(&Id::Composer));
     assert!(matches!(model.turn, TurnSummary::Error(_)));
 }
@@ -7143,7 +7171,7 @@ fn question_replacement_session_rejects_obsolete_events() {
     model.apply_session_snapshot(Session::default());
     let old_id = present_question(&mut model);
     model.apply_session_snapshot(Session::default());
-    assert!(!model.app.mounted(&Id::Question));
+    assert!(!model.question_active());
     let new_id = present_question(&mut model);
     let current = model.latest_session.clone().unwrap();
     model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(current)));
@@ -7151,8 +7179,7 @@ fn question_replacement_session_rejects_obsolete_events() {
         id: old_id,
         error: crate::agent::protocol::AgentError::Other("stale".into()),
     })));
-    assert!(model.app.mounted(&Id::Question));
-    let _ = new_id;
+    assert_eq!(model.question_shown.map(|(id, _)| id), Some(new_id));
     assert_eq!(model.app.focus(), Some(&Id::Question));
 }
 
@@ -8962,4 +8989,91 @@ fn ctrl_o_with_no_prompt_does_nothing() {
     );
     assert_eq!(harness.focus(), Some(Id::Composer));
     assert_eq!(harness.model.composer_text(), "");
+}
+
+/// A `question` call with two questions, "a" and "b", waiting for the user's answer.
+fn asked_two_questions(tool_item_id: uuid::Uuid) -> Item {
+    let input = serde_json::json!({"questions":[
+        {"id":"a","question":"Choose language","options":[{"label":"Rust"},{"label":"Go"}]},
+        {"id":"b","question":"Choose editor","options":[{"label":"Vim"}]},
+    ]})
+    .to_string();
+    Item::Tool(ToolItem::fixture_asked(input).with_id(tool_item_id))
+}
+
+#[test]
+fn a_question_call_shows_a_tab_per_question_and_sends_one_reply_when_all_are_answered() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let tool_item_id = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![asked_two_questions(tool_item_id)]);
+    assert_eq!(harness.focus(), Some(Id::Question));
+
+    let frame = harness.frame();
+    assert!(frame.contains("1. Question 1"), "{frame}");
+    assert!(frame.contains("2. Question 2"), "{frame}");
+    assert!(frame.contains("Choose language"), "{frame}");
+
+    // The first answer moves to the second question and sends nothing yet.
+    harness.key(tuirealm::event::Key::Char('2'));
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands(), vec![]);
+    harness.frame();
+    harness.key(tuirealm::event::Key::Char('2'));
+    harness.key(tuirealm::event::Key::Enter);
+
+    let sent = harness.commands();
+    let [Command::QuestionResponse(response)] = sent.as_slice() else {
+        panic!("expected one reply, got {sent:?}");
+    };
+    assert_eq!(
+        response.id,
+        crate::agent::protocol::QuestionId {
+            session_id: root,
+            tool_item_id
+        }
+    );
+    let crate::agent::question::QuestionReply::Answered { answers } = &response.reply else {
+        panic!("expected answers");
+    };
+    assert_eq!(
+        answers["a"],
+        crate::agent::question::QuestionSelection::Option {
+            option_index: 1,
+            note: None
+        }
+    );
+    // "Choose editor" has one option, so 2 is "None of the above".
+    assert_eq!(
+        answers["b"],
+        crate::agent::question::QuestionSelection::None { note: None }
+    );
+}
+
+#[test]
+fn a_refused_reply_reopens_the_question_and_shows_the_error() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let tool_item_id = uuid::Uuid::new_v4();
+    harness.waiting(root, vec![asked_item(tool_item_id)]);
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
+    assert!(harness.frame().contains("Sent; waiting"));
+
+    harness.send(UiMsg::Agent(AgentEvent::Question(
+        crate::agent::protocol::QuestionEvent::Failed {
+            id: crate::agent::protocol::QuestionId {
+                session_id: root,
+                tool_item_id,
+            },
+            error: crate::agent::protocol::AgentError::Other("could not save".into()),
+        },
+    )));
+
+    let frame = harness.frame();
+    assert!(frame.contains("could not save"), "{frame}");
+    assert!(!frame.contains("Sent; waiting"), "{frame}");
+    harness.key(tuirealm::event::Key::Enter);
+    assert_eq!(harness.commands().len(), 1);
 }

@@ -2081,16 +2081,17 @@ fn an_asked_question_is_offered_once_the_response_is_complete() {
     // It is open and in progress, but nothing is offered while the response streams.
     assert_eq!(session.tool_item_status(id), Some(ToolItemStatus::Running));
     assert!(session.has_open_tool_item());
-    assert!(session.asked_question().is_none());
+    assert!(session.asked_questions().is_empty());
 
     assert!(session.await_tool_response());
-    let (asked, request) = session.asked_question().expect("the question is offered");
-    assert_eq!(asked, id);
-    assert_eq!(request.questions[0].id, "q");
+    let asked = session.asked_questions();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, id);
+    assert_eq!(asked[0].1.questions[0].id, "q");
 }
 
 #[test]
-fn approvals_are_offered_before_a_question() {
+fn an_asked_question_is_listed_while_an_approval_waits() {
     let (mut session, question) = session_asking(QUESTION_INPUT);
     let shell = session
         .append_provider_tool_call("fc_s", "call_s", "shell", r#"{"command":"pwd"}"#)
@@ -2100,13 +2101,22 @@ fn approvals_are_offered_before_a_question() {
         .unwrap();
     assert!(session.await_tool_response());
 
-    assert!(session.asked_question().is_none());
+    // Which to show first is the UI's rule; the Session lists both.
     assert_eq!(session.awaiting_approvals().len(), 1);
+    let listed = |session: &Session| -> Vec<ItemId> {
+        session
+            .asked_questions()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    assert_eq!(listed(&session), vec![question]);
 
     session
         .approve_provider_tool(shell, Approver::Auto)
         .unwrap();
-    assert_eq!(session.asked_question().map(|(id, _)| id), Some(question));
+    assert!(session.awaiting_approvals().is_empty());
+    assert_eq!(listed(&session), vec![question]);
 }
 
 #[test]
@@ -2125,7 +2135,7 @@ fn answering_settles_the_question_and_interrupting_withdraws_it() {
         answered.tool_item_status(id),
         Some(ToolItemStatus::Completed)
     );
-    assert!(answered.asked_question().is_none());
+    assert!(answered.asked_questions().is_empty());
     assert!(!answered.has_open_tool_item());
 
     let (mut withdrawn, id) = session_asking(QUESTION_INPUT);
@@ -2135,7 +2145,7 @@ fn answering_settles_the_question_and_interrupting_withdraws_it() {
         withdrawn.tool_item_status(id),
         Some(ToolItemStatus::Interrupted)
     );
-    assert!(withdrawn.asked_question().is_none());
+    assert!(withdrawn.asked_questions().is_empty());
 }
 
 #[test]

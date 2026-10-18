@@ -16,5 +16,4 @@ pub use stream::StreamView;
 pub mod permission_prompt;
 pub mod permissions;
 pub mod prompt;
-pub mod question;
 pub mod question_prompt;

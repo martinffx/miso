@@ -649,17 +649,6 @@ impl Session {
             .collect()
     }
 
-    /// The first question waiting for the user's answer, with its request. Approvals come first:
-    /// a question is offered only once none are left.
-    pub fn asked_question(
-        &self,
-    ) -> Option<(ItemId, crate::agent::question::ValidatedQuestionRequest)> {
-        if !self.awaiting_approvals().is_empty() {
-            return None;
-        }
-        self.asked_questions().into_iter().next()
-    }
-
     /// Withdraws every question still waiting in the open turn, as an interrupt would.
     pub fn withdraw_asked_questions(&mut self) {
         if let Some(turn) = self.open_assistant_turn_mut() {

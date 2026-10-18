@@ -44,7 +44,7 @@ pub(crate) enum TabState {
 
 impl TabState {
     fn accepts_commit(&self) -> bool {
-        matches!(self, Self::Open | Self::Rejected(_))
+        !matches!(self, Self::Sent)
     }
 }
 
@@ -916,17 +916,19 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_that_is_not_open_cannot_be_committed() {
-        for state in [TabState::Sent, TabState::Answered] {
+    fn a_sent_tab_cannot_be_committed_but_answered_and_rejected_ones_can() {
+        let mut panel = PromptPanel::new(default_theme());
+        panel.set_tabs("chip", vec![tab("a", TabState::Sent)]);
+        panel.arm();
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+
+        // An answered tab can be answered again, and so can one the agent refused.
+        for state in [TabState::Answered, TabState::Rejected("no".into())] {
             let mut panel = PromptPanel::new(default_theme());
             panel.set_tabs("chip", vec![tab("a", state)]);
             panel.arm();
-            assert_eq!(tap(&mut panel, Key::Enter), None);
+            assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
         }
-        let mut panel = PromptPanel::new(default_theme());
-        panel.set_tabs("chip", vec![tab("a", TabState::Rejected("no".into()))]);
-        panel.arm();
-        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
     }
 
     #[test]
