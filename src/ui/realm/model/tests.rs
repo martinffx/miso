@@ -4164,6 +4164,34 @@ fn interrupt_idle_empty_prompts_then_quits_on_second_press() {
 }
 
 #[test]
+fn a_ready_turn_retained_after_a_provider_failure_does_not_block_exit() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut model = Model::<RealmTerminal>::new_test(
+        ModelOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
+    )
+    .unwrap();
+    let mut session = Session::default();
+    let id = session
+        .create_pending_user_turn(UserMessage::new("ok"))
+        .unwrap();
+    session.mark_user_turn_ready(id).unwrap();
+    model.update(UiMsg::Agent(AgentEvent::SessionSnapshot(session)));
+    model.update(UiMsg::Agent(AgentEvent::Error(
+        crate::agent::protocol::AgentError::Other("provider".into()),
+    )));
+
+    model.update(ctrl_c());
+
+    assert!(rx.try_recv().is_err());
+    assert_eq!(mode_line_text(&model), "Press Ctrl-C again to exit");
+    assert!(!model.quit);
+
+    model.update(ctrl_c());
+
+    assert!(model.quit);
+}
+
+#[test]
 fn interrupt_idle_non_empty_composer_clears_text() {
     let mut model =
         Model::<RealmTerminal>::new_test(ModelOpts::test(crate::ui::theme::default_theme()))
