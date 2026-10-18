@@ -31,10 +31,6 @@ pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 /// when the selection moved cannot land on a call nobody has had time to read.
 const DWELL: Duration = Duration::from_millis(300);
 
-/// Most body rows a tab can ask to have seen before it arms. A longer requirement could not be
-/// met in the room a prompt gets.
-const MAX_REQUIRED_ROWS: usize = 16;
-
 /// One numbered choice on a tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PromptOption {
@@ -100,6 +96,8 @@ pub(crate) struct ScrollList {
     /// How many rows from the top have been on screen, counting only windows that touched or
     /// overlapped what was already seen, so jumping to the end does not count as reading.
     seen: usize,
+    /// The width the lines were last fitted to. `seen` and `scroll` are rows of that width.
+    fitted_width: Option<u16>,
 }
 
 /// What a [`ScrollList`] caches for one width.
@@ -123,6 +121,7 @@ impl ScrollList {
         self.scroll = 0;
         self.follow = true;
         self.seen = 0;
+        self.fitted_width = None;
     }
 
     /// Whether the rows the list was built to require have all been on screen.
@@ -172,7 +171,15 @@ impl ScrollList {
             .is_none_or(|wrapped| wrapped.width != width)
         {
             let (lines, selected_row, required_rows) = build(width);
-            let required_rows = required_rows.min(MAX_REQUIRED_ROWS).min(lines.len());
+            let required_rows = required_rows.min(lines.len());
+            // Rows read at another width say nothing about what this width draws, so reading
+            // starts again from the top.
+            if self.fitted_width.is_some_and(|fitted| fitted != width) {
+                self.seen = 0;
+                self.scroll = 0;
+                self.follow = true;
+            }
+            self.fitted_width = Some(width);
             self.wrapped = Some(Wrapped {
                 width,
                 lines,
@@ -538,19 +545,31 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             return;
         };
         let count = tab.options.len();
-        if self.is_armed()
-            && (1..=count).contains(&digit)
+        if (1..=count).contains(&digit)
             && let Some(draft) = self.draft_mut()
         {
             draft.highlight = digit - 1;
             self.option_list.invalidate();
             self.option_list.follow_selection();
         }
+        self.restart_dwell_if_early();
+    }
+
+    /// A key that needs an armed tab arrived too soon. Starting the wait over means a burst of
+    /// keys, a held Enter included, has to pause before anything commits.
+    fn restart_dwell_if_early(&mut self) {
+        if !self.is_armed() && matches!(self.arming, Arming::ShownAt(_)) {
+            self.arming = Arming::ShownAt((self.clock)());
+        }
     }
 
     fn commit(&mut self) -> Option<PanelOutcome<K>> {
         let tab = self.selected_tab()?;
-        if !self.is_armed() || !tab.state.accepts_commit() || tab.options.is_empty() {
+        if !tab.state.accepts_commit() || tab.options.is_empty() {
+            return None;
+        }
+        if !self.is_armed() {
+            self.restart_dwell_if_early();
             return None;
         }
         let key = tab.key;
@@ -891,7 +910,8 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         // The tab arms once the options and the rows that identify the call have been on screen.
         let options_shown =
             option_height > 0 || self.selected_tab().is_none_or(|tab| tab.options.is_empty());
-        let shown = options_shown && self.body_list.has_seen_required();
+        let shown = matches!(self.arming, Arming::ShownAt(_))
+            || (options_shown && self.body_list.has_seen_required());
         if footer_height > 0 {
             let footer = if !shown {
                 "Ctrl-↓: read the rest of the call before answering,\nor enlarge the terminal."
@@ -1502,10 +1522,23 @@ mod tests {
         panel.set_tabs("chip", open(&["a"]));
         screen(&mut panel, 80, 24);
 
-        assert_eq!(tap(&mut panel, Key::Enter), None);
         advance(&now, DWELL - Duration::from_millis(1));
         assert_eq!(tap(&mut panel, Key::Enter), None);
+        // The early Enter restarted the wait, so the original deadline no longer counts.
         advance(&now, Duration::from_millis(1));
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+    }
+
+    #[test]
+    fn enter_acts_once_the_dwell_has_passed_untouched() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme()).with_clock(clock);
+        panel.set_tabs("chip", open(&["a"]));
+        screen(&mut panel, 80, 24);
+
+        advance(&now, DWELL);
         assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
     }
 
@@ -1590,5 +1623,91 @@ mod tests {
             }
         }
         assert_eq!(committed, commit("a", 0));
+    }
+
+    /// A tab whose only body line is `words` words long, ending in `TAIL`, all of it required.
+    fn one_long_line(key: &'static str, words: usize) -> PromptTab<&'static str> {
+        let mut tab = tab(key, TabState::Open);
+        tab.body = (0..words)
+            .map(|word| format!("w{word:04}"))
+            .chain(["TAIL".to_owned()])
+            .collect::<Vec<_>>()
+            .join(" ");
+        tab.required_lines = 1;
+        tab
+    }
+
+    #[test]
+    fn a_long_wrapped_line_cannot_arm_before_its_tail_was_drawn() {
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
+        panel.set_tabs("chip", vec![one_long_line("a", 400)]);
+
+        let first = screen(&mut panel, 80, 28);
+        assert!(!shows(&first, "TAIL"), "{first:#?}");
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+
+        let mut committed = None;
+        let mut tail_drawn = false;
+        for _ in 0..60 {
+            press(&mut panel, Key::Down, KeyModifiers::CONTROL);
+            let drawn = screen(&mut panel, 80, 28);
+            tail_drawn = shows(&drawn, "TAIL");
+            committed = tap(&mut panel, Key::Enter);
+            if committed.is_some() {
+                break;
+            }
+        }
+        assert!(tail_drawn, "armed before the tail was on screen");
+        assert_eq!(committed, commit("a", 0));
+    }
+
+    #[test]
+    fn widening_mid_read_does_not_credit_rows_that_were_never_drawn() {
+        let mut panel = PromptPanel::new(default_theme()).without_dwell();
+        panel.set_tabs("chip", vec![one_long_line("a", 90)]);
+        screen(&mut panel, 30, 9);
+        for _ in 0..3 {
+            press(&mut panel, Key::Down, KeyModifiers::CONTROL);
+            screen(&mut panel, 30, 9);
+        }
+
+        let wide = screen(&mut panel, 200, 9);
+        assert!(!shows(&wide, "TAIL"), "{wide:#?}");
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+    }
+
+    #[test]
+    fn a_digit_inside_the_dwell_moves_the_highlight_and_waits_for_a_pause() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme()).with_clock(clock);
+        panel.set_tabs("chip", open(&["a", "b"]));
+        screen(&mut panel, 80, 24);
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+        screen(&mut panel, 80, 24);
+
+        advance(&now, Duration::from_millis(150));
+        assert_eq!(tap(&mut panel, Key::Char('2')), None);
+        advance(&now, Duration::from_millis(170));
+        // 320 ms after the tab was drawn, but only 170 after the digit: still too soon.
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("b", 1));
+    }
+
+    #[test]
+    fn a_held_enter_never_commits_until_it_pauses() {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(default_theme()).with_clock(clock);
+        panel.set_tabs("chip", open(&["a", "b", "c"]));
+        screen(&mut panel, 80, 24);
+
+        for _ in 0..30 {
+            advance(&now, Duration::from_millis(33));
+            assert_eq!(tap(&mut panel, Key::Enter), None);
+            screen(&mut panel, 80, 24);
+        }
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
     }
 }
